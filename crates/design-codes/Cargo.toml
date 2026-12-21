@@ -1,0 +1,17 @@
+[package]
+name = "design-codes"
+version.workspace = true
+authors = ["yandongqiang <yandongqiang@gmail.com>"]
+edition = "2024"
+rust-version = "1.85"
+description = "Design-code data and checks (JTG 3362 PSC checks, creep/shrinkage, prestress losses; JTG D60 moving-load values; GB/JTG/EN/ASTM material database). GUI-free."
+license.workspace = true
+repository = "https://github.com/yandongqiang/apus"
+readme = "README.md"
+publish = false
+
+[dependencies]
+# section-properties lives in its own repo since the 2026-12-21 split;
+# pinned to decouple-merged main of yandongqiang/section-properties.
+section-properties = { git = "https://github.com/yandongqiang/section-properties", rev = "58669a3026417088b337f3e06ed0de340590f9f1", version = "0.6" }
+serde = { version = "1.0", features = ["derive"] }

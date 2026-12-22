@@ -13,15 +13,17 @@
 use nx_i18n::trf;
 use serde::{Deserialize, Serialize};
 
-/// Direction restriction of a spring / link (Civil NX *Type*).  Manual
-/// point / general springs and elastic links: `CompressionOnly` /
-/// `TensionOnly` are stored and shown but analysed as linear (flagged
-/// in the UI; generic one-sided iteration is B2).  Generated surface
-/// springs (B1a) are the exception: their one-sided kind is iterated
-/// for real in the linear static cases (see
-/// [`crate::surface_spring`]).  Generated soil springs (B1b) default
-/// to `Linear` (soil on both sides of the pile); a one-sided kind
-/// there is likewise stored but analysed as linear (B2).
+/// Direction restriction of a spring / link (Civil NX *Type*).  Since
+/// B2a every one-sided kind is iterated for real in the linear static
+/// load cases (see [`crate::one_way`] and [`crate::surface_spring`]):
+/// manual point / general springs, elastic links and generated soil
+/// springs per component, generated surface springs on `n·u`.  Sign
+/// convention (pinned): the activity measure `q > 0` is tension /
+/// separation — node displacement along the spring axis for point /
+/// general / soil springs ("ground on the negative side"), link
+/// elongation `δ` for elastic links; `CompressionOnly` is active iff
+/// `q ≤ band`, `TensionOnly` iff `q ≥ −band`.  Dynamics / spectrum /
+/// moving load / stages / nonlinear stay bidirectional (partial).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SpringKind {
     #[default]
@@ -70,10 +72,10 @@ pub struct PointSpring {
 pub struct GeneralSpring {
     pub node: u32,
     pub k: [[f64; 6]; 6],
-    /// B1a: one-sided type (older files default to Linear).  Manual
-    /// general springs are still analysed as linear (B2); the field
-    /// exists so inclined surface springs keep their kind through
-    /// the general-spring assembly path.
+    /// One-sided type (older files default to Linear).  B2a: iterated
+    /// per component with `D·K·D`, `D = diag(√f)` (`f = slack` for a
+    /// released component, 1 otherwise), so couplings to a released
+    /// DOF scale with `√(f_a·f_c)`.
     #[serde(default)]
     pub kind: SpringKind,
 }
@@ -375,15 +377,23 @@ impl Default for SurfaceSpringDef {
     }
 }
 
-/// B1a compression-only iteration control for generated surface
-/// springs (GUI-editable, stored with the project).  Default **on**:
-/// a foundation spring that pulls is the misleading case, so the
-/// one-sided behaviour is the default whenever face springs exist;
-/// models without face springs are unaffected.
+/// B2a generic **one-way iteration control** (generalised from the
+/// B1a surface-spring control; GUI-editable, stored with the
+/// project).  Default **on**: a spring / link marked compression- or
+/// tension-only is the user's explicit intent, so the one-sided
+/// behaviour is the default whenever such flags exist; models
+/// without one-way flags are unaffected (bit-identical results).
+/// One parameter set drives every one-way class — generated surface
+/// springs (rank-1 normal, whole matrix), manual point / general
+/// springs, generated soil springs and elastic links (per
+/// component).  Old project files store it under the B1a key
+/// `surface_spring_control`, read through a serde alias, so an old
+/// file that switched it off keeps it off.  The cable tension-only
+/// control (`LinearCableControl`) stays separate.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SurfaceSpringControl {
-    /// Iterate the one-sided generated springs per load case.
+pub struct OneWayControl {
+    /// Iterate every one-way spring / link per linear static load case.
     pub enabled: bool,
     /// Iteration cap per load case.
     pub max_iterations: usize,
@@ -393,14 +403,19 @@ pub struct SurfaceSpringControl {
     pub tolerance: f64,
     /// Stiffness factor kept by a lifted spring.
     pub slack_factor: f64,
-    /// Hysteresis band on `n·u` (m): an active spring lifts only
-    /// above `+band`, a lifted one re-engages only below `−band`.
+    /// Hysteresis band on the activity measure `q` (m; rotational
+    /// components use the same value in rad): an active compression-
+    /// only component releases only above `+band`, a released one
+    /// re-engages only below `−band` (tension-only mirrors).
     pub disp_band: f64,
 }
 
-impl Default for SurfaceSpringControl {
+/// B1a name of [`OneWayControl`] (kept for source compatibility).
+pub type SurfaceSpringControl = OneWayControl;
+
+impl Default for OneWayControl {
     fn default() -> Self {
-        SurfaceSpringControl {
+        OneWayControl {
             enabled: true,
             max_iterations: 20,
             tolerance: 1e-6,
@@ -410,7 +425,7 @@ impl Default for SurfaceSpringControl {
     }
 }
 
-impl SurfaceSpringControl {
+impl OneWayControl {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -418,26 +433,26 @@ impl SurfaceSpringControl {
     pub fn validate(&self) -> Result<(), String> {
         if !(1..=1000).contains(&self.max_iterations) {
             return Err(trf!(
-                "surface spring control: 1–1000 iterations per load case",
-                "面弹簧控制：每工况迭代次数须为 1–1000"
+                "one-way iteration control: 1–1000 iterations per load case",
+                "单向迭代控制：每工况迭代次数须为 1–1000"
             ));
         }
         if !(self.tolerance.is_finite() && self.tolerance > 0.0) {
             return Err(trf!(
-                "surface spring control: tolerance must be > 0",
-                "面弹簧控制：容差必须 > 0"
+                "one-way iteration control: tolerance must be > 0",
+                "单向迭代控制：容差必须 > 0"
             ));
         }
         if !(self.slack_factor.is_finite() && self.slack_factor > 0.0 && self.slack_factor < 1.0) {
             return Err(trf!(
-                "surface spring control: slack stiffness factor must be in (0, 1)",
-                "面弹簧控制：脱开刚度系数必须在 (0, 1) 内"
+                "one-way iteration control: slack stiffness factor must be in (0, 1)",
+                "单向迭代控制：脱开刚度系数必须在 (0, 1) 内"
             ));
         }
         if !(self.disp_band.is_finite() && self.disp_band >= 0.0) {
             return Err(trf!(
-                "surface spring control: displacement band must be ≥ 0",
-                "面弹簧控制：位移容差带必须 ≥ 0"
+                "one-way iteration control: displacement band must be ≥ 0",
+                "单向迭代控制：位移容差带必须 ≥ 0"
             ));
         }
         Ok(())
@@ -485,8 +500,8 @@ pub struct SoilSpringDef {
     /// it get no spring (free length of a high pile cap).
     pub ground_z: f64,
     /// Default Linear (soil on both sides of the pile).  A
-    /// one-sided kind is stored but analysed as linear (generic
-    /// one-sided iteration is B2), flagged in the UI.
+    /// one-sided kind is iterated per component (Kx / Ky on the
+    /// global ux / uy sign) since B2a.
     pub kind: SpringKind,
 }
 
@@ -537,9 +552,14 @@ pub struct BoundaryData {
     /// Next surface-spring definition number (never reused).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub next_surface_spring_id: u32,
-    /// B1a one-sided iteration control (default on).
-    #[serde(default, skip_serializing_if = "SurfaceSpringControl::is_default")]
-    pub surface_spring_control: SurfaceSpringControl,
+    /// B2a generic one-way iteration control (default on; B1a
+    /// files store it as `surface_spring_control`).
+    #[serde(
+        default,
+        alias = "surface_spring_control",
+        skip_serializing_if = "OneWayControl::is_default"
+    )]
+    pub one_way_control: OneWayControl,
     /// B1b soil-spring (m-method) definitions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub soil_springs: Vec<SoilSpringDef>,
@@ -766,7 +786,7 @@ impl BoundaryData {
         // B1a surface springs: references exist, ks > 0, and a plate
         // belongs to at most one definition (double subgrade stiffness
         // on one plate is almost certainly a mistake — hard reject).
-        self.surface_spring_control.validate()?;
+        self.one_way_control.validate()?;
         let mut def_ids = std::collections::HashSet::new();
         let mut claimed: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
         for d in &self.surface_springs {

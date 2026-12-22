@@ -1758,7 +1758,8 @@ pub enum AiCommand {
     /// `b0_x_m` / `b0_y_m` calculated widths (default 1 m),
     /// `b0_factor` width conversion (default 1); kind `linear`
     /// (default, bidirectional), `compression_only` or
-    /// `tension_only` (one-sided analysed linear, B2).  An element
+    /// `tension_only` (one-sided iterated per component since B2a).
+    /// An element
     /// already in a definition is rejected (delete first).
     /// `delete: true` removes the elements from their definitions.
     SoilSpring {
@@ -1775,6 +1776,61 @@ pub enum AiCommand {
         b0_factor: Option<f64>,
         #[serde(default)]
         ground_z_m: Option<f64>,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
+    /// B2a manual point spring at a node (Civil NX *Point Spring
+    /// Supports*): six diagonal stiffnesses in kN/m (translations)
+    /// and kN·m/rad (rotations), node local axes when set, else
+    /// global.  kind `linear` (default), `compression_only` or
+    /// `tension_only` — one-sided kinds are iterated per component
+    /// in the linear static cases (q > 0 = separation; ground on the
+    /// negative side for compression-only).  Replaces the point
+    /// springs at the node; `delete: true` removes them.
+    SetSpring {
+        node: NodeRef,
+        #[serde(default)]
+        sdx: Option<f64>,
+        #[serde(default)]
+        sdy: Option<f64>,
+        #[serde(default)]
+        sdz: Option<f64>,
+        #[serde(default)]
+        srx: Option<f64>,
+        #[serde(default)]
+        sry: Option<f64>,
+        #[serde(default)]
+        srz: Option<f64>,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
+    /// B2a elastic link between two nodes (Civil NX *Elastic
+    /// Link*): six springs in the link local axes (x from i to j,
+    /// acting at mid-length), kN/m and kN·m/rad; `ref_vec` is the
+    /// reference for local z.  kind as in `set_spring` (q = δ, δx > 0
+    /// = elongation).  Appends one link; `delete: true` removes the
+    /// links between the two nodes.
+    ElasticLink {
+        node_i: NodeRef,
+        node_j: NodeRef,
+        #[serde(default)]
+        sdx: Option<f64>,
+        #[serde(default)]
+        sdy: Option<f64>,
+        #[serde(default)]
+        sdz: Option<f64>,
+        #[serde(default)]
+        srx: Option<f64>,
+        #[serde(default)]
+        sry: Option<f64>,
+        #[serde(default)]
+        srz: Option<f64>,
+        #[serde(default)]
+        ref_vec: Option<[f64; 3]>,
         #[serde(default)]
         kind: Option<String>,
         #[serde(default)]
@@ -2276,6 +2332,8 @@ impl AiCommand {
             AiCommand::SetBoundary { .. } => "set_boundary",
             AiCommand::SurfaceSpring { .. } => "surface_spring",
             AiCommand::SoilSpring { .. } => "soil_spring",
+            AiCommand::SetSpring { .. } => "set_spring",
+            AiCommand::ElasticLink { .. } => "elastic_link",
             AiCommand::NodalLoad { .. } => "nodal_load",
             AiCommand::ElementLoad { .. } => "element_load",
             AiCommand::DeleteElements { .. } => "delete_elements",
@@ -2381,6 +2439,13 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "b0_factor",
             "ground_z_m",
             "kind",
+            "delete",
+        ],
+        "set_spring" => &[
+            "op", "node", "sdx", "sdy", "sdz", "srx", "sry", "srz", "kind", "delete",
+        ],
+        "elastic_link" => &[
+            "op", "node_i", "node_j", "sdx", "sdy", "sdz", "srx", "sry", "srz", "ref_vec", "kind",
             "delete",
         ],
         "nodal_load" => &["op", "node", "fx", "fy", "fz", "mx", "my", "mz"],
@@ -2915,6 +2980,59 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 return Err(trf!(
                     "unknown soil_spring kind \"{k}\" (linear/compression_only/tension_only)",
                     "未知 soil_spring kind“{k}”（linear/compression_only/tension_only）"
+                ));
+            }
+            Ok(())
+        }
+        AiCommand::SetSpring {
+            sdx,
+            sdy,
+            sdz,
+            srx,
+            sry,
+            srz,
+            kind,
+            delete,
+            ..
+        }
+        | AiCommand::ElasticLink {
+            sdx,
+            sdy,
+            sdz,
+            srx,
+            sry,
+            srz,
+            kind,
+            delete,
+            ..
+        } => {
+            let op = cmd.op_name();
+            let ks = [sdx, sdy, sdz, srx, sry, srz];
+            for (v, n) in ks
+                .into_iter()
+                .zip(["sdx", "sdy", "sdz", "srx", "sry", "srz"])
+            {
+                if let Some(v) = v
+                    && !(v.is_finite() && *v >= 0.0 && *v <= MAX_LOAD)
+                {
+                    return Err(trf!(
+                        "{op} {n} must be within [0, {MAX_LOAD}] (kN/m or kN·m/rad)",
+                        "{op} {n} 必须在 [0, {MAX_LOAD}] 内（kN/m 或 kN·m/rad）"
+                    ));
+                }
+            }
+            if delete != &Some(true) && ks.iter().all(|v| v.is_none_or(|x| x == 0.0)) {
+                return Err(trf!(
+                    "{op} needs at least one stiffness > 0 (kN/m, kN·m/rad)",
+                    "{op} 至少需要一个 > 0 的刚度（kN/m、kN·m/rad）"
+                ));
+            }
+            if let Some(k) = kind
+                && !matches!(k.as_str(), "linear" | "compression_only" | "tension_only")
+            {
+                return Err(trf!(
+                    "unknown {op} kind \"{k}\" (linear/compression_only/tension_only)",
+                    "未知 {op} kind“{k}”（linear/compression_only/tension_only）"
                 ));
             }
             Ok(())
@@ -4410,6 +4528,128 @@ pub fn apply_batch_with_mesh(
                         ground_z,
                         tr(kind.label()),
                         generated
+                    ));
+                }
+            }
+            AiCommand::SetSpring {
+                node,
+                sdx,
+                sdy,
+                sdz,
+                srx,
+                sry,
+                srz,
+                kind,
+                delete,
+            } => {
+                use crate::boundary::{PointSpring, SpringKind};
+                let id = resolve_node(&m, &node_refs, node).map_err(step)?;
+                if *delete == Some(true) {
+                    m.edit_boundary(|b| b.point_springs.retain(|s| s.node != id.0))
+                        .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Remove point spring at node {}",
+                        "移除节点 {} 的点弹簧",
+                        id.0
+                    ));
+                } else {
+                    let kind = match kind.as_deref() {
+                        Some("compression_only") => SpringKind::CompressionOnly,
+                        Some("tension_only") => SpringKind::TensionOnly,
+                        _ => SpringKind::Linear,
+                    };
+                    let k = [sdx, sdy, sdz, srx, sry, srz].map(|v| v.unwrap_or(0.0) * 1000.0);
+                    m.edit_boundary(|b| {
+                        b.point_springs.retain(|s| s.node != id.0);
+                        b.point_springs.push(PointSpring {
+                            node: id.0,
+                            k,
+                            kind,
+                        });
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Point spring at node {}: SDx={} SDy={} SDz={} kN/m, SRx={} SRy={} SRz={} kN·m/rad, {} (one-sided iterated per component, q > 0 = separation)",
+                        "节点 {} 点弹簧：SDx={} SDy={} SDz={} kN/m，SRx={} SRy={} SRz={} kN·m/rad，{}（单向逐分量迭代，q > 0 = 脱开）",
+                        id.0,
+                        sdx.unwrap_or(0.0),
+                        sdy.unwrap_or(0.0),
+                        sdz.unwrap_or(0.0),
+                        srx.unwrap_or(0.0),
+                        sry.unwrap_or(0.0),
+                        srz.unwrap_or(0.0),
+                        tr(kind.label())
+                    ));
+                }
+            }
+            AiCommand::ElasticLink {
+                node_i,
+                node_j,
+                sdx,
+                sdy,
+                sdz,
+                srx,
+                sry,
+                srz,
+                ref_vec,
+                kind,
+                delete,
+            } => {
+                use crate::boundary::{ElasticLink, SpringKind};
+                let i = resolve_node(&m, &node_refs, node_i).map_err(step)?;
+                let j = resolve_node(&m, &node_refs, node_j).map_err(step)?;
+                if i == j {
+                    return Err(step(
+                        tr("elastic_link needs two different nodes").to_string(),
+                    ));
+                }
+                if *delete == Some(true) {
+                    m.edit_boundary(|b| {
+                        b.elastic_links.retain(|l| {
+                            !((l.node_i == i.0 && l.node_j == j.0)
+                                || (l.node_i == j.0 && l.node_j == i.0))
+                        })
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Remove elastic link(s) between nodes {} and {}",
+                        "移除节点 {} 与 {} 之间的弹性连接",
+                        i.0,
+                        j.0
+                    ));
+                } else {
+                    let kind = match kind.as_deref() {
+                        Some("compression_only") => SpringKind::CompressionOnly,
+                        Some("tension_only") => SpringKind::TensionOnly,
+                        _ => SpringKind::Linear,
+                    };
+                    let k = [sdx, sdy, sdz, srx, sry, srz].map(|v| v.unwrap_or(0.0) * 1000.0);
+                    let mut new_id = 0;
+                    m.edit_boundary(|b| {
+                        new_id = b.next_link_id();
+                        b.elastic_links.push(ElasticLink {
+                            id: new_id,
+                            node_i: i.0,
+                            node_j: j.0,
+                            k,
+                            ref_vec: ref_vec.unwrap_or([0.0, 0.0, 1.0]),
+                            kind,
+                        });
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Elastic link {} between nodes {} and {}: SDx={} SDy={} SDz={} kN/m, SRx={} SRy={} SRz={} kN·m/rad, {} (link axes, x i→j; one-sided iterated per component, δx > 0 = elongation)",
+                        "弹性连接 {}（节点 {}–{}）：SDx={} SDy={} SDz={} kN/m，SRx={} SRy={} SRz={} kN·m/rad，{}（连接轴系，x 由 i 到 j；单向逐分量迭代，δx > 0 = 伸长）",
+                        new_id,
+                        i.0,
+                        j.0,
+                        sdx.unwrap_or(0.0),
+                        sdy.unwrap_or(0.0),
+                        sdz.unwrap_or(0.0),
+                        srx.unwrap_or(0.0),
+                        sry.unwrap_or(0.0),
+                        srz.unwrap_or(0.0),
+                        tr(kind.label())
                     ));
                 }
             }
@@ -6562,9 +6802,9 @@ pub fn model_summary(model: &EditModel) -> String {
     if model.surface_springs().is_empty() {
         out.push_str("surface springs: none defined\n");
     } else {
-        let ctl = model.boundary().surface_spring_control;
+        let ctl = model.boundary().one_way_control;
         out.push_str(&format!(
-            "surface springs (compression-only iteration {}):\n",
+            "surface springs (one-way iteration {}):\n",
             if ctl.enabled { "on" } else { "OFF" }
         ));
         for d in model.surface_springs().iter().take(50) {
@@ -6597,6 +6837,60 @@ pub fn model_summary(model: &EditModel) -> String {
                 d.ground_z,
                 d.kind
             ));
+        }
+    }
+    {
+        let b = model.boundary();
+        let ctl = b.one_way_control;
+        if b.point_springs.is_empty() && b.general_springs.is_empty() && b.elastic_links.is_empty()
+        {
+            out.push_str("point/general springs and elastic links: none defined\n");
+        } else {
+            out.push_str(&format!(
+                "point/general springs and elastic links (one-way iteration {}):\n",
+                if ctl.enabled { "on" } else { "OFF" }
+            ));
+            for s in b.point_springs.iter().take(50) {
+                out.push_str(&format!(
+                    "  point spring node {}: SD=[{:.0}, {:.0}, {:.0}] kN/m SR=[{:.0}, {:.0}, {:.0}] kN·m/rad kind={:?}\n",
+                    s.node,
+                    s.k[0] / 1000.0,
+                    s.k[1] / 1000.0,
+                    s.k[2] / 1000.0,
+                    s.k[3] / 1000.0,
+                    s.k[4] / 1000.0,
+                    s.k[5] / 1000.0,
+                    s.kind
+                ));
+            }
+            for s in b.general_springs.iter().take(50) {
+                out.push_str(&format!(
+                    "  general spring node {}: diag=[{:.0}, {:.0}, {:.0}, {:.0}, {:.0}, {:.0}] kind={:?}\n",
+                    s.node,
+                    s.k[0][0] / 1000.0,
+                    s.k[1][1] / 1000.0,
+                    s.k[2][2] / 1000.0,
+                    s.k[3][3] / 1000.0,
+                    s.k[4][4] / 1000.0,
+                    s.k[5][5] / 1000.0,
+                    s.kind
+                ));
+            }
+            for l in b.elastic_links.iter().take(50) {
+                out.push_str(&format!(
+                    "  elastic link {}: nodes {}-{} SD=[{:.0}, {:.0}, {:.0}] kN/m SR=[{:.0}, {:.0}, {:.0}] kN·m/rad kind={:?}\n",
+                    l.id,
+                    l.node_i,
+                    l.node_j,
+                    l.k[0] / 1000.0,
+                    l.k[1] / 1000.0,
+                    l.k[2] / 1000.0,
+                    l.k[3] / 1000.0,
+                    l.k[4] / 1000.0,
+                    l.k[5] / 1000.0,
+                    l.kind
+                ));
+            }
         }
     }
     {
@@ -7338,7 +7632,9 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - modify_elements {{elements: [ids/refs], section_id?, material_id?}}\n\
 - set_boundary {{node, kind: \"fixed\"|\"pinned\"|\"free\"|\"custom\", dofs?: [ux,uy,uz,rx,ry,rz] booleans for custom}}\n\
 - surface_spring {{plates: [plate ids], ks_kn_m3 (subgrade modulus kN/m³, e.g. 20000), name?, direction?: \"global_z\" (default, soil below) | \"plate_normal\" (local +z from winding), flip?, kind?: \"compression_only\" (default; lift-off iterated per load case) | \"linear\" | \"tension_only\", delete?: true (remove from plates)}} (one definition per plate; an already-assigned plate is rejected — delete first; no tangential friction)\n\
-- soil_spring {{elements: [pile element ids], m_kn_m4 (m coefficient kN/m⁴, e.g. 10000; kh = m*z below ground), name?, b0_x_m?, b0_y_m? (calculated widths, default 1), b0_factor?, ground_z_m? (default chain top), kind?: \"linear\" (default, bidirectional) | \"compression_only\" | \"tension_only\" (one-sided analysed linear), delete?: true (remove from elements)}} (one definition per element, several pile chains allowed; an already-assigned element is rejected — delete first; vertical tip/shaft springs are manual)\n\
+- soil_spring {{elements: [pile element ids], m_kn_m4 (m coefficient kN/m⁴, e.g. 10000; kh = m*z below ground), name?, b0_x_m?, b0_y_m? (calculated widths, default 1), b0_factor?, ground_z_m? (default chain top), kind?: \"linear\" (default, bidirectional) | \"compression_only\" | \"tension_only\" (one-sided iterated per component), delete?: true (remove from elements)}} (one definition per element, several pile chains allowed; an already-assigned element is rejected — delete first; vertical tip/shaft springs are manual)\n\
+- set_spring {{node, sdx?, sdy?, sdz? (kN/m), srx?, sry?, srz? (kN·m/rad), kind?: \"linear\" (default) | \"compression_only\" | \"tension_only\", delete?: true}} (point spring at a node, node axes when set; replaces the node's point springs; one-sided iterated per component, q>0 = separation, compression-only = ground on the negative side)\n\
+- elastic_link {{node_i, node_j, sdx?, sdy?, sdz? (kN/m), srx?, sry?, srz? (kN·m/rad), ref_vec?: [x,y,z], kind?: \"linear\" (default) | \"compression_only\" | \"tension_only\", delete?: true (remove links between the nodes)}} (springs in link axes, x i→j at mid-length; one-sided iterated per component, δx>0 = elongation)\n\
 - nodal_load {{node, fx?, fy?, fz?, mx?, my?, mz?}} (active load case, global axes; all zero clears)\n\
 - element_load {{element, qx?, qy?, qz?}} (uniform, local axes; all zero clears)\n\
 - delete_elements {{elements?: [ids/refs], plates?: [plate ids]}}\n\
@@ -7745,6 +8041,64 @@ mod tests {
     }
 
     #[test]
+    fn b2a_set_spring_and_elastic_link_commands() {
+        use crate::boundary::SpringKind;
+        let model = fixture_model();
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"set_spring","node":1,"sdz":10000,"kind":"compression_only"},
+                {"op":"elastic_link","node_i":1,"node_j":2,"sdx":5000,"kind":"tension_only"},
+                {"op":"model_summary"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(batch.has_mutations(), "preview-confirm path");
+        let (m, outcome) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(outcome.lines.len(), 3, "2 commands + summary");
+        let b = m.boundary();
+        assert_eq!(b.point_springs.len(), 1);
+        assert_eq!(b.point_springs[0].node, 1);
+        assert_eq!(b.point_springs[0].k[2], 1.0e7, "kN/m → N/m");
+        assert_eq!(b.point_springs[0].kind, SpringKind::CompressionOnly);
+        assert_eq!(b.elastic_links.len(), 1);
+        assert_eq!(b.elastic_links[0].k[0], 5.0e6);
+        assert_eq!(b.elastic_links[0].kind, SpringKind::TensionOnly);
+        assert!(
+            model.boundary().point_springs.is_empty(),
+            "dry-run: original untouched"
+        );
+        // Summary lists manual springs / links.
+        let summary = model_summary(&m);
+        assert!(summary.contains("point spring node 1"), "{summary}");
+        assert!(summary.contains("elastic link 1"), "{summary}");
+        // Replace + delete.
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"set_spring","node":1,"sdz":20000},
+                {"op":"elastic_link","node_i":2,"node_j":1,"delete":true}
+            ]}"#,
+        )
+        .unwrap();
+        let (m2, _) = apply_batch(&m, &batch).unwrap();
+        assert_eq!(m2.boundary().point_springs.len(), 1);
+        assert_eq!(m2.boundary().point_springs[0].k[2], 2.0e7);
+        assert_eq!(m2.boundary().point_springs[0].kind, SpringKind::Linear);
+        assert!(m2.boundary().elastic_links.is_empty());
+        // Bad shapes rejected at parse.
+        for bad in [
+            r#"{"commands":[{"op":"set_spring","node":1}]}"#,
+            r#"{"commands":[{"op":"set_spring","node":1,"sdz":-1}]}"#,
+            r#"{"commands":[{"op":"set_spring","node":1,"sdz":1,"kind":"up"}]}"#,
+            r#"{"commands":[{"op":"elastic_link","node_i":1,"node_j":2}]}"#,
+            r#"{"commands":[{"op":"elastic_link","node_i":1,"node_j":2,"sdx":1,"bogus":1}]}"#,
+        ] {
+            assert!(parse_batch_json(bad).is_err(), "{bad}");
+        }
+        let p = system_prompt();
+        assert!(p.contains("set_spring") && p.contains("elastic_link"));
+    }
+
+    #[test]
     fn l1_line_load_and_set_self_weight() {
         let model = fixture_model();
         let batch = parse_batch_json(
@@ -7904,7 +8258,7 @@ mod tests {
             m.surface_springs()[0].kind,
             crate::boundary::SpringKind::CompressionOnly
         );
-        assert!(model_summary(&m).contains("surface springs (compression-only iteration on)"));
+        assert!(model_summary(&m).contains("surface springs (one-way iteration on)"));
         // Overlap: rejected, nothing applied.
         assert!(apply_batch(&m, &batch).is_err());
         // Delete removes the definition.

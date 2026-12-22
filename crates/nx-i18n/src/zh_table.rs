@@ -790,10 +790,6 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "30/120/120/140/140 kN，3.0+1.4+7.0+1.4 m — 如需修改请定义用户车辆",
     ),
     (
-        "6 linear springs (node axes); comp./tension-only stored but analysed linear",
-        "6 个线性弹簧（节点坐标轴）；只受压 / 只受拉属性已保存但按线性分析",
-    ),
-    (
         "6-DOF fixed / pinned / custom at the selected node; no boundary group",
         "所选节点处 6 自由度固结 / 铰接 / 自定义；无边界组",
     ),
@@ -2458,10 +2454,6 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("General Spring Supports", "一般弹性支承"),
     ("General Spring Supports Table", "一般弹性支承表格"),
     (
-        "General type, 6 springs at mid-length; comp./tension-only analysed linear; no rigid / hook / cable types",
-        "一般类型，跨中 6 个弹簧；只受压 / 只受拉按线性分析；不支持刚性 / 钩 / 索类型",
-    ),
-    (
         "Generate D60 combinations + assign roles",
         "生成 D60 荷载组合 + 指定角色",
     ),
@@ -3636,10 +3628,6 @@ pub(super) static ZH: &[(&str, &str)] = &[
     (
         "Partial: linear profile only (uniform + gradient); no multi-point / self-equilibrating part.",
         "部分实现：仅线性分布（均匀 + 梯度）；不含多点 / 自平衡部分。",
-    ),
-    (
-        "Partial: the solver is linear — compression / tension-only is stored but analysed as linear.",
-        "部分实现：求解器为线性 — 只受压/只受拉属性会保存，但按线性分析。",
     ),
     ("Partially implemented", "部分实现"),
     ("Pavement", "铺装"),
@@ -11285,10 +11273,6 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "额外功能（非 Civil NX 命令）：带软化塑性铰与松弛间隙拉杆的门式框架，非线性设置已预置",
     ),
     (
-        "General type, 6 springs at mid-length; comp./tension-only analysed linear here, gap iteration with friction in Analysis > Nonlinear dialog; no rigid / hook / cable types (partial)",
-        "通用型，中点 6 个弹簧；此处仅受压/仅受拉按线性分析，带摩擦的间隙迭代见“分析 > 非线性”对话框；无刚性/钩/索类型（partial）",
-    ),
-    (
         "stage load-case sequence with hinge/gap state carry-over in the Nonlinear dialog (partial: stage totals, no tangential install)",
         "非线性对话框中的阶段工况序列，铰/间隙状态跨阶段传递（partial：阶段总量，无切向安装）",
     ),
@@ -12835,16 +12819,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ),
     (" projected", " 投影"),
     ("on", "开"),
-    (
-        "Compression-only iteration (per load case)",
-        "仅受压迭代（逐工况）",
-    ),
     ("Displacement band", "位移容差带"),
     ("Flip (soil on the other side)", "翻转（土体在另一侧）"),
-    (
-        "Iterate one-sided surface springs (default on)",
-        "单向面弹簧迭代（默认开）",
-    ),
     (
         "Lifted nodes / iterations / convergence are reported per load case after the analysis; non-convergence is flagged. Partial: no tangential friction springs; dynamics / response spectrum / moving load / stages / nonlinear use bidirectional springs; a plate carries one face-spring definition.",
         "分析后逐工况报告脱开节点/迭代次数/收敛情况；未收敛会明示。Partial：无切向摩擦弹簧；动力/反应谱/移动荷载/施工阶段/非线性按双向弹簧；一块板只属一个面弹簧定义。",
@@ -12854,10 +12830,6 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "线性面弹簧受拉：负土压力仅为脱开指示，不做重分布。",
     ),
     ("Max. iterations", "最大迭代次数"),
-    (
-        "Partial: manual general springs are analysed as linear — compression / tension-only is stored but not iterated (B2). Generated surface springs do iterate.",
-        "Partial：手工通用弹簧按线性计算——仅受压/仅受拉仅存储不迭代（B2）。生成的面弹簧会迭代。",
-    ),
     (
         "Preset tiers are partial/secondary order-of-magnitude values — re-check against the printed standard / site investigation. Selecting fills ks; the definition stores only the number.",
         "预设档位为 partial/secondary 量级值——请对照规范原文/勘察报告复核。选档填入 ks；定义只存数值。",
@@ -12914,16 +12886,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "（无面弹簧——边界 > 面弹性支承）",
     ),
     (
-        "6 linear springs (node axes); manual comp./tension-only stored but analysed linear (B2), generated surface springs iterate",
-        "6 个线性弹簧（节点轴）；手工仅受压/仅受拉仅存储按线性（B2），生成的面弹簧迭代",
-    ),
-    (
         "B1a face springs on plates: ks (N/m³, preset tiers partial/secondary), global-Z / plate-normal direction with flip, lumped nodal areas; compression-only (default) / tension-only active-set iteration per load case with lifted-node report, soil-pressure cloud (vertical legend) + table + CSV; partial: no tangential friction, one definition per plate, dynamics / RS / moving / stages / nonlinear bidirectional, soil-spring m-method is B1b",
         "B1a 板面弹簧：ks（N/m³，预设档 partial/secondary）、全局 Z/板法向+flip、集总节点面积；仅受压（默认）/仅受拉逐工况 active-set 迭代+脱开节点报告，土压力云图（竖排图例）+表+CSV；partial：无切向摩擦、一块板一个定义、动力/反应谱/移动/阶段/非线性双向、土弹簧 m 法 B1b",
-    ),
-    (
-        "full symmetric 6×6 per node with linear / comp.-only / tension-only type stored; manual one-sided springs analysed linear (B2), generated surface springs iterate; no named spring types",
-        "逐节点全对称 6×6，存线性/仅受压/仅受拉类型；手工单向弹簧按线性（B2），生成的面弹簧迭代；无命名弹簧类型",
     ),
     (
         "reaction indicators; B1a soil pressure of generated surface springs (cloud + table + CSV, compression +); no reaction search",
@@ -12953,10 +12917,6 @@ pub(super) static ZH: &[(&str, &str)] = &[
     (
         "kh = m·z (z = depth below ground), Kx = kh·b0x·L, Ky = kh·b0y·L with L the tributary length along the pile chain. Nodes at/above ground get no spring; put a node at ground level (tributary length is not clipped there). Springs act in global X/Y, bidirectional; vertical pile-tip/shaft springs stay manual point springs (partial).",
         "kh = m·z（z = 地面以下深度），Kx = kh·b0x·L，Ky = kh·b0y·L，L 为沿桩链的从属长度。地面处/以上节点不生成弹簧；请在地面标高处设节点（从属长度不在地面处截断）。弹簧沿全局 X/Y 双向作用；桩端/桩侧竖向弹簧维持手工点弹簧（partial）。",
-    ),
-    (
-        "Partial: one-sided soil springs are analysed as linear (generic one-sided iteration is B2); pile-side soil is bidirectional by default.",
-        "Partial：单向土弹簧按线性计算（通用单向迭代为 B2）；桩侧土默认双向。",
     ),
     (
         "Generation preview (not yet applied)",
@@ -13020,15 +12980,72 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "B1a 板面弹簧：ks（N/m³，预设档 partial/secondary）、全局 Z/板法向+flip、集总节点面积；仅受压（默认）/仅受拉逐工况 active-set 迭代+脱开节点报告，土压力云图（竖排图例）+表+CSV；partial：无切向摩擦、一块板一个定义、动力/反应谱/移动/阶段/非线性双向",
     ),
     (
-        "B1b pile soil springs by the m-method: kh = m*z below a definition ground elevation, K = kh*b0*L per pile node (tributary length, multi-chain definitions), m preset tiers partial/secondary, b0x/b0y + factor GUI-editable with section-width fill, generation preview, spring force / displacement / soil-pressure result table + CSV and resultant cloud (vertical legend); partial: global X/Y directions (inclined piles flagged), vertical tip/shaft springs manual, one-sided kind analysed linear (B2), tributary not clipped at ground",
-        "B1b 桩土弹簧 m 法：定义地面标高以下 kh = m*z，逐桩节点 K = kh*b0*L（从属长度、多链定义），m 预设档 partial/secondary，b0x/b0y+系数 GUI 可编辑并可按截面宽填入，生成预览，弹簧力/位移/土压力结果表+CSV 与合力云图（竖排图例）；partial：全局 X/Y 方向（斜桩标注）、桩端/桩侧竖向手工、单向类型按线性（B2）、从属长度不在地面截断",
-    ),
-    (
         "reaction indicators; B1a soil pressure of generated surface springs (cloud + table + CSV, compression +) and B1b m-method pile soil-spring force/pressure; no reaction search",
         "反力指示；B1a 生成面弹簧土压力（云图+表+CSV，受压为正）与 B1b m 法桩土弹簧力/土压力；无反力搜索",
     ),
     (
         "supports, point / general / surface / soil spring, elastic / rigid link, end release, end offset tables (read-only); no general link",
         "支承、点/通用/面/土弹簧、弹性/刚性连接、端释放、端偏移表（只读）；无通用连接",
+    ),
+    (
+        "One-way iteration (per load case, default on)",
+        "单向迭代（逐工况，默认开）",
+    ),
+    (
+        "Iterate one-sided springs/links (off = analysed as linear, warned)",
+        "迭代单向弹簧/连接（关 = 按线性计算并警告）",
+    ),
+    ("kept by a released component", "失活分量保留的刚度"),
+    ("m (rad for rotation components)", "m（转动分量为 rad）"),
+    (
+        "Defaults: 20 / 1e-6 / 1e-6 / 1e-9. Shared by point / general / soil / surface springs and elastic links; cable tension-only stays separate.",
+        "默认：20 / 1e-6 / 1e-6 / 1e-9。点/通用/土/面弹簧与弹性连接共用；索仅受拉控制独立。",
+    ),
+    (
+        "Released components, iterations and convergence are reported per load case after the analysis. Partial: dynamics / response spectrum / moving load / stages / nonlinear use bidirectional springs/links; combinations superpose the per-case states (not exact); support uplift is modelled with a compression-only SDz point spring.",
+        "分析后逐工况报告失活分量、迭代次数与收敛。Partial：动力/反应谱/移动荷载/施工阶段/非线性按双向弹簧/连接计算；组合按各工况状态叠加（非精确）；支座脱空用仅受压 SDz 点弹簧模拟。",
+    ),
+    (
+        "Sign: q = local relative deformation δ (δx > 0 = elongation / tension); compression-only is active while δ ≤ band. To flip the sign, swap i and j. Components with k = 0 never release.",
+        "符号：q = 局部相对变形 δ（δx > 0 = 伸长/受拉）；仅受压在 δ ≤ 容差带时工作。翻转符号请交换 i、j。k = 0 的分量不失活。",
+    ),
+    (
+        "Sign: q = node displacement along the spring axis (node axes when set); q > 0 = separation. Compression-only = ground on the negative side (SDz: ground below); ground on the positive side → choose tension-only. Components with k = 0 never release.",
+        "符号：q = 节点沿弹簧轴的位移（设节点轴时为局部轴）；q > 0 = 脱开。仅受压 = 地在轴负侧（SDz：地在下方）；地在正侧请改选仅受拉。k = 0 的分量不失活。",
+    ),
+    (
+        "Sign: q = node displacement along each axis (node axes when set); q > 0 = separation. A released component scales the matrix as D·K·D (D = diag(√f)), so couplings to a released DOF vanish. Ground on the positive side → choose tension-only.",
+        "符号：q = 节点沿各轴位移（设节点轴时为局部轴）；q > 0 = 脱开。失活分量按 D·K·D 缩放矩阵（D = diag(√f)），与失活自由度的耦合随之消失。地在正侧请改选仅受拉。",
+    ),
+    (
+        "Sign: q = n·u (n from the soil into the structure); q > 0 = lift-off. Partial: no tangential friction springs; a plate carries one face-spring definition.",
+        "符号：q = n·u（n 由土指向结构）；q > 0 = 脱开。Partial：无切向摩擦弹簧；一块板只属于一个面弹簧定义。",
+    ),
+    (
+        "Sign: q = global ux / uy per component (Kx / Ky release separately; released force and soil pressure report 0); q > 0 = separation. Compression-only = soil on the negative side; soil on the positive side → choose tension-only. Pile-side soil is bidirectional (Linear) by default.",
+        "符号：q = 逐分量全局 ux / uy（Kx / Ky 分别失活；失活分量的力与土压力报 0）；q > 0 = 脱开。仅受压 = 土在负侧；土在正侧请改选仅受拉。桩侧土默认双向（Linear）。",
+    ),
+    (
+        "full symmetric 6×6 per node, linear / comp.-only / tension-only; B2a one-sided iterated per component with D·K·D scaling in the linear static cases (q > 0 = separation; dynamics/stages/nonlinear bidirectional); no named spring types",
+        "逐节点全对称 6×6，线性/仅受压/仅受拉；B2a 单向在静力工况逐分量迭代（D·K·D 缩放，q > 0 = 脱开；动力/阶段/非线性双向）；无命名弹簧类型",
+    ),
+    (
+        "6 diagonal springs (node axes); B2a comp./tension-only iterated per component in the linear static cases (q > 0 = separation, ground on the negative side; dynamics/stages/nonlinear bidirectional, combinations not exact)",
+        "6 个对角弹簧（节点轴）；B2a 仅受压/仅受拉在静力工况逐分量迭代（q > 0 = 脱开，地在负侧；动力/阶段/非线性双向，组合非精确）",
+    ),
+    (
+        "General type, 6 springs at mid-length; B2a comp./tension-only iterated per component on the local deformation δ (δx > 0 = elongation); gap iteration with friction in Analysis > Nonlinear dialog; no rigid / hook / cable types (partial)",
+        "General 类型，中点 6 个弹簧；B2a 仅受压/仅受拉按局部变形 δ 逐分量迭代（δx > 0 = 伸长）；带摩擦间隙迭代在 Analysis > Nonlinear 对话框；无 Rigid/Hook/Cable 类型（partial）",
+    ),
+    (
+        "B1b pile soil springs by the m-method: kh = m*z below a definition ground elevation, K = kh*b0*L per pile node (tributary length, multi-chain definitions), m preset tiers partial/secondary, b0x/b0y + factor GUI-editable with section-width fill, generation preview, spring force / displacement / soil-pressure result table + CSV and resultant cloud (vertical legend); partial: global X/Y directions (inclined piles flagged), vertical tip/shaft springs manual, one-sided kind iterated per component Kx/Ky since B2a (released force/pressure 0, status in the table), tributary not clipped at ground",
+        "B1b 桩土弹簧 m 法：地面标高以下 kh = m*z，逐桩节点 K = kh*b0*L（从属长度，多链定义），m 预设档 partial/secondary，b0x/b0y+系数 GUI 可编辑并可按截面宽度填充，生成预览，弹簧力/位移/土压力结果表+CSV 与合力云图（竖排图例）；partial：全局 X/Y 方向（斜桩标注），桩端/桩侧竖向弹簧手工，单向类型 B2a 起逐分量 Kx/Ky 迭代（失活力/土压力为 0，表中标状态），从属长度不在地面处截断",
+    ),
+    ("Kx released", "Kx 失活"),
+    ("Ky released", "Ky 失活"),
+    ("released", "已失活"),
+    (
+        "elastic_link needs two different nodes",
+        "elastic_link 需要两个不同的节点",
     ),
 ];

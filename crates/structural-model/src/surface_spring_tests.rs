@@ -132,7 +132,7 @@ fn eccentric_raft_uplift_redistributes_pressure() {
 fn switch_off_and_linear_kind_show_tension_indicator() {
     // Switch off: linear solve, p(x=0) = −0.30 MPa, explicit warning.
     let (mut m, n, _) = eccentric_raft();
-    m.edit_boundary(|b| b.surface_spring_control.enabled = false)
+    m.edit_boundary(|b| b.one_way_control.enabled = false)
         .unwrap();
     let an = compute_analysis(&m, SolverBackend::default()).unwrap();
     let rep = &an.surface_springs;
@@ -540,7 +540,7 @@ fn persistence_roundtrip_and_old_files() {
     );
     // Old files: no surface fields, general spring without kind.
     let b: BoundaryData = serde_json::from_str("{}").unwrap();
-    assert!(b.surface_springs.is_empty() && b.surface_spring_control.enabled);
+    assert!(b.surface_springs.is_empty() && b.one_way_control.enabled);
     let g: GeneralSpring = serde_json::from_str(
         r#"{"node":1,"k":[[1,0,0,0,0,0],[0,1,0,0,0,0],[0,0,1,0,0,0],[0,0,0,1,0,0],[0,0,0,0,1,0],[0,0,0,0,0,1]]}"#,
     )
@@ -592,7 +592,7 @@ fn combo_pressure_superposes_and_envelope_clears() {
 #[test]
 fn iteration_cap_flags_not_converged_and_mechanism_errors() {
     let (mut m, _n, _p) = eccentric_raft();
-    m.edit_boundary(|b| b.surface_spring_control.max_iterations = 1)
+    m.edit_boundary(|b| b.one_way_control.max_iterations = 1)
         .unwrap();
     let an = compute_analysis(&m, SolverBackend::default()).unwrap();
     let c = &an.surface_springs.cases[0];

@@ -730,6 +730,10 @@ mod tests {
         // B1b wires Soil Spring (todo -> partial, m-method) and
         // deepens surface-spring / boundary-table / reaction notes;
         // -> 136/267/158 (561).
+        // B2a generic one-way iteration deepens the Point / General /
+        // Elastic Link / Soil Spring notes only (one-sided kinds now
+        // iterated per component); counts unchanged 136/267/158,
+        // commands 339.
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.

@@ -55,6 +55,7 @@ pub mod model_compare;
 pub mod modeling;
 pub mod moving;
 pub mod nonlinear;
+pub mod one_way;
 pub mod persistence;
 pub mod plate;
 pub mod precamber;

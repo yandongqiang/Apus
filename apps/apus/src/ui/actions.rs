@@ -1746,6 +1746,14 @@ impl ViewportApp {
                     AppMessage::info(msg)
                 });
             }
+            // B2a: generic one-way report (per load case).
+            for (warn, msg) in a.one_way.messages() {
+                self.messages.push(if warn {
+                    AppMessage::warning(msg)
+                } else {
+                    AppMessage::info(msg)
+                });
+            }
             // B1a: surface-spring lift-off report (per load case).
             for (warn, msg) in a.surface_springs.messages() {
                 self.messages.push(if warn {

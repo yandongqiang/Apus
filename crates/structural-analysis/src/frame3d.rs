@@ -3791,6 +3791,156 @@ impl FrameModel3D {
         Ok(())
     }
 
+    /// Replace the 6×6 stiffness matrix of spring `idx` (node DOF
+    /// axes).  B2a generic one-way iteration: a released component
+    /// is rebuilt per component (point springs: diagonal entry ×
+    /// slack; general springs: `D·K·D`, `D = diag(√f)`), so the
+    /// remaining directions keep their stiffness.  Same validation
+    /// as [`FrameModel3D::add_general_spring`] (finite, symmetric,
+    /// diagonal ≥ 0); the direction flag is kept.
+    ///
+    /// # Errors
+    ///
+    /// [`FemError::InvalidInput`] for an unknown spring or an
+    /// invalid matrix.
+    pub fn set_spring_stiffness(&mut self, idx: usize, k: [[f64; 6]; 6]) -> Result<(), FemError> {
+        for a in 0..6 {
+            if k[a][a] < 0.0 {
+                return Err(FemError::InvalidInput(
+                    "spring stiffness must be non-negative".into(),
+                ));
+            }
+            for c in 0..6 {
+                if !k[a][c].is_finite()
+                    || (k[a][c] - k[c][a]).abs() > 1e-9 * (k[a][c].abs() + k[c][a].abs())
+                {
+                    return Err(FemError::InvalidInput(
+                        "spring matrix must be finite and symmetric".into(),
+                    ));
+                }
+            }
+        }
+        let s = self
+            .springs
+            .get_mut(idx)
+            .ok_or_else(|| FemError::InvalidInput(format!("spring {idx} does not exist")))?;
+        s.k = k;
+        Ok(())
+    }
+
+    /// Replace the six local stiffnesses of **elastic** link `idx`
+    /// (B2a generic one-way iteration: released components keep
+    /// `k_a × slack`).  A rigid link has no stiffness to replace.
+    ///
+    /// # Errors
+    ///
+    /// [`FemError::InvalidInput`] for an unknown link, a rigid link
+    /// or a negative / non-finite stiffness.
+    pub fn set_link_stiffness(&mut self, idx: usize, k_new: [f64; 6]) -> Result<(), FemError> {
+        if k_new.iter().any(|v| !(v.is_finite() && *v >= 0.0)) {
+            return Err(FemError::InvalidInput(
+                "elastic link stiffness must be finite and ≥ 0".into(),
+            ));
+        }
+        match self.links.get_mut(idx) {
+            Some(Link3D::Elastic { k, .. }) => {
+                *k = k_new;
+                Ok(())
+            }
+            Some(Link3D::Rigid { .. }) => Err(FemError::InvalidInput(format!(
+                "link {idx} is rigid: no stiffness to set"
+            ))),
+            None => Err(FemError::InvalidInput(format!("link {idx} does not exist"))),
+        }
+    }
+
+    /// Relative deformation of elastic link `idx` in its local axes
+    /// `[δx, δy, δz, θx, θy, θz]` from a **global** displacement
+    /// vector (6 DOF per node in storage order, as in
+    /// [`FrameAnalysisResult3D::displacements`]).  Single source of
+    /// truth for the link kinematics used in assembly: each node's
+    /// motion is carried to the link midpoint through the rigid arm
+    /// (`u_mid = u + θ × e`, `e = ±(x_j − x_i)/2`), then
+    /// `δ = R·(u_mid,j − u_mid,i)`, `θ = R·(θ_j − θ_i)` with `R` the
+    /// link axes (x from i to j, z = x × ref; global axes for
+    /// coincident nodes).  `δx > 0` is elongation (tension), the B2a
+    /// one-way sign convention (`q > 0` = tension / separation).
+    /// Node local axes need no handling here because result
+    /// displacements are already global.
+    ///
+    /// # Errors
+    ///
+    /// [`FemError::InvalidInput`] for an unknown or rigid link or a
+    /// displacement vector that is too short.
+    pub fn elastic_link_deformation(
+        &self,
+        idx: usize,
+        displacements: &[f64],
+    ) -> Result<[f64; 6], FemError> {
+        let (node_i, node_j, ref_vec) = match self.links.get(idx) {
+            Some(Link3D::Elastic {
+                node_i,
+                node_j,
+                ref_vec,
+                ..
+            }) => (*node_i, *node_j, *ref_vec),
+            Some(Link3D::Rigid { .. }) => {
+                return Err(FemError::InvalidInput(format!(
+                    "link {idx} is rigid: no deformation"
+                )));
+            }
+            None => return Err(FemError::InvalidInput(format!("link {idx} does not exist"))),
+        };
+        let need = 6 * (node_i.max(node_j) + 1);
+        if displacements.len() < need {
+            return Err(FemError::InvalidInput(
+                "displacement vector too short for link".into(),
+            ));
+        }
+        let pi = self.nodes[node_i].coords();
+        let pj = self.nodes[node_j].coords();
+        let r = link_axes(pi, pj, ref_vec);
+        let half = [
+            (pj.0 - pi.0) / 2.0,
+            (pj.1 - pi.1) / 2.0,
+            (pj.2 - pi.2) / 2.0,
+        ];
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let get = |n: usize| -> ([f64; 3], [f64; 3]) {
+            let b = n * 6;
+            (
+                [displacements[b], displacements[b + 1], displacements[b + 2]],
+                [
+                    displacements[b + 3],
+                    displacements[b + 4],
+                    displacements[b + 5],
+                ],
+            )
+        };
+        let (ui, ti) = get(node_i);
+        let (uj, tj) = get(node_j);
+        let ai = cross(ti, half);
+        let aj = cross(tj, [-half[0], -half[1], -half[2]]);
+        let du = [
+            uj[0] + aj[0] - ui[0] - ai[0],
+            uj[1] + aj[1] - ui[1] - ai[1],
+            uj[2] + aj[2] - ui[2] - ai[2],
+        ];
+        let dt = [tj[0] - ti[0], tj[1] - ti[1], tj[2] - ti[2]];
+        let mut out = [0.0; 6];
+        for a in 0..3 {
+            out[a] = r[a][0] * du[0] + r[a][1] * du[1] + r[a][2] * du[2];
+            out[3 + a] = r[a][0] * dt[0] + r[a][1] * dt[1] + r[a][2] * dt[2];
+        }
+        Ok(out)
+    }
+
     /// Links.
     pub fn links(&self) -> &[Link3D] {
         &self.links

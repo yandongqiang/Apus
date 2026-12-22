@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate apps/viewport-poc/src/ui/nx/registry_data.rs from the Civil NX
+"""Generate apps/apus/src/ui/nx/registry_data.rs from the Civil NX
 ribbon research JSON (docs/civil-nx/civil_nx_ribbon.json).
 
 One-shot bootstrap: after generation, registry_data.rs is the source of
@@ -14,7 +14,7 @@ import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 SRC = os.path.join(HERE, "civil_nx_ribbon.json")
-OUT = os.path.join(ROOT, "apps/viewport-poc/src/ui/nx/registry_data.rs")
+OUT = os.path.join(ROOT, "apps/apus/src/ui/nx/registry_data.rs")
 
 # Tab → work module.
 MODULE = {

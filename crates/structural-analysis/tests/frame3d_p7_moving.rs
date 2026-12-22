@@ -353,7 +353,7 @@ fn sturm_check_counts_match() {
 
 /// 3-span girder: the Sturm check passes and the 6 lowest modes agree
 /// with a tight-tolerance 14-mode reference (the app's demo bridge, which
-/// does trigger the Sturm retry, is tested in viewport-poc).
+/// does trigger the Sturm retry, is tested in apus).
 #[test]
 fn sturm_retry_recovers_missed_modes_on_three_span_girder() {
     let mut m = FrameModel3D::new();

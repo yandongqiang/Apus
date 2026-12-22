@@ -13,6 +13,15 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [0.6.0] - 2026-12-20
 
+### 应用包重命名 + 安装器语言文件修复 Rename + installer language fix
+
+- GUI 应用包 `apps/viewport-poc` 重命名为 `apps/apus`（package/lib
+  名 `apus`，`use apus::`）；产物名、设置目录与工程文件格式不变。
+  历史 PHASE 报告保留旧名。
+- Release 流水线：`ChineseSimplified.isl` 为非官方翻译、Inno Setup
+  安装包不自带，缺失时从官方 `jrsoftware/issrc` 仓库下载；同时检查
+  Chocolatey 退出码、去掉 `ISCC /?` 探针。
+
 自 0.5.0 以来的主要更新。标注 partial 的功能与系数见各条目与
 [partial 清单](docs/partial-清单.md)，未经复核请勿用于正式工程设计。
 

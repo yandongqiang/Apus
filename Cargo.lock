@@ -173,6 +173,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "apus"
+version = "0.6.0"
+dependencies = [
+ "design-codes",
+ "eframe",
+ "egui",
+ "egui_dock",
+ "egui_extras",
+ "libc",
+ "naga",
+ "nx-i18n",
+ "png",
+ "pollster 1.0.3",
+ "rfd",
+ "section-properties",
+ "serde",
+ "serde_json",
+ "structural-analysis",
+ "structural-model",
+ "ureq",
+ "windows-sys 0.59.0",
+ "winresource",
+]
+
+[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3773,31 +3798,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "viewport-poc"
-version = "0.6.0"
-dependencies = [
- "design-codes",
- "eframe",
- "egui",
- "egui_dock",
- "egui_extras",
- "libc",
- "naga",
- "nx-i18n",
- "png",
- "pollster 1.0.3",
- "rfd",
- "section-properties",
- "serde",
- "serde_json",
- "structural-analysis",
- "structural-model",
- "ureq",
- "windows-sys 0.59.0",
- "winresource",
-]
 
 [[package]]
 name = "walkdir"

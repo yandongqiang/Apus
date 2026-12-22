@@ -23,7 +23,7 @@ for lo, hi in [(0x20, 0x7E), (0xA0, 0xFF), (0x370, 0x3FF), (0x2000, 0x206F), (0x
 for f in sys.argv[1:]:
     chars.update(open(f, encoding='utf-8', errors='ignore').read())
 chars = {c for c in chars if ord(c) >= 0x20}
-ASSETS = os.path.join(HERE, '..', '..', 'apps', 'viewport-poc', 'assets', 'fonts')
+ASSETS = os.path.join(HERE, '..', '..', 'apps', 'apus', 'assets', 'fonts')
 txt = os.path.join(HERE, 'chars.txt')
 open(txt, 'w', encoding='utf-8').write(''.join(sorted(chars)))
 out = os.path.join(ASSETS, 'NotoSansSC-Subset.otf')

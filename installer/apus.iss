@@ -6,7 +6,7 @@
 ; shortcut, standard uninstall entry.
 ;
 ; Build (CI release workflow does exactly this):
-;   1. cargo build --release -p viewport-poc
+;   1. cargo build --release -p apus
 ;      (build.rs generates the multi-size apus.ico into OUT_DIR;
 ;       the workflow copies it next to this script as apus.ico —
 ;       it is a generated file, not committed)
@@ -19,9 +19,10 @@
 ; A local compile without the define falls back to 0.0.0-dev.
 ;
 ; Languages: English + Simplified Chinese.  ChineseSimplified.isl
-; is an official Inno Setup translation bundled since 6.5.0; the
-; workflow installs Inno Setup via Chocolatey (latest 6.x) and
-; checks the language file exists before compiling.
+; is an unofficial translation, not bundled with Inno Setup; the
+; release workflow downloads it from jrsoftware/issrc when absent.
+; For a local compile, drop the file into Inno Setup's Languages
+; directory first.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0-dev"
@@ -86,8 +87,8 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\apps\viewport-poc\assets\fonts\OFL.txt"; DestDir: "{app}"; DestName: "NotoSansSC-OFL.txt"; Flags: ignoreversion
-Source: "..\apps\viewport-poc\assets\fonts\DejaVu-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\apps\apus\assets\fonts\OFL.txt"; DestDir: "{app}"; DestName: "NotoSansSC-OFL.txt"; Flags: ignoreversion
+Source: "..\apps\apus\assets\fonts\DejaVu-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"

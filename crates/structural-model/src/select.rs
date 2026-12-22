@@ -7,7 +7,7 @@
 //! Everything here is pure: the viewport projects positions with its
 //! camera and feeds the 2-D / ray data in, so the rules are unit-tested
 //! without a window.  The selection *state* itself lives in the GUI crate
-//! (`viewport_poc::selection`).
+//! (`apus::selection`).
 
 use crate::edit_model::{EditModel, MemberId, NodeId};
 use crate::properties::{MaterialId, SectionId};

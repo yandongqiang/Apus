@@ -7,6 +7,6 @@ The Civil NX model layer. It does not use a GUI.
 * `persistence`: the `.saproject` format (versioned JSON). Older versions are migrated on load.
 * `app_state::Project` and `stage`, `moving`, `dynamics`, `cable`, `backward`, `psc_design`, `prestress_data`: the analysis assembly. These convert a model into solver input and turn solver output back into result records.
 
-Layering: `nx-i18n`, `section-properties`, `structural-analysis` and `design-codes` feed into `structural-model`, which feeds into `viewport-poc` (the GUI).
+Layering: `nx-i18n`, `section-properties`, `structural-analysis` and `design-codes` feed into `structural-model`, which feeds into `apus` (the GUI).
 
 This crate must not depend on egui. Two checks enforce this: `scripts/check-no-egui.sh` (which runs `cargo tree`) and `tests/no_gui_dependency.rs`.

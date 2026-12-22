@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="apps/viewport-poc/assets/logo-horizontal.png" alt="APUS 雨燕" width="520">
+  <img src="apps/apus/assets/logo-horizontal.png" alt="APUS 雨燕" width="520">
 </p>
 
 # 雨燕 Apus
@@ -71,8 +71,8 @@ Windows 上设环境变量 `NX_CONSOLE=1` 可恢复控制台窗口看实时输�
 需要 Rust stable（edition 2024，rust-version 1.85+）。
 
 ```sh
-cargo build --release -p viewport-poc   # 产物 target/release/apus(.exe)
-cargo run   -p viewport-poc            # 直接运行（包名 viewport-poc，产物名 apus）
+cargo build --release -p apus   # 产物 target/release/apus(.exe)
+cargo run   -p apus            # 直接运行
 cargo test  --release --workspace      # 全套测试（较慢，建议按 crate 分开跑）
 ```
 
@@ -85,7 +85,7 @@ cargo test  --release --workspace      # 全套测试（较慢，建议按 crate
 | `crates/design-codes` | 规范数据与验算（JTG/GB/EN/ASTM 材料与设计） |
 | `crates/structural-model` | 模型层、向导、单位/UCS、项目文件格式、分析组装 |
 | `crates/nx-i18n` | 中英切换与中文字符串表 |
-| `apps/viewport-poc` | 雨燕 Apus GUI（egui/wgpu），产物 `apus` |
+| `apps/apus` | 雨燕 Apus GUI（egui/wgpu），产物 `apus` |
 
 发布：推送 tag `vX.Y.Z` 触发 `.github/workflows/release.yml`，在 Windows
 上构建 `apus.exe`、打包便携 zip 并创建 GitHub Release。版本号单一来源
@@ -114,7 +114,7 @@ independently checked before use in real design work — see
 Download the portable zip from
 [Releases](https://github.com/yandongqiang/apus/releases)
 and run `apus.exe` (Windows 10/11 x64), or build from source with
-`cargo build --release -p viewport-poc` (Rust 1.85+, edition 2024).
+`cargo build --release -p apus` (Rust 1.85+, edition 2024).
 Project files use the `.saproject` extension; `apus <file.saproject>`
 opens a project at startup. The app checks GitHub once a day for a newer
 release and shows a banner linking to the download page (prompt only,

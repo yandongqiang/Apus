@@ -1,6 +1,6 @@
 //! Cancel-latency measurement for the backward CS job (polish round,
 //! 2026-12-11).  `#[ignore]`d: run explicitly in release, e.g.
-//! `cargo test -p viewport-poc --release backward::cancel_latency -- --ignored --nocapture`.
+//! `cargo test -p apus --release backward::cancel_latency -- --ignored --nocapture`.
 //!
 //! Runs the same work as the GUI's background *Backward* job (analysis +
 //! `run_backward`) under `progress::run_job`, cancels after a series of

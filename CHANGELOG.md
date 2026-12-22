@@ -11,6 +11,20 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### 高清品牌资源 High-res brand assets
+
+- 应用图标、窗口图标、exe/安装包图标与开始页/关于横版 logo 改由 yan
+  提供的高清源图重新生成（Lanczos 降采样 + 256 色量化，带 tRNS 透明
+  通道，圆角外真透明）；≤32 px 改用独立图形标放大的简化小尺寸版本，
+  避免 16/24 px 糊成一团。窗口图标升至 512×512，exe 图标各尺寸改 PNG 压缩。
+- 安装向导新增品牌图片：左侧竖版 logo 深蓝面板、右上角图形标，
+  100/150/200% DPI 三档（需 Inno Setup ≥ 6.5.2）。
+- 高清源图改 ASCII 文件名移入 `apps/apus/assets/brand/`（附来源说明），
+  删除 `installer/` 下 4 个重复的 Gemini 原图；新增
+  `scripts/brand/gen_brand_assets.py` 可一键重新生成全部派生图。
+- Icons, logo lockup and installer wizard images regenerated from the
+  high-resolution brand sources; simplified small-size icon for ≤ 32 px.
+
 ## [0.6.0] - 2026-12-20
 
 ### 应用包重命名 + 安装器语言文件修复 Rename + installer language fix

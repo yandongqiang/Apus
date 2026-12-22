@@ -92,34 +92,30 @@ fn build_date() -> String {
 #[path = "src/app_icon.rs"]
 mod app_icon;
 
-/// Pack the icon into a multi-size `.ico` (uncompressed BGRA DIB
-/// entries; sizes 16–256) under `OUT_DIR` and return its path.
+/// PNG-encode a straight-alpha RGBA image (`.ico` entries —
+/// Vista+ reads PNG entries; keeps the exe small).
+#[cfg(windows)]
+fn encode_png(size: u32, rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, size, size);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().expect("png header");
+        w.write_image_data(rgba).expect("png data");
+    }
+    out
+}
+
+/// Pack the icon into a multi-size `.ico` (every entry
+/// PNG-compressed, Vista+; sizes 16–256) under `OUT_DIR` and return
+/// its path.  16–32 px come from the simplified small-size artwork.
 #[cfg(windows)]
 fn write_ico() -> std::path::PathBuf {
     let sizes: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
     let mut images: Vec<Vec<u8>> = Vec::new();
     for &size in &sizes {
-        let rgba = app_icon::render_rgba(size);
-        let mut dib = Vec::new();
-        // BITMAPINFOHEADER: height counts XOR + AND masks.
-        dib.extend_from_slice(&40u32.to_le_bytes());
-        dib.extend_from_slice(&(size as i32).to_le_bytes());
-        dib.extend_from_slice(&((size * 2) as i32).to_le_bytes());
-        dib.extend_from_slice(&1u16.to_le_bytes()); // planes
-        dib.extend_from_slice(&32u16.to_le_bytes()); // bpp
-        dib.extend_from_slice(&[0u8; 24]); // compression..colours
-        // XOR mask: BGRA, bottom row first.
-        for row in (0..size).rev() {
-            for col in 0..size {
-                let i = ((row * size + col) * 4) as usize;
-                dib.extend_from_slice(&[rgba[i + 2], rgba[i + 1], rgba[i], rgba[i + 3]]);
-            }
-        }
-        // AND mask: all zero (alpha channel carries transparency),
-        // rows padded to 32 bits.
-        let mask_row = ((size + 31) / 32) * 4;
-        dib.resize(dib.len() + (mask_row * size) as usize, 0);
-        images.push(dib);
+        images.push(encode_png(size, &app_icon::render_rgba(size)));
     }
     let mut ico = Vec::new();
     ico.extend_from_slice(&0u16.to_le_bytes()); // reserved

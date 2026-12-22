@@ -83,7 +83,7 @@ jobs:
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
           $lang = "C:\Program Files (x86)\Inno Setup 6\Languages\ChineseSimplified.isl"
           if (-not (Test-Path $lang)) {
-            $url = "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl"
+            $url = "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl"
             Write-Host "ChineseSimplified.isl not bundled; downloading from $url"
             Invoke-WebRequest -Uri $url -OutFile $lang
           }

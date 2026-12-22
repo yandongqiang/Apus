@@ -11,6 +11,11 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
+自 0.5.0 以来的主要更新。标注 partial 的功能与系数见各条目与
+[partial 清单](docs/partial-清单.md)，未经复核请勿用于正式工程设计。
+
 ### 拆仓解耦（section-properties 去 nx-i18n + 链接改指 apus 仓）Repo-split decouple
 
 - `crates/section-properties` 不再依赖 `nx-i18n`：civil 层校验失败改返回
@@ -364,12 +369,6 @@ are labelled in the UI/reports and are all GUI-editable.
   不变：密钥仅本地设置、修改必确认、查询自动、上下文可预览、
   图片只发往配置端点。命令 316 → 318，注册表
   136/241/164（541）→ 136/243/164（543）。
-
-
-## [0.6.0] - 2026-12-20
-
-自 0.5.0 以来的主要更新。标注 partial 的功能与系数见各条目与
-[partial 清单](docs/partial-清单.md)，未经复核请勿用于正式工程设计。
 
 ### 建模 Modeling
 

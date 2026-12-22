@@ -11,6 +11,36 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### 边界 B2a 通用单向迭代 Boundary B2a generic one-way iteration
+
+- 点弹簧、通用弹簧、土弹簧、弹性连接的仅受压/仅受拉在线性
+  静力工况**逐分量真生效**（此前存标志按线性）：与面弹簧、
+  索仅受拉同一 active-set 迭代、共用同一控制（默认开；
+  最大迭代 20/容差 1e-6/slack 系数 1e-6/容差带 1e-9 全部
+  GUI 可编辑带重置，五个边界对话框共用控制段；无单向标志
+  模型结果逐位不变，旧项目显式关过的开关尊重原值）。
+  符号口径 q>0 = 受拉/脱开（点/通用弹簧节点轴系位移、土
+  弹簧全局 ux/uy 分别失活、弹性连接局部变形 δ；地在正侧
+  改选仅受拉、连接交换 i/j 翻转符号，对话框明示）；通用
+  弹簧失活按 D·K·D 缩放；k=0 分量不失活。支座不加单向
+  标志，脱空用仅受压 SDz 点弹簧。
+- 报告：明示迭代已运行，逐工况列失活分量（来源/编号/节点/
+  分量/q）/迭代/收敛；振荡与迭代上限标未收敛、全失活警告、
+  脱开致机构可读报错；土弹簧失活分量力/土压力为 0 并在
+  结果表 Status 列标注。partial：动力/反应谱/移动/阶段/
+  非线性双向，组合按逐工况状态叠加非精确，P-Δ 轴力迭代
+  前固定；弹簧/连接内力表未做，General Link 命名层为 B2b。
+- AI 新增 `set_spring`（点弹簧含 kind）与 `elastic_link`
+  （含 kind）指令（预览确认、一步撤销），模型摘要列手工
+  弹簧/连接。注册表仅深化四条注记，计数不变
+  （136/267/158，命令 339）。
+- One-way (compression/tension-only) point / general / soil
+  springs and elastic links now iterate per component in the
+  linear static cases (q > 0 = tension / separation, D·K·D for
+  general springs), sharing the surface-spring control (default
+  on); per-case released-component report; AI `set_spring` /
+  `elastic_link`.
+
 ### 高清品牌资源 High-res brand assets
 
 - 应用图标、窗口图标、exe/安装包图标与开始页/关于横版 logo 改由 yan

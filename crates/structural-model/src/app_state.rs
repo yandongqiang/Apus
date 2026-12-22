@@ -221,6 +221,9 @@ pub struct AnalysisResult {
     /// B1b soil-spring report: m-method spring force / displacement
     /// / soil pressure per case / combination.
     pub soil_springs: crate::soil_spring::SoilSpringReport,
+    /// B2a generic one-way report: per-case released components of
+    /// one-sided point / general / soil springs and elastic links.
+    pub one_way: crate::one_way::OneWayReport,
     solved_revision: u64,
     solved_backend: SolverBackend,
 }
@@ -269,6 +272,7 @@ impl AnalysisResult {
             cable_linear: crate::cable::LinearCableReport::default(),
             surface_springs: crate::surface_spring::SurfaceSpringReport::default(),
             soil_springs: crate::soil_spring::SoilSpringReport::default(),
+            one_way: crate::one_way::OneWayReport::default(),
             solved_revision,
             solved_backend,
         }
@@ -1283,44 +1287,51 @@ pub fn compute_analysis(
     // B1a surface springs: expansion once (geometry only), one-sided
     // iteration on by default whenever one-sided definitions exist.
     let expansion = edit.surface_spring_expansion().map_err(|e| e.message())?;
-    let sctl = edit.boundary().surface_spring_control;
+    let sctl = edit.boundary().one_way_control;
     let face_one_sided = expansion
         .iter()
         .any(|g| g.kind != crate::boundary::SpringKind::Linear);
     let face_iter = sctl.enabled && face_one_sided;
-    let bnd = edit.boundary();
-    let manual_one_sided = bnd
-        .point_springs
-        .iter()
-        .any(|s| s.kind != crate::boundary::SpringKind::Linear)
-        || bnd
-            .general_springs
-            .iter()
-            .any(|s| s.kind != crate::boundary::SpringKind::Linear)
-        || bnd
-            .elastic_links
-            .iter()
-            .any(|s| s.kind != crate::boundary::SpringKind::Linear);
     let mut surface_report = crate::surface_spring::SurfaceSpringReport {
         iterated: face_iter,
         switch_off: !sctl.enabled && face_one_sided,
-        manual_one_sided,
         total_springs: expansion.len(),
         ..Default::default()
     };
     // B1b soil springs (m-method): expansion once (geometry only);
-    // bidirectional linear springs, rows recovered from -K*u.
+    // rows recovered from -K*u (released components zeroed, B2a).
     let soil_expansion = edit.soil_spring_expansion().map_err(|e| e.message())?;
     let mut soil_report = crate::soil_spring::SoilSpringReport {
         total_springs: soil_expansion.len(),
         has_defs: !edit.soil_springs().is_empty(),
-        one_sided: edit
-            .soil_springs()
-            .iter()
-            .any(|d| d.kind != crate::boundary::SpringKind::Linear),
         inclined: soil_expansion.iter().any(|g| g.inclined),
         ..Default::default()
     };
+    // B2a generic one-way iteration: explicit registry of one-sided
+    // manual point / general springs, soil springs and elastic links
+    // (per-component release), same control as the face springs.
+    let registry = edit
+        .one_way_registry(&soil_expansion)
+        .map_err(|e| e.message())?;
+    let gen_iter = sctl.enabled && !registry.is_empty();
+    let mut one_way_report = crate::one_way::OneWayReport {
+        iterated: gen_iter,
+        switch_off: !sctl.enabled && !registry.is_empty(),
+        total_components: registry.iter().map(|e| e.components.len()).sum(),
+        classes: {
+            let mut v: Vec<(crate::one_way::OneWaySource, usize)> = Vec::new();
+            for e in &registry {
+                match v.iter_mut().find(|(s, _)| *s == e.source) {
+                    Some((_, n)) => *n += 1,
+                    None => v.push((e.source, 1)),
+                }
+            }
+            v
+        },
+        ..Default::default()
+    };
+    let surface_indices: std::collections::HashSet<usize> =
+        expansion.iter().map(|g| g.spring_index).collect();
     let n_cases = edit.n_load_cases().max(1);
     for (ci, case) in edit.load_cases().iter().enumerate() {
         crate::progress::step(
@@ -1339,67 +1350,96 @@ pub fn compute_analysis(
             };
         let mut result = solve(&frame_model)?;
         // P10 tension-only cables + B1a compression-only surface
-        // springs share one active-set iteration: compressed cables
-        // and lifted face springs keep only their slack factor of
-        // stiffness; iterate until both sets are stable (hysteresis
-        // band on n·u for the springs), with oscillation detection.
-        // P-Δ axial forces stay fixed at the pre-iteration values
-        // (same note as the cable-only iteration).
+        // springs + B2a generic one-way springs / links share one
+        // active-set iteration: compressed cables, lifted face
+        // springs and released one-way components keep only their
+        // slack factor of stiffness; iterate until all three sets
+        // are stable (hysteresis band on q for the springs/links),
+        // with oscillation detection.  P-Δ axial forces stay fixed
+        // at the pre-iteration values (same note as the cable-only
+        // iteration).
+        if gen_iter {
+            debug_assert!(
+                crate::one_way::reconcile(&registry, &frame_model, &surface_indices).is_ok(),
+                "{:?}",
+                crate::one_way::reconcile(&registry, &frame_model, &surface_indices)
+            );
+        }
         let mut slack: Vec<usize> = Vec::new();
         let mut lifted: Vec<usize> = Vec::new();
+        let mut released: crate::one_way::ReleasedSet = Vec::new();
         let mut iterations = 0usize;
         let mut converged = true;
         let mut oscillated = false;
-        if tension_only || face_iter {
-            let max_iter = (if tension_only { lin.max_iterations } else { 0 }).max(if face_iter {
-                sctl.max_iterations
-            } else {
-                0
-            });
+        if tension_only || face_iter || gen_iter {
+            let max_iter =
+                (if tension_only { lin.max_iterations } else { 0 }).max(if face_iter || gen_iter {
+                    sctl.max_iterations
+                } else {
+                    0
+                });
             let tol = (if tension_only {
                 lin.tolerance
             } else {
                 f64::MAX
             })
-            .min(if face_iter { sctl.tolerance } else { f64::MAX });
+            .min(if face_iter || gen_iter {
+                sctl.tolerance
+            } else {
+                f64::MAX
+            });
             converged = false;
-            let mut history: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
-            let next_sets =
-                |result: &FrameAnalysisResult3D, lifted: &[usize]| -> (Vec<usize>, Vec<usize>) {
-                    let mut next_slack: Vec<usize> = if tension_only {
-                        edit.cable_axial(result)
-                            .into_iter()
-                            .filter(|(_, _, n)| *n < 0.0)
-                            .map(|(_, mi, _)| mi)
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    next_slack.sort_unstable();
-                    let next_lifted: Vec<usize> = if face_iter {
-                        expansion
-                            .iter()
-                            .enumerate()
-                            .filter(|(i, g)| {
-                                g.kind != crate::boundary::SpringKind::Linear
-                                    && !crate::surface_spring::spring_active(
-                                        g.kind,
-                                        g.n_dot_u(&result.displacements),
-                                        !lifted.contains(i),
-                                        sctl.disp_band,
-                                    )
-                            })
-                            .map(|(i, _)| i)
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    (next_slack, next_lifted)
+            type IterState = (Vec<usize>, Vec<usize>, crate::one_way::ReleasedSet);
+            let mut history: Vec<IterState> = Vec::new();
+            let next_sets = |result: &FrameAnalysisResult3D,
+                             lifted: &[usize],
+                             released: &[(usize, usize)]|
+             -> IterState {
+                let mut next_slack: Vec<usize> = if tension_only {
+                    edit.cable_axial(result)
+                        .into_iter()
+                        .filter(|(_, _, n)| *n < 0.0)
+                        .map(|(_, mi, _)| mi)
+                        .collect()
+                } else {
+                    Vec::new()
                 };
+                next_slack.sort_unstable();
+                let next_lifted: Vec<usize> = if face_iter {
+                    expansion
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, g)| {
+                            g.kind != crate::boundary::SpringKind::Linear
+                                && !crate::surface_spring::spring_active(
+                                    g.kind,
+                                    g.n_dot_u(&result.displacements),
+                                    !lifted.contains(i),
+                                    sctl.disp_band,
+                                )
+                        })
+                        .map(|(i, _)| i)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let next_released = if gen_iter {
+                    crate::one_way::next_released(
+                        &registry,
+                        &frame_model,
+                        &result.displacements,
+                        released,
+                        sctl.disp_band,
+                    )
+                } else {
+                    Vec::new()
+                };
+                (next_slack, next_lifted, next_released)
+            };
             while iterations < max_iter {
                 iterations += 1;
-                let next = next_sets(&result, &lifted);
-                if next.0 == slack && next.1 == lifted {
+                let next = next_sets(&result, &lifted, &released);
+                if next.0 == slack && next.1 == lifted && next.2 == released {
                     // Solved with exactly this active set: fixed point.
                     converged = true;
                     break;
@@ -1410,9 +1450,10 @@ pub fn compute_analysis(
                     oscillated = true;
                     break;
                 }
-                history.push((slack.clone(), lifted.clone()));
+                history.push((slack.clone(), lifted.clone(), released.clone()));
                 slack = next.0;
                 lifted = next.1;
+                released = next.2;
                 let mut fm = frame_model.clone();
                 for &mi in &slack {
                     fm.scale_member_moduli(mi, lin.slack_factor)
@@ -1422,13 +1463,15 @@ pub fn compute_analysis(
                     fm.scale_spring(expansion[i].spring_index, sctl.slack_factor)
                         .map_err(|e| format!("{e}"))?;
                 }
+                crate::one_way::apply_released(&registry, &mut fm, &released, sctl.slack_factor)?;
                 let r = solve(&fm).map_err(|e| {
-                    if face_iter && !lifted.is_empty() {
+                    if (face_iter && !lifted.is_empty()) || (gen_iter && !released.is_empty()) {
                         trf!(
-                            "case '{}': solve failed with {} lifted surface spring(s) — the structure may overturn / become a mechanism once contact is lost (add supports or check the load): {e}",
-                            "工况“{}”：{} 个面弹簧脱开后求解失败——失去接触后结构可能倾覆/成为机构（请增加支承或检查荷载）：{e}",
+                            "case '{}': solve failed with {} lifted surface spring(s) and {} released one-way spring/link component(s) — the structure may overturn / become a mechanism once contact is lost (add supports, check the load or the one-way sign convention q > 0 = tension): {e}",
+                            "工况“{}”：{} 个面弹簧脱开、{} 个单向弹簧/连接分量失活后求解失败——失去接触后结构可能倾覆/成为机构（请增加支承、检查荷载或单向符号口径 q > 0 = 受拉）：{e}",
                             case.name,
-                            lifted.len()
+                            lifted.len(),
+                            released.len()
                         )
                     } else {
                         e
@@ -1444,24 +1487,34 @@ pub fn compute_analysis(
                 result = r;
                 // Displacement error norm (Civil NX convergence
                 // measure).  Cable-only keeps the legacy acceptance;
-                // with face springs the set must also be consistent
-                // (or differ only inside the hysteresis band).
+                // with face springs / one-way entries the sets must
+                // also be consistent (or differ only inside the
+                // hysteresis band).
                 if uu > 0.0 && (du / uu).sqrt() < tol {
-                    if !face_iter {
+                    if !face_iter && !gen_iter {
                         converged = true;
                         break;
                     }
-                    let next = next_sets(&result, &lifted);
-                    let band_only = next.0 == slack
-                        && next
-                            .1
-                            .iter()
-                            .filter(|i| !lifted.contains(i))
-                            .chain(lifted.iter().filter(|i| !next.1.contains(i)))
-                            .all(|&i| {
-                                expansion[i].n_dot_u(&result.displacements).abs() <= sctl.disp_band
-                            });
-                    if (next.0 == slack && next.1 == lifted) || band_only {
+                    let next = next_sets(&result, &lifted, &released);
+                    let face_band = next
+                        .1
+                        .iter()
+                        .filter(|i| !lifted.contains(i))
+                        .chain(lifted.iter().filter(|i| !next.1.contains(i)))
+                        .all(|&i| {
+                            expansion[i].n_dot_u(&result.displacements).abs() <= sctl.disp_band
+                        });
+                    let gen_band = next
+                        .2
+                        .iter()
+                        .filter(|x| !released.contains(x))
+                        .chain(released.iter().filter(|x| !next.2.contains(x)))
+                        .all(|&(ei, a)| {
+                            registry[ei].measures(&frame_model, &result.displacements)[a].abs()
+                                <= sctl.disp_band
+                        });
+                    let band_only = next.0 == slack && face_band && gen_band;
+                    if (next.0 == slack && next.1 == lifted && next.2 == released) || band_only {
                         converged = true;
                         break;
                     }
@@ -1484,6 +1537,30 @@ pub fn compute_analysis(
                         converged,
                     });
             }
+        }
+        if gen_iter {
+            let released_rows = released
+                .iter()
+                .map(|&(ei, a)| {
+                    let e = &registry[ei];
+                    crate::one_way::ReleasedComponent {
+                        source: e.source,
+                        id: e.id,
+                        node: e.node,
+                        node_j: e.node_j,
+                        component: a,
+                        q: e.measures(&frame_model, &result.displacements)[a],
+                    }
+                })
+                .collect();
+            one_way_report.cases.push(crate::one_way::OneWayCaseReport {
+                case: case.id.0,
+                name: case.name.clone(),
+                iterations,
+                converged,
+                oscillated,
+                released: released_rows,
+            });
         }
         if !expansion.is_empty() {
             let lifted_set: std::collections::HashSet<usize> = lifted.iter().copied().collect();
@@ -1514,7 +1591,22 @@ pub fn compute_analysis(
                 .push(crate::soil_spring::SoilSpringCaseReport {
                     case: case.id.0,
                     name: case.name.clone(),
-                    rows: edit.soil_spring_rows(&soil_expansion, &result.displacements),
+                    rows: {
+                        // B2a: released soil components (expansion
+                        // index, 0 = Kx / 1 = Ky) report zero force.
+                        let soil_released: std::collections::HashSet<(usize, usize)> = released
+                            .iter()
+                            .filter(|(ei, _)| {
+                                registry[*ei].source == crate::one_way::OneWaySource::SoilSpring
+                            })
+                            .map(|&(ei, a)| (registry[ei].source_index, a))
+                            .collect();
+                        edit.soil_spring_rows(
+                            &soil_expansion,
+                            &result.displacements,
+                            Some(&soil_released),
+                        )
+                    },
                 });
         }
         cases.push(CaseResult {
@@ -1732,6 +1824,8 @@ pub fn compute_analysis(
                                         r.fy += factor * s.fy;
                                         r.px += factor * s.px;
                                         r.py += factor * s.py;
+                                        r.released[0] |= s.released[0];
+                                        r.released[1] |= s.released[1];
                                     }
                                 }
                             }
@@ -1768,6 +1862,7 @@ pub fn compute_analysis(
     }
     result.surface_springs = surface_report;
     result.soil_springs = soil_report;
+    result.one_way = one_way_report;
     crate::progress::step(1.0, "done")?;
     Ok(result)
 }

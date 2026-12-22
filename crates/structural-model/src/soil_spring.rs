@@ -26,8 +26,9 @@
 //! (force per unit pile face area `b0·L`), reported per direction
 //! plus the resultant magnitude.  The springs are bidirectional
 //! (`Linear` default — soil on both sides of the pile); a
-//! one-sided kind is stored but analysed as linear (generic
-//! one-sided iteration is B2).  Inclined piles still get global
+//! one-sided kind is iterated per component since B2a (global
+//! `ux` / `uy` sign, `q > 0` = separation; released components
+//! report zero force / pressure, see [`crate::one_way`]).  Inclined piles still get global
 //! X/Y springs (not perpendicular to the pile axis — partial,
 //! flagged in the report when a segment leans more than
 //! [`INCLINED_SIN`] from vertical).  Vertical pile-tip / shaft
@@ -154,9 +155,23 @@ pub struct SoilSpringRow {
     /// Soil pressure per direction `(px, py) = −kh·u` (Pa).
     pub px: f64,
     pub py: f64,
+    /// B2a: `[Kx, Ky]` released by the one-way iteration (force and
+    /// pressure of a released component are reported as 0).
+    pub released: [bool; 2],
 }
 
 impl SoilSpringRow {
+    /// Status token for tables: `active` / `Kx released` /
+    /// `Ky released` / `released`.
+    pub fn status(&self) -> &'static str {
+        match self.released {
+            [false, false] => "active",
+            [true, false] => "Kx released",
+            [false, true] => "Ky released",
+            [true, true] => "released",
+        }
+    }
+
     /// Horizontal displacement magnitude (m).
     pub fn disp(&self) -> f64 {
         self.ux.hypot(self.uy)
@@ -191,8 +206,6 @@ pub struct SoilSpringReport {
     pub total_springs: usize,
     /// Definitions exist (even when every node is above ground).
     pub has_defs: bool,
-    /// A definition is marked one-sided (analysed linear, B2).
-    pub one_sided: bool,
     /// A generated spring sits on an inclined segment (partial).
     pub inclined: bool,
 }
@@ -245,15 +258,6 @@ impl SoilSpringReport {
                     "Soil springs (m-method): {} generated horizontal spring(s), kh = m·z, bidirectional in global X/Y; vertical pile-tip / shaft springs are manual (partial).",
                     "土弹簧（m 法）：已生成 {} 个水平弹簧，kh = m·z，全局 X/Y 双向；桩端/桩侧竖向弹簧需手工设置（partial）。",
                     self.total_springs
-                ),
-            ));
-        }
-        if self.one_sided {
-            out.push((
-                true,
-                trf!(
-                    "Soil springs marked compression/tension-only are analysed as linear (generic one-sided iteration is B2); pile-side soil is bidirectional by default.",
-                    "土弹簧标记的仅受压/仅受拉仍按线性计算（通用单向迭代为 B2）；桩侧土默认双向。"
                 ),
             ));
         }
@@ -519,14 +523,22 @@ impl EditModel {
 
     /// Result rows of a displacement vector (global axes, 6 DOF
     /// per node in storage order), recovered from `−K·u`.
+    /// `released` (B2a): `(expansion index, 0 = Kx / 1 = Ky)` of
+    /// components released by the one-way iteration — their force
+    /// and pressure are 0 (status set instead).
     pub fn soil_spring_rows(
         &self,
         expansion: &[GeneratedSoilSpring],
         displacements: &[f64],
+        released: Option<&HashSet<(usize, usize)>>,
     ) -> Vec<SoilSpringRow> {
         expansion
             .iter()
-            .map(|g| {
+            .enumerate()
+            .map(|(i, g)| {
+                let rel = |a: usize| released.is_some_and(|s| s.contains(&(i, a)));
+                let (rx, ry) = (rel(0), rel(1));
+                let (fx_k, fy_k) = (if rx { 0.0 } else { 1.0 }, if ry { 0.0 } else { 1.0 });
                 let b = g.node_index * 6;
                 let ux = displacements.get(b).copied().unwrap_or(0.0);
                 let uy = displacements.get(b + 1).copied().unwrap_or(0.0);
@@ -542,10 +554,11 @@ impl EditModel {
                     ky: g.k.1,
                     ux,
                     uy,
-                    fx: -g.k.0 * ux,
-                    fy: -g.k.1 * uy,
-                    px: -g.kh * ux,
-                    py: -g.kh * uy,
+                    fx: -g.k.0 * ux * fx_k,
+                    fy: -g.k.1 * uy * fy_k,
+                    px: -g.kh * ux * fx_k,
+                    py: -g.kh * uy * fy_k,
+                    released: [rx, ry],
                 }
             })
             .collect()

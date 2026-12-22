@@ -27,8 +27,9 @@
 //! case, lifted generated springs keep `slack_factor` of their
 //! stiffness (whole-matrix scaling is exact for a rank-1 normal
 //! spring), with a hysteresis band on `n·u`, active-set oscillation
-//! detection and a per-case report.  Manual point / general springs
-//! and elastic links stay linear even when marked one-sided (B2);
+//! detection and a per-case report.  Manual point / general springs,
+//! soil springs and elastic links marked one-sided iterate in the
+//! same loop per component since B2a (see [`crate::one_way`]);
 //! dynamics / response spectrum / moving load / construction stages
 //! / nonlinear paths use the bidirectional springs (stages reject
 //! shells anyway) — all labelled partial in the UI and the report.
@@ -223,15 +224,13 @@ pub struct SurfaceSpringReport {
     pub iterated: bool,
     /// One-sided definitions exist but the switch is off.
     pub switch_off: bool,
-    /// Manual one-sided springs/links exist (analysed linear, B2).
-    pub manual_one_sided: bool,
     /// Generated springs in the expansion (all-lifted check).
     pub total_springs: usize,
 }
 
 impl SurfaceSpringReport {
     pub fn is_empty(&self) -> bool {
-        self.cases.is_empty() && !self.manual_one_sided
+        self.cases.is_empty()
     }
 
     /// Soil-pressure rows of a case / combination result.
@@ -347,15 +346,6 @@ impl SurfaceSpringReport {
                     ),
                 ));
             }
-        }
-        if self.manual_one_sided {
-            out.push((
-                true,
-                trf!(
-                    "Manual point/general springs or elastic links marked compression/tension-only are analysed as linear (generic one-sided iteration is B2); only generated surface springs iterate.",
-                    "手工点/通用弹簧或弹性连接标记的仅受压/仅受拉仍按线性计算（通用单向迭代为 B2）；只有生成的面弹簧参与迭代。"
-                ),
-            ));
         }
         out
     }

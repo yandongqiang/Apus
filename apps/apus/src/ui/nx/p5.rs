@@ -1141,6 +1141,7 @@ pub(crate) fn result_rows(
             u.header("px", Quantity::Stress),
             u.header("py", Quantity::Stress),
             u.header("p", Quantity::Stress),
+            s("Status"),
         ];
         let mut rows = Vec::new();
         let rep = &an.soil_springs;
@@ -1168,6 +1169,7 @@ pub(crate) fn result_rows(
                     fmt_num(u.to_display(Quantity::Stress, r.px)),
                     fmt_num(u.to_display(Quantity::Stress, r.py)),
                     fmt_num(u.to_display(Quantity::Stress, r.pressure())),
+                    trs(r.status()).to_string(),
                 ]);
             }
         };
@@ -1183,10 +1185,10 @@ pub(crate) fn result_rows(
             {
                 Some(src) => push_rows(&mut rows, &combo.name, "CB", src),
                 None => {
-                    let mut row = vec![s(""); 18];
+                    let mut row = vec![s(""); 19];
                     row[3] = combo.name.clone();
                     row[4] = s("CB");
-                    row[17] = s("cleared (envelope/Abs/SRSS: no concurrent spring force)");
+                    row[18] = s("cleared (envelope/Abs/SRSS: no concurrent spring force)");
                     rows.push(row);
                 }
             }
@@ -1227,7 +1229,7 @@ pub(crate) fn result_rows(
                         fmt_num(r.area),
                         fmt_num(u.to_display(Quantity::Stress, r.pressure)),
                         fmt_num(u.to_display(Quantity::Force, r.force)),
-                        s(r.status()),
+                        trs(r.status()).to_string(),
                     ]);
                 }
             };

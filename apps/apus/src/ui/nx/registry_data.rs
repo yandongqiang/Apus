@@ -548,8 +548,8 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Springs",
                         &[
-                            part("General Spring", C::Boundary(Bt::GeneralSpring), 4, "full symmetric 6×6 per node with linear / comp.-only / tension-only type stored; manual one-sided springs analysed linear (B2), generated surface springs iterate; no named spring types").sub(&["General Spring Supports", "Define General Spring Type"]),
-                            part("Point Spring Supports", C::Boundary(Bt::PointSpring), 4, "6 linear springs (node axes); manual comp./tension-only stored but analysed linear (B2), generated surface springs iterate"),
+                            part("General Spring", C::Boundary(Bt::GeneralSpring), 4, "full symmetric 6×6 per node, linear / comp.-only / tension-only; B2a one-sided iterated per component with D·K·D scaling in the linear static cases (q > 0 = separation; dynamics/stages/nonlinear bidirectional); no named spring types").sub(&["General Spring Supports", "Define General Spring Type"]),
+                            part("Point Spring Supports", C::Boundary(Bt::PointSpring), 4, "6 diagonal springs (node axes); B2a comp./tension-only iterated per component in the linear static cases (q > 0 = separation, ground on the negative side; dynamics/stages/nonlinear bidirectional, combinations not exact)"),
                             part("Surface Spring Supports", C::Boundary(Bt::SurfaceSpring), 4, "B1a face springs on plates: ks (N/m³, preset tiers partial/secondary), global-Z / plate-normal direction with flip, lumped nodal areas; compression-only (default) / tension-only active-set iteration per load case with lifted-node report, soil-pressure cloud (vertical legend) + table + CSV; partial: no tangential friction, one definition per plate, dynamics / RS / moving / stages / nonlinear bidirectional"),
                         ],
                     ),
@@ -557,7 +557,7 @@ pub const TABS: &[NxTab] = &[
                         "Links",
                         &[
                             todo("General Link", 4).sub(&["General Link Properties", "Change General Link Property"]),
-                            part("Elastic Link", C::Boundary(Bt::ElasticLink), 4, "General type, 6 springs at mid-length; comp./tension-only analysed linear here, gap iteration with friction in Analysis > Nonlinear dialog; no rigid / hook / cable types (partial)"),
+                            part("Elastic Link", C::Boundary(Bt::ElasticLink), 4, "General type, 6 springs at mid-length; B2a comp./tension-only iterated per component on the local deformation δ (δx > 0 = elongation); gap iteration with friction in Analysis > Nonlinear dialog; no rigid / hook / cable types (partial)"),
                             done("Rigid Link", C::Boundary(Bt::RigidLink)).note("exact master–slave constraint (slave DOFs eliminated), DOF mask, chains"),
                         ],
                     ),
@@ -573,7 +573,7 @@ pub const TABS: &[NxTab] = &[
                         "Advanced",
                         &[
                             part("Seismic Device", C::Seismic(Se::Isolation), 6, "F3 isolation/damping devices: lead-rubber / friction-pendulum bearings, viscous and metallic dampers placed between nodes, equivalent stiffness in the linear solver, bilinear/viscous links in the nonlinear solver and nonlinear time history (F4), parameters GUI-editable (partial: horizontal links only)").sub(&["Seismic Device Properties"]),
-                            part("Soil Spring", C::Boundary(Bt::SoilSpring), 4, "B1b pile soil springs by the m-method: kh = m*z below a definition ground elevation, K = kh*b0*L per pile node (tributary length, multi-chain definitions), m preset tiers partial/secondary, b0x/b0y + factor GUI-editable with section-width fill, generation preview, spring force / displacement / soil-pressure result table + CSV and resultant cloud (vertical legend); partial: global X/Y directions (inclined piles flagged), vertical tip/shaft springs manual, one-sided kind analysed linear (B2), tributary not clipped at ground"),
+                            part("Soil Spring", C::Boundary(Bt::SoilSpring), 4, "B1b pile soil springs by the m-method: kh = m*z below a definition ground elevation, K = kh*b0*L per pile node (tributary length, multi-chain definitions), m preset tiers partial/secondary, b0x/b0y + factor GUI-editable with section-width fill, generation preview, spring force / displacement / soil-pressure result table + CSV and resultant cloud (vertical legend); partial: global X/Y directions (inclined piles flagged), vertical tip/shaft springs manual, one-sided kind iterated per component Kx/Ky since B2a (released force/pressure 0, status in the table), tributary not clipped at ground"),
                             todo("Linear Constraints", 4),
                             todo("Define Constraint Label Direction", 4),
                             todo("Panel Zone Effects", 9),

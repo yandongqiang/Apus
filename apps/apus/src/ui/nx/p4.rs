@@ -11,8 +11,8 @@ use egui;
 
 use apus::app_state::AppMessage;
 use apus::boundary::{
-    ElasticLink, EndOffset, GeneralSpring, NodeAxes, OffsetCoord, PointSpring, RigidLink,
-    SoilSpringDef, SpringKind, SurfaceSpringControl, SurfaceSpringDef, SurfaceSpringDirection,
+    ElasticLink, EndOffset, GeneralSpring, NodeAxes, OffsetCoord, OneWayControl, PointSpring,
+    RigidLink, SoilSpringDef, SpringKind, SurfaceSpringDef, SurfaceSpringDirection,
 };
 use apus::edit_model::EditModel;
 use apus::units::Quantity;
@@ -93,8 +93,10 @@ pub struct BoundaryDraft {
     pub ss_ks: f64,
     pub ss_direction: SurfaceSpringDirection,
     pub ss_flip: bool,
-    /// B1a compression-only iteration control (project-wide).
-    pub ss_control: SurfaceSpringControl,
+    /// B2a generic one-way iteration control (project-wide; shown
+    /// in the point / general / elastic-link / surface / soil
+    /// dialogs, written on Apply).
+    pub ow_control: OneWayControl,
     /// B1b soil spring: name / m (N/m⁴) / b0x / b0y (m) / b0
     /// factor / ground elevation; the type reuses `kind`
     /// (default Linear, bidirectional).
@@ -128,7 +130,7 @@ impl BoundaryDraft {
             ss_ks: apus::boundary::DEFAULT_KS,
             ss_direction: SurfaceSpringDirection::GlobalZ,
             ss_flip: false,
-            ss_control: SurfaceSpringControl::default(),
+            ow_control: OneWayControl::default(),
             so_name: String::new(),
             so_m: apus::boundary::DEFAULT_M,
             so_b0_x: apus::boundary::DEFAULT_B0,
@@ -151,12 +153,21 @@ impl ViewportApp {
             return;
         };
         let mut d = BoundaryDraft::new(tool);
+        if matches!(
+            tool,
+            BoundaryTool::PointSpring
+                | BoundaryTool::GeneralSpring
+                | BoundaryTool::ElasticLink
+                | BoundaryTool::SurfaceSpring
+                | BoundaryTool::SoilSpring
+        ) {
+            d.ow_control = model.boundary().one_way_control;
+        }
         if tool == BoundaryTool::SurfaceSpring {
             // Foundation contact cannot pull: comp.-only default,
             // control from the project, definition values from the
             // first selected plate that already carries a spring.
             d.kind = SpringKind::CompressionOnly;
-            d.ss_control = model.boundary().surface_spring_control;
             let sel: Vec<u32> = self.selected.plates().iter().map(|p| p.0).collect();
             if let Some(def) = model
                 .surface_springs()
@@ -207,6 +218,52 @@ fn k_unit(a: usize) -> &'static str {
 fn drag(ui: &mut egui::Ui, v: &mut f64) {
     let sp = (v.abs() * 0.01).max(1.0);
     ui.add(egui::DragValue::new(v).speed(sp).range(0.0..=f64::MAX));
+}
+
+/// B2a shared one-way iteration control section (point / general /
+/// elastic-link / surface / soil dialogs): the project-wide control,
+/// the sign convention for this dialog (`note`) and the partial
+/// boundaries.  Written on Apply for all five tools.
+fn one_way_section(ui: &mut egui::Ui, ctl: &mut OneWayControl, note: &str) {
+    ui.separator();
+    ui.strong(tr("One-way iteration (per load case, default on)"));
+    ui.label(theme::small(tr(note)));
+    ui.checkbox(
+        &mut ctl.enabled,
+        tr("Iterate one-sided springs/links (off = analysed as linear, warned)"),
+    );
+    egui::Grid::new("p4_ow_ctl")
+        .num_columns(3)
+        .spacing([8.0, 3.0])
+        .show(ui, |ui| {
+            ui.label(tr("Max. iterations"));
+            ui.add(egui::DragValue::new(&mut ctl.max_iterations).range(1..=1000));
+            ui.label(theme::small(tr("per load case")));
+            ui.end_row();
+            ui.label(tr("Tolerance"));
+            ui.add(egui::DragValue::new(&mut ctl.tolerance).speed(1e-7));
+            ui.label(theme::small(tr("relative displacement change")));
+            ui.end_row();
+            ui.label(tr("Slack stiffness factor"));
+            ui.add(egui::DragValue::new(&mut ctl.slack_factor).speed(1e-7));
+            ui.label(theme::small(tr("kept by a released component")));
+            ui.end_row();
+            ui.label(tr("Displacement band"));
+            ui.add(egui::DragValue::new(&mut ctl.disp_band).speed(1e-10));
+            ui.label(theme::small(tr("m (rad for rotation components)")));
+            ui.end_row();
+        });
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tr("Reset to defaults")).clicked() {
+            *ctl = OneWayControl::default();
+        }
+        ui.label(theme::small(tr(
+            "Defaults: 20 / 1e-6 / 1e-6 / 1e-9. Shared by point / general / soil / surface springs and elastic links; cable tension-only stays separate.",
+        )));
+    });
+    ui.label(theme::small(tr(
+        "Released components, iterations and convergence are reported per load case after the analysis. Partial: dynamics / response spectrum / moving load / stages / nonlinear use bidirectional springs/links; combinations superpose the per-case states (not exact); support uplift is modelled with a compression-only SDz point spring.",
+    )));
 }
 
 /// Boundary dialog window.
@@ -281,12 +338,6 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             ui.radio_value(&mut d.kind, k, trs(k.label()));
                         }
                     });
-                    if d.kind != SpringKind::Linear {
-                        ui.label(
-                            theme::small(tr("Partial: the solver is linear — compression / tension-only is stored but analysed as linear."))
-                                .color(ui.visuals().warn_fg_color),
-                        );
-                    }
                     if d.tool == BoundaryTool::ElasticLink {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(tr("Ref. vector (local z)"));
@@ -295,8 +346,18 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             }
                         });
                         ui.label(theme::small(tr("Shear springs act at mid-length (rigid arms to both nodes).")));
+                        one_way_section(
+                            ui,
+                            &mut d.ow_control,
+                            "Sign: q = local relative deformation δ (δx > 0 = elongation / tension); compression-only is active while δ ≤ band. To flip the sign, swap i and j. Components with k = 0 never release.",
+                        );
                     } else {
                         ui.label(theme::small(tr("Axes: node local axes when the node has them, else global.")));
+                        one_way_section(
+                            ui,
+                            &mut d.ow_control,
+                            "Sign: q = node displacement along the spring axis (node axes when set); q > 0 = separation. Compression-only = ground on the negative side (SDz: ground below); ground on the positive side → choose tension-only. Components with k = 0 never release.",
+                        );
                     }
                 }
                 BoundaryTool::GeneralSpring => {
@@ -329,12 +390,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             ui.radio_value(&mut d.kind, k, trs(k.label()));
                         }
                     });
-                    if d.kind != SpringKind::Linear {
-                        ui.label(
-                            theme::small(tr("Partial: manual general springs are analysed as linear — compression / tension-only is stored but not iterated (B2). Generated surface springs do iterate."))
-                                .color(ui.visuals().warn_fg_color),
-                        );
-                    }
+                    one_way_section(
+                        ui,
+                        &mut d.ow_control,
+                        "Sign: q = node displacement along each axis (node axes when set); q > 0 = separation. A released component scales the matrix as D·K·D (D = diag(√f)), so couplings to a released DOF vanish. Ground on the positive side → choose tension-only.",
+                    );
                 }
                 BoundaryTool::SurfaceSpring => {
                     ui.horizontal_wrapped(|ui| {
@@ -395,31 +455,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                                 .color(ui.visuals().warn_fg_color),
                         );
                     }
-                    ui.separator();
-                    ui.strong(tr("Compression-only iteration (per load case)"));
-                    ui.checkbox(
-                        &mut d.ss_control.enabled,
-                        tr("Iterate one-sided surface springs (default on)"),
+                    one_way_section(
+                        ui,
+                        &mut d.ow_control,
+                        "Sign: q = n·u (n from the soil into the structure); q > 0 = lift-off. Partial: no tangential friction springs; a plate carries one face-spring definition.",
                     );
-                    egui::Grid::new("p4_ss_ctl").num_columns(3).spacing([8.0, 3.0]).show(ui, |ui| {
-                        ui.label(tr("Max. iterations"));
-                        ui.add(egui::DragValue::new(&mut d.ss_control.max_iterations).range(1..=1000));
-                        ui.label(theme::small(tr("per load case")));
-                        ui.end_row();
-                        ui.label(tr("Tolerance"));
-                        ui.add(egui::DragValue::new(&mut d.ss_control.tolerance).speed(1e-7));
-                        ui.label(theme::small(tr("relative displacement change")));
-                        ui.end_row();
-                        ui.label(tr("Slack stiffness factor"));
-                        ui.add(egui::DragValue::new(&mut d.ss_control.slack_factor).speed(1e-7));
-                        ui.label(theme::small(tr("kept by a lifted spring")));
-                        ui.end_row();
-                        ui.label(tr("Displacement band"));
-                        ui.add(egui::DragValue::new(&mut d.ss_control.disp_band).speed(1e-10));
-                        ui.label(theme::small("m"));
-                        ui.end_row();
-                    });
-                    ui.label(theme::small(tr("Lifted nodes / iterations / convergence are reported per load case after the analysis; non-convergence is flagged. Partial: no tangential friction springs; dynamics / response spectrum / moving load / stages / nonlinear use bidirectional springs; a plate carries one face-spring definition.")));
                     ui.checkbox(
                         &mut soil_cloud,
                         tr("Show soil-pressure cloud (vertical legend; lifted zone = 0)"),
@@ -497,12 +537,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             ui.radio_value(&mut d.kind, k, trs(k.label()));
                         }
                     });
-                    if d.kind != SpringKind::Linear {
-                        ui.label(
-                            theme::small(tr("Partial: one-sided soil springs are analysed as linear (generic one-sided iteration is B2); pile-side soil is bidirectional by default."))
-                                .color(ui.visuals().warn_fg_color),
-                        );
-                    }
+                    one_way_section(
+                        ui,
+                        &mut d.ow_control,
+                        "Sign: q = global ux / uy per component (Kx / Ky release separately; released force and soil pressure report 0); q > 0 = separation. Compression-only = soil on the negative side; soil on the positive side → choose tension-only. Pile-side soil is bidirectional (Linear) by default.",
+                    );
                     ui.separator();
                     ui.strong(tr("Generation preview (not yet applied)"));
                     match &soil_preview {
@@ -698,6 +737,7 @@ pub(crate) fn apply_draft(
         BoundaryTool::PointSpring => {
             b.point_springs.retain(|s| !nodes.contains(&s.node));
             if add {
+                b.one_way_control = d.ow_control;
                 b.point_springs.extend(nodes.iter().map(|&n| PointSpring {
                     node: n,
                     k: d.k,
@@ -708,6 +748,7 @@ pub(crate) fn apply_draft(
         BoundaryTool::GeneralSpring => {
             b.general_springs.retain(|s| !nodes.contains(&s.node));
             if add {
+                b.one_way_control = d.ow_control;
                 b.general_springs
                     .extend(nodes.iter().map(|&n| GeneralSpring {
                         node: n,
@@ -718,6 +759,7 @@ pub(crate) fn apply_draft(
         }
         BoundaryTool::ElasticLink => {
             if add {
+                b.one_way_control = d.ow_control;
                 if let [i, j, ..] = nodes {
                     let id = b.next_link_id();
                     b.elastic_links.push(ElasticLink {
@@ -762,7 +804,7 @@ pub(crate) fn apply_draft(
         BoundaryTool::Settlement => {}
         BoundaryTool::SurfaceSpring => {
             if add {
-                b.surface_spring_control = d.ss_control;
+                b.one_way_control = d.ow_control;
                 if !plates.is_empty() {
                     // Reassign: selected plates leave any old
                     // definition, then form one new definition.
@@ -790,6 +832,7 @@ pub(crate) fn apply_draft(
         }
         BoundaryTool::SoilSpring => {
             if add {
+                b.one_way_control = d.ow_control;
                 if !members.is_empty() {
                     // Reassign: selected elements leave any old
                     // definition, then form one new definition
@@ -1446,21 +1489,21 @@ mod tests {
         let mut d = BoundaryDraft::new(BoundaryTool::SurfaceSpring);
         d.kind = SpringKind::CompressionOnly;
         d.ss_ks = 3.0e7;
-        d.ss_control.max_iterations = 7;
+        d.ow_control.max_iterations = 7;
         apply_draft(&mut b, &d, &[], &[], &[10, 11], true);
         assert_eq!(b.surface_springs.len(), 1);
         assert_eq!(b.surface_springs[0].plates, vec![10, 11]);
         assert_eq!(b.surface_springs[0].ks, 3.0e7);
-        assert_eq!(b.surface_spring_control.max_iterations, 7);
+        assert_eq!(b.one_way_control.max_iterations, 7);
         // Reassign plate 11 to a new definition.
         apply_draft(&mut b, &d, &[], &[], &[11], true);
         assert_eq!(b.surface_springs.len(), 2);
         assert_eq!(b.surface_springs[0].plates, vec![10]);
         // Control-only apply keeps definitions.
-        d.ss_control.enabled = false;
+        d.ow_control.enabled = false;
         apply_draft(&mut b, &d, &[], &[], &[], true);
         assert_eq!(b.surface_springs.len(), 2);
-        assert!(!b.surface_spring_control.enabled);
+        assert!(!b.one_way_control.enabled);
         // Delete removes plates and empty definitions.
         apply_draft(&mut b, &d, &[], &[], &[10, 11], false);
         assert!(b.surface_springs.is_empty());
@@ -1472,6 +1515,7 @@ mod tests {
         // re-apply reassigns, delete removes.
         let mut b = BoundaryData::default();
         let mut d = BoundaryDraft::new(BoundaryTool::SoilSpring);
+        d.ow_control.max_iterations = 9; // B2a shared control section
         d.so_m = 2.0e7;
         d.so_b0_x = 1.2;
         d.so_b0_y = 0.8;
@@ -1482,6 +1526,7 @@ mod tests {
         assert_eq!(b.soil_springs[0].m, 2.0e7);
         assert_eq!(b.soil_springs[0].ground_z, -0.5);
         assert_eq!(b.soil_springs[0].kind, SpringKind::Linear);
+        assert_eq!(b.one_way_control.max_iterations, 9);
         apply_draft(&mut b, &d, &[], &[11], &[], true);
         assert_eq!(b.soil_springs.len(), 2);
         assert_eq!(b.soil_springs[0].members, vec![10]);

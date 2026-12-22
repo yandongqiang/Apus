@@ -142,7 +142,7 @@ fn cantilever_pile_deflection_sanity_and_convergence() {
         .unwrap();
     assert!((w - 1.2).abs() < 1e-9 && (d - 1.2).abs() < 1e-9);
     let rep = &an.soil_springs;
-    assert!(rep.has_defs && !rep.one_sided && !rep.inclined);
+    assert!(rep.has_defs && !rep.inclined);
     assert_eq!(rep.total_springs, 10, "z=-1..-10");
     let rows = &rep.cases[0].rows;
     // Equilibrium: spring forces balance the head load.
@@ -452,13 +452,14 @@ fn combo_rows_superpose_and_envelope_clears() {
     let field = soil_spring_field(&rep.cases[0].rows, m.nodes().len());
     assert!(field[0].is_nan(), "head at ground: no spring");
     assert!(field[1].is_finite() && field[1] > 0.0);
-    // One-sided kind: stored, analysed linear, warned.
+    // One-sided kind (B2a): iterated per component, reported in the
+    // generic one-way report; no "analysed linear" warning remains.
     m.edit_boundary(|b| b.soil_springs[0].kind = SpringKind::CompressionOnly)
         .unwrap();
     let an = compute_analysis(&m, SolverBackend::default()).unwrap();
-    assert!(an.soil_springs.one_sided);
+    assert!(an.one_way.iterated);
     assert!(
-        an.soil_springs
+        !an.soil_springs
             .messages()
             .iter()
             .any(|(w, t)| *w && t.contains("linear"))

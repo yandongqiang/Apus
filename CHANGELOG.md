@@ -11,6 +11,54 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### 界面 U1 主题令牌 + Lucide 图标 + 模型窗口简化 UI U1 theme tokens, Lucide icons, model-window simplification
+
+- 藏青灰分层令牌（深/浅两套）：面板/窗口/输入框/分组底色、
+  描边、无边框控件底、控件圆角 6/菜单 8/窗口 10、大阴影、
+  条纹表格、间距 8×6 与按钮内边距 10×5 全部进
+  `ui/theme.rs` 一处生效；视口底色与面板拉开一档，竖排颜色
+  图例底板换半透明窗口色（竖排不变）。品牌橙仅点缀
+  （运行按钮等），accent 深色 #2C6CDA（规格 #3884FF 白字
+  对比 3.55:1，压暗保 >4:1）。
+- 字体：字号阶梯 14.5/13/11.5/12.5；Noto Sans SC 提为
+  Proportional 首选（中西文同字族同字重），新增 Bold 子集
+  （同覆盖、OFL）作标题真粗体（egui `.strong()` 仅加深
+  颜色）。二进制含粗体子集约 +1.6 MB。
+- Lucide 图标（ISC，lucide-static 0.469.0，102 个 SVG 文本
+  内嵌，egui_extras svg 光栅化）：Ribbon 条目按语义映射
+  图标+文字（无映射只文字），标题栏快捷行
+  （新建/打开/保存/撤销/重做/运行/AI），开始页动作行；
+  图标按主题/状态着色（深浅各一份缓存），HiDPI 按显示
+  尺寸光栅化（Windows 真机待验）。
+- 模型窗口简化（参照 MIDAS）：删除视图立方体（绘制/拾取/
+  设置字段/命令/菜单与对话框勾选/主题令牌全清）、原点
+  三轴（软件+GPU 两路）与视口常驻说明行；只保留左下角
+  三轴。七个标准视图 + Fit + 缩放至选择 + 透视移到
+  Ribbon 下细工具栏（两外壳都在，当前视图高亮，视图按钮
+  只转方向与快捷键 1–7 一致，Fit 独立）；建模/捕捉/
+  多边形模式提示移底部状态栏。45° 双轴视图无入口
+  （预设保留）。旧 settings.json 的 view_cube/view_tabs/
+  origin_axes 字段自动忽略，其他设置不丢（有测试）。
+- 注册表删 Global Axes / View Cube / View Tabs 三条 extra：
+  133/267/158（558），命令 339→336。U2 去重（Agent 占位、
+  经典外壳、坐标单框）未在本轮。
+- 窄窗口溢出修复（默认 1200 px）：右栏模式条窄时图标化
+  （标签进 tooltip），添加节点/构件行显式分行不再裁 z 框，
+  右栏默认占比 22%→27%；状态栏按宽度分级隐藏低优先段
+  （模块/选择→求解器/分析/模式→计数）、长模型/工况名
+  截断、操作提示限宽，捕捉芯片不再与文字重叠。浅色主题
+  输入框加描边（白底无边框看不见）。
+- Navy-grey layered tokens (dark/light), type scale
+  14.5/13/11.5/12.5, Noto Sans SC first + Bold subset for true
+  bold headings, 102 Lucide icons (ISC) in the Ribbon, title-bar
+  quick access and start page. Model window simplified: view
+  cube, origin axes and the permanent help line removed (corner
+  triad stays); seven standard views + Fit + zoom-to-selection +
+  perspective on a thin toolbar under the Ribbon (rotate-only,
+  Fit separate); operation hints in the status bar. Registry
+  133/267/158 (558), commands 336.
+
+
 ### 边界 B2a 通用单向迭代 Boundary B2a generic one-way iteration
 
 - 点弹簧、通用弹簧、土弹簧、弹性连接的仅受压/仅受拉在线性

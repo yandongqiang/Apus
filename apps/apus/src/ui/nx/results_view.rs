@@ -1243,7 +1243,7 @@ fn evaluate(
 }
 
 /// Hover tooltip near the cursor.  `blocked` = a drag, pick mode, or the
-/// pointer is over an overlay (cube, tabs, stage strip).
+/// pointer is over an overlay (stage strip).
 pub fn hover_tooltip(
     app: &mut ViewportApp,
     ctx: &egui::Context,

@@ -368,7 +368,6 @@ mod tests {
         let display = (
             app.display.mode,
             app.display.show_grid,
-            app.display.show_global_axes,
             app.display.show_node_labels,
             app.display.show_diagrams,
         );
@@ -392,7 +391,6 @@ mod tests {
                 (
                     app.display.mode,
                     app.display.show_grid,
-                    app.display.show_global_axes,
                     app.display.show_node_labels,
                     app.display.show_diagrams,
                 ),

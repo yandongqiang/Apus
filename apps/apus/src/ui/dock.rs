@@ -82,7 +82,10 @@ pub fn default_state() -> DockState<Pane> {
     // `split_left`: the new (left) node gets `fraction`; `split_right` /
     // `split_below`: the old node keeps `fraction`.
     let [ws, _tree] = t.split_left(NodeIndex::root(), 0.17, vec![Pane::Tree]);
-    let [ws, _insp] = t.split_right(ws, 0.78, vec![Pane::Inspector]);
+    // 0.73 (was 0.78): at the default 1200 px window the inspector
+    // gets ~270 px instead of ~220 px, enough for its input rows;
+    // at 1600 px the labelled mode strip fits again.
+    let [ws, _insp] = t.split_right(ws, 0.73, vec![Pane::Inspector]);
     let [_ws, _out] = t.split_below(ws, 0.68, vec![Pane::Output, Pane::Table]);
     s
 }

@@ -117,6 +117,35 @@ pub fn show_status_line(app: &mut ViewportApp, root: &mut egui::Ui) {
         ui.horizontal(|ui| {
             collapse_toggle(app, ui);
             ui.separator();
+            // U1: operation hints (modeling / pick / polygon) moved out
+            // of the viewport into the status bar; no permanent help
+            // line anywhere (shortcut table lives in the manual).
+            let hint = super::draw::help_text(app)
+                .or_else(|| super::nx::snapview::help_text(app))
+                .or_else(|| {
+                    app.select_ui
+                        .polygon
+                        .is_some()
+                        .then(super::shortcuts::polygon_help_line)
+                });
+            if let Some(hint) = hint {
+                // Cap the hint so it can never push the status segments
+                // into the right-hand snap/unit group.
+                let cap = (ui.available_width() * 0.35).min(520.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(cap, theme::ROW_HEIGHT),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                theme::small(hint).color(theme::accent(app.dark_mode)),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
+                ui.separator();
+            }
             if app.job_running() {
                 super::jobs::status_widget(app, ui);
                 ui.separator();
@@ -335,18 +364,42 @@ fn history_view(app: &ViewportApp, ui: &mut egui::Ui) {
     }
 }
 
+/// Truncate `s` to at most `max` characters, ending with an ellipsis.
+/// Keeps long model / load-case names from pushing the status bar's
+/// right-hand snap/unit group over the left-hand text.
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!(
+            "{}…",
+            s.chars().take(max.saturating_sub(1)).collect::<String>()
+        )
+    }
+}
+
 fn status_line(app: &mut ViewportApp, ui: &mut egui::Ui) {
     let text = TextPalette::for_theme(app.dark_mode);
+    // Responsive tiers (width left after the Output toggle / hint):
+    // the right-hand snap chips + unit switches are drawn right-to-left
+    // and would overlap the left segments at the default 1200 px
+    // window, so lower-priority segments drop out as width shrinks.
+    let width = ui.available_width();
+    let medium = width < 1450.0;
+    let compact = width < 1250.0;
+    let narrow = width < 950.0;
     ui.horizontal(|ui| {
         if app.project.is_empty() {
             ui.label(theme::body(tr("No model loaded")));
         } else {
-            ui.label(theme::body(trf!("Model: {}", "模型：{}", app.project.name)));
+            let name = truncate_chars(&app.project.name, if compact { 18 } else { 28 });
+            ui.label(theme::body(trf!("Model: {}", "模型：{}", name)))
+                .on_hover_text(&app.project.name);
             // Unsaved-changes marker (GUI round G1 status basics).
             if app.is_dirty() {
                 ui.label(theme::body(trf!("● unsaved", "● 未保存")).color(text.stale));
             }
-            if let Some(m) = &app.project.model {
+            if !narrow && let Some(m) = &app.project.model {
                 ui.label(theme::body(trf!("Nodes: {}", "节点：{}", m.n_nodes())));
                 ui.label(theme::body(trf!("Members: {}", "构件：{}", m.n_members())));
                 if !m.plates().plates.is_empty() {
@@ -366,23 +419,25 @@ fn status_line(app: &mut ViewportApp, ui: &mut egui::Ui) {
             }
             // Solver backend + state (G1: explicit, next to the result
             // state; a running job shows its own widget on the left).
-            ui.label(theme::body(trf!(
-                "Solver: {}",
-                "求解器：{}",
-                apus::i18n::trs(app.project.solver_backend().label())
-            )));
-            match app.project.analysis_status() {
-                AnalysisStatus::Current => {
-                    ui.label(theme::body(tr("Analysis: \u{2713}")));
-                }
-                AnalysisStatus::Stale => {
-                    ui.label(theme::body(tr("Analysis: STALE")).color(text.stale));
-                }
-                AnalysisStatus::Failed => {
-                    ui.label(theme::body(tr("Analysis: FAILED")).color(text.error));
-                }
-                AnalysisStatus::NeverSolved => {
-                    ui.label(theme::body(tr("Analysis: not run")));
+            if !compact {
+                ui.label(theme::body(trf!(
+                    "Solver: {}",
+                    "求解器：{}",
+                    apus::i18n::trs(app.project.solver_backend().label())
+                )));
+                match app.project.analysis_status() {
+                    AnalysisStatus::Current => {
+                        ui.label(theme::body(tr("Analysis: \u{2713}")));
+                    }
+                    AnalysisStatus::Stale => {
+                        ui.label(theme::body(tr("Analysis: STALE")).color(text.stale));
+                    }
+                    AnalysisStatus::Failed => {
+                        ui.label(theme::body(tr("Analysis: FAILED")).color(text.error));
+                    }
+                    AnalysisStatus::NeverSolved => {
+                        ui.label(theme::body(tr("Analysis: not run")));
+                    }
                 }
             }
             // MIDAS-style status read-out: which load case the editors are
@@ -392,7 +447,12 @@ fn status_line(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 && let Some(case) = m.load_case(m.active_case())
             {
                 ui.separator();
-                ui.label(theme::body(trf!("Editing: {}", "正在编辑：{}", case.name)));
+                ui.label(theme::body(trf!(
+                    "Editing: {}",
+                    "正在编辑：{}",
+                    truncate_chars(&case.name, 16)
+                )))
+                .on_hover_text(&case.name);
                 if case.self_weight {
                     ui.label(theme::small(tr("(SW)")).color(text.help));
                 }
@@ -401,6 +461,7 @@ fn status_line(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 && let Some(label) = app.project.active_result_label()
             {
                 ui.separator();
+                let label = truncate_chars(&label, 20);
                 ui.label(theme::body(trf!("Result: {label}", "结果：{label}")));
             }
         }
@@ -418,32 +479,38 @@ fn status_line(app: &mut ViewportApp, ui: &mut egui::Ui) {
             }
             ui.label(theme::body(format!("\u{26a0} {warnings}")).color(text.stale));
         }
-        ui.separator();
-        ui.label(theme::body(trf!(
-            "Module: {}",
-            "模块：{}",
-            apus::i18n::tr(WorkModule::label(app.module))
-        )));
-        ui.separator();
-        // M1: modeling / selection mode indicator (click toggles).
-        let mode_label = if app.draw.modeling {
-            trf!("Modeling: {}", "建模：{}", tr(app.draw.tool.label()))
-        } else {
-            tr("Selection").to_string()
-        };
-        if ui
-            .add(
-                egui::Button::new(theme::body(mode_label))
-                    .selected(app.draw.modeling)
-                    .small(),
-            )
-            .on_hover_text(tr("Modeling / selection mode (M)"))
-            .clicked()
-        {
-            app.toggle_modeling();
+        if !medium {
+            ui.separator();
+            ui.label(theme::body(trf!(
+                "Module: {}",
+                "模块：{}",
+                apus::i18n::tr(WorkModule::label(app.module))
+            )));
         }
-        ui.separator();
-        ui.label(theme::body(selection_summary(&app.selected)));
+        if !compact {
+            ui.separator();
+            // M1: modeling / selection mode indicator (click toggles).
+            let mode_label = if app.draw.modeling {
+                trf!("Modeling: {}", "建模：{}", tr(app.draw.tool.label()))
+            } else {
+                tr("Selection").to_string()
+            };
+            if ui
+                .add(
+                    egui::Button::new(theme::body(mode_label))
+                        .selected(app.draw.modeling)
+                        .small(),
+                )
+                .on_hover_text(tr("Modeling / selection mode (M)"))
+                .clicked()
+            {
+                app.toggle_modeling();
+            }
+        }
+        if !medium {
+            ui.separator();
+            ui.label(theme::body(selection_summary(&app.selected)));
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Unit / UCS switches are project edits (saved + undoable): locked during a run.
             let locked = app.edit_locked();
@@ -551,6 +618,20 @@ mod tests {
                 show_output_dock(app, ui);
             });
         }));
+    }
+
+    /// Long status-bar names truncate by character, not byte.
+    #[test]
+    fn truncate_chars_caps_long_names() {
+        assert_eq!(truncate_chars("DL", 16), "DL");
+        assert_eq!(
+            truncate_chars("组合桥演示模型名称很长很长", 6),
+            "组合桥演示…"
+        );
+        assert_eq!(
+            truncate_chars("Composite Bridge Demo", 18).chars().count(),
+            18
+        );
     }
 
     /// Every tab has a distinct, non-empty label and a glyph.

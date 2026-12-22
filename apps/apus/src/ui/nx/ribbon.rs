@@ -19,13 +19,13 @@ use apus::i18n::trs;
 use apus::trf;
 
 /// Height of one command row inside a panel.
-const ROW_H: f32 = 19.0;
+const ROW_H: f32 = 21.0;
 /// Command rows per panel column (Civil NX stacks small buttons three high).
 const ROWS: usize = 3;
 /// Caption font size under each panel.
-const CAPTION_SIZE: f32 = 10.0;
+const CAPTION_SIZE: f32 = 10.5;
 /// Command text size.
-const ITEM_SIZE: f32 = 11.5;
+const ITEM_SIZE: f32 = 12.0;
 /// Tab-row button height (GUI round G1: one consistent height for the
 /// File / 首页 / tab buttons).
 const TAB_H: f32 = 24.0;
@@ -103,8 +103,11 @@ pub fn show_ribbon(app: &mut ViewportApp, root: &mut egui::Ui) {
                             last_stage = Some(stage);
                         }
                         let selected = app.nx_tab == i;
-                        let text = egui::RichText::new(trs(tab.name)).size(theme::TEXT_BODY);
-                        let text = if selected { text.strong() } else { text };
+                        let text = if selected {
+                            theme::bold(tab.name)
+                        } else {
+                            egui::RichText::new(trs(tab.name)).size(theme::TEXT_BODY)
+                        };
                         if ui
                             .add(
                                 egui::Button::selectable(selected, text)
@@ -192,7 +195,12 @@ fn text_w(ui: &egui::Ui, s: &str, size: f32) -> f32 {
 
 /// Width of one command button (see [`paint_item`]).
 fn item_w(ui: &egui::Ui, item: &NxItem) -> f32 {
-    text_w(ui, &item_label(item), ITEM_SIZE) + 10.0 + 8.0
+    let icon_w = if crate::ui::lucide::for_label(item.label).is_some() {
+        18.0
+    } else {
+        0.0
+    };
+    text_w(ui, &item_label(item), ITEM_SIZE) + 10.0 + 8.0 + icon_w
 }
 
 /// Width a panel needs fully expanded ([`panel_group`]).
@@ -226,7 +234,7 @@ pub(crate) fn collapse_plan(
     let mut total = full.iter().sum::<f32>() + sep * panels.len().saturating_sub(1) as f32;
     if tab.has_modes() {
         // Mode combo (150 + frame / arrow) + its separator.
-        total += 150.0 + 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_width + sep;
+        total += 150.0 + ui.spacing().button_padding.x + sep;
     }
     // Margin for the scroll area / panel frame.
     let avail = avail - 12.0;
@@ -552,14 +560,28 @@ fn paint_item(app: &ViewportApp, ui: &mut egui::Ui, item: &NxItem, label: &str) 
     let font = egui::FontId::proportional(ITEM_SIZE);
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
     let marker_w = 8.0;
-    let w = galley.size().x + 10.0 + marker_w;
+    let icon = crate::ui::lucide::for_label(item.label);
+    let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
+    let w = galley.size().x + 10.0 + marker_w + icon_w;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::click());
     if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
+        let painter = ui.painter().clone();
         if resp.hovered() {
-            painter.rect_filled(rect, 3.0, visuals.widgets.hovered.weak_bg_fill);
+            painter.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
         }
-        let text_pos = egui::pos2(rect.left() + 5.0, rect.center().y - galley.size().y * 0.5);
+        if let Some(name) = icon
+            && let Some(img) = crate::ui::lucide::image(name, color, 14.0)
+        {
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 12.0, rect.center().y),
+                egui::vec2(14.0, 14.0),
+            );
+            ui.put(icon_rect, img);
+        }
+        let text_pos = egui::pos2(
+            rect.left() + 5.0 + icon_w,
+            rect.center().y - galley.size().y * 0.5,
+        );
         painter.galley(text_pos, galley, color);
         let c = egui::pos2(rect.right() - marker_w * 0.5 - 1.0, rect.top() + 5.0);
         match item.status {

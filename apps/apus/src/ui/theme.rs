@@ -30,14 +30,12 @@ use apus::i18n::{tr, trs};
 // ── Panel / semantic palette (dark-tuned historical values) ─────────────
 // Used as the *dark* half of [`ViewportPalette`] / [`TextPalette`]; the light
 // halves are tuned separately in those palettes.
-pub const BG: egui::Color32 = egui::Color32::from_rgb(25, 25, 30);
-pub const GRID_C: egui::Color32 = egui::Color32::from_rgb(50, 50, 55);
+pub const BG: egui::Color32 = egui::Color32::from_rgb(16, 19, 26);
+pub const GRID_C: egui::Color32 = egui::Color32::from_rgb(42, 50, 64);
 pub const AXIS_X: egui::Color32 = egui::Color32::from_rgb(255, 80, 80);
 pub const AXIS_Y: egui::Color32 = egui::Color32::from_rgb(80, 255, 80);
 pub const AXIS_Z: egui::Color32 = egui::Color32::from_rgb(80, 120, 255);
-pub const NODE_C: egui::Color32 = egui::Color32::from_rgb(255, 220, 0);
-/// Node markers in the dark viewport: a muted sand yellow (the saturated
-/// `NODE_C` dominated dense models; it stays for the view-cube face).
+/// Node markers in the dark viewport: a muted sand yellow.
 pub const NODE_MARKER_C: egui::Color32 = egui::Color32::from_rgb(228, 208, 128);
 pub const MEMBER_C: egui::Color32 = egui::Color32::from_rgb(180, 210, 255);
 pub const SELECTED_C: egui::Color32 = egui::Color32::from_rgb(255, 165, 0);
@@ -100,13 +98,6 @@ pub struct ViewportPalette {
     /// Section-cut plane indicator (translucent quad + border).
     pub plane_fill: egui::Color32,
     pub plane_stroke: egui::Color32,
-    /// View-cube gizmo: backdrop, border, lit face base, face text, and the
-    /// mid-edge highlight stroke (P7-2).
-    pub cube_panel: egui::Color32,
-    pub cube_border: egui::Color32,
-    pub cube_face: egui::Color32,
-    pub cube_text: egui::Color32,
-    pub cube_edge: egui::Color32,
     /// Force-diagram legend box (fill + border) floating on the canvas
     /// (Phase P7-3).
     pub legend_bg: egui::Color32,
@@ -138,13 +129,8 @@ impl ViewportPalette {
             band_stroke: egui::Color32::from_rgba_unmultiplied(120, 190, 255, 130),
             plane_fill: egui::Color32::from_rgba_unmultiplied(120, 190, 255, 28),
             plane_stroke: egui::Color32::from_rgba_unmultiplied(120, 190, 255, 130),
-            cube_panel: egui::Color32::from_rgba_premultiplied(18, 18, 24, 175),
-            cube_border: GRID_C,
-            cube_face: NODE_C,
-            cube_text: egui::Color32::from_rgb(30, 30, 36),
-            cube_edge: egui::Color32::from_rgba_unmultiplied(255, 235, 150, 90),
-            legend_bg: egui::Color32::from_rgba_premultiplied(20, 20, 26, 200),
-            legend_border: GRID_C,
+            legend_bg: egui::Color32::from_rgba_premultiplied(27, 32, 42, 215),
+            legend_border: egui::Color32::from_rgb(52, 61, 78),
         }
     }
 
@@ -172,13 +158,8 @@ impl ViewportPalette {
             band_stroke: egui::Color32::from_rgba_unmultiplied(30, 100, 200, 160),
             plane_fill: egui::Color32::from_rgba_unmultiplied(30, 100, 200, 50),
             plane_stroke: egui::Color32::from_rgba_unmultiplied(30, 100, 200, 150),
-            cube_panel: egui::Color32::from_rgba_premultiplied(238, 239, 243, 215),
-            cube_border: egui::Color32::from_rgb(150, 155, 162),
-            cube_face: egui::Color32::from_rgb(75, 115, 170),
-            cube_text: egui::Color32::from_rgb(255, 255, 255),
-            cube_edge: egui::Color32::from_rgba_unmultiplied(30, 50, 80, 110),
-            legend_bg: egui::Color32::from_rgba_premultiplied(231, 232, 234, 235),
-            legend_border: egui::Color32::from_rgb(168, 174, 182),
+            legend_bg: egui::Color32::from_rgba_premultiplied(255, 255, 255, 232),
+            legend_border: egui::Color32::from_rgb(208, 215, 224),
         }
     }
 
@@ -252,16 +233,16 @@ impl TextPalette {
 // `RichText::new(..).size(..)` sprinkles.
 
 /// Panel / section header, tab-bar and title-bar text size (points).
-pub const TEXT_HEADER: f32 = 13.0;
+pub const TEXT_HEADER: f32 = 14.5;
 /// Body / control text size (points).
-pub const TEXT_BODY: f32 = 12.5;
+pub const TEXT_BODY: f32 = 13.0;
 /// De-emphasised hint / metadata / badge text size (points).
-pub const TEXT_SMALL: f32 = 11.0;
+pub const TEXT_SMALL: f32 = 11.5;
 /// Monospace size for numeric / code-like readouts (points).
-pub const TEXT_MONO: f32 = 12.0;
+pub const TEXT_MONO: f32 = 12.5;
 
 /// Height of a compact chrome row: panel headers, tab strips, dock tabs.
-pub const ROW_HEIGHT: f32 = 24.0;
+pub const ROW_HEIGHT: f32 = 26.0;
 /// Square size of an inline chrome glyph.
 pub const ICON_SIZE: f32 = 14.0;
 
@@ -270,11 +251,24 @@ pub fn body_font() -> egui::FontId {
     egui::FontId::proportional(TEXT_BODY)
 }
 
-/// Header [`egui::RichText`] (strong, sized to the scale).
+/// Font family name of the bundled Noto Sans SC Bold subset (U1).
+/// egui's `.strong()` only strengthens colour, so true bold headings go
+/// through this family (registered in [`super::fonts`]).
+pub const BOLD_FAMILY: &str = "noto-sans-sc-bold";
+
+/// Header [`egui::RichText`] (true bold, sized to the scale).
 pub fn header(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(trs(text.into()))
         .size(TEXT_HEADER)
+        .family(egui::FontFamily::Name(BOLD_FAMILY.into()))
         .strong()
+}
+
+/// Bold [`egui::RichText`] at body size (table headers, tab emphasis).
+pub fn bold(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(trs(text.into()))
+        .size(TEXT_BODY)
+        .family(egui::FontFamily::Name(BOLD_FAMILY.into()))
 }
 /// Body [`egui::RichText`] (sized to the scale).
 pub fn body(text: impl Into<String>) -> egui::RichText {
@@ -334,9 +328,21 @@ pub fn form_row<R>(
 /// viewport stays the visual priority.
 pub fn accent(dark: bool) -> egui::Color32 {
     if dark {
-        egui::Color32::from_rgb(64, 112, 190)
+        // Spec token #3884FF darkened to #2C6CDA so white on-accent text
+        // keeps >4:1 contrast (the spec value measures 3.55:1).
+        egui::Color32::from_rgb(44, 108, 218)
     } else {
         egui::Color32::from_rgb(0, 102, 204)
+    }
+}
+
+/// Brand orange (sampled from the swift mark): sparing accents only —
+/// run button, start page, selected-tab underline.  Never large areas.
+pub fn brand_orange(dark: bool) -> egui::Color32 {
+    if dark {
+        egui::Color32::from_rgb(249, 115, 22)
+    } else {
+        egui::Color32::from_rgb(234, 88, 12)
     }
 }
 
@@ -794,37 +800,95 @@ pub fn disabled_alpha(dark: bool) -> f32 {
     if dark { 0.32 } else { 0.38 }
 }
 
-/// Install the application theme on `ctx`.
+/// Chrome surface tokens (U1): navy-grey layered surfaces echoing the
+/// brand navy plate + orange swift.  One table per theme; [`apply_theme`]
+/// installs them into egui's [`egui::Visuals`] so every panel, dialog,
+/// table and control restyles from here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChromeTokens {
+    pub panel_fill: egui::Color32,
+    pub window_fill: egui::Color32,
+    pub extreme_bg: egui::Color32,
+    pub faint_bg: egui::Color32,
+    pub stroke: egui::Color32,
+    pub control_fill: egui::Color32,
+    pub control_hover: egui::Color32,
+    pub text: egui::Color32,
+    pub weak_text: egui::Color32,
+}
+
+impl ChromeTokens {
+    pub fn dark() -> Self {
+        use egui::Color32 as C;
+        Self {
+            panel_fill: C::from_rgb(22, 26, 34),
+            window_fill: C::from_rgb(27, 32, 42),
+            extreme_bg: C::from_rgb(15, 18, 25),
+            faint_bg: C::from_rgb(30, 36, 47),
+            stroke: C::from_rgb(52, 61, 78),
+            control_fill: C::from_rgb(38, 45, 58),
+            control_hover: C::from_rgb(48, 57, 72),
+            text: C::from_rgb(226, 232, 240),
+            weak_text: C::from_rgb(148, 160, 176),
+        }
+    }
+    pub fn light() -> Self {
+        use egui::Color32 as C;
+        Self {
+            panel_fill: C::from_rgb(243, 245, 248),
+            window_fill: C::WHITE,
+            extreme_bg: C::WHITE,
+            faint_bg: C::from_rgb(238, 241, 245),
+            stroke: C::from_rgb(208, 215, 224),
+            control_fill: C::from_rgb(232, 236, 241),
+            control_hover: C::from_rgb(220, 227, 235),
+            text: C::from_rgb(30, 38, 50),
+            weak_text: C::from_rgb(100, 112, 128),
+        }
+    }
+    pub fn for_theme(dark: bool) -> Self {
+        if dark { Self::dark() } else { Self::light() }
+    }
+}
+
+/// Install the application theme on `ctx` (U1 tokens).
 ///
-/// `dark == true` selects the dark chrome; otherwise the light chrome is
-/// used.  A small amount of spacing tightening gives the dense, tool-like
-/// feel expected of a structural-analysis package.
-///
-/// The egui light visuals already provide light panels, dark text, visible
-/// widget borders and the accent (`Visuals::selection`, read by the ribbon),
-/// so both themes are symmetric here; the *viewport* colours follow the
-/// theme separately via [`ViewportPalette`] and the semantic *text* colours
-/// via [`TextPalette`].
+/// Layering: viewport darkest, panels one step up, dialogs/popups one
+/// more, controls borderless fills separated by luminance.  The accent
+/// drives selection/focus; hover is a translucent accent tint.
 pub fn apply_theme(ctx: &egui::Context, dark: bool) {
+    let t = ChromeTokens::for_theme(dark);
     let mut visuals = if dark {
         egui::Visuals::dark()
     } else {
         egui::Visuals::light()
     };
-    visuals.window_corner_radius = 4.into();
-    visuals.menu_corner_radius = 4.into();
-    // Disabled widgets (e.g. editing locked while a computation runs) fade
-    // further than egui's default 0.5 so greyed buttons read as clearly
-    // inactive next to enabled ones, in both themes.
+    visuals.panel_fill = t.panel_fill;
+    visuals.window_fill = t.window_fill;
+    visuals.extreme_bg_color = t.extreme_bg;
+    visuals.faint_bg_color = t.faint_bg;
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, t.stroke);
+    visuals.window_corner_radius = 10.into();
+    visuals.menu_corner_radius = 8.into();
+    let shadow_alpha = if dark { 140 } else { 60 };
+    visuals.window_shadow = egui::Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(shadow_alpha),
+    };
+    visuals.popup_shadow = egui::Shadow {
+        offset: [0, 4],
+        blur: 16,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(shadow_alpha),
+    };
     visuals.disabled_alpha = disabled_alpha(dark);
+    visuals.override_text_color = Some(t.text);
+    visuals.weak_text_color = Some(t.weak_text);
+    visuals.grid.striped = true;
+    visuals.table.striped = true;
 
-    // ── Hover / focus / selection states (Phase 159-D) ──────────────────
-    // One restrained accent drives every interactive surface (segmented tabs,
-    // panel toggles, tree rows, menu highlights, palette rows) in BOTH themes;
-    // the hover tint is a translucent version of the same accent so "hover"
-    // and "selected" read as clearly different strengths.  Sourcing these from
-    // `Visuals` (rather than per-widget colours) keeps the states consistent
-    // wherever egui draws a widget.
     let accent = accent(dark);
     let on_accent = on_accent(dark);
     visuals.selection.bg_fill = accent;
@@ -836,33 +900,49 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
         egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), hover_alpha);
     let active =
         egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), active_alpha);
-    visuals.widgets.hovered.weak_bg_fill = hover;
-    visuals.widgets.hovered.bg_fill = hover;
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, accent);
-    visuals.widgets.active.weak_bg_fill = active;
-    visuals.widgets.active.bg_fill = active;
-    // Minimal borders, subtle separators: fade the non-interactive stroke a
-    // little so panel / section dividers stay quiet.
-    let sep = visuals
-        .widgets
-        .noninteractive
-        .bg_stroke
-        .color
-        .gamma_multiply(0.7);
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, sep);
+
+    let w = &mut visuals.widgets;
+    for state in [
+        &mut w.noninteractive,
+        &mut w.inactive,
+        &mut w.hovered,
+        &mut w.active,
+        &mut w.open,
+    ] {
+        state.corner_radius = 6.into();
+        state.fg_stroke.color = t.text;
+    }
+    w.noninteractive.bg_fill = t.faint_bg;
+    w.noninteractive.weak_bg_fill = t.faint_bg;
+    w.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, t.stroke);
+    w.noninteractive.fg_stroke.color = t.weak_text;
+    w.inactive.bg_fill = t.control_fill;
+    w.inactive.weak_bg_fill = t.control_fill;
+    // Light theme: white text-edit fields on the near-white panel are
+    // invisible borderless, so inactive controls keep a hairline.
+    w.inactive.bg_stroke = if dark {
+        egui::Stroke::NONE
+    } else {
+        egui::Stroke::new(1.0_f32, t.stroke)
+    };
+    w.hovered.bg_fill = t.control_hover;
+    w.hovered.weak_bg_fill = hover;
+    w.hovered.bg_stroke = egui::Stroke::new(1.0_f32, accent);
+    w.active.bg_fill = active;
+    w.active.weak_bg_fill = active;
+    w.active.bg_stroke = egui::Stroke::new(1.0_f32, accent);
+    w.open.bg_fill = t.control_hover;
+    w.open.weak_bg_fill = hover;
+    w.open.bg_stroke = egui::Stroke::new(1.0_f32, t.stroke);
 
     ctx.set_visuals(visuals);
     ctx.global_style_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-        style.spacing.button_padding = egui::vec2(6.0, 3.0);
-        // G2: install the typography ladder into the Style so native
-        // controls (buttons, DragValues, small buttons, headings) share
-        // the chrome scale instead of egui's defaults (Small 9 / Heading
-        // 18).  Body/Button were already 12.5 and Monospace 12.
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
         use egui::{FontFamily, FontId, TextStyle};
         style.text_styles.insert(
             TextStyle::Heading,
-            FontId::new(TEXT_HEADER, FontFamily::Proportional),
+            FontId::new(TEXT_HEADER, FontFamily::Name(BOLD_FAMILY.into())),
         );
         style.text_styles.insert(
             TextStyle::Body,
@@ -950,12 +1030,11 @@ mod tests {
         assert_eq!(p.member_load, MEMBER_LOAD_C);
         assert_eq!(p.label, LABEL_C);
         assert_eq!(p.help, HELP_C);
-        // The diagram legend box keeps its historical dark fill.
+        // The diagram legend box floats on the window-fill token (U1).
         assert_eq!(
             p.legend_bg,
-            egui::Color32::from_rgba_premultiplied(20, 20, 26, 200)
+            egui::Color32::from_rgba_premultiplied(27, 32, 42, 215)
         );
-        assert_eq!(p.legend_border, GRID_C);
     }
 
     /// The light theme must actually differ from the dark one on the canvas

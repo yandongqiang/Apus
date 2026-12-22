@@ -2642,7 +2642,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "此处为等轴测；前/顶/右/后/左/底视图通过视图方块和命令面板切换",
     ),
     (
-        "Iso here; Front/Top/Right/Back/Left/Bottom via the view cube, view tabs and palette",
+        "Iso here; Front/Top/Right/Back/Left/Bottom via the view toolbar and palette",
         "此处为等轴测；前/顶/右/后/左/底视图通过视图方块、视图选项卡和命令面板切换",
     ),
     ("Item", "项目"),
@@ -9889,8 +9889,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "移动荷载动画位置太少",
     ),
     (
-        "PNG of the viewport only (view cube, help text and stage strip are excluded). 1x is the native framebuffer size; 2x / 4x upscale it (nearest neighbour) — there is no higher-resolution offscreen re-render (partial). White / transparent render with the light palette; transparent edges can fringe. Settings are saved in the project file, the folder in the app settings.",
-        "仅视口的 PNG（不含视图立方体、帮助文本与阶段条）。1x 为帧缓冲原始尺寸；2x / 4x 为最近邻放大——无更高分辨率离屏重渲染（部分）。白色/透明背景使用浅色调色板渲染；透明边缘可能有色边。设置保存在项目文件中，文件夹保存在应用设置中。",
+        "PNG of the viewport only (the stage strip is excluded). 1x is the native framebuffer size; 2x / 4x upscale it (nearest neighbour) — there is no higher-resolution offscreen re-render (partial). White / transparent render with the light palette; transparent edges can fringe. Settings are saved in the project file, the folder in the app settings.",
+        "仅视口的 PNG（不含阶段条）。1x 为帧缓冲原始尺寸；2x / 4x 为最近邻放大——无更高分辨率离屏重渲染（部分）。白色/透明背景使用浅色调色板渲染；透明边缘可能有色边。设置保存在项目文件中，文件夹保存在应用设置中。",
     ),
     (
         "Display only: snapshots are interpolated, nothing is re-solved. Static ramps the selected result; stages / time history / pushover / moving load need their results first. GIF colours are quantised to a 256-colour palette and frames are downscaled to 960 px (partial); PNG frames keep the capture scale. Settings are saved in the project file, the folder in the app settings.",

@@ -9,7 +9,7 @@ use egui;
 use structural_analysis::Dof3D;
 
 use apus::app_state::AppMessage;
-use apus::camera::{Camera3D, ScreenPos, StandardView};
+use apus::camera::{Camera3D, ScreenPos};
 use apus::display::{
     ResultViewMode, SectionCut, displacement_magnitudes, fmt_eng, max_abs, normalize,
 };
@@ -32,27 +32,12 @@ use apus::trf;
 /// Samples per member for the deformed-shape curve.
 const DEFORM_SAMPLES: usize = 12;
 
-/// Side length of the view-cube gizmo (points).
-const VIEW_CUBE_SIZE: f32 = 90.0;
-/// Screen-corner global-axes triad (view-options round): size in physical
-/// pixels (× pixels-per-point in points), bottom-left, like Civil NX.
+/// Screen-corner global-axes triad: size in physical pixels
+/// (× pixels-per-point in points), bottom-left, like Civil NX.  The only
+/// permanent viewport overlay (U1 model-window simplification: view
+/// cube, view tabs, origin axes and the help line all left the canvas;
+/// view controls live on the toolbar under the Ribbon).
 const CORNER_TRIAD_SIZE_PX: f32 = 62.0;
-/// Height (points) of the view-tab strip.
-const VIEW_TAB_HEIGHT: f32 = 26.0;
-/// Margin between the view cube and the viewport corner (points).
-const VIEW_CUBE_MARGIN: f32 = 12.0;
-/// Click radius (points) around a projected cube corner that snaps to `Iso`.
-const CUBE_CORNER_SNAP_PX: f32 = 7.0;
-/// Click band (points) around a visible cube edge that snaps to the edge's
-/// 45° two-axis view (Phase P7-2).
-const CUBE_EDGE_SNAP_PX: f32 = 8.0;
-
-/// On-screen mouse-binding reminder drawn over the viewport, generated
-/// from the G3 shortcut binding table (`ui::shortcuts`) in the current
-/// language — no hand-written constant to drift from the handlers.
-fn help_bindings() -> String {
-    super::shortcuts::help_line()
-}
 
 /// A camera / selection gesture, resolved purely from a pointer button and the
 /// active modifier keys (the viewport's binding table).
@@ -307,11 +292,6 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         // Capture crop source (tail round H).
         app.capture.viewport = Some((rect, ctx.pixels_per_point()));
 
-        // The view cube lives in the bottom-right corner; its rect is fixed for
-        // the whole frame, so viewport clicks inside it are not treated as
-        // selections.
-        let gizmo_rect = view_cube_rect(rect);
-
         // Camera / selection / section-cut gestures — none of these trigger a
         // solve.  The binding table is the pure [`drag_action`] function, so
         // the rules live in exactly one place and are unit-tested:
@@ -326,40 +306,32 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         // reports `dragged_by` / `drag_started_by` once the pointer has moved
         // past `max_click_dist`, so no explicit threshold check is needed here.
         //
-        // A drag that starts on the view cube belongs to the gizmo (which
-        // orbits itself), never to the viewport camera / box select.
         let mods = ctx.input(|i| i.modifiers);
         let primary_action = drag_action(egui::PointerButton::Primary, mods);
         // Snap & views round: point picking / Zoom Window own the left
         // button while active; the view history is fed here.
         let sv_was_modal = app.snapview.modal();
-        super::nx::snapview::viewport_input(app, &ctx, &response, rect, gizmo_rect);
+        super::nx::snapview::viewport_input(app, &ctx, &response, rect);
         // A click that ends a pick / zoom window must not also select.
         let sv_modal = sv_was_modal || app.snapview.modal();
         // M1 direct modeling owns the left button / Esc / Enter while
         // modeling mode is on (camera gestures untouched).
-        let draw_modal = super::draw::viewport_input(app, &ctx, &response, rect, gizmo_rect);
+        let draw_modal = super::draw::viewport_input(app, &ctx, &response, rect);
 
         if response.drag_started_by(egui::PointerButton::Primary) {
-            let over_gizmo = response
-                .interact_pointer_pos()
-                .is_some_and(|p| gizmo_rect.contains(p));
             // Only a plain (non-Alt) left drag is a box select.  The band
             // origin is the press origin, so the rubber band starts exactly
             // where the button went down (not where the drag was detected).
             let polygon_mode = app.select_ui.polygon.is_some() || sv_modal || draw_modal;
-            app.box_select_start =
-                if primary_action == Some(DragAction::BoxSelect) && !over_gizmo && !polygon_mode {
-                    ctx.input(|i| i.pointer.press_origin())
-                        .or_else(|| response.interact_pointer_pos())
-                } else {
-                    None
-                };
+            app.box_select_start = if primary_action == Some(DragAction::BoxSelect) && !polygon_mode
+            {
+                ctx.input(|i| i.pointer.press_origin())
+                    .or_else(|| response.interact_pointer_pos())
+            } else {
+                None
+            };
         }
         if response.dragged_by(egui::PointerButton::Primary) {
-            let over_gizmo = response
-                .interact_pointer_pos()
-                .is_some_and(|p| gizmo_rect.contains(p));
             match primary_action {
                 // Alt + left drag slides the section-cut plane along its normal
                 // (meaningful only once the cut is enabled — otherwise the drag
@@ -370,7 +342,7 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                     }
                 }
                 // Rubber band in progress — leave the camera untouched.
-                Some(DragAction::BoxSelect) if app.box_select_start.is_some() && !over_gizmo => {}
+                Some(DragAction::BoxSelect) if app.box_select_start.is_some() => {}
                 _ => {}
             }
         }
@@ -468,7 +440,6 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 if response.clicked()
                     && !response.double_clicked()
                     && let Some(pos) = response.interact_pointer_pos()
-                    && !gizmo_rect.contains(pos)
                     && let Some(p) = app.select_ui.polygon.as_mut()
                 {
                     finish |= p.click(local(pos));
@@ -491,8 +462,7 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
             app.clear_selection();
         }
 
-        // Selection on click — does NOT trigger solve.  Clicks on the view cube
-        // are handled by the gizmo, not by picking.  A click in the viewport
+        // Selection on click — does NOT trigger solve.  A click in the viewport
         // also dismisses the quick-edit popup ("click away to close").
         //
         // Phase P6 modifiers: plain = replace, Shift = toggle, Ctrl/Cmd = add.
@@ -500,7 +470,6 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
             && !sv_block
             && response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
-            && !gizmo_rect.contains(pos)
         {
             let t0 = std::time::Instant::now();
             let mut hit = pick_at(app, pos, rect, w, h);
@@ -531,7 +500,6 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
             && !sv_block
             && response.double_clicked()
             && let Some(pos) = response.interact_pointer_pos()
-            && !gizmo_rect.contains(pos)
         {
             let hit = pick_at(app, pos, rect, w, h);
             app.open_quick_edit(hit, pos);
@@ -564,11 +532,8 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 pal.label,
             );
             if !clean {
-                draw_help_text(&app.view_prefs, &help_bindings(), rect, &painter, pal);
                 let prefs = app.view_prefs;
                 draw_corner_triad(&prefs, &app.camera, rect, &painter, pal);
-                show_view_cube(&prefs, &mut app.camera, ui, rect, &painter, pal);
-                show_view_tabs(&prefs, &mut app.camera, None, ui, rect, &painter, pal);
             }
             app.draw_capture_title(rect, &painter);
             return;
@@ -962,17 +927,7 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
             }
         }
 
-        // ── Draw global axes ──
-        // The axis letters stay on the painter in both modes; the coloured
-        // lines are drawn by GL only in GPU mode.
-        if app.display.show_global_axes {
-            let len = apus::display::origin_axis_length(app.camera.depth_extent);
-            if use_gpu {
-                draw_axis_labels(&app.camera, w, h, rect, &painter, len, pal);
-            } else {
-                draw_axes(&app.camera, w, h, rect, &painter, len, pal);
-            }
-        }
+        // Origin axes removed in U1 (only the corner triad remains).
         {
             let prefs = app.view_prefs;
             draw_corner_triad(&prefs, &app.camera, rect, &painter, pal);
@@ -1716,32 +1671,6 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
 
         lap("vp_label_flush");
 
-        // ── View cube + view-tab strip (view-options round) ──
-        // Borrowed out of `app` (scene is borrowed too): the gizmos only
-        // need the camera + prefs.
-        if !clean {
-            let prefs = app.view_prefs;
-            let bbox = scene.bounding_box();
-            show_view_cube(&prefs, &mut app.camera, ui, rect, &painter, pal);
-            show_view_tabs(&prefs, &mut app.camera, Some(bbox), ui, rect, &painter, pal);
-        }
-
-        // ── Help text ── (lifted above the corner triad when it is on)
-        let help = super::draw::help_text(app)
-            .or_else(|| super::nx::snapview::help_text(app))
-            .unwrap_or_else(|| {
-                if app.select_ui.polygon.is_some() {
-                    super::shortcuts::polygon_help_line()
-                } else {
-                    help_bindings()
-                }
-            });
-        let help_rect = if clean {
-            egui::Rect::from_min_size(egui::pos2(rect.min.x, rect.max.y), egui::Vec2::ZERO)
-        } else {
-            draw_help_text(&app.view_prefs, &help, rect, &painter, pal)
-        };
-
         // ── Polygon being drawn ──
         if let Some(poly) = &app.select_ui.polygon {
             draw_polygon_pick(&poly.pts, response.hover_pos(), rect, &painter, &pal);
@@ -1813,17 +1742,24 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         let strip = if clean {
             None
         } else {
-            let right = help_right_limit(&app.view_prefs, rect, &painter);
-            super::nx::results_view::stage_strip(app, ui, rect, help_rect.min.y, right)
+            let lift = if app.view_prefs.corner_triad {
+                CORNER_TRIAD_SIZE_PX + 12.0
+            } else {
+                0.0
+            };
+            super::nx::results_view::stage_strip(
+                app,
+                ui,
+                rect,
+                rect.max.y - 10.0 - lift,
+                rect.max.x - 10.0,
+            )
         };
         super::nx::results_view::stage_keys(app, &ctx, response.hovered());
         {
-            let over_overlay = response.hover_pos().is_some_and(|p| {
-                gizmo_rect.contains(p)
-                    || strip.is_some_and(|s| s.contains(p))
-                    || (app.view_prefs.view_tabs
-                        && view_tabs_rect(rect, view_tabs_width(&painter)).contains(p))
-            });
+            let over_overlay = response
+                .hover_pos()
+                .is_some_and(|p| strip.is_some_and(|s| s.contains(p)));
             let blocked = clean
                 || app.capture.anim_active()
                 || over_overlay
@@ -2298,19 +2234,8 @@ fn pick_at(app: &ViewportApp, pos: egui::Pos2, rect: egui::Rect, w: f64, h: f64)
     )
 }
 
-/// Bottom-right square reserved for the view-cube gizmo.
-fn view_cube_rect(rect: egui::Rect) -> egui::Rect {
-    egui::Rect::from_min_size(
-        egui::pos2(
-            rect.max.x - VIEW_CUBE_SIZE - VIEW_CUBE_MARGIN,
-            rect.max.y - VIEW_CUBE_SIZE - VIEW_CUBE_MARGIN,
-        ),
-        egui::vec2(VIEW_CUBE_SIZE, VIEW_CUBE_SIZE),
-    )
-}
-
 /// Screen-corner global-axes triad (view-options round): fixed pixel size,
-/// bottom-left, above the help text; rotates with the camera, drawn on top
+/// bottom-left; rotates with the camera, drawn on top
 /// (painter, so it works in the wgpu, glow and software paths).  X red, Y
 /// green, Z blue, with letters.
 fn draw_corner_triad(
@@ -2357,164 +2282,6 @@ fn draw_corner_triad(
             egui::FontId::proportional(12.0 * ppp),
             col,
         );
-    }
-}
-
-/// English tokens of the view tabs (translated by the table).
-const VIEW_TAB_NAMES: [&str; 7] = ["Iso", "Front", "Back", "Left", "Right", "Top", "Bottom"];
-
-/// Total width of the view-tab strip in the current language.
-fn view_tabs_width(painter: &egui::Painter) -> f32 {
-    let font = egui::FontId::proportional(12.0);
-    let mut width = 4.0f32;
-    for en in VIEW_TAB_NAMES {
-        width += painter
-            .layout_no_wrap(trs(en).to_string(), font.clone(), egui::Color32::WHITE)
-            .size()
-            .x
-            + 14.0;
-    }
-    width
-}
-
-/// Right edge (x) the bottom-left help text may reach: left of the view
-/// cube / view tabs when they are shown, minus a gap (UI-leftovers round:
-/// the English line ran under the cube at 1280 px).
-fn help_right_limit(
-    prefs: &apus::display::ViewPrefs,
-    rect: egui::Rect,
-    painter: &egui::Painter,
-) -> f32 {
-    let mut right = rect.max.x - 10.0;
-    if prefs.view_cube {
-        right = right.min(view_cube_rect(rect).min.x - 12.0);
-    }
-    if prefs.view_tabs {
-        let strip = view_tabs_rect(rect, view_tabs_width(painter));
-        if rect.contains_rect(strip) {
-            right = right.min(strip.min.x - 12.0);
-        }
-    }
-    right
-}
-
-/// Draw the mouse-binding reminder bottom-left, wrapped to the width left of
-/// the cube / tabs (at most two rows, then elided with "…") so it never runs
-/// under the gizmos in any language or window width.
-fn draw_help_text(
-    prefs: &apus::display::ViewPrefs,
-    text: &str,
-    rect: egui::Rect,
-    painter: &egui::Painter,
-    pal: ViewportPalette,
-) -> egui::Rect {
-    let lift = if prefs.corner_triad {
-        CORNER_TRIAD_SIZE_PX + 12.0
-    } else {
-        0.0
-    };
-    let left = rect.min.x + 10.0;
-    let max_w = (help_right_limit(prefs, rect, painter) - left).max(40.0);
-    let galley = painter.layout_job(help_layout_job(text, max_w, pal.help));
-    let pos = egui::pos2(left, rect.max.y - 10.0 - lift - galley.size().y);
-    let r = egui::Rect::from_min_size(pos, galley.size());
-    painter.galley(pos, galley, pal.help);
-    r
-}
-
-/// Layout job for the help text: wrap at `max_w`, two rows max, elide.
-fn help_layout_job(text: &str, max_w: f32, color: egui::Color32) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::single_section(
-        text.to_owned(),
-        egui::TextFormat::simple(egui::FontId::proportional(11.0), color),
-    );
-    job.wrap = egui::text::TextWrapping {
-        max_width: max_w,
-        max_rows: 2,
-        break_anywhere: false,
-        overflow_character: Some('…'),
-    };
-    job
-}
-
-/// Rect of the view-tab strip: right-aligned, one row above the cube.
-fn view_tabs_rect(rect: egui::Rect, width: f32) -> egui::Rect {
-    let cube = view_cube_rect(rect);
-    egui::Rect::from_min_size(
-        egui::pos2(cube.max.x - width, cube.min.y - VIEW_TAB_HEIGHT - 6.0),
-        egui::vec2(width, VIEW_TAB_HEIGHT),
-    )
-}
-
-/// Standard-view tab strip (view-options round): 轴测 Iso, 前 Front,
-/// 后 Back, 左 Left, 右 Right, 顶 Top, 底 Bottom, in the language's own
-/// short names.  The active tab is highlighted when the camera exactly
-/// matches the preset; clicking a tab sets the view **and re-fits** the
-/// model so it fills the view.
-fn show_view_tabs(
-    prefs: &apus::display::ViewPrefs,
-    cam: &mut Camera3D,
-    bbox: Option<([f64; 3], [f64; 3])>,
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    painter: &egui::Painter,
-    pal: ViewportPalette,
-) {
-    if !prefs.view_tabs {
-        return;
-    }
-    // Short tab captions: English tokens translated by the table
-    // ("Iso" → 轴测, "Front" → 前视, …).
-    let names = VIEW_TAB_NAMES;
-    let font = egui::FontId::proportional(12.0);
-    let width = view_tabs_width(painter);
-    let strip = view_tabs_rect(rect, width);
-    if !rect.contains_rect(strip) {
-        return;
-    }
-    let mut x = strip.min.x;
-    for (i, en) in names.iter().enumerate() {
-        let view = StandardView::ALL_SEVEN[i];
-        let lbl = trs(*en);
-        let tw = painter
-            .layout_no_wrap(lbl.to_string(), font.clone(), pal.label)
-            .size()
-            .x
-            + 14.0;
-        let r =
-            egui::Rect::from_min_size(egui::pos2(x, strip.min.y), egui::vec2(tw, strip.height()));
-        let active = cam.is_view(view);
-        painter.rect_filled(
-            r,
-            3.0,
-            if active {
-                pal.cube_face
-            } else {
-                pal.cube_panel
-            },
-        );
-        painter.rect_stroke(
-            r,
-            3.0,
-            egui::Stroke::new(1.0, pal.cube_border),
-            egui::StrokeKind::Inside,
-        );
-        painter.text(
-            r.center(),
-            egui::Align2::CENTER_CENTER,
-            lbl,
-            font.clone(),
-            if active { pal.cube_text } else { pal.label },
-        );
-        let resp = ui.interact(r, ui.scope_id().with(("view_tab", i)), egui::Sense::click());
-        if resp.clicked() {
-            cam.set_view(view);
-            if let Some((min, max)) = bbox {
-                cam.frame_tight(min, max, (rect.width() / rect.height()) as f64);
-            }
-        }
-        resp.on_hover_text(trs(view.label()));
-        x += tw;
     }
 }
 
@@ -2684,67 +2451,6 @@ fn viewport_context_menu(app: &mut ViewportApp, ui: &mut egui::Ui, target: Selec
     }
 }
 
-/// Axis letter labels only (GPU mode draws the coloured lines itself).
-fn draw_axis_labels(
-    cam: &Camera3D,
-    w: f64,
-    h: f64,
-    rect: egui::Rect,
-    painter: &egui::Painter,
-    len: f64,
-    pal: ViewportPalette,
-) {
-    for (end, col, lbl) in [
-        ([len, 0.0, 0.0], pal.axis_x, "X"),
-        ([0.0, len, 0.0], pal.axis_y, "Y"),
-        ([0.0, 0.0, len], pal.axis_z, "Z"),
-    ] {
-        if let Some(p1) = cam.project(end, w, h) {
-            painter.text(
-                scr(&p1, rect),
-                egui::Align2::CENTER_CENTER,
-                lbl,
-                egui::FontId::proportional(12.0),
-                col,
-            );
-        }
-    }
-}
-
-fn draw_axes(
-    cam: &Camera3D,
-    w: f64,
-    h: f64,
-    rect: egui::Rect,
-    painter: &egui::Painter,
-    len: f64,
-    pal: ViewportPalette,
-) {
-    let origin = [0.0, 0.0, 0.0];
-    let Some(p0) = cam.project(origin, w, h) else {
-        return;
-    };
-    for (end, col, lbl) in [
-        ([len, 0.0, 0.0], pal.axis_x, "X"),
-        ([0.0, len, 0.0], pal.axis_y, "Y"),
-        ([0.0, 0.0, len], pal.axis_z, "Z"),
-    ] {
-        if let Some(p1) = cam.project(end, w, h) {
-            painter.line_segment(
-                [scr(&p0, rect), scr(&p1, rect)],
-                egui::Stroke::new(2.5_f32, col),
-            );
-            painter.text(
-                scr(&p1, rect),
-                egui::Align2::CENTER_CENTER,
-                lbl,
-                egui::FontId::proportional(12.0),
-                col,
-            );
-        }
-    }
-}
-
 fn draw_local_axes(
     cam: &Camera3D,
     w: f64,
@@ -2783,375 +2489,6 @@ fn draw_local_axes(
             );
         }
     }
-}
-
-// ── View cube (orientation gizmo) ───────────────────────────────────────
-
-/// One face of the view cube (world-space normal + corners + target view).
-struct CubeFace {
-    normal: [f64; 3],
-    corners: [[f64; 3]; 4],
-    label: &'static str,
-    view: StandardView,
-}
-
-/// The six axis-aligned faces.  Corners run around the face (order only
-/// matters for filling, which uses a winding-independent polygon test).
-const CUBE_FACES: [CubeFace; 6] = [
-    CubeFace {
-        normal: [0.0, 0.0, 1.0],
-        corners: [
-            [-1.0, -1.0, 1.0],
-            [1.0, -1.0, 1.0],
-            [1.0, 1.0, 1.0],
-            [-1.0, 1.0, 1.0],
-        ],
-        label: "F",
-        view: StandardView::Front,
-    },
-    CubeFace {
-        normal: [0.0, 0.0, -1.0],
-        corners: [
-            [1.0, -1.0, -1.0],
-            [-1.0, -1.0, -1.0],
-            [-1.0, 1.0, -1.0],
-            [1.0, 1.0, -1.0],
-        ],
-        label: "B",
-        view: StandardView::Back,
-    },
-    CubeFace {
-        normal: [1.0, 0.0, 0.0],
-        corners: [
-            [1.0, -1.0, 1.0],
-            [1.0, -1.0, -1.0],
-            [1.0, 1.0, -1.0],
-            [1.0, 1.0, 1.0],
-        ],
-        label: "R",
-        view: StandardView::Right,
-    },
-    CubeFace {
-        normal: [-1.0, 0.0, 0.0],
-        corners: [
-            [-1.0, -1.0, -1.0],
-            [-1.0, -1.0, 1.0],
-            [-1.0, 1.0, 1.0],
-            [-1.0, 1.0, -1.0],
-        ],
-        label: "L",
-        view: StandardView::Left,
-    },
-    CubeFace {
-        normal: [0.0, 1.0, 0.0],
-        corners: [
-            [-1.0, 1.0, 1.0],
-            [1.0, 1.0, 1.0],
-            [1.0, 1.0, -1.0],
-            [-1.0, 1.0, -1.0],
-        ],
-        label: "T",
-        view: StandardView::Top,
-    },
-    CubeFace {
-        normal: [0.0, -1.0, 0.0],
-        corners: [
-            [-1.0, -1.0, -1.0],
-            [1.0, -1.0, -1.0],
-            [1.0, -1.0, 1.0],
-            [-1.0, -1.0, 1.0],
-        ],
-        label: "D",
-        view: StandardView::Bottom,
-    },
-];
-
-/// One mid-edge snap of the view cube (Phase P7-2).
-///
-/// `a` / `b` are corner indices into [`cube_corner`] (bit 0 = x, bit 1 = y,
-/// bit 2 = z, set = +1), so an edge always joins two corners that differ in
-/// exactly one bit.  Clicking the edge snaps to the 45° two-axis `view`.
-struct CubeEdge {
-    a: usize,
-    b: usize,
-    view: StandardView,
-}
-
-/// The twelve cube edges and the mid-edge view each one snaps to.
-const CUBE_EDGES: [CubeEdge; 12] = [
-    CubeEdge {
-        a: 6,
-        b: 7,
-        view: StandardView::FrontTop,
-    },
-    CubeEdge {
-        a: 4,
-        b: 5,
-        view: StandardView::FrontBottom,
-    },
-    CubeEdge {
-        a: 5,
-        b: 7,
-        view: StandardView::FrontRight,
-    },
-    CubeEdge {
-        a: 4,
-        b: 6,
-        view: StandardView::FrontLeft,
-    },
-    CubeEdge {
-        a: 2,
-        b: 3,
-        view: StandardView::BackTop,
-    },
-    CubeEdge {
-        a: 0,
-        b: 1,
-        view: StandardView::BackBottom,
-    },
-    CubeEdge {
-        a: 1,
-        b: 3,
-        view: StandardView::BackRight,
-    },
-    CubeEdge {
-        a: 0,
-        b: 2,
-        view: StandardView::BackLeft,
-    },
-    CubeEdge {
-        a: 3,
-        b: 7,
-        view: StandardView::TopRight,
-    },
-    CubeEdge {
-        a: 2,
-        b: 6,
-        view: StandardView::TopLeft,
-    },
-    CubeEdge {
-        a: 1,
-        b: 5,
-        view: StandardView::BottomRight,
-    },
-    CubeEdge {
-        a: 0,
-        b: 4,
-        view: StandardView::BottomLeft,
-    },
-];
-
-/// Corner `i` of the unit cube (`[-1, 1]³`); bit layout documented on
-/// [`CubeEdge`].
-fn cube_corner(i: usize) -> [f64; 3] {
-    let c = [
-        if i & 1 == 0 { -1.0 } else { 1.0 },
-        if i & 2 == 0 { -1.0 } else { 1.0 },
-        if i & 4 == 0 { -1.0 } else { 1.0 },
-    ];
-    cube_zup(c)
-}
-
-/// The cube tables are written in the former Y-up frame (`F` = +Z, `T` =
-/// +Y); this rotation (x, y, z) → (x, −z, y) places them in the Z-up world:
-/// Front faces −Y, Top faces +Z (Civil NX).  The camera presets use the same
-/// rotation, so every face still snaps to its own view.
-const fn cube_zup(v: [f64; 3]) -> [f64; 3] {
-    [v[0], -v[2], v[1]]
-}
-
-/// Draw the view cube and handle its interactions.
-///
-/// The cube is drawn with the camera's own basis (a small orthographic
-/// projection of the world axes), so it rotates with the view.  Clicking a
-/// visible face snaps to that standard view; clicking a **mid-edge**
-/// (Phase P7-2) snaps to the edge's 45° two-axis view; clicking a corner
-/// snaps to `Iso`; dragging the gizmo orbits the camera.  Reuses
-/// [`Camera3D::set_view`] / [`ViewportApp::set_standard_view`], so it never
-/// bypasses the existing view machinery.
-fn show_view_cube(
-    prefs: &apus::display::ViewPrefs,
-    cam: &mut Camera3D,
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    painter: &egui::Painter,
-    pal: ViewportPalette,
-) {
-    if !prefs.view_cube {
-        return;
-    }
-    let region = view_cube_rect(rect);
-    if !rect.contains_rect(region) {
-        return;
-    }
-
-    painter.rect_filled(region, 4.0, pal.cube_panel);
-    painter.rect_stroke(
-        region,
-        4.0,
-        egui::Stroke::new(1.0_f32, pal.cube_border),
-        egui::StrokeKind::Inside,
-    );
-
-    let (forward, right, up) = cam.basis();
-    let eye_dir = [-forward[0], -forward[1], -forward[2]];
-    let light = project::normalize([0.35, -0.45, 0.85]);
-    let center = region.center();
-    let scale = VIEW_CUBE_SIZE as f64 * 0.24;
-    let project_dir = |w: [f64; 3]| -> egui::Pos2 {
-        let x = project::dot(w, right);
-        let y = project::dot(w, up);
-        egui::pos2(center.x + (x * scale) as f32, center.y - (y * scale) as f32)
-    };
-
-    let mut face_polys: Vec<(StandardView, [egui::Pos2; 4])> = Vec::new();
-    for face in &CUBE_FACES {
-        let normal = cube_zup(face.normal);
-        if project::dot(normal, eye_dir) <= 1e-6 {
-            continue; // back-facing
-        }
-        let pts = [
-            project_dir(cube_zup(face.corners[0])),
-            project_dir(cube_zup(face.corners[1])),
-            project_dir(cube_zup(face.corners[2])),
-            project_dir(cube_zup(face.corners[3])),
-        ];
-        let lit = 0.45 + 0.55 * project::dot(normal, light).max(0.0);
-        let shade = |c: u8| (c as f64 * lit).clamp(0.0, 255.0) as u8;
-        let fill = egui::Color32::from_rgb(
-            shade(pal.cube_face.r()),
-            shade(pal.cube_face.g()),
-            shade(pal.cube_face.b()),
-        );
-        painter.add(egui::Shape::convex_polygon(
-            pts.to_vec(),
-            fill,
-            egui::Stroke::new(1.0_f32, pal.cube_border),
-        ));
-        let centroid = egui::pos2(
-            (pts[0].x + pts[1].x + pts[2].x + pts[3].x) * 0.25,
-            (pts[0].y + pts[1].y + pts[2].y + pts[3].y) * 0.25,
-        );
-        painter.text(
-            centroid,
-            egui::Align2::CENTER_CENTER,
-            face.label,
-            egui::FontId::proportional(13.0),
-            pal.cube_text,
-        );
-        face_polys.push((face.view, pts));
-    }
-
-    // The eight cube corners map to the isometric view.
-    let corners: Vec<egui::Pos2> = (0..8).map(|i| project_dir(cube_corner(i))).collect();
-
-    // Mid-edge snap zones (Phase P7-2): a visible edge is drawn with a faint
-    // highlight so the 45° two-axis zones read as clickable, and is hit-tested
-    // with a screen-space band around its projected segment.
-    let mut edge_segments: Vec<(StandardView, egui::Pos2, egui::Pos2)> = Vec::with_capacity(12);
-    for edge in &CUBE_EDGES {
-        let a = cube_corner(edge.a);
-        let b = cube_corner(edge.b);
-        // Visible when the edge midpoint faces the camera (both adjacent
-        // faces contribute; at the exact silhouette either answer is fine).
-        let mid = [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-        if project::dot(mid, eye_dir) <= 0.0 {
-            continue;
-        }
-        let (pa, pb) = (project_dir(a), project_dir(b));
-        painter.line_segment([pa, pb], egui::Stroke::new(2.5_f32, pal.cube_edge));
-        edge_segments.push((edge.view, pa, pb));
-    }
-
-    let response = ui.interact(
-        region,
-        ui.scope_id().with("view_cube"),
-        egui::Sense::click_and_drag(),
-    );
-    if response.dragged() {
-        let d = response.drag_delta();
-        cam.orbit(d.x as f64 * 0.02, d.y as f64 * 0.02);
-    } else if response.clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-        && let Some(view) = cube_pick(pos, &corners, &edge_segments, &face_polys)
-    {
-        cam.set_view(view);
-    }
-    // Hover names the snap target under the cursor.
-    if response.hovered()
-        && let Some(view) = response
-            .interact_pointer_pos()
-            .and_then(|pos| cube_pick(pos, &corners, &edge_segments, &face_polys))
-    {
-        response.on_hover_text(trf!(
-            "{} view — click to snap",
-            "{} 视图 — 单击吸附",
-            apus::i18n::trs(view.label())
-        ));
-    }
-}
-
-/// Resolve a position on the view cube to the view it snaps to.
-///
-/// Priority: a corner zone snaps to `Iso`, then a mid-edge band snaps to the
-/// edge's 45° two-axis view, then a face interior snaps to the face view.
-/// Returns `None` when `pos` misses every zone.
-fn cube_pick(
-    pos: egui::Pos2,
-    corners: &[egui::Pos2],
-    edge_segments: &[(StandardView, egui::Pos2, egui::Pos2)],
-    face_polys: &[(StandardView, [egui::Pos2; 4])],
-) -> Option<StandardView> {
-    if corners
-        .iter()
-        .any(|c| c.distance(pos) < CUBE_CORNER_SNAP_PX)
-    {
-        return Some(StandardView::Iso);
-    }
-    for (view, a, b) in edge_segments {
-        if dist_to_segment(pos, *a, *b) <= CUBE_EDGE_SNAP_PX {
-            return Some(*view);
-        }
-    }
-    for (view, poly) in face_polys {
-        if point_in_poly(pos, poly) {
-            return Some(*view);
-        }
-    }
-    None
-}
-
-/// Screen-space distance (points) from `p` to the segment `a`–`b`.
-fn dist_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
-    let ab = b - a;
-    let len2 = ab.length_sq();
-    let t = if len2 <= 1e-12 {
-        0.0
-    } else {
-        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
-    };
-    (a + ab * t - p).length()
-}
-
-/// Even-odd (winding-independent) point-in-polygon test.
-fn point_in_poly(p: egui::Pos2, poly: &[egui::Pos2]) -> bool {
-    let mut inside = false;
-    let n = poly.len();
-    if n < 3 {
-        return false;
-    }
-    let mut j = n - 1;
-    for i in 0..n {
-        let (xi, yi) = (poly[i].x as f64, poly[i].y as f64);
-        let (xj, yj) = (poly[j].x as f64, poly[j].y as f64);
-        let crosses = ((yi > p.y as f64) != (yj > p.y as f64))
-            && ((p.x as f64) < (xj - xi) * (p.y as f64 - yi) / (yj - yi) + xi);
-        if crosses {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
 }
 
 // ── Double-click quick edit ─────────────────────────────────────────────
@@ -3961,158 +3298,6 @@ fn fmt_tick(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// UI-leftovers round: the bottom-left help text stays left of the view
-    /// cube and the view tabs (wraps to ≤ 2 rows, then elides) in EN and ZH
-    /// at 1280 / 1600 px viewports.
-    #[test]
-    fn help_text_never_reaches_cube_or_tabs() {
-        let _guard = crate::ui::LANG_TEST_LOCK.lock().unwrap();
-        let ctx = egui::Context::default();
-        crate::ui::fonts::install(&ctx);
-        // G3: help line generated from the binding table, both languages.
-        apus::i18n::set_lang(apus::i18n::Lang::En);
-        let en = help_bindings();
-        apus::i18n::set_lang(apus::i18n::Lang::Zh);
-        let zh = help_bindings();
-        assert!(en.contains("Shift+F") && zh.contains("缩放至选择集"));
-        for vw in [1280.0f32, 1600.0, 900.0] {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(vw, 800.0),
-                )),
-                ..Default::default()
-            };
-            crate::ui::discard_output(ctx.run_ui(input, |root| {
-                egui::CentralPanel::default().show(root, |ui| {
-                    let painter = ui.painter().clone();
-                    let rect =
-                        egui::Rect::from_min_size(egui::pos2(0.0, 150.0), egui::vec2(vw, 420.0));
-                    let pal = ViewportPalette::for_theme(true);
-                    for prefs in [
-                        apus::display::ViewPrefs::default(),
-                        apus::display::ViewPrefs {
-                            view_tabs: false,
-                            ..Default::default()
-                        },
-                    ] {
-                        let cube = view_cube_rect(rect);
-                        let limit = help_right_limit(&prefs, rect, &painter);
-                        assert!(limit <= cube.min.x - 12.0 + 1e-3);
-                        for text in [&en, &zh] {
-                            let r = draw_help_text(&prefs, text, rect, &painter, pal);
-                            assert!(
-                                r.right() <= limit + 0.5,
-                                "{vw}: help right {} > limit {limit}",
-                                r.right()
-                            );
-                            assert!(r.height() < 2.0 * 11.0 * 1.6, "{vw}: more than two rows");
-                            assert!(r.bottom() < rect.bottom());
-                        }
-                    }
-                });
-            }));
-        }
-    }
-
-    /// The edge table is well formed: twelve distinct mid-edge views, each
-    /// joining two cube corners that differ in exactly one coordinate.
-    #[test]
-    fn cube_edge_table_is_well_formed() {
-        assert_eq!(CUBE_EDGES.len(), 12);
-        let mut views: Vec<StandardView> = Vec::new();
-        for e in &CUBE_EDGES {
-            assert!(e.a < 8 && e.b < 8, "corner index out of range");
-            let a = cube_corner(e.a);
-            let b = cube_corner(e.b);
-            let diffs = (0..3).filter(|&k| (a[k] - b[k]).abs() > 1e-12).count();
-            assert_eq!(diffs, 1, "corners {}–{} are not a cube edge", e.a, e.b);
-            assert!(
-                StandardView::EDGES.contains(&e.view),
-                "{:?} is not a mid-edge view",
-                e.view
-            );
-            assert!(!views.contains(&e.view), "duplicate edge view {:?}", e.view);
-            views.push(e.view);
-        }
-        assert_eq!(views.len(), StandardView::EDGES.len());
-    }
-
-    /// Each edge's view direction matches the axes its corners share: the two
-    /// fixed coordinates carry the view's signs, the varying one is zero.
-    #[test]
-    fn cube_edge_views_match_their_fixed_corner_axes() {
-        for e in &CUBE_EDGES {
-            let a = cube_corner(e.a);
-            let b = cube_corner(e.b);
-            let d = e.view.eye_dir();
-            for k in 0..3 {
-                if (a[k] - b[k]).abs() > 1e-12 {
-                    assert!(
-                        d[k].abs() < 1e-9,
-                        "{:?}: varying axis {k} should be the zero axis",
-                        e.view
-                    );
-                } else {
-                    assert!(
-                        d[k].abs() > 0.5,
-                        "{:?}: fixed axis {k} should dominate",
-                        e.view
-                    );
-                    assert_eq!(
-                        d[k] > 0.0,
-                        a[k] > 0.0,
-                        "{:?}: sign mismatch on axis {k}",
-                        e.view
-                    );
-                }
-            }
-        }
-    }
-
-    /// `cube_pick` resolves corner → edge → face in that priority order.
-    #[test]
-    fn cube_pick_prefers_corner_then_edge_then_face() {
-        let corners: Vec<egui::Pos2> = (0..8)
-            .map(|i| {
-                let c = cube_corner(i);
-                egui::pos2(50.0 + c[0] as f32 * 50.0, 50.0 + c[1] as f32 * 50.0)
-            })
-            .collect();
-        let edge = StandardView::FrontTop;
-        let edges = vec![(edge, egui::pos2(0.0, 50.0), egui::pos2(100.0, 50.0))];
-        let face = StandardView::Front;
-        let faces = vec![(
-            face,
-            [
-                egui::pos2(0.0, 0.0),
-                egui::pos2(100.0, 0.0),
-                egui::pos2(100.0, 100.0),
-                egui::pos2(0.0, 100.0),
-            ],
-        )];
-        // Near a corner → Iso, even though the point is also inside the edge band.
-        assert_eq!(
-            cube_pick(egui::pos2(2.0, 2.0), &corners, &edges, &faces),
-            Some(StandardView::Iso)
-        );
-        // On the mid-edge band → the edge view.
-        assert_eq!(
-            cube_pick(egui::pos2(50.0, 50.0), &corners, &edges, &faces),
-            Some(edge)
-        );
-        // Face interior, away from corners and edges → the face view.
-        assert_eq!(
-            cube_pick(egui::pos2(50.0, 90.0), &corners, &edges, &faces),
-            Some(face)
-        );
-        // Outside every zone → nothing.
-        assert_eq!(
-            cube_pick(egui::pos2(500.0, 500.0), &corners, &edges, &faces),
-            None
-        );
-    }
 
     // ── Mouse binding table (Change 2) ──────────────────────────────────
 

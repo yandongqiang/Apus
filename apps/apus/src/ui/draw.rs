@@ -628,7 +628,6 @@ pub fn viewport_input(
     ctx: &egui::Context,
     response: &egui::Response,
     rect: egui::Rect,
-    gizmo_rect: egui::Rect,
 ) -> bool {
     if !app.draw.modeling {
         return false;
@@ -649,7 +648,7 @@ pub fn viewport_input(
     app.draw.hover = app.draw.demo_hover.or_else(|| {
         response
             .hover_pos()
-            .filter(|p| !gizmo_rect.contains(*p) && !over_panel(*p))
+            .filter(|p| !over_panel(*p))
             .and_then(|p| app.snap_at_plane(local(p), [w, h], false, Some(plane)))
     });
     // Keyboard: only with no text-edit focus (the coordinate box owns
@@ -670,12 +669,11 @@ pub fn viewport_input(
     if response.secondary_clicked()
         && response
             .interact_pointer_pos()
-            .is_some_and(|p| !gizmo_rect.contains(p) && !over_panel(p))
+            .is_some_and(|p| !over_panel(p))
     {
         app.draw_finish();
     } else if response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
-        && !gizmo_rect.contains(pos)
         && !over_panel(pos)
     {
         match app.snap_at_plane(local(pos), [w, h], false, Some(plane)) {

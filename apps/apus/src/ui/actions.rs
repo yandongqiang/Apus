@@ -38,7 +38,6 @@ impl ViewportApp {
         let v = self.view_prefs;
         self.camera.ortho = !v.perspective;
         self.camera.fov = (v.fov_degrees as f64).to_radians();
-        self.display.show_global_axes = v.origin_axes;
     }
 
     pub(crate) fn new(
@@ -73,7 +72,6 @@ impl ViewportApp {
             selected: SelectionSet::default(),
             selection: SelectionState::None,
             display: ResultDisplayState {
-                show_global_axes: settings.view.origin_axes,
                 ..ResultDisplayState::default()
             },
             messages,

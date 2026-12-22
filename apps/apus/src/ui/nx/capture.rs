@@ -12,7 +12,7 @@
 //!   background (the key colour is replaced by alpha afterwards, so
 //!   antialiased edges against it can fringe — partial).  Legend and a
 //!   title block (project, result, deformation scale, date) can be
-//!   included or excluded; the view cube / tabs, help text and stage
+//!   included or excluded; the stage
 //!   strip are always suppressed in the image.  Preset views
 //!   (front / top / side / iso) can be captured as a batch.
 //! * **Deformation animation**: displacement snapshots from the static
@@ -266,7 +266,7 @@ impl CaptureUi {
     }
 
     /// A capture job is running: the viewport draws clean (no gizmos,
-    /// help text or stage strip) and dialogs are hidden.
+    /// stage strip) and dialogs are hidden.
     pub fn capturing(&self) -> bool {
         self.job.is_some()
     }
@@ -1466,7 +1466,7 @@ fn capture_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
                 }
             });
             ui.label(theme::small(tr(
-                "PNG of the viewport only (view cube, help text and stage strip are excluded). 1x is the native framebuffer size; 2x / 4x upscale it (nearest neighbour) — there is no higher-resolution offscreen re-render (partial). White / transparent render with the light palette; transparent edges can fringe. Settings are saved in the project file, the folder in the app settings.",
+                "PNG of the viewport only (the stage strip is excluded). 1x is the native framebuffer size; 2x / 4x upscale it (nearest neighbour) — there is no higher-resolution offscreen re-render (partial). White / transparent render with the light palette; transparent edges can fringe. Settings are saved in the project file, the folder in the app settings.",
             )));
         });
     app.capture.capture_dialog = open;
@@ -2037,7 +2037,7 @@ mod tests {
             "Pushover result has too few steps",
             "No moving-load results (define a moving load case and analyse)",
             "Moving-load animation has too few positions",
-            "PNG of the viewport only (view cube, help text and stage strip are excluded). 1x is the native framebuffer size; 2x / 4x upscale it (nearest neighbour) — there is no higher-resolution offscreen re-render (partial). White / transparent render with the light palette; transparent edges can fringe. Settings are saved in the project file, the folder in the app settings.",
+            "PNG of the viewport only (the stage strip is excluded). 1x is the native framebuffer size; 2x / 4x upscale it (nearest neighbour) — there is no higher-resolution offscreen re-render (partial). White / transparent render with the light palette; transparent edges can fringe. Settings are saved in the project file, the folder in the app settings.",
             "Display only: snapshots are interpolated, nothing is re-solved. Static ramps the selected result; stages / time history / pushover / moving load need their results first. GIF colours are quantised to a 256-colour palette and frames are downscaled to 960 px (partial); PNG frames keep the capture scale. Settings are saved in the project file, the folder in the app settings.",
         ];
         let missing: Vec<&&str> = strings.iter().filter(|s| i18n::zh(s).is_none()).collect();

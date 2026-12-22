@@ -100,19 +100,33 @@ pub fn show_inspector(app: &mut ViewportApp, root: &mut egui::Ui) {
     // GUI optimisation round: drawn inside an egui_dock tab (`ui::dock`).
     (|ui: &mut egui::Ui| {
         // ──── Header row: mode switcher (compact segmented control) ——————
+        // Narrow panel (default 1200 px window): the three labelled
+        // buttons + Hide overflow the ~210 px panel and clip Outline.
+        // Below the width the full strip needs, fall back to icon-only
+        // buttons (label in the tooltip) so nothing is cut off.
+        let compact_strip = ui.available_width() < 318.0;
         ui.horizontal(|ui| {
             ui.set_min_height(theme::ROW_HEIGHT);
             ui.spacing_mut().item_spacing.x = 2.0;
             for mode in RightPanelMode::ALL {
                 let selected = app.right_panel_mode == mode;
-                if icons::icon_text_button(ui, mode.icon(), mode.label(), selected, true).clicked()
-                {
+                let clicked = if compact_strip {
+                    icons::icon_toggle(ui, mode.icon(), selected, mode.label()).clicked()
+                } else {
+                    icons::icon_text_button(ui, mode.icon(), mode.label(), selected, true).clicked()
+                };
+                if clicked {
                     app.set_right_panel_mode(mode);
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let hide_label = if compact_strip {
+                    "\u{25b6}".to_string()
+                } else {
+                    tr("\u{25b6} Hide").to_string()
+                };
                 if ui
-                    .button(tr("\u{25b6} Hide"))
+                    .button(hide_label)
                     .on_hover_text(tr("Hide the right panel (Ctrl+I)"))
                     .clicked()
                 {
@@ -752,7 +766,6 @@ fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 tr("Local axes (selected)"),
             );
             ui.checkbox(&mut app.display.show_grid, tr("Ground grid"));
-            ui.checkbox(&mut app.display.show_global_axes, tr("Global axes"));
             ui.checkbox(&mut app.display.show_node_labels, tr("Node labels"));
             ui.separator();
             ui.label(theme::body(tr("Internal-force diagrams")).strong());
@@ -773,34 +786,67 @@ fn show_add_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
         .default_open(true)
         .show(ui, |ui| {
             ui.label(tr("Add node:"));
-            let node_field = entry_width(ui);
-            ui.horizontal_wrapped(|ui| {
-                ui.label("x:");
-                ui.add(egui::TextEdit::singleline(&mut app.new_node_x).desired_width(node_field));
-                ui.label("y:");
-                ui.add(egui::TextEdit::singleline(&mut app.new_node_y).desired_width(node_field));
-                ui.label("z:");
-                ui.add(egui::TextEdit::singleline(&mut app.new_node_z).desired_width(node_field));
-                if ui.button(tr("Add node")).clicked() {
-                    app.add_node_from_input();
-                }
-            });
+            // Explicit rows instead of `horizontal_wrapped`: the wrapped
+            // layout decides from a TextEdit's minimum size, so at the
+            // default ~210 px panel the z field overflowed the panel
+            // edge instead of wrapping.  Narrow panel: x/y on one row,
+            // z + button on the next; wide panel: one row sized to fit.
+            let avail = ui.available_width();
+            if avail < 360.0 {
+                let field = ((avail - 52.0) / 2.0).clamp(48.0, 84.0);
+                ui.horizontal(|ui| {
+                    ui.label("x:");
+                    ui.add(egui::TextEdit::singleline(&mut app.new_node_x).desired_width(field));
+                    ui.label("y:");
+                    ui.add(egui::TextEdit::singleline(&mut app.new_node_y).desired_width(field));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("z:");
+                    ui.add(egui::TextEdit::singleline(&mut app.new_node_z).desired_width(field));
+                    if ui.button(tr("Add node")).clicked() {
+                        app.add_node_from_input();
+                    }
+                });
+            } else {
+                let field = ((avail - 157.0) / 3.0).clamp(48.0, 110.0);
+                ui.horizontal(|ui| {
+                    ui.label("x:");
+                    ui.add(egui::TextEdit::singleline(&mut app.new_node_x).desired_width(field));
+                    ui.label("y:");
+                    ui.add(egui::TextEdit::singleline(&mut app.new_node_y).desired_width(field));
+                    ui.label("z:");
+                    ui.add(egui::TextEdit::singleline(&mut app.new_node_z).desired_width(field));
+                    if ui.button(tr("Add node")).clicked() {
+                        app.add_node_from_input();
+                    }
+                });
+            }
             ui.separator();
             ui.label(tr("Add member:"));
-            let member_field = entry_width(ui);
-            ui.horizontal_wrapped(|ui| {
-                ui.label("N i:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.new_member_i).desired_width(member_field),
-                );
-                ui.label("N j:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.new_member_j).desired_width(member_field),
-                );
+            let avail = ui.available_width();
+            if avail < 300.0 {
+                let field = ((avail - 72.0) / 2.0).clamp(48.0, 84.0);
+                ui.horizontal(|ui| {
+                    ui.label("N i:");
+                    ui.add(egui::TextEdit::singleline(&mut app.new_member_i).desired_width(field));
+                    ui.label("N j:");
+                    ui.add(egui::TextEdit::singleline(&mut app.new_member_j).desired_width(field));
+                });
                 if ui.button(tr("Add member")).clicked() {
                     app.add_member_from_input();
                 }
-            });
+            } else {
+                let field = ((avail - 155.0) / 2.0).clamp(48.0, 110.0);
+                ui.horizontal(|ui| {
+                    ui.label("N i:");
+                    ui.add(egui::TextEdit::singleline(&mut app.new_member_i).desired_width(field));
+                    ui.label("N j:");
+                    ui.add(egui::TextEdit::singleline(&mut app.new_member_j).desired_width(field));
+                    if ui.button(tr("Add member")).clicked() {
+                        app.add_member_from_input();
+                    }
+                });
+            }
         });
 }
 

@@ -90,7 +90,8 @@ impl StandardView {
     ];
 
     /// The six axis-aligned cube faces, the twelve mid-edge views and `Iso` —
-    /// the full set exposed by the view-cube gizmo (faces + edges + corner).
+    /// the full preset set (faces + edges + corner; kept after the
+    /// view cube was removed in U1, 45° views have no toolbar entry).
     /// Deliberately a superset of [`ALL`](Self::ALL): the View menu keeps
     /// showing the four primary presets.
     pub const CUBE: [StandardView; 19] = [
@@ -116,7 +117,7 @@ impl StandardView {
     ];
 
     /// The twelve mid-edge views (Phase P7-2): 45° two-axis views, one per
-    /// cube edge, reachable by clicking an edge of the view-cube gizmo.
+    /// cube edge (no direct UI entry since U1 removed the view cube).
     pub const EDGES: [StandardView; 12] = [
         StandardView::FrontTop,
         StandardView::FrontRight,
@@ -289,7 +290,7 @@ impl Camera3D {
         self.depth_extent = diag;
     }
 
-    /// Tight, orientation-aware framing (view tabs): aim at the box centre and
+    /// Tight, orientation-aware framing: aim at the box centre and
     /// choose the distance so that all eight corners of the box fit inside the
     /// view with a small margin, for the current orientation and projection.
     /// `aspect` = viewport width / height.

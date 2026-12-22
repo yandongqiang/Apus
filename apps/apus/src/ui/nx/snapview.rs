@@ -586,7 +586,6 @@ pub fn viewport_input(
     ctx: &egui::Context,
     response: &egui::Response,
     rect: egui::Rect,
-    gizmo_rect: egui::Rect,
 ) {
     let (w, h) = (rect.width() as f64, rect.height() as f64);
     let local = |p: egui::Pos2| {
@@ -608,14 +607,12 @@ pub fn viewport_input(
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("nx_snap_pick_active"), target));
         app.snapview.hover = response
             .hover_pos()
-            .filter(|p| !gizmo_rect.contains(*p))
             .and_then(|p| app.snap_at(local(p), [w, h], target.nodes_only()));
         if esc || response.secondary_clicked() {
             app.snapview.pick = None;
             app.snapview.hover = None;
         } else if response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
-            && !gizmo_rect.contains(pos)
         {
             match app.snap_at(local(pos), [w, h], target.nodes_only()) {
                 Some(r) => match app.apply_pick(target, r) {

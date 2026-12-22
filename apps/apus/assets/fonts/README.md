@@ -21,3 +21,11 @@ polish round — they rendered as tofu boxes).  Subset with
 --unicodes="U+2076,U+2081,U+2082,U+2083,U+2084,U+2092,U+2218,U+25B8,U+2713,U+2715,U+2717,U+1D40,U+2716,U+21B7"
 --output-file=DejaVuSans-Symbols.ttf --no-hinting --desubroutinize`.
 Registered as the last fallback in both families.
+
+`NotoSansSC-Bold-Subset.otf` — subset of **Noto Sans SC Bold**
+(`notofonts/noto-cjk`, `Sans/SubsetOTF/SC/NotoSansSC-Bold.otf`), same
+coverage and OFL 1.1 licence as the regular subset above.  Added in U1
+(2026-12-22) for true-bold headings; registered as the
+`noto-sans-sc-bold` font family in `apps/apus/src/ui/fonts.rs`, while
+the regular subset became the first Proportional family so Latin and
+CJK share one weight.

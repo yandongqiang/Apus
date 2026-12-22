@@ -25,8 +25,9 @@
 
 use egui;
 
-use super::icons;
+use super::commands::Command;
 use super::theme::{self, TextPalette};
+use super::{icons, lucide};
 use crate::ViewportApp;
 use apus::i18n::tr;
 
@@ -68,6 +69,7 @@ pub fn show_title_bar(app: &mut ViewportApp, root: &mut egui::Ui) {
 
         ui.horizontal(|ui| {
             project_title(app, ui);
+            controls.extend(quick_access(app, ui));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Added first in the right-to-left layout → right-most, so the
                 // controls sit at the far right, after the panel toggles.
@@ -92,6 +94,64 @@ fn project_title(app: &ViewportApp, ui: &mut egui::Ui) {
         ui.label(theme::header(tr("\u{25cf}")).color(text.stale))
             .on_hover_text(tr("Unsaved changes"));
     }
+}
+
+/// Quick-access row (U1): new / open / save / undo / redo / run / AI
+/// with Lucide glyphs — undo/redo get a visible home here (they had
+/// only shortcuts in the Ribbon shell).  Run uses the brand orange.
+fn quick_access(app: &mut ViewportApp, ui: &mut egui::Ui) -> Vec<egui::Rect> {
+    let mut rects = Vec::new();
+    ui.add_space(12.0);
+    let fg = ui.visuals().text_color();
+    let weak = ui.visuals().weak_text_color();
+    for (icon, cmd, hover) in [
+        ("file-plus", Command::New, "New"),
+        ("folder-open", Command::Open, "Open"),
+        ("save", Command::Save, "Save"),
+        ("undo-2", Command::Undo, "Undo"),
+        ("redo-2", Command::Redo, "Redo"),
+    ] {
+        let enabled = app.command_is_enabled(cmd);
+        let color = if enabled { fg } else { weak };
+        let resp = match lucide::image(icon, color, 16.0) {
+            Some(img) => ui.add_enabled(enabled, egui::Button::image(img).frame(false)),
+            None => ui.add_enabled(enabled, egui::Button::new(hover)),
+        }
+        .on_hover_text(match cmd.shortcut() {
+            Some(k) => format!("{} ({k})", tr(hover)),
+            None => tr(hover).to_string(),
+        });
+        if resp.clicked() {
+            app.execute_command(cmd, ui.ctx());
+        }
+        rects.push(resp.rect);
+    }
+    ui.separator();
+    let run_enabled = app.command_is_enabled(Command::RunAnalysis);
+    let run_color = if run_enabled {
+        theme::brand_orange(app.dark_mode)
+    } else {
+        weak
+    };
+    if let Some(img) = lucide::image("play", run_color, 16.0) {
+        let resp = ui
+            .add_enabled(run_enabled, egui::Button::image(img).frame(false))
+            .on_hover_text(tr("Run Analysis"));
+        if resp.clicked() {
+            app.execute_command(Command::RunAnalysis, ui.ctx());
+        }
+        rects.push(resp.rect);
+    }
+    if let Some(img) = lucide::image("sparkles", fg, 16.0) {
+        let resp = ui
+            .add(egui::Button::image(img).frame(false))
+            .on_hover_text(tr("AI Assistant"));
+        if resp.clicked() {
+            app.execute_command(Command::AiAssistant, ui.ctx());
+        }
+        rects.push(resp.rect);
+    }
+    rects
 }
 
 /// Small icon toggles for the three collapsible panels.

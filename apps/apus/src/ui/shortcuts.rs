@@ -52,8 +52,6 @@ pub struct Binding {
     /// `Command::id()` when this binding runs a registry command
     /// (cross-checked against `Command::shortcut()`).
     pub command_id: Option<&'static str>,
-    /// Shown in the generated viewport bottom help line.
-    pub in_help: bool,
 }
 
 const fn b(
@@ -68,7 +66,6 @@ const fn b(
         action_en,
         action_zh,
         command_id: None,
-        in_help: false,
     }
 }
 
@@ -85,48 +82,16 @@ const fn bc(
         action_en,
         action_zh,
         command_id: Some(command_id),
-        in_help: false,
     }
 }
 
-const fn bh(
-    keys: &'static str,
-    scope: Scope,
-    action_en: &'static str,
-    action_zh: &'static str,
-) -> Binding {
-    Binding {
-        keys,
-        scope,
-        action_en,
-        action_zh,
-        command_id: None,
-        in_help: true,
-    }
-}
-
-const fn bch(
-    keys: &'static str,
-    scope: Scope,
-    action_en: &'static str,
-    action_zh: &'static str,
-    command_id: &'static str,
-) -> Binding {
-    Binding {
-        keys,
-        scope,
-        action_en,
-        action_zh,
-        command_id: Some(command_id),
-        in_help: true,
-    }
-}
-
-/// Every binding, grouped by scope.  Handlers: global keys in
+/// Every binding, grouped by scope (U1: the viewport help line is
+/// gone; this table now feeds the manual ch.9 consistency test).  Handlers: global keys in
 /// `actions::handle_shortcuts` + `main.rs` (screenshot / palette),
 /// viewport gestures in `viewport.rs` (`drag_action` / `click_select`),
 /// F9 in snapview, stage arrows in results_view, palette keys in
 /// `palette.rs`, dialog Enter/Esc in `theme` footer components.
+#[allow(dead_code)] // manual/test source since U1
 pub const BINDINGS: &[Binding] = &[
     // ── Global ──
     bc("Ctrl+Z", Scope::Global, "undo", "撤销", "edit.undo"),
@@ -224,45 +189,45 @@ pub const BINDINGS: &[Binding] = &[
         "snap.toggle",
     ),
     // ── Viewport gestures + keys (help line) ──
-    bh("L-click", Scope::Viewport, "select", "选择"),
-    bh(
+    b("L-click", Scope::Viewport, "select", "选择"),
+    b(
         "L-drag",
         Scope::Viewport,
         "box select (right-to-left: crossing)",
         "框选（右向左：交叉）",
     ),
-    bh("Shift/Ctrl+L-click", Scope::Viewport, "add", "加选"),
-    bh("Ctrl+Shift+L-click", Scope::Viewport, "remove", "减选"),
-    bh("M-drag", Scope::Viewport, "pan", "平移"),
-    bh("Shift+M-drag", Scope::Viewport, "orbit", "旋转"),
-    bh("R-drag", Scope::Viewport, "pan", "平移"),
-    bh("Wheel", Scope::Viewport, "zoom", "缩放"),
-    bch(
+    b("Shift/Ctrl+L-click", Scope::Viewport, "add", "加选"),
+    b("Ctrl+Shift+L-click", Scope::Viewport, "remove", "减选"),
+    b("M-drag", Scope::Viewport, "pan", "平移"),
+    b("Shift+M-drag", Scope::Viewport, "orbit", "旋转"),
+    b("R-drag", Scope::Viewport, "pan", "平移"),
+    b("Wheel", Scope::Viewport, "zoom", "缩放"),
+    bc(
         "Z",
         Scope::Viewport,
         "zoom window",
         "窗口缩放",
         "view.zoom_window",
     ),
-    bch(
+    bc(
         "Shift+Z",
         Scope::Viewport,
         "previous view",
         "上一视图",
         "view.previous",
     ),
-    bch("R", Scope::Viewport, "reset", "重置视图", "view.reset"),
-    bch("F", Scope::Viewport, "fit", "全图", "view.fit"),
-    bch(
+    bc("R", Scope::Viewport, "reset", "重置视图", "view.reset"),
+    bc("F", Scope::Viewport, "fit", "全图", "view.fit"),
+    bc(
         "Shift+F",
         Scope::Viewport,
         "zoom to selection",
         "缩放至选择集",
         "view.zoom_selection",
     ),
-    bh("1-7", Scope::Viewport, "views", "标准视图"),
-    bh("R-click", Scope::Viewport, "menu", "菜单"),
-    bch(
+    b("1-7", Scope::Viewport, "views", "标准视图"),
+    b("R-click", Scope::Viewport, "menu", "菜单"),
+    bc(
         "Esc",
         Scope::Viewport,
         "clear selection",
@@ -376,18 +341,6 @@ pub const BINDINGS: &[Binding] = &[
     ),
 ];
 
-/// Generated viewport bottom help line in the current UI language:
-/// `keys: action` pairs joined by ` | `, from the `in_help` bindings.
-pub fn help_line() -> String {
-    let zh = apus::i18n::is_zh();
-    BINDINGS
-        .iter()
-        .filter(|x| x.in_help)
-        .map(|x| format!("{}: {}", x.keys, if zh { x.action_zh } else { x.action_en }))
-        .collect::<Vec<_>>()
-        .join(" | ")
-}
-
 /// Help line while a polygon selection is being drawn.
 pub fn polygon_help_line() -> String {
     if apus::i18n::is_zh() {
@@ -473,19 +426,5 @@ mod tests {
             );
         }
         assert!(manual.contains("320"), "manual command count updated");
-    }
-
-    #[test]
-    fn help_line_is_generated_bilingual() {
-        let _guard = crate::ui::LANG_TEST_LOCK.lock().unwrap();
-        apus::i18n::set_lang(apus::i18n::Lang::En);
-        let en = help_line();
-        assert!(en.contains("Shift+F: zoom to selection"), "{en}");
-        assert!(en.contains("L-drag: box select"), "{en}");
-        apus::i18n::set_lang(apus::i18n::Lang::Zh);
-        let zh = help_line();
-        assert!(zh.contains("Shift+F: 缩放至选择集"), "{zh}");
-        assert!(zh.contains("框选"), "{zh}");
-        apus::i18n::set_lang(apus::i18n::Lang::Zh);
     }
 }

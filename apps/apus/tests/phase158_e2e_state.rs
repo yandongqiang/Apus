@@ -476,14 +476,12 @@ fn display_overlay_toggles_independent_of_mode() {
         show_undeformed: false,
         show_local_axes: false,
         show_grid: false,
-        show_global_axes: false,
         show_node_labels: false,
         ..Default::default()
     };
     assert!(!d.show_undeformed);
     assert!(!d.show_local_axes);
     assert!(!d.show_grid);
-    assert!(!d.show_global_axes);
     assert!(!d.show_node_labels);
 }
 

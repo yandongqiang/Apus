@@ -565,7 +565,7 @@ pub struct WgpuResources {
     uniform_slots: u64,
     uniform_bg: wgpu::BindGroup,
     post_buf: wgpu::Buffer,
-    /// Per-frame vertices (grid + global axes only).
+    /// Per-frame vertices (grid only).
     vertex_buf: wgpu::Buffer,
     /// Cached scene mesh on the GPU (re-uploaded only when its id changes).
     mesh_gpu: MeshGpu,
@@ -1352,7 +1352,7 @@ enum Draw {
 /// Which vertex buffer a draw reads.
 #[derive(Clone, Copy)]
 enum Buf {
-    /// Per-frame (grid + axes).
+    /// Per-frame (grid).
     Frame,
     /// Cached scene mesh.
     Mesh,
@@ -1478,7 +1478,7 @@ impl CallbackTrait for SceneCallback {
             }
             u
         };
-        // Draw order: axes, scene lines, overlay lines, grid (as before).
+        // Draw order: scene lines, overlay lines, grid.
         let mut frame_chunks: Vec<(u64, &[f32])> = Vec::with_capacity(2);
         let push_frame_lines = |batch: &'_ super::gl_renderer::LineBatch,
                                 uniforms: &mut Vec<Uniforms>,
@@ -1500,13 +1500,6 @@ impl CallbackTrait for SceneCallback {
             });
             *cursor += bytes;
         };
-        push_frame_lines(&geom.axes, &mut uniforms, &mut draws, &mut cursor);
-        if !geom.axes.verts.is_empty() {
-            frame_chunks.push((
-                0,
-                &geom.axes.verts[..geom.axes.verts.len() / seg_floats * seg_floats],
-            ));
-        }
         for (which, gpu, mesh) in [
             (Buf::Mesh, &res.mesh_gpu, &*geom.mesh),
             (Buf::Overlay, &res.overlay_gpu, &*geom.overlay),

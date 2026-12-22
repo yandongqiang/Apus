@@ -1,7 +1,7 @@
-//! View ▸ View Options (view-options round): dialog for the viewport view
-//! options — corner triad, origin axes, view cube, tab strip, perspective
-//! projection + perspective FOV.  Changes apply immediately and are persisted
-//! in the settings file under `"view"`.
+//! View ▸ View Options: dialog for the viewport view options — corner
+//! triad, perspective projection + FOV, selection and interface
+//! settings.  Changes apply immediately and are persisted in the
+//! settings file under `"view"`.
 
 use apus::i18n::{tr, trf};
 
@@ -16,15 +16,6 @@ pub fn settings_ui(app: &mut ViewportApp, ui: &mut egui::Ui) -> bool {
     ui.checkbox(&mut v.corner_triad, tr("Global axes (corner)"))
         .on_hover_text(tr(
             "Screen-corner global-axes triad (bottom-left): X red, Y green, Z blue",
-        ));
-    ui.checkbox(&mut v.origin_axes, tr("Global axes (origin)"))
-        .on_hover_text(tr(
-            "Axes at the model origin (length scales with the model)",
-        ));
-    ui.checkbox(&mut v.view_cube, tr("View cube"));
-    ui.checkbox(&mut v.view_tabs, tr("View tabs"))
-        .on_hover_text(tr(
-            "Standard-view tabs next to the view cube; clicking a tab fits the model",
         ));
     ui.separator();
     ui.checkbox(&mut v.perspective, tr("Perspective projection"))

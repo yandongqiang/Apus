@@ -157,8 +157,6 @@ pub(super) struct LineBatch {
 pub struct GlGeometry {
     /// Column-major view-projection matrix.
     pub(super) mvp: [f32; 16],
-    /// Global axes (per frame, opaque).
-    pub(super) axes: LineBatch,
     /// Faded ground grid (per frame, blended).
     pub(super) grid: LineBatch,
     /// Cached scene mesh.
@@ -1891,7 +1889,7 @@ fn build_overlay_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
 
 impl GlGeometry {
     /// Per-frame part: view-projection matrix, section-cut planes, the faded
-    /// ground grid and the global axes, around the cached meshes.
+    /// ground grid, around the cached meshes.
     fn frame(
         camera: &Camera3D,
         display: &ResultDisplayState,
@@ -1908,16 +1906,10 @@ impl GlGeometry {
             clip: false,
             verts: Vec::new(),
         };
-        let mut axes = LineBatch {
-            width: 2.5 * ppp,
-            blend: false,
-            clip: false,
-            verts: Vec::new(),
-        };
 
         // ── Section cut (Phase P5) ──
         // A single user clip plane, applied via `gl_ClipDistance[0]`.  The
-        // grid and global axes are deliberately exempt (see their batch's
+        // grid is deliberately exempt (see its batch's
         // `clip` flag); solids, markers and overlay lines are clipped.
         let clip_plane = if display.section_cut.enabled {
             display.section_cut.gpu_plane()
@@ -1960,23 +1952,10 @@ impl GlGeometry {
             }
         }
 
-        // ── Global axes ── (drawn before the blended grid so they win the
-        // depth test where they overlap a grid line)
-        if display.show_global_axes {
-            // Length scales with the model (view-options round), see
-            // `display::origin_axis_length`.
-            let l = apus::display::origin_axis_length(camera.depth_extent);
-            let o = [0.0, 0.0, 0.0];
-            push_line(&mut axes.verts, o, [l, 0.0, 0.0], rgba(pal.axis_x));
-            push_line(&mut axes.verts, o, [0.0, l, 0.0], rgba(pal.axis_y));
-            push_line(&mut axes.verts, o, [0.0, 0.0, l], rgba(pal.axis_z));
-        }
-
         let (forward, _, _) = camera.basis();
         let eye = camera.render_eye();
         Self {
             mvp: camera.view_projection(aspect),
-            axes,
             grid,
             mesh,
             overlay,
@@ -2029,18 +2008,13 @@ impl GlGeometry {
         GeomCache::default().geometry(&inp, camera, aspect)
     }
 
-    /// Line batches in draw order: axes (opaque, wins coincident depth), the
-    /// depth-tested scene + selection overlay lines, then the blended grid.
+    /// Line batches in draw order: the depth-tested scene + selection
+    /// overlay lines, then the blended grid.
     /// Empty batches are skipped.
     pub(super) fn line_batches(&self) -> impl Iterator<Item = &LineBatch> {
-        [
-            &self.axes,
-            &self.mesh.lines,
-            &self.overlay.lines,
-            &self.grid,
-        ]
-        .into_iter()
-        .filter(|b| !b.verts.is_empty())
+        [&self.mesh.lines, &self.overlay.lines, &self.grid]
+            .into_iter()
+            .filter(|b| !b.verts.is_empty())
     }
 
     /// Orthographic linear-depth mapping `depth = z_clip * a + b`
@@ -3557,7 +3531,7 @@ mod tests {
     }
 
     #[test]
-    fn geometry_has_axes_grid_and_solid_members() {
+    fn geometry_has_grid_and_solid_members() {
         let cam = Camera3D::fit([0.0, 0.0, 0.0], [3.0, 1.0, 1.0]);
         let s = scene();
         let d = ResultDisplayState::default();
@@ -3573,8 +3547,8 @@ mod tests {
             1.0,
             ViewportPalette::dark(),
         );
-        // Axes + grid lines.
-        assert_eq!(batches(&geom).len(), 2);
+        // Grid lines only (origin axes removed in U1).
+        assert_eq!(batches(&geom).len(), 1);
         // One prism worth of triangles; the two nodes are screen-space
         // markers (point sprites), not model-sized spheres.
         assert_eq!(solids(&geom).len(), PRISM_VERTS * FLOATS_PER_VERTEX);
@@ -3685,9 +3659,9 @@ mod tests {
             1.0,
             ViewportPalette::dark(),
         );
-        // No members/nodes; grid and axes remain (both enabled by default).
+        // No members/nodes; grid remains.
         assert!(solids(&geom).is_empty());
-        assert_eq!(batches(&geom).len(), 2);
+        assert_eq!(batches(&geom).len(), 1);
     }
 
     #[test]
@@ -3719,7 +3693,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_scene_still_produces_grid_axes_and_node_sphere() {
+    fn empty_scene_still_produces_grid_and_node_sphere() {
         let cam = Camera3D::default();
         let mut m = EditModel::new();
         let _ = m.add_node(0.0, 0.0, 0.0).unwrap();
@@ -3736,7 +3710,7 @@ mod tests {
             1.0,
             ViewportPalette::dark(),
         );
-        assert_eq!(batches(&geom).len(), 2);
+        assert_eq!(batches(&geom).len(), 1);
         assert!(solids(&geom).is_empty());
         assert_eq!(points(&geom).len(), FLOATS_PER_POINT);
     }
@@ -4002,8 +3976,8 @@ mod tests {
             1.0,
             ViewportPalette::dark(),
         );
-        // Axes + support hatching + grid.
-        assert_eq!(batches(&geom).len(), 3);
+        // Support hatching + grid.
+        assert_eq!(batches(&geom).len(), 2);
         assert!(solids(&geom).iter().all(|v| v.is_finite()));
         assert!(contains_colour(&solids(&geom), rgba(pal.support)));
         assert!(contains_colour(&solids(&geom), rgba(pal.load_f)));
@@ -4049,7 +4023,7 @@ mod tests {
         assert!(solids(&geom).iter().all(|v| v.is_finite()));
         assert!(contains_colour(&solids(&geom), rgba(pal.def_member)));
         assert!(has_point_colour(&points(&geom), rgba(pal.def_node)));
-        assert_eq!(batches(&geom).len(), 2); // axes + grid only
+        assert_eq!(batches(&geom).len(), 1); // grid only
     }
 
     #[test]
@@ -4095,10 +4069,10 @@ mod tests {
             1.0,
             ViewportPalette::dark(),
         );
-        // axes + scene lines (support hatching) + selection overlay (local
+        // scene lines (support hatching) + selection overlay (local
         // triad + selected-member diagram strips) + grid.
-        assert_eq!(batches(&geom).len(), 4);
-        let overlay = batches(&geom)[2];
+        assert_eq!(batches(&geom).len(), 3);
+        let overlay = batches(&geom)[1];
         assert!(std::ptr::eq(overlay, &geom.overlay.lines));
         assert!(!overlay.blend);
         assert!(overlay.verts.len() > 6 * FLOATS_PER_VERTEX);
@@ -4126,12 +4100,12 @@ mod tests {
             ViewportPalette::dark(),
         );
         assert!(geom.clip_plane.is_none());
-        // axes (no clip) then grid (no clip).
-        assert_eq!(batches(&geom).len(), 2);
+        // grid only (no clip).
+        assert_eq!(batches(&geom).len(), 1);
         assert!(batches(&geom).iter().all(|b| !b.clip));
     }
 
-    /// Enabled cut ⇒ plane present; solids + overlay clipped, grid/axes exempt.
+    /// Enabled cut ⇒ plane present; solids + overlay clipped, grid exempt.
     #[test]
     fn section_cut_marks_batches_and_sets_plane() {
         let cam = Camera3D::default();
@@ -4158,12 +4132,11 @@ mod tests {
         assert_eq!(&plane[..3], &[1.0, 0.0, 0.0]);
         assert_eq!(plane[3], 1.5);
 
-        // axes[0] and grid[3] are exempt; scene / overlay lines are clipped.
-        assert_eq!(batches(&geom).len(), 4);
+        // grid[2] is exempt; scene / overlay lines are clipped.
+        assert_eq!(batches(&geom).len(), 3);
         let b = batches(&geom);
-        assert!(!b[0].clip, "axes should be exempt");
-        assert!(b[1].clip && b[2].clip, "overlay lines should be clipped");
-        assert!(!b[3].clip, "grid should be exempt");
+        assert!(b[0].clip && b[1].clip, "overlay lines should be clipped");
+        assert!(!b[2].clip, "grid should be exempt");
     }
 
     /// A flipped cut passes a negated plane so a positive clip distance still

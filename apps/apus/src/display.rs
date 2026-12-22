@@ -297,8 +297,6 @@ pub struct ResultDisplayState {
     pub show_local_axes: bool,
     /// Show the ground grid.
     pub show_grid: bool,
-    /// Show global axes.
-    pub show_global_axes: bool,
     /// Show node labels.
     pub show_node_labels: bool,
     /// Show element (member) number labels (Civil NX *Element Numbering*).
@@ -356,7 +354,6 @@ impl Default for ResultDisplayState {
             show_undeformed: true,
             show_local_axes: true,
             show_grid: true,
-            show_global_axes: true,
             show_node_labels: true,
             show_element_labels: false,
             show_diagrams: false,
@@ -836,12 +833,9 @@ pub fn contour_color(t: f64) -> [u8; 3] {
 pub struct ViewPrefs {
     /// Screen-corner global-axes triad (bottom-left, Civil NX style).
     pub corner_triad: bool,
-    /// Global axes at the model origin (`ResultDisplayState::show_global_axes`).
-    pub origin_axes: bool,
-    /// Clickable view cube (bottom-right).
-    pub view_cube: bool,
-    /// Standard-view tab strip next to the view cube.
-    pub view_tabs: bool,
+    // U1: origin_axes / view_cube / view_tabs removed (model-window
+    // simplification); old settings files carrying them load fine —
+    // serde ignores unknown fields and nothing else is lost.
     /// Perspective projection (`false` = orthographic / parallel).
     pub perspective: bool,
     /// Perspective field-of-view in degrees (Civil NX's Display Option
@@ -928,9 +922,6 @@ impl Default for ViewPrefs {
     fn default() -> Self {
         Self {
             corner_triad: true,
-            origin_axes: true,
-            view_cube: true,
-            view_tabs: true,
             perspective: Self::DEFAULT_PERSPECTIVE,
             fov_degrees: Self::DEFAULT_FOV_DEGREES,
             crossing_by_direction: Self::DEFAULT_CROSSING,
@@ -940,18 +931,6 @@ impl Default for ViewPrefs {
             hover_info: true,
             box_live_limit: Self::DEFAULT_BOX_LIVE_LIMIT,
         }
-    }
-}
-
-/// Length (model units) of the global axes drawn at the origin for a model
-/// whose bounding-box diagonal is `diag`: 8 % of the diagonal, at least
-/// 0.25, so they are readable on a 400 m bridge (≈ 32 m) and on a 2 m frame
-/// alike.  `diag ≤ 0` (unknown / empty) → 1.
-pub fn origin_axis_length(diag: f64) -> f64 {
-    if diag.is_finite() && diag > 0.0 {
-        (0.08 * diag).max(0.25)
-    } else {
-        1.0
     }
 }
 

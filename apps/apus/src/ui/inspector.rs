@@ -752,7 +752,6 @@ fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 tr("Local axes (selected)"),
             );
             ui.checkbox(&mut app.display.show_grid, tr("Ground grid"));
-            ui.checkbox(&mut app.display.show_global_axes, tr("Global axes"));
             ui.checkbox(&mut app.display.show_node_labels, tr("Node labels"));
             ui.separator();
             ui.label(theme::body(tr("Internal-force diagrams")).strong());

@@ -576,13 +576,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 339 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 339);
+        // All 336 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 336);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/339");
+        println!("commands with a Ribbon location: {located}/336");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -734,6 +734,9 @@ mod tests {
         // Elastic Link / Soil Spring notes only (one-sided kinds now
         // iterated per component); counts unchanged 136/267/158,
         // commands 339.
+        // U1 model-window simplification removes the Global Axes /
+        // View Cube / View Tabs extras (done) and their commands;
+        // -> 133/267/158 (558), commands 336.
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.

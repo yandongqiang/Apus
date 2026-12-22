@@ -16,7 +16,7 @@
 use egui;
 
 use super::commands::Command;
-use super::icons::{self, IconFn};
+use super::lucide;
 use super::theme;
 use crate::ViewportApp;
 use apus::i18n::{tr, trs};
@@ -221,9 +221,15 @@ fn header(app: &ViewportApp, ui: &mut egui::Ui) {
     let _ = app;
 }
 
-/// A full-width action row: fixed-size icon + label (consistent sizes).
-fn action_row(ui: &mut egui::Ui, icon: IconFn, label: &str, hint: &str) -> bool {
-    let resp = icons::icon_text_button(ui, icon, label, false, true);
+/// A full-width action row: Lucide icon + label (U1).
+fn action_row(ui: &mut egui::Ui, icon: &str, label: &str, hint: &str) -> bool {
+    let fg = ui.visuals().text_color();
+    let text = theme::body(label.to_string());
+    let button = match lucide::image(icon, fg, 16.0) {
+        Some(img) => egui::Button::image_and_text(img, text).frame(false),
+        None => egui::Button::new(text).frame(false),
+    };
+    let resp = ui.add(button);
     let resp = if hint.is_empty() {
         resp
     } else {
@@ -240,10 +246,10 @@ fn section(ui: &mut egui::Ui, title: String) {
 
 fn actions_column(app: &ViewportApp, ui: &mut egui::Ui, action: &mut Option<Action>) {
     section(ui, trf!("New / Open", "新建 / 打开"));
-    if action_row(ui, icons::new_file, &Command::New.label(), "") {
+    if action_row(ui, "file-plus", &Command::New.label(), "") {
         *action = Some(Action::Command(Command::New));
     }
-    if action_row(ui, icons::open_folder, &Command::Open.label(), "") {
+    if action_row(ui, "folder-open", &Command::Open.label(), "") {
         *action = Some(Action::Command(Command::Open));
     }
 
@@ -274,18 +280,18 @@ fn actions_column(app: &ViewportApp, ui: &mut egui::Ui, action: &mut Option<Acti
         Command::General(super::nx::general::GenTool::Frame),
         Command::General(super::nx::general::GenTool::Truss),
     ] {
-        if action_row(ui, icons::cube, &cmd.label(), "") {
+        if action_row(ui, "wand-sparkles", &cmd.label(), "") {
             *action = Some(Action::Command(cmd));
         }
     }
 
     section(ui, trf!("Help & AI", "帮助与 AI"));
-    if action_row(ui, icons::agent, &Command::AiAssistant.label(), "") {
+    if action_row(ui, "sparkles", &Command::AiAssistant.label(), "") {
         *action = Some(Action::Command(Command::AiAssistant));
     }
     if action_row(
         ui,
-        icons::outline,
+        "book-open",
         &trf!("User manual (online)", "用户手册（在线）"),
         MANUAL_URL,
     ) {

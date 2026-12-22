@@ -28,13 +28,23 @@ pub const CJK_FONT: &str = "noto-sans-sc-subset";
 /// Name of the symbol font entry in egui's font definitions.
 pub const SYMBOL_FONT: &str = "dejavu-sans-symbols";
 
+/// Name of the bold subset entry (U1: true bold headings).
+pub const BOLD_FONT: &str = "noto-sans-sc-bold-subset";
+
 /// The subset font bytes.
 pub static CJK_FONT_BYTES: &[u8] = include_bytes!("../../assets/fonts/NotoSansSC-Subset.otf");
 
 /// The symbol font bytes (DejaVu Sans subset: ✓ ✗ ✕ ✖ ▸ ∘ ↷ ⁶ ᵀ ₁₂₃₄ ₒ).
 pub static SYMBOL_FONT_BYTES: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-Symbols.ttf");
 
-/// egui's default fonts with the CJK and symbol fallbacks appended.
+/// Bold subset bytes (same coverage as the regular subset).
+pub static BOLD_FONT_BYTES: &[u8] = include_bytes!("../../assets/fonts/NotoSansSC-Bold-Subset.otf");
+
+/// Font definitions (U1): Noto Sans SC first in Proportional so Latin,
+/// digits and CJK share one family/weight (egui's Ubuntu-Light made
+/// mixed lines jump in weight); monospace keeps Hack first.  A bold
+/// family ([`super::theme::BOLD_FAMILY`]) carries the Bold subset for
+/// headings — egui's `.strong()` only strengthens colour.
 pub fn definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
@@ -42,14 +52,27 @@ pub fn definitions() -> FontDefinitions {
         std::sync::Arc::new(FontData::from_static(CJK_FONT_BYTES)),
     );
     fonts.font_data.insert(
+        BOLD_FONT.to_owned(),
+        std::sync::Arc::new(FontData::from_static(BOLD_FONT_BYTES)),
+    );
+    fonts.font_data.insert(
         SYMBOL_FONT.to_owned(),
         std::sync::Arc::new(FontData::from_static(SYMBOL_FONT_BYTES)),
     );
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
-        let list = fonts.families.entry(family).or_default();
-        list.push(CJK_FONT.to_owned());
-        list.push(SYMBOL_FONT.to_owned());
-    }
+    let prop = fonts.families.entry(FontFamily::Proportional).or_default();
+    prop.insert(0, CJK_FONT.to_owned());
+    prop.push(SYMBOL_FONT.to_owned());
+    let mono = fonts.families.entry(FontFamily::Monospace).or_default();
+    mono.push(CJK_FONT.to_owned());
+    mono.push(SYMBOL_FONT.to_owned());
+    fonts.families.insert(
+        FontFamily::Name(super::theme::BOLD_FAMILY.into()),
+        vec![
+            BOLD_FONT.to_owned(),
+            CJK_FONT.to_owned(),
+            SYMBOL_FONT.to_owned(),
+        ],
+    );
     fonts
 }
 
@@ -73,13 +96,16 @@ mod tests {
     ];
 
     #[test]
-    fn cjk_font_is_a_fallback_in_both_families() {
+    fn noto_first_in_proportional_and_bold_family_registered() {
         let defs = definitions();
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            let list = &defs.families[&family];
-            assert_eq!(list.last().map(String::as_str), Some(SYMBOL_FONT));
-            assert!(list.len() > 2, "egui defaults + CJK must stay first");
-        }
+        let prop = &defs.families[&FontFamily::Proportional];
+        assert_eq!(prop.first().map(String::as_str), Some(CJK_FONT));
+        assert_eq!(prop.last().map(String::as_str), Some(SYMBOL_FONT));
+        let mono = &defs.families[&FontFamily::Monospace];
+        assert_eq!(mono.last().map(String::as_str), Some(SYMBOL_FONT));
+        assert!(mono.iter().any(|f| f == CJK_FONT));
+        let bold = &defs.families[&FontFamily::Name(super::super::theme::BOLD_FAMILY.into())];
+        assert_eq!(bold.first().map(String::as_str), Some(BOLD_FONT));
     }
 
     /// Lay out CJK and symbol text with the real font and check every glyph

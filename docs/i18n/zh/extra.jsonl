@@ -16,7 +16,7 @@
 {"en": "Axis views stay in the chosen projection: the toggle is not forced by the view.", "zh": "轴测/正交视图保持当前投影：切换视图不会强制改变投影。"}
 {"en": "Orthographic", "zh": "正交"}
 {"en": "Projection: {}", "zh": "投影：{}"}
-{"en": "Iso here; Front/Top/Right/Back/Left/Bottom via the view cube, view tabs and palette", "zh": "此处为等轴测；前/顶/右/后/左/底视图通过视图方块、视图选项卡和命令面板切换"}
+{"en": "Iso here; Front/Top/Right/Back/Left/Bottom via the view toolbar and palette", "zh": "此处为等轴测；前/顶/右/后/左/底视图通过视图方块、视图选项卡和命令面板切换"}
 {"en": "extra (not a Civil NX command); default off (orthographic)", "zh": "附加（非 Civil NX 命令）；默认关闭（正交）"}
 {"en": "Global Axes (Corner)", "zh": "整体坐标轴（角落）"}
 {"en": "View Cube", "zh": "视图方块"}

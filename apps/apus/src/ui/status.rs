@@ -117,6 +117,24 @@ pub fn show_status_line(app: &mut ViewportApp, root: &mut egui::Ui) {
         ui.horizontal(|ui| {
             collapse_toggle(app, ui);
             ui.separator();
+            // U1: operation hints (modeling / pick / polygon) moved out
+            // of the viewport into the status bar; no permanent help
+            // line anywhere (shortcut table lives in the manual).
+            let hint = super::draw::help_text(app)
+                .or_else(|| super::nx::snapview::help_text(app))
+                .or_else(|| {
+                    app.select_ui
+                        .polygon
+                        .is_some()
+                        .then(super::shortcuts::polygon_help_line)
+                });
+            if let Some(hint) = hint {
+                ui.add(
+                    egui::Label::new(theme::small(hint).color(theme::accent(app.dark_mode)))
+                        .truncate(),
+                );
+                ui.separator();
+            }
             if app.job_running() {
                 super::jobs::status_widget(app, ui);
                 ui.separator();

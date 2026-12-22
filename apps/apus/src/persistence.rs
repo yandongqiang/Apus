@@ -378,7 +378,7 @@ pub struct AppSettings {
         skip_serializing_if = "crate::display::RenderQuality::is_default"
     )]
     pub render: crate::display::RenderQuality,
-    /// Viewport view options (corner axes, origin axes, view cube / tabs,
+    /// Viewport view options (corner triad,
     /// perspective).  Additive (view-options round): absent → defaults;
     /// written only when they differ from the defaults.
     #[serde(default, skip_serializing_if = "crate::display::ViewPrefs::is_default")]
@@ -1045,16 +1045,21 @@ mod tests {
         assert!(warning.is_none());
         assert_eq!(old.view, ViewPrefs::default());
         assert!(!old.view.perspective, "Civil NX default: parallel view");
-        assert!(
-            old.view.corner_triad
-                && old.view.origin_axes
-                && old.view.view_cube
-                && old.view.view_tabs
-        );
+        assert!(old.view.corner_triad);
+        // U1: settings files carrying the removed view_cube / view_tabs /
+        // origin_axes fields still load, other settings intact.
+        std::fs::write(
+            &path,
+            br#"{"dark_mode":false,"view":{"view_cube":false,"view_tabs":false,"origin_axes":false,"perspective":true}}"#,
+        )
+        .unwrap();
+        let (legacy, warning) = load_settings_or_default(&path);
+        assert!(warning.is_none());
+        assert!(!legacy.dark_mode && legacy.view.perspective && legacy.view.corner_triad);
 
         std::fs::write(&path, br#"{"dark_mode":true,"view":{"perspective":true}}"#).unwrap();
         let (partial, _) = load_settings_or_default(&path);
-        assert!(partial.view.perspective && partial.view.corner_triad && partial.view.view_tabs);
+        assert!(partial.view.perspective && partial.view.corner_triad);
 
         // Out-of-range perspective FOV from a hand-edited file clamps back.
         std::fs::write(&path, br#"{"view":{"fov_degrees":999.0}}"#).unwrap();
@@ -1070,7 +1075,6 @@ mod tests {
         let changed = AppSettings {
             view: ViewPrefs {
                 corner_triad: false,
-                view_tabs: false,
                 perspective: true,
                 ..ViewPrefs::default()
             },

@@ -122,14 +122,8 @@ pub enum Command {
     StandardView(StandardView),
     /// Toggle the ground grid overlay.
     ToggleGrid,
-    /// Toggle the global axes overlay.
-    ToggleGlobalAxes,
     /// Toggle the corner triad (view-options round).
     ToggleCornerTriad,
-    /// Toggle the clickable view cube (view-options round).
-    ToggleViewCube,
-    /// Toggle the standard-view tab strip (view-options round).
-    ToggleViewTabs,
     /// Toggle perspective / orthographic projection (view-options round).
     TogglePerspective,
     /// Open the View Options dialog (view-options round).
@@ -341,7 +335,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 339] = [
+    pub const ALL: [Command; 336] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -377,10 +371,7 @@ impl Command {
         Command::StandardView(StandardView::Left),
         Command::StandardView(StandardView::Bottom),
         Command::ToggleGrid,
-        Command::ToggleGlobalAxes,
         Command::ToggleCornerTriad,
-        Command::ToggleViewCube,
-        Command::ToggleViewTabs,
         Command::TogglePerspective,
         Command::ViewOptions,
         Command::ToggleNodeLabels,
@@ -714,10 +705,7 @@ impl Command {
             Command::ResetView => "view.reset".into(),
             Command::StandardView(v) => format!("view.standard.{}", slug(v.label())),
             Command::ToggleGrid => "view.grid".into(),
-            Command::ToggleGlobalAxes => "view.global_axes".into(),
             Command::ToggleCornerTriad => "view.corner_triad".into(),
-            Command::ToggleViewCube => "view.view_cube".into(),
-            Command::ToggleViewTabs => "view.view_tabs".into(),
             Command::TogglePerspective => "view.perspective".into(),
             Command::ViewOptions => "view.options".into(),
             Command::ToggleNodeLabels => "view.node_labels".into(),
@@ -833,10 +821,7 @@ impl Command {
                 apus::i18n::trs(v.label())
             ),
             Command::ToggleGrid => "Toggle Ground Grid".into(),
-            Command::ToggleGlobalAxes => "Toggle Global Axes".into(),
             Command::ToggleCornerTriad => "Toggle Global Axes (Corner)".into(),
-            Command::ToggleViewCube => "Toggle View Cube".into(),
-            Command::ToggleViewTabs => "Toggle View Tabs".into(),
             Command::TogglePerspective => "Toggle Perspective Projection".into(),
             Command::ViewOptions => "View Options\u{2026}".into(),
             Command::ToggleNodeLabels => "Toggle Node Labels".into(),
@@ -951,10 +936,7 @@ impl Command {
             | Command::ResetView
             | Command::StandardView(_)
             | Command::ToggleGrid
-            | Command::ToggleGlobalAxes
             | Command::ToggleCornerTriad
-            | Command::ToggleViewCube
-            | Command::ToggleViewTabs
             | Command::TogglePerspective
             | Command::ViewOptions
             | Command::ToggleNodeLabels
@@ -1392,21 +1374,8 @@ impl ViewportApp {
             Command::ResetView => self.camera.reset(),
             Command::StandardView(view) => self.set_standard_view(view),
             Command::ToggleGrid => self.display.show_grid = !self.display.show_grid,
-            Command::ToggleGlobalAxes => {
-                self.view_prefs.origin_axes = !self.view_prefs.origin_axes;
-                self.apply_view_prefs();
-                self.persist_settings();
-            }
             Command::ToggleCornerTriad => {
                 self.view_prefs.corner_triad = !self.view_prefs.corner_triad;
-                self.persist_settings();
-            }
-            Command::ToggleViewCube => {
-                self.view_prefs.view_cube = !self.view_prefs.view_cube;
-                self.persist_settings();
-            }
-            Command::ToggleViewTabs => {
-                self.view_prefs.view_tabs = !self.view_prefs.view_tabs;
                 self.persist_settings();
             }
             Command::TogglePerspective => {
@@ -1697,13 +1666,13 @@ mod tests {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 339);
+        assert_eq!(out.len(), 336);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 339, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 336, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);

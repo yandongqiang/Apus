@@ -156,7 +156,7 @@ struct ViewportApp {
     render_quality_open: bool,
     /// View ▸ View Options dialog open (view-options round).
     view_options_open: bool,
-    /// Persisted view options (corner triad, origin axes, view cube / tabs,
+    /// Persisted view options (corner triad,
     /// perspective + perspective FOV).
     view_prefs: apus::display::ViewPrefs,
     /// Window geometry for persistence (GUI round G4): native points,
@@ -604,6 +604,9 @@ impl eframe::App for ViewportApp {
             ui::nx::ribbon::show_ribbon(self, root);
         }
 
+        // U1: thin view toolbar under the Ribbon (both shells).
+        ui::view_toolbar::show_view_toolbar(self, root);
+
         // ── Update banner (release D3, non-modal, dismissible) ────────
         ui::update::show_banner(self, root);
 
@@ -975,6 +978,8 @@ fn main() -> eframe::Result {
             ui::theme::apply_theme(&cc.egui_ctx, settings.dark_mode);
             cc.egui_ctx.set_zoom_factor(settings.ui_font_scale());
             ui::fonts::install(&cc.egui_ctx);
+            // U1: Lucide SVG icon rasterisation.
+            egui_extras::install_image_loaders(&cc.egui_ctx);
             // Change 1: round the borderless window's corners natively via DWM
             // (Windows 11).  The window exists by the time the app creator runs,
             // so its handle is looked up here; a failure is only cosmetic and is

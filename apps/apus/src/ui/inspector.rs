@@ -1,5 +1,7 @@
-//! Right-hand panel: Inspector | Agent | Outline (Phase 159-B). //! //! A compact mode switcher at the top selects one of three modes: //! //! * **Inspector** —— the context-sensitive property editing, selected by the //!   active [`WorkModule`](super::module::WorkModule).  The entity-editing code //!   was split out of the former monolithic `show_selection_section` so that //!   geometry/support editing (Model) and load editing (Load) can live on //!   separate tabs while sharing the same handlers. //! * **Agent** —— an honest, disconnected placeholder for a future assistant. //!   It never fakes a connection and never mutates the model. //! * **Outline** —— a compact read-only summary of the model, built from the //!   existing model data. //! //! Switching modes is pure view state: it never touches the model, the //!selection or the analysis.
-use super::icons::{self, IconFn};
+//! Right-hand Inspector panel: context-sensitive property editing,
+//! selected by the active [`WorkModule`](super::module::WorkModule).
+//! (U2 removed the dead Agent placeholder and Outline summary;
+//! the real AI assistant is its own dock tab.)
 use super::layout;
 use super::module::WorkModule;
 use super::nx::p2::{fmt_num, unit_drag};
@@ -19,68 +21,24 @@ use apus::units::Quantity;
 use egui;
 use structural_analysis::Dof3D;
 
-/// Which of the three right-panel modes is active.
+/// Right-panel mode.  U2 de-duplication: the dead Agent placeholder and
+/// the Outline summary were removed (the real AI assistant is its own
+/// dock tab; counts live in the status bar / Works tree), so the
+/// Properties pane always shows the Inspector.  The type and the
+/// persisted index stay so old settings load: every stored value
+/// (0 Inspector, 1 Agent, 2 Outline) maps to Inspector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RightPanelMode {
-    /// Context-sensitive property inspector (module-dependent).
     #[default]
     Inspector,
-    /// Reserved AI assistant surface (disconnected placeholder).
-    Agent,
-    /// Compact read-only model summary.
-    Outline,
 }
 
 impl RightPanelMode {
-    /// All modes in switcher order.
-    pub const ALL: [RightPanelMode; 3] = [
-        RightPanelMode::Inspector,
-        RightPanelMode::Agent,
-        RightPanelMode::Outline,
-    ];
-
-    /// Short switcher label.
-    pub const fn label(self) -> &'static str {
-        match self {
-            RightPanelMode::Inspector => "Inspector",
-            RightPanelMode::Agent => "Agent",
-            RightPanelMode::Outline => "Outline",
-        }
-    }
-
-    /// Leading glyph for the mode-switcher button.
-    pub const fn icon(self) -> IconFn {
-        match self {
-            RightPanelMode::Inspector => icons::sliders,
-            RightPanelMode::Agent => icons::agent,
-            RightPanelMode::Outline => icons::table,
-        }
-    }
-
-    /// Stable index of this mode, used to persist the active mode (Phase 159-D).
     pub const fn index(self) -> u8 {
-        match self {
-            RightPanelMode::Inspector => 0,
-            RightPanelMode::Agent => 1,
-            RightPanelMode::Outline => 2,
-        }
+        0
     }
-
-    /// Resolve a persisted index back to a mode; an unset or out-of-range value
-    /// falls back to the default mode (Phase 159-D).
-    pub const fn from_index(index: Option<u8>) -> Self {
-        match index {
-            Some(0) => RightPanelMode::Inspector,
-            Some(1) => RightPanelMode::Agent,
-            Some(2) => RightPanelMode::Outline,
-            _ => RightPanelMode::Inspector,
-        }
-    }
-}
-impl ViewportApp {
-    /// Switch the right-panel mode.     ///     /// Pure view state: it deliberately leaves the model, the selection and     /// the analysis result untouched, so switching modes can never mutate the     ///project (Phase 159-B, B4).
-    pub(crate) fn set_right_panel_mode(&mut self, mode: RightPanelMode) {
-        self.right_panel_mode = mode;
+    pub const fn from_index(_index: Option<u8>) -> Self {
+        RightPanelMode::Inspector
     }
 }
 
@@ -100,52 +58,11 @@ pub fn show_inspector(app: &mut ViewportApp, root: &mut egui::Ui) {
     // GUI optimisation round: drawn inside an egui_dock tab (`ui::dock`).
     (|ui: &mut egui::Ui| {
         // ──── Header row: mode switcher (compact segmented control) ——————
-        // Narrow panel (default 1200 px window): the three labelled
-        // buttons + Hide overflow the ~210 px panel and clip Outline.
-        // Below the width the full strip needs, fall back to icon-only
-        // buttons (label in the tooltip) so nothing is cut off.
-        let compact_strip = ui.available_width() < 318.0;
-        ui.horizontal(|ui| {
-            ui.set_min_height(theme::ROW_HEIGHT);
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for mode in RightPanelMode::ALL {
-                let selected = app.right_panel_mode == mode;
-                let clicked = if compact_strip {
-                    icons::icon_toggle(ui, mode.icon(), selected, mode.label()).clicked()
-                } else {
-                    icons::icon_text_button(ui, mode.icon(), mode.label(), selected, true).clicked()
-                };
-                if clicked {
-                    app.set_right_panel_mode(mode);
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let hide_label = if compact_strip {
-                    "\u{25b6}".to_string()
-                } else {
-                    tr("\u{25b6} Hide").to_string()
-                };
-                if ui
-                    .button(hide_label)
-                    .on_hover_text(tr("Hide the right panel (Ctrl+I)"))
-                    .clicked()
-                {
-                    app.inspector_collapsed = true;
-                }
-            });
-        });
-        ui.separator();
         egui::ScrollArea::vertical().show(ui, |ui| {
             //  Make the content fill the panel's width.  A resizable
             // side panel is only a stable fixed point at the width the user drags it to when its content is at least that wide; content narrower than the panel lets egui shrink the panel back down to its minimum every frame.
             ui.set_min_width(ui.available_width());
-            match app.right_panel_mode {
-                RightPanelMode::Inspector => {
-                    show_module_inspector(app, ui);
-                }
-                RightPanelMode::Agent => show_agent_placeholder(app, ui),
-                RightPanelMode::Outline => show_outline(app, ui),
-            }
+            show_module_inspector(app, ui);
         });
 
         //  Publish the live panel width for layout-preset persistence
@@ -189,109 +106,6 @@ fn show_module_inspector(app: &mut ViewportApp, ui: &mut egui::Ui) {
     }
     ui.separator();
     show_camera_section(app, ui);
-}
-
-// ──── Agent (reserved, honestly disconnected) ——————————————————————————————————————————————————————————  /// Agent mode: a clearly-labelled, non-functional placeholder. /// /// There is deliberately **no** LLM / HTTP / fake behaviour here: the status /// is "Not connected", the input and command-preview region are disabled, and ///the note forwards the user to the (already real) command layer.
-fn show_agent_placeholder(app: &ViewportApp, ui: &mut egui::Ui) {
-    let text = TextPalette::for_theme(app.dark_mode);
-    ui.label(theme::header(tr("Agent")));
-    ui.horizontal(|ui| {
-        ui.label(
-            theme::body(tr("\u{25cf} Not connected"))
-                .color(text.stale)
-                .strong(),
-        );
-    });
-    ui.label(
-        theme::body(tr(
-            "This surface reserves the AI-assistant panel. No model is connected.",
-        ))
-        .color(text.help),
-    );
-    ui.separator();
-
-    //Disabled input + command-preview region (non-interactive by design).
-    ui.add_enabled_ui(false, |ui| {
-        let mut prompt = String::new();
-        ui.add(
-            egui::TextEdit::singleline(&mut prompt)
-                .hint_text(tr("Ask the agent to modify the model\u{2026}"))
-                .desired_width(ui.available_width()),
-        );
-        ui.add_space(6.0);
-        ui.label(theme::small(tr("Command preview")));
-        let mut preview = String::new();
-        ui.add(
-            egui::TextEdit::singleline(&mut preview)
-                .hint_text(tr("no command"))
-                .desired_width(ui.available_width()),
-        );
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let _ = ui.button(tr("Run"));
-            let _ = ui.button(tr("Cancel"));
-        });
-    });
-    ui.separator();
-    ui.label(         theme::small(             tr("When implemented, AI commands will be dispatched through the same command layer as the palette and menus (Ctrl+Shift+P) \u{2014} never by editing the model directly."),         )         .color(text.help),     );
-}
-
-// ──── Outline (compact read-only summary) ——————————————————————————————————————————————————————————————————  ///Outline mode: model counts, groups and the selected entity path.
-fn show_outline(app: &ViewportApp, ui: &mut egui::Ui) {
-    let text = TextPalette::for_theme(app.dark_mode);
-    ui.label(theme::header(tr("Outline")));
-    let Some(model) = app.project.model.as_ref() else {
-        ui.label(egui::RichText::new(tr("No model loaded")).color(text.help));
-        return;
-    };
-    let summary = ModelSummary::from_model(model);
-    ui.label(theme::body(tr("Model")).strong());
-    ui.label(trf!("Nodes ({})", "节点 ({})", summary.n_nodes));
-    ui.label(trf!("Members ({})", "构件 ({})", summary.n_members));
-    ui.label(trf!("Supports ({})", "支承 ({})", summary.n_supports));
-    ui.label(trf!(
-        "Loads ({})",
-        "荷载 ({})",
-        summary.n_nodal_loads + summary.n_member_loads
-    ));
-    ui.separator();
-    ui.label(theme::body(tr("Selection")).strong());
-    match app.selected.primary() {
-        SelectionState::Node(id) => {
-            ui.label(trf!("Model / Nodes / N{}", "模型 / 节点 / N{}", id.0));
-        }
-        SelectionState::Member(id) => {
-            ui.label(trf!("Model / Members / M{}", "模型 / 构件 / M{}", id.0));
-        }
-        SelectionState::Plate(id) => {
-            ui.label(trf!("Model / Plates / P{}", "模型 / 板单元 / P{}", id.0));
-        }
-        SelectionState::Solid(id) => {
-            ui.label(trf!("Model / Solids / S{}", "模型 / 实体单元 / S{}", id.0));
-        }
-        SelectionState::None => {
-            ui.label(egui::RichText::new(tr("(nothing selected)")).color(text.help));
-        }
-    }
-    if app.selected.len() > 1 {
-        ui.label(
-            theme::small(trf!(
-                "+{} more selected",
-                "另有 {} 个已选",
-                app.selected.len() - 1
-            ))
-            .color(text.help),
-        );
-    }
-    ui.separator();
-    ui.label(theme::body(tr("Analysis")).strong());
-    let (status, color) = match app.project.analysis_status() {
-        AnalysisStatus::Current => ("Current", text.ok),
-        AnalysisStatus::Stale => ("Stale \u{2014} re-run", text.stale),
-        AnalysisStatus::Failed => ("Failed", text.error),
-        AnalysisStatus::NeverSolved => ("Not run", text.help),
-    };
-    ui.label(egui::RichText::new(trs(status)).color(color));
 }
 
 // ──── Analysis ————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————  /// MIDAS/Abaqus-style analysis job panel. /// /// Presents the solve action, the current [`AnalysisStatus`], a model /// summary, the one solver option the crate really honours (the linear /// backend), a post-solve results summary, and a warnings/errors list. /// /// Shared with the centre workspace's **Analysis** module /// (`ui::workspace::show_analysis_content`), which calls this same function —— /// the body is *mirrored*, never duplicated, so both surfaces read the one /// `Project`.
@@ -786,40 +600,30 @@ fn show_add_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
         .default_open(true)
         .show(ui, |ui| {
             ui.label(tr("Add node:"));
-            // Explicit rows instead of `horizontal_wrapped`: the wrapped
-            // layout decides from a TextEdit's minimum size, so at the
-            // default ~210 px panel the z field overflowed the panel
-            // edge instead of wrapping.  Narrow panel: x/y on one row,
-            // z + button on the next; wide panel: one row sized to fit.
-            let avail = ui.available_width();
-            if avail < 360.0 {
-                let field = ((avail - 52.0) / 2.0).clamp(48.0, 84.0);
-                ui.horizontal(|ui| {
-                    ui.label("x:");
-                    ui.add(egui::TextEdit::singleline(&mut app.new_node_x).desired_width(field));
-                    ui.label("y:");
-                    ui.add(egui::TextEdit::singleline(&mut app.new_node_y).desired_width(field));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("z:");
-                    ui.add(egui::TextEdit::singleline(&mut app.new_node_z).desired_width(field));
-                    if ui.button(tr("Add node")).clicked() {
-                        app.add_node_from_input();
-                    }
-                });
-            } else {
-                let field = ((avail - 157.0) / 3.0).clamp(48.0, 110.0);
-                ui.horizontal(|ui| {
-                    ui.label("x:");
-                    ui.add(egui::TextEdit::singleline(&mut app.new_node_x).desired_width(field));
-                    ui.label("y:");
-                    ui.add(egui::TextEdit::singleline(&mut app.new_node_y).desired_width(field));
-                    ui.label("z:");
-                    ui.add(egui::TextEdit::singleline(&mut app.new_node_z).desired_width(field));
-                    if ui.button(tr("Add node")).clicked() {
-                        app.add_node_from_input();
-                    }
-                });
+            // U2: one `x, y, z` field (Enter or the button adds;
+            // parse errors show inline, text kept).
+            let mut add = false;
+            ui.horizontal(|ui| {
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut app.new_node_coord)
+                        .hint_text("x, y, z")
+                        .desired_width((ui.available_width() - 92.0).clamp(110.0, 220.0)),
+                );
+                if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    add = true;
+                }
+                if ui.button(tr("Add node")).clicked() {
+                    add = true;
+                }
+            });
+            if let Some(e) = &app.new_node_error {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    super::theme::small(format!("{}: {e}", tr("Invalid coordinate"))),
+                );
+            }
+            if add {
+                app.add_node_from_input();
             }
             ui.separator();
             ui.label(tr("Add member:"));
@@ -954,23 +758,19 @@ fn show_node_geometry(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit_m
     {
         let st = *model.settings();
         let d0 = st.coord_to_display([node.x, node.y, node.z]);
-        let [mut x, mut y, mut z] = d0;
+        let mut d = d0;
         ui.label(theme::small(format!(
             "{} ({})",
             st.coord_mode.label(),
             st.units.label(Quantity::Length)
         )));
-        ui.horizontal_wrapped(|ui| {
-            ui.label("x:");
-            ui.add(egui::DragValue::new(&mut x).speed(0.1).range(-1e6..=1e6));
-            ui.label("y:");
-            ui.add(egui::DragValue::new(&mut y).speed(0.1).range(-1e6..=1e6));
-            ui.label("z:");
-            ui.add(egui::DragValue::new(&mut z).speed(0.1).range(-1e6..=1e6));
-        });
-        if [x, y, z] != d0 {
+        // U2: selected-node coordinates use the same single
+        // `x, y, z` field as node creation (display coordinates;
+        // UCS/unit conversion unchanged).
+        super::coord::vec3_field(ui, ("inspector-node-coord", id.0), &mut d);
+        if d != d0 {
             changed = true;
-            let g = st.coord_from_display([x, y, z]);
+            let g = st.coord_from_display(d);
             new_coords = (g[0], g[1], g[2]);
         }
     }
@@ -1296,32 +1096,17 @@ fn show_member_geometry(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit
 
     // ──── Reference vector editing ————
     ui.collapsing(tr("Reference Vector"), |ui| {
-        egui::Grid::new("member_refvec_grid")
-            .num_columns(2)
-            .spacing([10.0, 4.0])
-            .show(ui, |ui| {
-                ui.label(tr("ref_x:"));
-                ui.add(
-                    egui::DragValue::new(&mut app.member_edit.ref_x)
-                        .speed(0.1)
-                        .range(-10.0..=10.0),
-                );
-                ui.end_row();
-                ui.label(tr("ref_y:"));
-                ui.add(
-                    egui::DragValue::new(&mut app.member_edit.ref_y)
-                        .speed(0.1)
-                        .range(-10.0..=10.0),
-                );
-                ui.end_row();
-                ui.label(tr("ref_z:"));
-                ui.add(
-                    egui::DragValue::new(&mut app.member_edit.ref_z)
-                        .speed(0.1)
-                        .range(-10.0..=10.0),
-                );
-                ui.end_row();
-            });
+        // U2: same-unit direction triple in one `x, y, z` field.
+        let mut v = [
+            app.member_edit.ref_x,
+            app.member_edit.ref_y,
+            app.member_edit.ref_z,
+        ];
+        if super::coord::vec3_field(ui, ("member-ref-vector", id.0), &mut v) {
+            app.member_edit.ref_x = v[0];
+            app.member_edit.ref_y = v[1];
+            app.member_edit.ref_z = v[2];
+        }
     });
     ui.horizontal_wrapped(|ui| {
         if ui.button(tr("Apply Changes")).clicked() {
@@ -2232,71 +2017,43 @@ mod tests {
         (app, a)
     }
     #[test]
-    fn mode_labels_default_and_icons() {
-        assert_eq!(RightPanelMode::ALL.len(), 3);
-        let labels: Vec<&str> = RightPanelMode::ALL.iter().map(|m| m.label()).collect();
-        assert_eq!(labels, vec!["Inspector", "Agent", "Outline"]);
+    fn mode_default_is_inspector() {
         assert_eq!(RightPanelMode::default(), RightPanelMode::Inspector);
-        for mode in RightPanelMode::ALL {
-            let _ = mode.icon();
+        assert_eq!(RightPanelMode::Inspector.index(), 0);
+    }
+
+    /// U2: every persisted index (0 Inspector, 1 former Agent,
+    /// 2 former Outline, unset, out-of-range) maps to Inspector.
+    #[test]
+    fn mode_index_maps_every_legacy_value_to_inspector() {
+        for index in [None, Some(0), Some(1), Some(2), Some(9)] {
+            assert_eq!(RightPanelMode::from_index(index), RightPanelMode::Inspector);
         }
     }
 
-    /// The persisted index round-trips for every mode, and an unset or     ///out-of-range value falls back to the default mode (Phase 159-D).
+    /// Drawing the Inspector headlessly must not panic and must
+    /// leave the selection and model intact.
     #[test]
-    fn mode_index_round_trips_and_tolerates_bad_values() {
-        for mode in RightPanelMode::ALL {
-            assert_eq!(RightPanelMode::from_index(Some(mode.index())), mode);
-        }
-        assert_eq!(RightPanelMode::from_index(None), RightPanelMode::Inspector);
-        assert_eq!(
-            RightPanelMode::from_index(Some(9)),
-            RightPanelMode::Inspector
-        );
-    }
-
-    /// Switching the right-panel mode must preserve the current selection and     ///never mutate the model (Phase 159-B, B4).
-    #[test]
-    fn switching_mode_preserves_selection_and_model() {
+    fn inspector_draws_headlessly() {
         let (mut app, a) = beam_app();
         app.select_only(SelectionState::Node(a));
         let fingerprint = app.project.model.as_ref().unwrap().fingerprint();
-        for mode in RightPanelMode::ALL {
-            app.set_right_panel_mode(mode);
-            assert_eq!(app.right_panel_mode, mode);
-            assert_eq!(
-                app.selected.primary(),
-                SelectionState::Node(a),
-                "switching to {mode:?} must keep the selection"
-            );
-            assert_eq!(
-                app.project.model.as_ref().unwrap().fingerprint(),
-                fingerprint,
-                "switching to {mode:?} must not touch the model"
-            );
-        }
-    }
-
-    /// Drawing each mode headlessly must not panic and must leave the     ///selection intact.
-    #[test]
-    fn all_modes_draw_headlessly() {
-        let (mut app, a) = beam_app();
-        app.select_only(SelectionState::Node(a));
         let ctx = egui::Context::default();
-        for mode in RightPanelMode::ALL {
-            app.set_right_panel_mode(mode);
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::pos2(0.0, 0.0),
-                    egui::vec2(1000.0, 700.0),
-                )),
-                ..Default::default()
-            };
-            crate::ui::discard_output(ctx.run_ui(input, |root| {
-                show_inspector(&mut app, root);
-            }));
-        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1000.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        crate::ui::discard_output(ctx.run_ui(input, |root| {
+            show_inspector(&mut app, root);
+        }));
         assert_eq!(app.selected.primary(), SelectionState::Node(a));
+        assert_eq!(
+            app.project.model.as_ref().unwrap().fingerprint(),
+            fingerprint
+        );
     }
 
     // ──── Load-case manager (app-level helpers) ————————————————————————————————————————————————————

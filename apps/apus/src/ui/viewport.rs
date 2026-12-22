@@ -1898,7 +1898,7 @@ fn draw_filter_indicator(app: &mut ViewportApp, ui: &mut egui::Ui, rect: egui::R
             });
         });
     if clicked {
-        app.view_options_open = true;
+        app.open_preferences(crate::ui::preferences::PrefSection::View);
     }
 }
 
@@ -2532,20 +2532,21 @@ pub fn show_quick_edit(app: &mut ViewportApp, ctx: &egui::Context) {
                         ))
                         .strong(),
                     );
-                    egui::Grid::new("quick_node_grid")
-                        .num_columns(2)
-                        .spacing([8.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label("x:");
-                            ui.add(egui::DragValue::new(&mut qe.x).speed(0.1).range(-1e6..=1e6));
-                            ui.end_row();
-                            ui.label("y:");
-                            ui.add(egui::DragValue::new(&mut qe.y).speed(0.1).range(-1e6..=1e6));
-                            ui.end_row();
-                            ui.label("z:");
-                            ui.add(egui::DragValue::new(&mut qe.z).speed(0.1).range(-1e6..=1e6));
-                            ui.end_row();
-                        });
+                    // U2: one `x, y, z` field, prefilled.
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut qe.coord)
+                            .hint_text("x, y, z")
+                            .desired_width(200.0),
+                    );
+                    if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        apply = true;
+                    }
+                    if let Some(e) = &qe.coord_error {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            super::theme::small(format!("{}: {e}", tr("Invalid coordinate"))),
+                        );
+                    }
                 }
                 SelectionState::Member(id) => {
                     ui.label(egui::RichText::new(trf!("Member M{}", "构件 M{}", id.0)).strong());
@@ -3635,7 +3636,7 @@ pub(crate) fn apply_gui3_demo(app: &mut ViewportApp) {
         "filter" => {
             app.sel_filter.nodes = false;
             app.select_all_visible();
-            app.view_options_open = true;
+            app.open_preferences(crate::ui::preferences::PrefSection::View);
             app.demo_box_band = Some(egui::Rect::from_min_size(
                 egui::pos2(500.0, 190.0),
                 egui::vec2(580.0, 460.0),

@@ -912,14 +912,13 @@ pub fn table_add_node(
     model: &EditModel,
     texts: &[String; 3],
 ) -> Result<(EditModel, NodeId), String> {
-    let mut d = [0.0; 3];
-    for (k, t) in texts.iter().enumerate() {
-        d[k] = if t.trim().is_empty() {
-            0.0
-        } else {
-            parse_cell(t)?
-        };
-    }
+    // U2: the new-row field is one `x, y, z` text (texts[0]);
+    // empty means the origin, as before.
+    let d = if texts[0].trim().is_empty() {
+        [0.0; 3]
+    } else {
+        structural_model::modeling::parse_vec3_input(&texts[0])?
+    };
     let p = model.settings().coord_from_display(d);
     let mut m = model.clone();
     let id = m.add_node(p[0], p[1], p[2]).map_err(|e| e.message())?;
@@ -1181,6 +1180,7 @@ impl ViewportApp {
 
     pub(crate) fn open_unit_dialog(&mut self) {
         self.p2.unit_dialog = Some(self.settings_now().units);
+        self.open_preferences(crate::ui::preferences::PrefSection::Units);
     }
 
     pub(crate) fn open_ucs_dialog(&mut self) {
@@ -1322,85 +1322,75 @@ pub fn status_units(app: &mut ViewportApp, ui: &mut egui::Ui) {
 
 /// Draw every open P2 window.
 pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
-    unit_dialog(app, ctx);
     ucs_dialog(app, ctx);
     op_window(app, ctx);
     query_window(app, ctx);
 }
 
-fn unit_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
-    let Some(mut draft) = app.p2.unit_dialog else {
-        return;
-    };
-    let mut open = true;
+/// Unit-system body (U2: hosted by Preferences \u{25b8} Units; draft
+/// OK/Cancel semantics unchanged, OK is one undo step).
+pub fn unit_settings_ui(app: &mut ViewportApp, ui: &mut egui::Ui) {
+    if app.p2.unit_dialog.is_none() {
+        app.p2.unit_dialog = Some(app.settings_now().units);
+    }
+    let mut draft = app.p2.unit_dialog.unwrap();
     let mut ok = false;
     let mut cancel = false;
-    egui::Window::new(tr("Unit System"))
-        .id(egui::Id::unique("nx_unit_dialog"))
-        .collapsible(false)
-        .resizable(false)
-        .dockable(ctx, egui::Id::unique("nx_unit_dialog"), tr("Unit System"))
-        .open(&mut open)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show_scrolled(ctx, |ui| {
-            egui::Grid::new("nx_unit_grid")
-                .num_columns(2)
-                .spacing([16.0, 6.0])
-                .show(ui, |ui| {
-                    ui.label(tr("Length"));
-                    unit_radio(ui, &mut draft.length, &LengthUnit::ALL, |u| u.symbol());
-                    ui.end_row();
-                    ui.label(tr("Force (Mass)"));
-                    unit_radio(ui, &mut draft.force, &ForceUnit::ALL, |u| u.symbol());
-                    ui.end_row();
-                    ui.label(tr("Heat"));
-                    unit_radio(ui, &mut draft.heat, &HeatUnit::ALL, |u| u.symbol());
-                    ui.end_row();
-                    ui.label(tr("Temperature"));
-                    unit_radio(ui, &mut draft.temperature, &TemperatureUnit::ALL, |u| {
-                        u.symbol()
-                    });
-                    ui.end_row();
+    {
+        egui::Grid::new("nx_unit_grid")
+            .num_columns(2)
+            .spacing([16.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(tr("Length"));
+                unit_radio(ui, &mut draft.length, &LengthUnit::ALL, |u| u.symbol());
+                ui.end_row();
+                ui.label(tr("Force (Mass)"));
+                unit_radio(ui, &mut draft.force, &ForceUnit::ALL, |u| u.symbol());
+                ui.end_row();
+                ui.label(tr("Heat"));
+                unit_radio(ui, &mut draft.heat, &HeatUnit::ALL, |u| u.symbol());
+                ui.end_row();
+                ui.label(tr("Temperature"));
+                unit_radio(ui, &mut draft.temperature, &TemperatureUnit::ALL, |u| {
+                    u.symbol()
                 });
-            ui.separator();
-            ui.label(
-                theme::small(trf!(
-                    "Moment {}  ·  Distributed {}  ·  Stress {}  ·  Density kg/m³ (fixed)",
-                    "弯矩 {}  ·  分布荷载 {}  ·  应力 {}  ·  密度 kg/m³（固定）",
-                    draft.label(Quantity::Moment),
-                    draft.label(Quantity::ForcePerLength),
-                    draft.label(Quantity::Stress)
-                ))
-                .color(ui.visuals().weak_text_color()),
-            );
-            ui.label(
-                theme::small(tr(
-                    "The model is stored in SI; units change display and input only.",
-                ))
-                .color(ui.visuals().weak_text_color()),
-            );
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(tr("OK")).clicked() {
-                    ok = true;
-                }
-                if ui.button(tr("Cancel")).clicked() {
-                    cancel = true;
-                }
-                if ui.button(tr("SI (N, m)")).clicked() {
-                    draft = UnitSystem::SI;
-                }
+                ui.end_row();
             });
+        ui.separator();
+        ui.label(
+            theme::small(trf!(
+                "Moment {}  ·  Distributed {}  ·  Stress {}  ·  Density kg/m³ (fixed)",
+                "弯矩 {}  ·  分布荷载 {}  ·  应力 {}  ·  密度 kg/m³（固定）",
+                draft.label(Quantity::Moment),
+                draft.label(Quantity::ForcePerLength),
+                draft.label(Quantity::Stress)
+            ))
+            .color(ui.visuals().weak_text_color()),
+        );
+        ui.label(
+            theme::small(tr(
+                "The model is stored in SI; units change display and input only.",
+            ))
+            .color(ui.visuals().weak_text_color()),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tr("OK")).clicked() {
+                ok = true;
+            }
+            if ui.button(tr("Cancel")).clicked() {
+                cancel = true;
+            }
+            if ui.button(tr("SI (N, m)")).clicked() {
+                draft = UnitSystem::SI;
+            }
         });
+    }
     if ok {
         let mut s = app.settings_now();
         s.units = draft;
         app.apply_settings(s, &trf!("Unit system: {}", "单位体系：{}", draft.summary()));
     }
-    app.p2.unit_dialog = if ok || cancel || !open {
-        None
-    } else {
-        Some(draft)
-    };
+    app.p2.unit_dialog = if ok || cancel { None } else { Some(draft) };
 }
 
 fn unit_radio<T: Copy + PartialEq>(
@@ -1432,9 +1422,8 @@ fn vec_row_pick(
 ) {
     ui.label(trs(label));
     ui.horizontal_wrapped(|ui| {
-        for c in v.iter_mut() {
-            ui.add(egui::DragValue::new(c).speed(0.1).max_decimals(6));
-        }
+        // U2: one `x, y, z` field (values are display units here).
+        crate::ui::coord::vec3_field(ui, ("vec_row", label), v);
         if let Some(t) = pick {
             super::snapview::pick_button(ui, t);
         }
@@ -2200,13 +2189,25 @@ pub fn editable_table(
     crate::ui::jobs::locked_scope(ui, locked, |ui| {
         ui.horizontal_wrapped(|ui| {
         ui.label(theme::small(tr("new")));
-        let n_inputs = if nodes { 3 } else { 2 };
-        for (k, field) in new_row.iter_mut().enumerate().take(n_inputs) {
-            ui.add(
-                egui::TextEdit::singleline(field)
-                    .desired_width(70.0)
-                    .hint_text(if nodes { ["x", "y", "z"][k] } else { ["i", "j", ""][k] }),
+        if nodes {
+            // U2: one `x, y, z` field for the new node row (existing
+            // rows keep per-cell editing).
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut new_row[0])
+                    .desired_width(170.0)
+                    .hint_text("x, y, z"),
             );
+            if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                add_clicked = true;
+            }
+        } else {
+            for (k, field) in new_row.iter_mut().enumerate().take(2) {
+                ui.add(
+                    egui::TextEdit::singleline(field)
+                        .desired_width(70.0)
+                        .hint_text(["i", "j"][k]),
+                );
+            }
         }
         if ui.button(tr("Add")).clicked() {
             add_clicked = true;
@@ -2465,7 +2466,7 @@ mod tests {
     fn table_add_rows() {
         let mut m = beam();
         kn_mm(&mut m);
-        let (m2, id) = table_add_node(&m, &["1000".into(), "".into(), "500".into()]).unwrap();
+        let (m2, id) = table_add_node(&m, &["1000, 0, 500".into(), "".into(), "".into()]).unwrap();
         let n = m2.node(id).unwrap();
         assert_eq!((n.x, n.y, n.z), (1.0, 0.0, 0.5));
         let (m3, e) =
@@ -2475,7 +2476,7 @@ mod tests {
             table_add_element(&m2, &["0".into(), "1".into(), String::new()]).is_err(),
             "duplicate"
         );
-        assert!(table_add_node(&m, &["x".into(), "".into(), "".into()]).is_err());
+        assert!(table_add_node(&m, &["x, 0, 0".into(), "".into(), "".into()]).is_err());
     }
 
     fn sel_members(ids: &[u32]) -> SelectionSet {

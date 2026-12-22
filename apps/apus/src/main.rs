@@ -82,9 +82,9 @@ struct ViewportApp {
     selection: SelectionState,
     display: ResultDisplayState,
     messages: Vec<AppMessage>,
-    new_node_x: String,
-    new_node_y: String,
-    new_node_z: String,
+    /// Add-node coordinate, one `x, y, z` field (U2).
+    new_node_coord: String,
+    new_node_error: Option<String>,
     new_member_i: String,
     new_member_j: String,
     member_edit: MemberEditBuffer,
@@ -102,13 +102,16 @@ struct ViewportApp {
     show_unsaved_dialog: bool,
     pending_action: PendingAction,
     history: EditHistory,
-    /// Active MIDAS-style work module.  The top module strip is the **single**
-    /// switcher: it selects both the inspector sections and the centre
-    /// workspace content (`ui::workspace::CentreContent::for_module`).  Pure
-    /// view state — it never changes the model.
+    /// Active MIDAS-style work module, driven by the Ribbon tab; it
+    /// selects the inspector sections.  Pure view state — it never
+    /// changes the model.
     module: WorkModule,
     /// Active bottom-dock tab.
     bottom_tab: BottomTab,
+    /// U2 Messages filter: 0 all, 1 problems, 2 warnings, 3 errors, 4 info.
+    message_filter: u8,
+    /// Show Todo Ribbon entries (U2; Preferences ▸ General).
+    show_unimplemented: bool,
     /// Whether the Messages / Results dock is collapsed.  Kept in memory only
     /// (not persisted): a collapsed dock frees its space for the viewport.
     bottom_dock_collapsed: bool,
@@ -152,10 +155,8 @@ struct ViewportApp {
     exit_job_dialog: bool,
     /// The user chose "cancel and exit" — let the next close through.
     exit_confirmed: bool,
-    /// View ▸ Render Quality dialog open.
-    render_quality_open: bool,
-    /// View ▸ View Options dialog open (view-options round).
-    view_options_open: bool,
+    /// Preferences dialog open section (U2 single settings dialog).
+    preferences: Option<ui::preferences::PrefSection>,
     /// Persisted view options (corner triad,
     /// perspective + perspective FOV).
     view_prefs: apus::display::ViewPrefs,
@@ -211,9 +212,6 @@ struct ViewportApp {
     table_kind: ui::nx::panes::TableKind,
     /// Table filter / sort / columns / export state (tail round G).
     table_ui: ui::nx::tables::TableUi,
-    /// Show the pre-Civil-NX chrome (menu bar + module strip) instead of the
-    /// Civil NX ribbon.  In-memory only.
-    classic_chrome: bool,
     /// Civil NX P2 windows (unit system, UCS, modeling ops, query, table edit).
     p2: ui::nx::p2::P2State,
     /// Civil NX P3 windows (material, section, tapered group, assign).
@@ -393,10 +391,9 @@ struct QuickEdit {
     target: SelectionState,
     /// Screen position to anchor the popup near the cursor.
     anchor: egui::Pos2,
-    /// Node coordinates (used for `Node` targets).
-    x: f64,
-    y: f64,
-    z: f64,
+    /// Node coordinate as one `x, y, z` field (U2; Node targets).
+    coord: String,
+    coord_error: Option<String>,
     /// Member `i` / `j` node IDs as text (used for `Member` targets).
     node_i: String,
     node_j: String,
@@ -484,6 +481,7 @@ impl eframe::App for ViewportApp {
         }
         ui::theme::apply_theme(ctx, self.dark_mode);
         ctx.set_zoom_factor(self.font_scale);
+        ui::dock::expire_section_hint(ctx);
 
         // Keep the legacy single-entity projection in lock-step with the
         // authoritative multi-selection (see `ViewportApp::set_selection`).
@@ -596,13 +594,10 @@ impl eframe::App for ViewportApp {
 
         // ── Top: title bar + menu bar + module strip ────────────────────
         ui::titlebar::show_title_bar(self, root);
-        if self.classic_chrome {
-            ui::menu::show_menu_bar(self, root);
-            ui::module::show_module_tabs(self, root);
-        } else {
-            // MIDAS Civil NX shell: File button + ribbon tabs / panels.
-            ui::nx::ribbon::show_ribbon(self, root);
-        }
+        // MIDAS Civil NX shell: File button + ribbon tabs / panels.
+        // (U2: the classic menu bar + module strip shell was removed;
+        // undo/redo live in the title-bar quick-access row.)
+        ui::nx::ribbon::show_ribbon(self, root);
 
         // U1: thin view toolbar under the Ribbon (both shells).
         ui::view_toolbar::show_view_toolbar(self, root);
@@ -659,8 +654,7 @@ impl eframe::App for ViewportApp {
         ui::nx::report::show_windows(self, ctx);
         ui::nx::bridge::show_windows(self, ctx);
         ui::nx::storey::show_windows(self, ctx);
-        ui::quality::show_window(self, ctx);
-        ui::view_options::show_window(self, ctx);
+        ui::preferences::show_window(self, ctx);
 
         // ── Docked workspace (GUI optimisation round, item 3) ───────────
         // Tree / workspace / inspector / output / table (and docked dialogs)
@@ -1217,10 +1211,13 @@ fn main() -> eframe::Result {
                     _ => {}
                 }
                 if std::env::var("NX_OPEN").as_deref() == Ok("render_quality") {
-                    app.render_quality_open = true;
+                    app.open_preferences(ui::preferences::PrefSection::Render);
                 }
                 if std::env::var("NX_OPEN").as_deref() == Ok("view_options") {
-                    app.view_options_open = true;
+                    app.open_preferences(ui::preferences::PrefSection::View);
+                }
+                if std::env::var("NX_OPEN").as_deref() == Ok("preferences") {
+                    app.open_preferences(ui::preferences::PrefSection::General);
                 }
             }
             #[cfg(debug_assertions)]

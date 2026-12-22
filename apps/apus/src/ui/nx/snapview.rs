@@ -163,7 +163,6 @@ pub struct SnapViewUi {
     pub named: ProjectViews,
     pub saved_named: ProjectViews,
     pub named_dialog: Option<NamedViewDraft>,
-    pub snap_dialog: bool,
     /// The selection set replaced last (Select Previous).
     pub prev_selection: Option<SelectionSet>,
 }
@@ -199,12 +198,11 @@ impl SnapViewUi {
     }
 
     pub fn any_dialog_open(&self) -> bool {
-        self.named_dialog.is_some() || self.snap_dialog
+        self.named_dialog.is_some()
     }
 
     pub fn close_dialogs(&mut self) {
         self.named_dialog = None;
-        self.snap_dialog = false;
     }
 }
 
@@ -274,7 +272,7 @@ impl ViewportApp {
                 self.snap_prefs.enabled = !self.snap_prefs.enabled;
                 self.persist_settings();
             }
-            SvCmd::SnapSettings => self.snapview.snap_dialog = true,
+            SvCmd::SnapSettings => self.open_preferences(crate::ui::preferences::PrefSection::Snap),
             SvCmd::ZoomWindow => {
                 // Modal tools are exclusive with M1 modeling mode.
                 self.draw.modeling = false;
@@ -841,7 +839,7 @@ pub fn status_buttons(app: &mut ViewportApp, ui: &mut egui::Ui) {
         p.enabled = !p.enabled;
     }
     if r.secondary_clicked() {
-        app.snapview.snap_dialog = true;
+        app.open_preferences(crate::ui::preferences::PrefSection::Snap);
     }
     if app.snap_prefs != before {
         app.persist_settings();
@@ -856,31 +854,21 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     {
         app.execute_sv(SvCmd::ToggleSnap);
     }
-    snap_dialog(app, ctx);
     named_dialog(app, ctx);
 }
 
-fn snap_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
-    if !app.snapview.snap_dialog {
-        return;
-    }
+/// Snap settings body (U2: hosted by Preferences \u{25b8} Snap; the
+/// standalone dialog was removed, commands deep-link here).
+pub fn settings_ui(app: &mut ViewportApp, ui: &mut egui::Ui) {
     let units = app.settings_now_pub().units;
     let mut p = app.snap_prefs;
     let before = p;
     let def = SnapPrefs::default();
-    let mut open = true;
-    let mut close = false;
-    egui::Window::new(tr("Snap Settings"))
-        .id(egui::Id::unique("nx_snap_settings"))
-        .default_pos(egui::pos2(280.0, 170.0))
-        .collapsible(false)
-        .resizable(false)
-        .default_width(380.0)
-        .dockable(ctx, egui::Id::unique("nx_snap_settings"), tr("Snap Settings"))
-        .open(&mut open)
-        .show_scrolled_ro(ctx, |ui| {
-            ui.set_max_width(420.0);
-            egui::Grid::new("nx_snap_grid").num_columns(3).spacing([10.0, 6.0]).show(ui, |ui| {
+    {
+        egui::Grid::new("nx_snap_grid")
+            .num_columns(3)
+            .spacing([10.0, 6.0])
+            .show(ui, |ui| {
                 ui.checkbox(&mut p.enabled, tr("Snap (F9)"));
                 ui.label("");
                 if theme::reset_button(ui, p.enabled != def.enabled) {
@@ -893,25 +881,33 @@ fn snap_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
                     p.node = def.node;
                 }
                 ui.end_row();
-                ui.add_enabled_ui(p.enabled, |ui| ui.checkbox(&mut p.endpoint, tr("Element snap (end-point)")));
+                ui.add_enabled_ui(p.enabled, |ui| {
+                    ui.checkbox(&mut p.endpoint, tr("Element snap (end-point)"))
+                });
                 ui.label("");
                 if theme::reset_button(ui, p.endpoint != def.endpoint) {
                     p.endpoint = def.endpoint;
                 }
                 ui.end_row();
-                ui.add_enabled_ui(p.enabled, |ui| ui.checkbox(&mut p.axis, tr("Work-plane axis snap")));
+                ui.add_enabled_ui(p.enabled, |ui| {
+                    ui.checkbox(&mut p.axis, tr("Work-plane axis snap"))
+                });
                 ui.label("");
                 if theme::reset_button(ui, p.axis != def.axis) {
                     p.axis = def.axis;
                 }
                 ui.end_row();
-                ui.add_enabled_ui(p.enabled, |ui| ui.checkbox(&mut p.midpoint, tr("Element snap (mid-point)")));
+                ui.add_enabled_ui(p.enabled, |ui| {
+                    ui.checkbox(&mut p.midpoint, tr("Element snap (mid-point)"))
+                });
                 ui.label("");
                 if theme::reset_button(ui, p.midpoint != def.midpoint) {
                     p.midpoint = def.midpoint;
                 }
                 ui.end_row();
-                ui.add_enabled_ui(p.enabled, |ui| ui.checkbox(&mut p.grid, tr("Point-grid snap")));
+                ui.add_enabled_ui(p.enabled, |ui| {
+                    ui.checkbox(&mut p.grid, tr("Point-grid snap"))
+                });
                 ui.label("");
                 if theme::reset_button(ui, p.grid != def.grid) {
                     p.grid = def.grid;
@@ -926,53 +922,62 @@ fn snap_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
                 }
                 ui.end_row();
                 ui.label(tr("Grid spacing dx"));
-                ui.add(unit_drag(&mut p.grid_dx, units, Quantity::Length).range(1e-6..=1e6).speed(0.01 * units.factor(Quantity::Length)));
+                ui.add(
+                    unit_drag(&mut p.grid_dx, units, Quantity::Length)
+                        .range(1e-6..=1e6)
+                        .speed(0.01 * units.factor(Quantity::Length)),
+                );
                 if theme::reset_button(ui, p.grid_dx != def.grid_dx) {
                     p.grid_dx = def.grid_dx;
                 }
                 ui.end_row();
                 ui.label(tr("Grid spacing dy"));
-                ui.add(unit_drag(&mut p.grid_dy, units, Quantity::Length).range(1e-6..=1e6).speed(0.01 * units.factor(Quantity::Length)));
+                ui.add(
+                    unit_drag(&mut p.grid_dy, units, Quantity::Length)
+                        .range(1e-6..=1e6)
+                        .speed(0.01 * units.factor(Quantity::Length)),
+                );
                 if theme::reset_button(ui, p.grid_dy != def.grid_dy) {
                     p.grid_dy = def.grid_dy;
                 }
                 ui.end_row();
                 ui.label(tr("Capture radius (px)"));
-                ui.add(egui::DragValue::new(&mut p.aperture_px).range(2.0..=64.0).speed(0.5));
+                ui.add(
+                    egui::DragValue::new(&mut p.aperture_px)
+                        .range(2.0..=64.0)
+                        .speed(0.5),
+                );
                 if theme::reset_button(ui, p.aperture_px != def.aperture_px) {
                     p.aperture_px = def.aperture_px;
                 }
                 ui.end_row();
             });
-            ui.add_space(4.0);
-            ui.add(egui::Label::new(theme::small(tr(
-                "Priority: node / end-point > DXF underlay end-point/intersection > mid-point > underlay mid-point > axis / grid > free point. The point grid lies on the x-y plane of the active coordinate system (origin at the UCS origin); the default 1 m spacing matches the ground grid. Direct modeling (M) draws on its own XY / XZ / YZ work plane with the same snap toggles and capture radius.",
-            )).color(ui.visuals().weak_text_color())).wrap());
-            ui.add(egui::Label::new(theme::small(trf!(
-                "Civil NX snap types (node / element / point grid, status-bar toggles): verified-secondary. Default states and spacing: {}.",
-                "Civil NX 捕捉类型（节点 / 单元 / 点网格，状态栏开关）：verified-secondary。默认状态与间距：{}。",
-                SnapPrefs::DEFAULTS_STATUS
-            )).color(ui.visuals().weak_text_color())).wrap());
-            ui.add(egui::Label::new(theme::small(tr(
-                "Snapping never moves existing nodes: it fills dialog fields, or places new drawn points in modeling mode.",
-            )).color(ui.visuals().weak_text_color())).wrap());
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!p.is_default(), egui::Button::new(tr("Defaults"))).clicked() {
-                    p = SnapPrefs::default();
-                }
-                if ui.button(tr("Close")).clicked() {
-                    close = true;
-                }
-            });
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(theme::small(tr(
+        "Priority: node / end-point > DXF underlay end-point/intersection > mid-point > underlay mid-point > axis / grid > free point. The point grid lies on the x-y plane of the active coordinate system (origin at the UCS origin); the default 1 m spacing matches the ground grid. Direct modeling (M) draws on its own XY / XZ / YZ work plane with the same snap toggles and capture radius.",
+    )).color(ui.visuals().weak_text_color())).wrap());
+        ui.add(egui::Label::new(theme::small(trf!(
+        "Civil NX snap types (node / element / point grid, status-bar toggles): verified-secondary. Default states and spacing: {}.",
+        "Civil NX 捕捉类型（节点 / 单元 / 点网格，状态栏开关）：verified-secondary。默认状态与间距：{}。",
+        SnapPrefs::DEFAULTS_STATUS
+    )).color(ui.visuals().weak_text_color())).wrap());
+        ui.add(egui::Label::new(theme::small(tr(
+        "Snapping never moves existing nodes: it fills dialog fields, or places new drawn points in modeling mode.",
+    )).color(ui.visuals().weak_text_color())).wrap());
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!p.is_default(), egui::Button::new(tr("Defaults")))
+                .clicked()
+            {
+                p = SnapPrefs::default();
+            }
         });
+    }
     let p = p.sanitized();
     if p != before {
         app.snap_prefs = p;
         app.persist_settings();
-    }
-    if !open || close {
-        app.snapview.snap_dialog = false;
     }
 }
 

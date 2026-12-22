@@ -52,6 +52,16 @@ pub fn sync_tab_with_module(app: &mut ViewportApp) {
     }
 }
 
+/// Items visible in the Ribbon: Todo placeholders are hidden unless
+/// the user opted in (U2; Preferences \u{25b8} General).  Registry
+/// counts and the feature map are unaffected.
+pub(crate) fn visible_items<'a>(app: &ViewportApp, p: &'a NxPanel) -> Vec<&'a NxItem> {
+    p.items
+        .iter()
+        .filter(|i| app.show_unimplemented || i.status != Status::Todo)
+        .collect()
+}
+
 /// Draw the ribbon as a top panel.
 pub fn show_ribbon(app: &mut ViewportApp, root: &mut egui::Ui) {
     sync_tab_with_module(app);
@@ -90,6 +100,18 @@ pub fn show_ribbon(app: &mut ViewportApp, root: &mut egui::Ui) {
                     let mut last_stage: Option<registry::WorkflowStage> = None;
                     for i in registry::display_order() {
                         let tab = &TABS[i];
+                        // U2: a tab whose every entry is a hidden Todo
+                        // placeholder (e.g. Rating) disappears.
+                        if !app.show_unimplemented
+                            && tab
+                                .modes
+                                .iter()
+                                .flat_map(|m| m.panels.iter())
+                                .flat_map(|p| p.items.iter())
+                                .all(|i| i.status == Status::Todo)
+                        {
+                            continue;
+                        }
                         let stage =
                             registry::tab_stage(tab.name).unwrap_or(registry::WorkflowStage::Tools);
                         if last_stage != Some(stage) {
@@ -135,7 +157,13 @@ pub fn show_ribbon(app: &mut ViewportApp, root: &mut egui::Ui) {
         // stays reachable instead of being cut off at the window edge.  The
         // scroll area only remains as a last resort for extremely narrow
         // windows where even the collapsed row does not fit.
-        let collapsed = collapse_plan(ui, &tab, panels, ui.available_width());
+        let collapsed = collapse_plan_filtered(
+            ui,
+            &tab,
+            panels,
+            ui.available_width(),
+            app.show_unimplemented,
+        );
         egui::ScrollArea::horizontal()
             .id_salt("nx_ribbon_panels")
             .auto_shrink([false, true])
@@ -157,10 +185,15 @@ fn panel_row(
             mode_selector(app, ui, tab);
             ui.separator();
         }
+        let mut first = true;
         for (pi, p) in panels.iter().enumerate() {
-            if pi > 0 {
+            if visible_items(app, p).is_empty() {
+                continue;
+            }
+            if !first {
                 ui.separator();
             }
+            first = false;
             if collapsed.get(pi).copied().unwrap_or(false) {
                 collapsed_group(app, ui, tab.name, p);
             } else {
@@ -204,9 +237,18 @@ fn item_w(ui: &egui::Ui, item: &NxItem) -> f32 {
 }
 
 /// Width a panel needs fully expanded ([`panel_group`]).
+#[cfg(test)]
 pub(crate) fn panel_width(ui: &egui::Ui, p: &NxPanel) -> f32 {
-    let cols: Vec<f32> = p
+    panel_width_filtered(ui, p, true)
+}
+
+pub(crate) fn panel_width_filtered(ui: &egui::Ui, p: &NxPanel, show_todo: bool) -> f32 {
+    let items: Vec<&NxItem> = p
         .items
+        .iter()
+        .filter(|i| show_todo || i.status != Status::Todo)
+        .collect();
+    let cols: Vec<f32> = items
         .chunks(ROWS)
         .map(|c| c.iter().map(|i| item_w(ui, i)).fold(0.0, f32::max))
         .collect();
@@ -221,17 +263,49 @@ pub(crate) fn collapsed_width(ui: &egui::Ui, p: &NxPanel) -> f32 {
 /// Which panels to collapse so the row fits `avail` points: widest first
 /// until the row fits, then any collapsed group that fits again is
 /// re-expanded (left to right), so no space is wasted.
+#[cfg(test)]
 pub(crate) fn collapse_plan(
     ui: &egui::Ui,
     tab: &registry::NxTab,
     panels: &[NxPanel],
     avail: f32,
 ) -> Vec<bool> {
+    collapse_plan_filtered(ui, tab, panels, avail, true)
+}
+
+pub(crate) fn collapse_plan_filtered(
+    ui: &egui::Ui,
+    tab: &registry::NxTab,
+    panels: &[NxPanel],
+    avail: f32,
+    show_todo: bool,
+) -> Vec<bool> {
     let sep = ui.spacing().item_spacing.x * 2.0 + 6.0;
-    let full: Vec<f32> = panels.iter().map(|p| panel_width(ui, p)).collect();
-    let small: Vec<f32> = panels.iter().map(|p| collapsed_width(ui, p)).collect();
-    // Row = panels separated by `gap | separator | gap`.
-    let mut total = full.iter().sum::<f32>() + sep * panels.len().saturating_sub(1) as f32;
+    // U2: panels whose items are all hidden Todo placeholders are
+    // not drawn at all — exclude them from width/separator counts.
+    let visible: Vec<bool> = panels
+        .iter()
+        .map(|p| show_todo || p.items.iter().any(|i| i.status != Status::Todo))
+        .collect();
+    let full: Vec<f32> = panels
+        .iter()
+        .zip(&visible)
+        .map(|(p, v)| {
+            if *v {
+                panel_width_filtered(ui, p, show_todo)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let small: Vec<f32> = panels
+        .iter()
+        .zip(&visible)
+        .map(|(p, v)| if *v { collapsed_width(ui, p) } else { 0.0 })
+        .collect();
+    // Row = visible panels separated by `gap | separator | gap`.
+    let n_visible = visible.iter().filter(|v| **v).count();
+    let mut total = full.iter().sum::<f32>() + sep * n_visible.saturating_sub(1) as f32;
     if tab.has_modes() {
         // Mode combo (150 + frame / arrow) + its separator.
         total += 150.0 + ui.spacing().button_padding.x + sep;
@@ -317,7 +391,7 @@ fn collapsed_group(app: &mut ViewportApp, ui: &mut egui::Ui, tab: &str, p: &NxPa
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
             .show(|ui| {
                 ui.set_min_width(200.0);
-                for item in p.items {
+                for item in visible_items(app, p) {
                     let path = format!(
                         "{} \u{203a} {} \u{203a} {}",
                         tr(tab),
@@ -418,7 +492,7 @@ fn file_button(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 if pi > 0 {
                     ui.separator();
                 }
-                for item in p.items {
+                for item in visible_items(app, p) {
                     let path = trf!(
                         "File \u{203a} {} \u{203a} {}",
                         "文件 › {} › {}",
@@ -438,7 +512,7 @@ fn panel_group(app: &mut ViewportApp, ui: &mut egui::Ui, tab: &str, p: &NxPanel)
     ui.vertical(|ui| {
         let items = ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(2.0, 1.0);
-            for chunk in p.items.chunks(ROWS) {
+            for chunk in visible_items(app, p).chunks(ROWS) {
                 ui.vertical(|ui| {
                     for item in chunk {
                         item_button(app, ui, tab, p.name, item);
@@ -637,7 +711,20 @@ pub(crate) fn status_marker(
 /// shared [`ViewportApp::execute_command`]; placeholders open the dialog.
 pub(crate) fn activate(app: &mut ViewportApp, ctx: &egui::Context, path: String, item: NxItem) {
     match (item.status, item.command) {
-        (Status::Done | Status::Partial, Some(cmd)) => app.execute_command(cmd, ctx),
+        (Status::Done | Status::Partial, Some(cmd)) => {
+            // U2 deep link: remember which section of the shared
+            // dialog this label targets; the dialog host shows it
+            // as a banner (per-dialog scroll-to-section is partial).
+            let section = if item.section.is_empty() {
+                item.label
+            } else {
+                item.section
+            };
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::unique("nx_section_hint"), section.to_string())
+            });
+            app.execute_command(cmd, ctx)
+        }
         (Status::Partial, None) => {
             // Available through direct viewport interaction only.
             app.messages
@@ -730,7 +817,13 @@ mod fit_tests {
                     for tab in TABS.iter() {
                         for mode in 0..tab.modes.len().max(1) {
                             let panels = tab.panels(mode);
-                            let plan = collapse_plan(ui, tab, panels, avail);
+                            let plan = collapse_plan_filtered(
+                                ui,
+                                tab,
+                                panels,
+                                avail,
+                                app.show_unimplemented,
+                            );
                             let r = ui
                                 .scope(|ui| {
                                     egui::ScrollArea::horizontal()
@@ -741,9 +834,13 @@ mod fit_tests {
                                 .inner;
                             // No wasted space: re-expanding any collapsed
                             // group would overflow the row.
-                            let tight =
-                                panels.iter().zip(&plan).filter(|(_, c)| **c).all(|(p, _)| {
-                                    r.width() + panel_width(ui, p) - collapsed_width(ui, p)
+                            let tight = panels
+                                .iter()
+                                .zip(&plan)
+                                .filter(|(p, c)| **c && !visible_items(&app, p).is_empty())
+                                .all(|(p, _)| {
+                                    r.width() + panel_width_filtered(ui, p, app.show_unimplemented)
+                                        - collapsed_width(ui, p)
                                         > avail - 12.0
                                 });
                             out.push((
@@ -751,7 +848,10 @@ mod fit_tests {
                                 mode,
                                 r.width(),
                                 avail,
-                                plan.iter().all(|c| *c),
+                                panels
+                                    .iter()
+                                    .zip(&plan)
+                                    .all(|(p, c)| *c || visible_items(&app, p).is_empty()),
                                 tight,
                             ));
                         }
@@ -797,6 +897,7 @@ mod fit_tests {
         let ctx = egui::Context::default();
         crate::ui::fonts::install(&ctx);
         let mut app = app();
+        app.show_unimplemented = true;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

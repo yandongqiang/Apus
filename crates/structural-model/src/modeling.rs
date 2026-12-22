@@ -181,16 +181,17 @@ pub fn parse_coord_input(text: &str) -> Result<CoordInput, String> {
         None => (false, t),
     };
     let parts: Vec<&str> = body
-        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .split(|c: char| matches!(c, ',' | '\u{ff0c}' | ';' | '\u{ff1b}') || c.is_whitespace())
         .filter(|s| !s.is_empty())
         .collect();
     let nums: Result<Vec<f64>, String> = parts
         .iter()
-        .map(|s| {
+        .enumerate()
+        .map(|(i, s)| {
             s.parse::<f64>()
                 .ok()
                 .filter(|v| v.is_finite())
-                .ok_or_else(|| format!("not a number: {s}"))
+                .ok_or_else(|| format!("value {} is not a number: {s}", i + 1))
         })
         .collect();
     let nums = nums?;
@@ -211,6 +212,18 @@ pub fn parse_coord_input(text: &str) -> Result<CoordInput, String> {
             })
         }
         _ => Err("enter x, y, z — or @dx, dy, dz — or a length".into()),
+    }
+}
+
+/// Parse a geometry triple typed in one field: exactly `x, y, z`
+/// (U2 single-field coordinate input — node coordinates, offsets,
+/// directions, UCS points; no `@` relative or length forms here).
+/// Separators: comma / Chinese comma / semicolon / Chinese
+/// semicolon / whitespace, freely mixed.
+pub fn parse_vec3_input(text: &str) -> Result<Vec3, String> {
+    match parse_coord_input(text)? {
+        CoordInput::Absolute(p) => Ok(p),
+        _ => Err("enter x, y, z".into()),
     }
 }
 
@@ -374,6 +387,16 @@ mod tests {
         assert!(parse_coord_input("1,2").is_err());
         assert!(parse_coord_input("-3").is_err());
         assert!(parse_coord_input("a,b,c").is_err());
+        // U2 single-field triples: Chinese comma/semicolon tolerated,
+        // exactly three values, indexed error.
+        assert_eq!(
+            parse_vec3_input("1\u{ff0c}2\u{ff0c}-3").unwrap(),
+            [1.0, 2.0, -3.0]
+        );
+        assert_eq!(parse_vec3_input(" 0,0,0 ").unwrap(), [0.0, 0.0, 0.0]);
+        assert!(parse_vec3_input("1,2").is_err());
+        assert!(parse_vec3_input("@1,2,3").is_err());
+        assert!(parse_vec3_input("1,abc,3").unwrap_err().contains("value 2"));
         // Relative / length need a previous point.
         assert!(
             resolve_coord_input(CoordInput::Relative([1.0, 0.0, 0.0]), None, None, &plane).is_err()

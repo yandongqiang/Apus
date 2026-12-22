@@ -775,7 +775,7 @@ fn case_row(ui: &mut egui::Ui, d: &mut SolidDraft, app: &ViewportApp) {
     ui.end_row();
 }
 
-/// Label + three length drags (X / Y / Z) + reset, inside a 3-column grid.
+/// Label + one `x, y, z` field (display units) + reset, 3-column grid.
 fn vec3_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -784,14 +784,12 @@ fn vec3_row(
     units: UnitSystem,
 ) {
     ui.label(trs(label));
-    ui.horizontal(|ui| {
-        for c in v.iter_mut() {
-            ui.add_sized(
-                egui::vec2(84.0, 18.0),
-                unit_drag(c, units, Quantity::Length).speed(0.01 * units.factor(Quantity::Length)),
-            );
-        }
-    });
+    crate::ui::coord::vec3_field_scaled(
+        ui,
+        ("solid_vec", label),
+        v,
+        units.factor(Quantity::Length),
+    );
     if theme::reset_button(ui, *v != default) {
         *v = default;
     }

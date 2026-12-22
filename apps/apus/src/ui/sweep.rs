@@ -58,6 +58,8 @@ fn opens_dialog(cmd: Command) -> bool {
         Command::UnitSystem
             | Command::DefineUcs
             | Command::RenderQuality
+            | Command::ViewOptions
+            | Command::Preferences
             | Command::ModelTool(_)
             | Command::Query
             | Command::Properties(_)
@@ -272,7 +274,7 @@ fn close_dialogs(app: &mut ViewportApp) {
     app.p10.draft = None;
     app.p10b.backward_open = false;
     app.p10b.tuning = None;
-    app.render_quality_open = false;
+    app.preferences = None;
     app.nx_placeholder = None;
     app.quick_edit = None;
     app.boundary_popup = None;
@@ -405,7 +407,7 @@ fn any_dialog_open(app: &ViewportApp) -> bool {
         || app.p10.draft.is_some()
         || app.p10b.backward_open
         || app.p10b.tuning.is_some()
-        || app.render_quality_open
+        || app.preferences.is_some()
         || app.nx_placeholder.is_some()
         || app.quick_edit.is_some()
         || app.boundary_popup.is_some()

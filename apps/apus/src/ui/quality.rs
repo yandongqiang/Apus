@@ -6,7 +6,6 @@
 use apus::display::{ColorMap, RenderQuality};
 use apus::i18n::{tr, trs};
 
-use super::dock::DockableWindow;
 use crate::ViewportApp;
 
 /// Draw the settings; returns `true` when something changed (already
@@ -130,23 +129,4 @@ pub fn settings_ui(app: &mut ViewportApp, ui: &mut egui::Ui) -> bool {
     } else {
         false
     }
-}
-
-/// Ribbon dialog wrapper.
-pub fn show_window(app: &mut ViewportApp, ctx: &egui::Context) {
-    if !app.render_quality_open {
-        return;
-    }
-    let mut open = true;
-    let id = egui::Id::unique("render_quality_dialog");
-    egui::Window::new(tr("Render Quality"))
-        .id(id)
-        .resizable(false)
-        .default_pos(egui::pos2(900.0, 140.0))
-        .dockable(ctx, id, tr("Render Quality"))
-        .open(&mut open)
-        .show_scrolled(ctx, |ui| {
-            settings_ui(app, ui);
-        });
-    app.render_quality_open = open;
 }

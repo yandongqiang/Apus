@@ -472,6 +472,15 @@ pub struct AppSettings {
     /// → defaults (on, 5 min); written only when non-default.
     #[serde(default, skip_serializing_if = "AutosavePrefs::is_default")]
     pub autosave: AutosavePrefs,
+    /// Show not-yet-implemented (Todo) Ribbon entries (U2: hidden by
+    /// default so placeholders do not occupy the Ribbon; the registry
+    /// counts are unchanged).  Additive: absent → hidden.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_unimplemented: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl AppSettings {
@@ -539,6 +548,7 @@ impl Default for AppSettings {
             ifc_import: Default::default(),
             beam_load_templates: Vec::new(),
             autosave: Default::default(),
+            show_unimplemented: false,
         }
     }
 }
@@ -862,6 +872,7 @@ mod tests {
             ifc_import: Default::default(),
             beam_load_templates: Vec::new(),
             autosave: Default::default(),
+            show_unimplemented: false,
         };
         save_settings(&path, &settings).unwrap();
         let (loaded, warning) = load_settings_or_default(&path);
@@ -1001,6 +1012,7 @@ mod tests {
             ifc_import: Default::default(),
             beam_load_templates: Vec::new(),
             autosave: Default::default(),
+            show_unimplemented: false,
         };
         save_settings(&path, &settings).unwrap();
         let (loaded, warning) = load_settings_or_default(&path);
@@ -1171,6 +1183,7 @@ mod tests {
                 ifc_import: Default::default(),
                 beam_load_templates: Vec::new(),
                 autosave: Default::default(),
+                show_unimplemented: false,
             },
         )
         .unwrap();
@@ -1345,6 +1358,7 @@ mod tests {
                 ifc_import: Default::default(),
                 beam_load_templates: Vec::new(),
                 autosave: Default::default(),
+                show_unimplemented: false,
             },
         )
         .unwrap();

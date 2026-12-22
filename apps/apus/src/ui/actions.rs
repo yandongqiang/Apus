@@ -75,9 +75,8 @@ impl ViewportApp {
                 ..ResultDisplayState::default()
             },
             messages,
-            new_node_x: String::new(),
-            new_node_y: String::new(),
-            new_node_z: String::new(),
+            new_node_coord: String::new(),
+            new_node_error: None,
             new_member_i: String::new(),
             new_member_j: String::new(),
             member_edit: MemberEditBuffer::default(),
@@ -94,6 +93,8 @@ impl ViewportApp {
             history: EditHistory::default(),
             module: WorkModule::Model,
             bottom_tab: BottomTab::Problems,
+            message_filter: 0,
+            show_unimplemented: settings.show_unimplemented,
             bottom_dock_collapsed: false,
             inspector_collapsed: false,
             left_panel_collapsed: false,
@@ -119,8 +120,7 @@ impl ViewportApp {
             job_error: None,
             exit_job_dialog: false,
             exit_confirmed: false,
-            render_quality_open: false,
-            view_options_open: false,
+            preferences: None,
             window_prefs: settings.window,
             window_rescue_done: false,
             ctx_menu_target: SelectionState::None,
@@ -142,7 +142,6 @@ impl ViewportApp {
             tree_tab: super::nx::panes::TreeTab::default(),
             table_kind: super::nx::panes::TableKind::default(),
             table_ui: Default::default(),
-            classic_chrome: false,
             p2: Default::default(),
             p3: Default::default(),
             p4: Default::default(),
@@ -242,6 +241,7 @@ impl ViewportApp {
                 .then_some(self.font_scale),
             beam_load_templates: self.beam_load_templates.clone(),
             autosave: self.autosave_prefs,
+            show_unimplemented: self.show_unimplemented,
         };
         if let Err(e) = persistence::save_settings(&self.settings_path, &settings) {
             self.messages.push(AppMessage::warning(trf!(
@@ -1264,9 +1264,8 @@ impl ViewportApp {
                 self.quick_edit = Some(QuickEdit {
                     target: hit,
                     anchor,
-                    x,
-                    y,
-                    z,
+                    coord: crate::ui::coord::fmt_vec3([x, y, z]),
+                    coord_error: None,
                     node_i: String::new(),
                     node_j: String::new(),
                 });
@@ -1285,9 +1284,8 @@ impl ViewportApp {
                 self.quick_edit = Some(QuickEdit {
                     target: hit,
                     anchor,
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
+                    coord: String::new(),
+                    coord_error: None,
                     node_i: ni.to_string(),
                     node_j: nj.to_string(),
                 });
@@ -1312,10 +1310,18 @@ impl ViewportApp {
         };
         match qe.target {
             SelectionState::Node(id) => {
-                let g = self
-                    .display_settings()
-                    .coord_from_display([qe.x, qe.y, qe.z]);
-                self.apply_node_edit(id, g[0], g[1], g[2])
+                match structural_model::modeling::parse_vec3_input(&qe.coord) {
+                    Ok(v) => {
+                        let g = self.display_settings().coord_from_display(v);
+                        self.apply_node_edit(id, g[0], g[1], g[2]);
+                    }
+                    Err(e) => {
+                        // Keep the popup open with the inline error.
+                        let mut qe = qe;
+                        qe.coord_error = Some(e);
+                        self.quick_edit = Some(qe);
+                    }
+                }
             }
             SelectionState::Member(id) => {
                 self.apply_member_connectivity_from_strings(id, &qe.node_i, &qe.node_j);
@@ -2371,27 +2377,14 @@ impl ViewportApp {
 
     /// Add a node from the text inputs, with validation and feedback.
     pub(crate) fn add_node_from_input(&mut self) {
-        let x: f64 = match self.new_node_x.trim().parse() {
-            Ok(v) => v,
-            Err(_) => {
-                self.messages
-                    .push(AppMessage::error(tr("Invalid x coordinate")));
-                return;
+        // U2: one `x, y, z` field; parse errors stay inline.
+        let [x, y, z] = match structural_model::modeling::parse_vec3_input(&self.new_node_coord) {
+            Ok(v) => {
+                self.new_node_error = None;
+                v
             }
-        };
-        let y: f64 = match self.new_node_y.trim().parse() {
-            Ok(v) => v,
-            Err(_) => {
-                self.messages
-                    .push(AppMessage::error(tr("Invalid y coordinate")));
-                return;
-            }
-        };
-        let z: f64 = match self.new_node_z.trim().parse() {
-            Ok(v) => v,
-            Err(_) => {
-                self.messages
-                    .push(AppMessage::error(tr("Invalid z coordinate")));
+            Err(e) => {
+                self.new_node_error = Some(e);
                 return;
             }
         };
@@ -2412,9 +2405,7 @@ impl ViewportApp {
                     y,
                     z
                 )));
-                self.new_node_x.clear();
-                self.new_node_y.clear();
-                self.new_node_z.clear();
+                self.new_node_coord.clear();
             }
             Err(e) => self.messages.push(AppMessage::error(e.message())),
         }
@@ -3049,10 +3040,8 @@ mod tests {
         app.rebuild_scene();
 
         // Two nodes from the text inputs.
-        for (x, y, z) in [("0", "0", "0"), ("2", "0", "0")] {
-            app.new_node_x = x.into();
-            app.new_node_y = y.into();
-            app.new_node_z = z.into();
+        for coord in ["0, 0, 0", "2\u{ff0c}0\u{ff0c}0"] {
+            app.new_node_coord = coord.into();
             app.add_node_from_input();
         }
         assert_eq!(app.project.model.as_ref().unwrap().n_nodes(), 2);

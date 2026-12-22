@@ -73,6 +73,10 @@ pub struct NxItem {
     /// *Bridge Analysis* panel).  Shortcuts are not counted in the status
     /// statistics and not listed as separate rows of the feature map.
     pub shortcut: bool,
+    /// Deep-link target section inside the command's dialog (U2:
+    /// multi-label commands sharing one dialog carry their label as
+    /// the section; empty = the label itself).
+    pub section: &'static str,
 }
 
 /// Implemented command.
@@ -85,6 +89,7 @@ pub const fn done(label: &'static str, command: Command) -> NxItem {
         note: "",
         sub: &[],
         shortcut: false,
+        section: "",
     }
 }
 
@@ -98,6 +103,7 @@ pub const fn part(label: &'static str, command: Command, phase: u8, note: &'stat
         note,
         sub: &[],
         shortcut: false,
+        section: "",
     }
 }
 
@@ -112,6 +118,7 @@ pub const fn builtin(label: &'static str, phase: u8, note: &'static str) -> NxIt
         note,
         sub: &[],
         shortcut: false,
+        section: "",
     }
 }
 
@@ -125,6 +132,7 @@ pub const fn todo(label: &'static str, phase: u8) -> NxItem {
         note: "",
         sub: &[],
         shortcut: false,
+        section: "",
     }
 }
 
@@ -139,6 +147,7 @@ pub const fn shortcut(label: &'static str, command: Command) -> NxItem {
         note: "",
         sub: &[],
         shortcut: true,
+        section: "",
     }
 }
 
@@ -146,6 +155,12 @@ impl NxItem {
     /// Attach a note.
     pub const fn note(mut self, note: &'static str) -> Self {
         self.note = note;
+        self
+    }
+
+    /// Attach a deep-link section inside the dialog.
+    pub const fn section(mut self, section: &'static str) -> Self {
+        self.section = section;
         self
     }
 
@@ -737,6 +752,10 @@ mod tests {
         // U1 model-window simplification removes the Global Axes /
         // View Cube / View Tabs extras (done) and their commands;
         // -> 133/267/158 (558), commands 336.
+        // U2 de-duplication removes the Classic Menu extra (done)
+        // and wires Preferences (todo -> done); commands stay 336
+        // (-classic-shell toggle, +Preferences).
+        // -> 133/267/157 (557), commands 336.
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.

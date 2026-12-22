@@ -156,9 +156,6 @@ pub enum Command {
     ToggleTheme,
     /// Switch the UI language 中文 ⇄ English (live, persisted).
     ToggleLanguage,
-    /// Switch between the MIDAS Civil NX ribbon and the classic menu bar +
-    /// module strip.
-    ToggleClassicChrome,
     /// Open a model table in the Civil NX Table window.
     OpenTable(super::nx::panes::TableKind),
     /// Toggle element number labels (Civil NX *Element Numbering*).
@@ -301,8 +298,10 @@ pub enum Command {
     /// Toggle the AI assistant pane (AI round 1; ribbon + palette only,
     /// the classic menu is frozen).
     AiAssistant,
-    /// Open the AI assistant pane on its settings section.
+    /// Open Preferences ▸ AI Assistant (U2 deep link).
     AiSettings,
+    /// Preferences dialog (U2 single settings dialog).
+    Preferences,
     /// Open the AI pane on the template library (AI round 3;
     /// ribbon + palette only, the classic menu is frozen).
     AiTemplates,
@@ -392,7 +391,6 @@ impl Command {
         Command::ResultMode(ResultViewMode::MemberEndForces),
         Command::ToggleTheme,
         Command::ToggleLanguage,
-        Command::ToggleClassicChrome,
         Command::OpenTable(super::nx::panes::TableKind::Node),
         Command::ToggleElementLabels,
         Command::ToggleFullScreen,
@@ -682,6 +680,7 @@ impl Command {
         Command::CheckUpdates,
         Command::AiAssistant,
         Command::AiSettings,
+        Command::Preferences,
         Command::AiTemplates,
         Command::AiScreenshot,
     ];
@@ -722,7 +721,6 @@ impl Command {
             Command::ResultMode(m) => format!("results.mode.{}", slug(m.label())),
             Command::ToggleTheme => "view.theme".into(),
             Command::ToggleLanguage => "view.language".into(),
-            Command::ToggleClassicChrome => "view.classic_chrome".into(),
             Command::OpenTable(kind) => format!("view.table.{}", slug(kind.label())),
             Command::ToggleElementLabels => "view.element_labels".into(),
             Command::ToggleFullScreen => "view.full_screen".into(),
@@ -785,6 +783,7 @@ impl Command {
             Command::CheckUpdates => "tools.check_updates".into(),
             Command::AiAssistant => "tools.ai_assistant".into(),
             Command::AiSettings => "tools.ai_settings".into(),
+            Command::Preferences => "project.preferences".into(),
             Command::AiTemplates => "tools.ai_templates".into(),
             Command::AiScreenshot => "tools.ai_screenshot".into(),
         }
@@ -842,7 +841,6 @@ impl Command {
             ),
             Command::ToggleTheme => "Toggle Light / Dark Theme".into(),
             Command::ToggleLanguage => "Language: 中文 / English".into(),
-            Command::ToggleClassicChrome => "Civil NX Ribbon / Classic Menu".into(),
             Command::OpenTable(kind) => {
                 trf!("Open {}", "打开{}", apus::i18n::trs(kind.label()))
             }
@@ -913,6 +911,7 @@ impl Command {
             Command::CheckUpdates => "Check for Updates".into(),
             Command::AiAssistant => "AI Assistant".into(),
             Command::AiSettings => "AI Settings".into(),
+            Command::Preferences => "Preferences".into(),
             Command::AiTemplates => "AI Template Library".into(),
             Command::AiScreenshot => "AI Screenshot Attachment".into(),
         }
@@ -953,7 +952,6 @@ impl Command {
             | Command::ResultMode(_)
             | Command::ToggleTheme
             | Command::ToggleLanguage
-            | Command::ToggleClassicChrome
             | Command::OpenTable(_)
             | Command::ToggleElementLabels
             | Command::ToggleFullScreen
@@ -1017,6 +1015,7 @@ impl Command {
             | Command::CheckUpdates
             | Command::AiAssistant
             | Command::AiSettings
+            | Command::Preferences
             | Command::AiTemplates
             | Command::AiScreenshot => CommandCategory::Tools,
         }
@@ -1383,7 +1382,7 @@ impl ViewportApp {
                 self.apply_view_prefs();
                 self.persist_settings();
             }
-            Command::ViewOptions => self.view_options_open = true,
+            Command::ViewOptions => self.open_preferences(super::preferences::PrefSection::View),
             Command::ToggleNodeLabels => {
                 self.display.show_node_labels = !self.display.show_node_labels
             }
@@ -1431,7 +1430,6 @@ impl ViewportApp {
                 self.persist_settings();
                 ctx.request_repaint();
             }
-            Command::ToggleClassicChrome => self.classic_chrome = !self.classic_chrome,
             Command::OpenTable(kind) => self.open_table(kind),
             Command::ToggleElementLabels => {
                 self.display.show_element_labels = !self.display.show_element_labels
@@ -1443,7 +1441,9 @@ impl ViewportApp {
                 self.bottom_dock_collapsed = false;
             }
             Command::ToggleDockDialogs => self.dock.dock_dialogs = !self.dock.dock_dialogs,
-            Command::RenderQuality => self.render_quality_open = true,
+            Command::RenderQuality => {
+                self.open_preferences(super::preferences::PrefSection::Render)
+            }
             Command::ToggleFullScreen => {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
@@ -1511,6 +1511,7 @@ impl ViewportApp {
             Command::CheckUpdates => self.check_updates_now(ctx),
             Command::AiAssistant => self.toggle_ai_panel(),
             Command::AiSettings => self.open_ai_settings(),
+            Command::Preferences => self.open_preferences(super::preferences::PrefSection::General),
             Command::AiTemplates => self.open_ai_templates(),
             Command::AiScreenshot => self.ai_request_screenshot(ctx),
         }

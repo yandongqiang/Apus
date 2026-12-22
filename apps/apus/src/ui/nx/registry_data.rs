@@ -122,7 +122,7 @@ pub const TABS: &[NxTab] = &[
                         "Management",
                         &[
                             todo("Project Information", 2),
-                            todo("Preferences", 2),
+                            done("Preferences", C::Preferences).note("U2: general / view / render / snap / units / AI / updates in one dialog; existing settings commands deep-link to their section"),
                             todo("Project Status", 2),
                         ],
                     ),
@@ -252,7 +252,6 @@ pub const TABS: &[NxTab] = &[
                             done("Tree Menu", C::ToggleLeftPanel).note("extra (not a Civil NX command)"),
                             done("Properties", C::ToggleRightPanel).note("extra (not a Civil NX command)"),
                             done("Message / Table", C::ToggleBottomDock).note("extra (not a Civil NX command)"),
-                            done("Classic Menu", C::ToggleClassicChrome).note("extra (not a Civil NX command); FROZEN (yan decision 2026-12-14): the classic menu is kept as-is, new commands are wired to the ribbon + command palette only, never to the classic menu"),
                         ],
                     ),
                     panel(
@@ -741,7 +740,7 @@ pub const TABS: &[NxTab] = &[
                         "Time History Analysis Data",
                         &[
                             part("Time History Load Cases", C::AnalysisRound(An::TimeHistory), 9, "Newmark-β direct (Rayleigh) or modal superposition, ground acceleration synthetic / imported CSV-txt record, histories + base shear, X-Y plot + CSV; linear only, no dynamic nodal loads / multiple support (partial)"),
-                            part("Time History Functions", C::AnalysisRound(An::TimeHistory), 9, "synthetic record generator + record file import with PGA scaling; no function library (partial)"),
+                            part("Time History Functions", C::AnalysisRound(An::TimeHistory), 9, "synthetic record generator + record file import with PGA scaling; no function library (partial)").section("Time History Functions"),
                             part("Ground Acceleration", C::AnalysisRound(An::TimeHistory), 9, "X/Y/Z ground acceleration, dt/duration/PGA editable (partial)"),
                             todo("Dynamic Nodal Loads", 6),
                             todo("Time Varying Static Loads", 6),

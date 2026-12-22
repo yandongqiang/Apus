@@ -158,8 +158,6 @@ pub struct AiUi {
     /// Persisted provider settings (incl. the masked key).
     pub prefs: AiPrefs,
     show_key: bool,
-    /// Settings section expanded.
-    pub show_settings: bool,
     /// Send the model summary as context (default on).
     pub include_context: bool,
     show_context: bool,
@@ -211,7 +209,6 @@ impl AiUi {
             open: false,
             prefs,
             show_key: false,
-            show_settings: false,
             include_context: true,
             show_context: false,
             input: String::new(),
@@ -266,11 +263,11 @@ impl ViewportApp {
         self.ai.open = !self.ai.open;
     }
 
-    /// Open the AI pane with the settings section expanded
-    /// (Ribbon Apps › AI Settings / palette).
+    /// Open Preferences ▸ AI Assistant (Ribbon Apps › AI Settings /
+    /// palette; U2 single settings source).
     pub(crate) fn open_ai_settings(&mut self) {
-        self.ai.open = true;
-        self.ai.show_settings = true;
+        // U2: AI settings live in Preferences (single source).
+        self.open_preferences(crate::ui::preferences::PrefSection::Ai);
     }
 
     fn ai_model_fingerprint(&self) -> Option<u64> {
@@ -478,7 +475,7 @@ impl ViewportApp {
         }
         if let Err(e) = self.ai.prefs.validate() {
             self.ai.push("system", e.message());
-            self.ai.show_settings = true;
+            self.open_preferences(crate::ui::preferences::PrefSection::Ai);
             return;
         }
         // Messages: system prompt, recent history (text only, capped),
@@ -1825,10 +1822,12 @@ fn show_panel_body(app: &mut ViewportApp, ui: &mut egui::Ui) {
     ui.label(theme::small(tr(
         "Model changes are previewed for your confirmation; queries run automatically. Multi-step plans are approved first, then confirmed step by step; after each step the result digest goes back to the model, which may revise the remaining steps for your re-approval (feedback rounds in AI settings, 0 = off).",
     )));
-    ui.checkbox(&mut app.ai.show_settings, tr("AI assistant settings"));
-    if app.ai.show_settings {
-        show_settings_section(app, ui);
-        ui.separator();
+    if ui
+        .button(tr("AI assistant settings…"))
+        .on_hover_text(tr("Opens Preferences ▸ AI Assistant"))
+        .clicked()
+    {
+        app.open_preferences(crate::ui::preferences::PrefSection::Ai);
     }
     // Context toggle + exact preview of what will be sent.
     ui.horizontal_wrapped(|ui| {
@@ -2171,7 +2170,7 @@ pub fn apply_demo(app: &mut ViewportApp) {
     if ai::demo_mode() {
         app.ai.open = true;
         if std::env::var("NX_AI_DEMO_SETTINGS").is_ok() {
-            app.ai.show_settings = true;
+            app.open_preferences(crate::ui::preferences::PrefSection::Ai);
         }
         if std::env::var("NX_AI_DEMO_PLAN").as_deref() == Ok("1") {
             app.ai.push("user", tr("Plan demo").to_string());

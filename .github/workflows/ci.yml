@@ -80,8 +80,8 @@ jobs:
             packages: -p structural-analysis
           - name: structural-model
             packages: -p structural-model -p design-codes -p nx-i18n
-          - name: viewport-poc
-            packages: -p viewport-poc
+          - name: apus
+            packages: -p apus
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -100,10 +100,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # Package name stays viewport-poc; the shipped binary is apus.exe
+      # Package and shipped binary are both `apus` (apus.exe).
       # (雨燕 Apus, release D1 round).  crt-static via .cargo/config.toml.
       - name: Build GUI (release)
-        run: cargo build --release -p viewport-poc
+        run: cargo build --release -p apus
       - name: Check executable exists
         shell: bash
         run: test -f target/release/apus.exe && ls -l target/release/apus.exe
@@ -114,8 +114,8 @@ jobs:
           path: |
             target/release/apus.exe
             NOTICE
-            apps/viewport-poc/assets/fonts/OFL.txt
-            apps/viewport-poc/assets/fonts/DejaVu-LICENSE.txt
+            apps/apus/assets/fonts/OFL.txt
+            apps/apus/assets/fonts/DejaVu-LICENSE.txt
           retention-days: 14
       - name: Release tests (whole workspace)
         run: cargo test --release --workspace -- --skip warping_domain_regression

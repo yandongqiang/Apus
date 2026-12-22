@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate apps/viewport-poc/src/i18n/zh_table.rs from items.json + out*.jsonl,
+"""Generate apps/apus/src/i18n/zh_table.rs from items.json + out*.jsonl,
 and refresh the Chinese templates of existing trf!(...) calls.
 
 usage: build_table.py            (env VP_SRC, I18N_DATA as in rewrite.py)

@@ -52,7 +52,7 @@ jobs:
       # crt-static comes from .cargo/config.toml (x86_64-pc-windows-msvc),
       # so the exe needs no VC++ redistributable on the target machine.
       - name: Build apus.exe (release)
-        run: cargo build --release -p viewport-poc
+        run: cargo build --release -p apus
 
       - name: Package portable zip + SHA256
         shell: pwsh
@@ -62,26 +62,33 @@ jobs:
           New-Item -ItemType Directory -Force "dist/$name" | Out-Null
           Copy-Item target/release/apus.exe "dist/$name/"
           Copy-Item README.md, LICENSE, CHANGELOG.md, NOTICE "dist/$name/"
-          Copy-Item apps/viewport-poc/assets/fonts/OFL.txt "dist/$name/NotoSansSC-OFL.txt"
-          Copy-Item apps/viewport-poc/assets/fonts/DejaVu-LICENSE.txt "dist/$name/"
+          Copy-Item apps/apus/assets/fonts/OFL.txt "dist/$name/NotoSansSC-OFL.txt"
+          Copy-Item apps/apus/assets/fonts/DejaVu-LICENSE.txt "dist/$name/"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
           $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Out-File -Encoding ascii "dist/$name.zip.sha256"
           Get-ChildItem dist
 
       # D2: Inno Setup installer (per-user, .saproject association).
-      # ChineseSimplified.isl is bundled with Inno Setup >= 6.5;
-      # choco installs the latest 6.x.  Fail loudly if it is absent
-      # rather than silently shipping an English-only installer.
+      # ChineseSimplified.isl is an unofficial translation and is NOT
+      # bundled with the Inno Setup installer, so download it from the
+      # official issrc repo when absent (the v0.6.0 first run failed
+      # here).  Never silently ship an English-only installer.
       - name: Install Inno Setup
         shell: pwsh
         run: |
           choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed with exit code $LASTEXITCODE" }
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
           $lang = "C:\Program Files (x86)\Inno Setup 6\Languages\ChineseSimplified.isl"
-          if (-not (Test-Path $lang)) { throw "ChineseSimplified.isl missing (Inno Setup < 6.5?)" }
-          & $iscc /? | Select-Object -First 3
+          if (-not (Test-Path $lang)) {
+            $url = "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl"
+            Write-Host "ChineseSimplified.isl not bundled; downloading from $url"
+            Invoke-WebRequest -Uri $url -OutFile $lang
+          }
+          if (-not (Test-Path $lang)) { throw "ChineseSimplified.isl still missing after download" }
+          Write-Host "Inno Setup ready: $iscc"
 
       - name: Build installer + SHA256
         shell: pwsh
@@ -89,7 +96,7 @@ jobs:
           $version = $env:GITHUB_REF_NAME.TrimStart("v")
           # build.rs generated the multi-size icon into OUT_DIR;
           # copy it next to the script (SetupIconFile=apus.ico).
-          $ico = Get-ChildItem "target/release/build/viewport-poc-*/out/apus.ico" |
+          $ico = Get-ChildItem "target/release/build/apus-*/out/apus.ico" |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (-not $ico) { throw "generated apus.ico not found under target/release/build" }
           Copy-Item $ico.FullName "installer/apus.ico"

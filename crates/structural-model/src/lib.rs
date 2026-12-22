@@ -14,7 +14,7 @@
 //!
 //! ```text
 //! nx-i18n ─┬─> section-properties ─┬─> structural-analysis ─┐
-//!          │                       └─> design-codes ────────┼─> structural-model ─> viewport-poc (GUI)
+//!          │                       └─> design-codes ────────┼─> structural-model ─> apus (GUI)
 //!          └────────────────────────────────────────────────┘
 //! ```
 //!

@@ -39,7 +39,7 @@ fn gui_free_crates_have_no_gui_dependencies() {
                 );
             }
         }
-        let deps_path_ok = !deps.contains("viewport-poc");
+        let deps_path_ok = !deps.contains("apus");
         assert!(deps_path_ok, "{c} must not depend on the app");
     }
 }

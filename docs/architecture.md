@@ -21,7 +21,7 @@ This document describes the crate layout after the 2026-12 crate-restructure rou
              structural-model  (editable model, wizards, units/UCS,
                      │          .saproject format, analysis assembly)
                      ▼
-               viewport-poc  (egui GUI: ribbon, dock, dialogs, viewport,
+               apus  (egui GUI: ribbon, dock, dialogs, viewport,
                               GUI settings file)
 ```
 
@@ -36,11 +36,11 @@ There are no cycles. `structural-analysis` has a **dev-only** dependency on `des
 | `crates/structural-analysis` | Solvers only: 2-D/3-D frame, shell (DKQ/DKT/MITC4/MITC3), modal, response spectrum, buckling, moving-load influence, construction stages, cables, backward analysis kernels. | section-properties | no |
 | `crates/design-codes` | Code data and checks: `psc_design`, `time_dependent`, `prestress`, `jtg_d60`, `materials`. Every value has a default and a verification status. | section-properties | no |
 | `crates/structural-model` | Model layer: `edit_model` (+ ops, gen_ops, plates, props, loads, boundary), `edit_history`, `units`, `ucs`, `wizards`, `plate`, `properties` (IDs, materials, `SectionProp`, `TaperedGroup`), `persistence` (project format V1–V5), `zup` (Y-up → Z-up conversion), and the analysis assembly (`app_state::Project`, `stage`, `moving`, `dynamics`, `cable`, `backward`, `psc_design`, `prestress_data`, `loads`, `model`, `progress`, `result_stats`). | nx-i18n, section-properties, structural-analysis, design-codes | no |
-| `apps/viewport-poc` | The GUI. `main.rs` and `ui/` (egui/eframe/egui_dock/wgpu), plus GUI-free viewport helpers: `camera`, `scene`, `selection`, `display`, `commands`. `persistence` = model `persistence::*` plus GUI settings and layout. | all above | yes |
+| `apps/apus` | The GUI. `main.rs` and `ui/` (egui/eframe/egui_dock/wgpu), plus GUI-free viewport helpers: `camera`, `scene`, `selection`, `display`, `commands`. `persistence` = model `persistence::*` plus GUI settings and layout. | all above | yes |
 
 ## Compatibility
 
-* The app re-exports every moved module under its old name (`viewport_poc::edit_model`, `viewport_poc::properties`, `viewport_poc::i18n`, `viewport_poc::trf!`, …), so the GUI code and the app's integration tests are unchanged.
+* The app re-exports every moved module under its old name (`apus::edit_model`, `apus::properties`, `apus::i18n`, `apus::trf!`, …), so the GUI code and the app's integration tests are unchanged.
 * `properties` in structural-model re-exports `section_properties::civil::shapes::*` and `design_codes::materials::*`, so `properties::SectionShape`, `properties::MATERIAL_DB` and similar paths still work.
 * No serde type, field or variant name changed. Project files of every format version load as before.
 
@@ -62,12 +62,12 @@ There are no cycles. `structural-analysis` has a **dev-only** dependency on `des
 
 * `scripts/check-no-egui.sh` runs `cargo tree -p <crate> -e normal` for every GUI-free crate. The check fails on egui/eframe/epaint/winit/wgpu/glow.
 * `crates/structural-model/tests/no_gui_dependency.rs` checks the same rule from the manifests. It runs as part of `cargo test`.
-* The CJK font-glyph test (`apps/viewport-poc/src/ui/fonts.rs`) scans the app sources and the source trees of the GUI-free crates whose strings reach the screen.
+* The CJK font-glyph test (`apps/apus/src/ui/fonts.rs`) scans the app sources and the source trees of the GUI-free crates whose strings reach the screen.
 
 ## Running the tests
 
 ```sh
-cargo test -p viewport-poc                                # GUI + integration tests (debug)
+cargo test -p apus                                # GUI + integration tests (debug)
 cargo test -p structural-model -- --skip backward::       # model layer (debug)
 cargo test -p structural-model --release backward::       # backward CS (slow in debug)
 cargo test -p design-codes -p nx-i18n

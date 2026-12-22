@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Extract candidate UI strings (plain + format) from viewport-poc sources."""
+"""Extract candidate UI strings (plain + format) from apus sources."""
 import json, re, sys, os, collections
 sys.path.insert(0, os.path.dirname(__file__))
 from scan import scan
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'apps', 'viewport-poc', 'src')
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'apps', 'apus', 'src')
 SKIP_CTX = {'assert!', 'assert_eq!', 'assert_ne!', 'debug_assert!', 'debug_assert_eq!', 'serde', 'contains',
             'starts_with', 'ends_with', 'strip_prefix', 'strip_suffix', 'split', 'get_uniform_location',
             'eprintln!', 'println!', 'expect', 'panic!', 'unreachable!', 'id_salt', 'from_id_salt', 'id_source',

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrite viewport-poc sources to route UI strings through the i18n layer.
+"""Rewrite apus sources to route UI strings through the i18n layer.
 
 * plain literal passed directly to an egui text API (label, button,
   on_hover_text, RichText::new, Window::new, …) → `tr("…")`
@@ -16,7 +16,7 @@ from scan import scan
 from extract import test_start, SKIP_CTX
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.environ.get('VP_SRC', os.path.join(HERE, '..', '..', 'apps', 'viewport-poc', 'src'))
+ROOT = os.environ.get('VP_SRC', os.path.join(HERE, '..', '..', 'apps', 'apus', 'src'))
 DATA = os.environ.get('I18N_DATA', HERE)
 
 # callee (last path segment, or full path) → argument positions holding text
@@ -125,7 +125,7 @@ def rewrite_file(path, rel, fmt, stats):
     # imports
     need_tr = 'tr(' in ''.join(e[2] for e in edits)
     need_trf = any(e[2] == 'trf!' for e in edits)
-    crate = 'viewport_poc' if ui else 'crate'
+    crate = 'apus' if ui else 'crate'
     lines = []
     if need_tr and not re.search(r'^use [\w:]*i18n::(\{[^}]*\btr\b|tr\b)', out, re.M):
         lines.append(f'use {crate}::i18n::tr;')
@@ -237,7 +237,7 @@ def pass2(path, rel, stats):
             if mm.start() > ts: break
             last = mm
         at = last.end() if mm else 0
-        out = out[:at] + 'use viewport_poc::i18n::trs;\n' + out[at:]
+        out = out[:at] + 'use apus::i18n::trs;\n' + out[at:]
     open(path, 'w', encoding='utf-8').write(out)
     return True
 

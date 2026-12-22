@@ -13,5 +13,5 @@ global_matrix_exports/
 # --- IDE / tooling ---
 .workbuddy/
 
-# Test artefact of older viewport-poc tests (now written to the temp dir)
-apps/viewport-poc/unused-settings.json
+# Test artefact of older apus tests (now written to the temp dir)
+apps/apus/unused-settings.json

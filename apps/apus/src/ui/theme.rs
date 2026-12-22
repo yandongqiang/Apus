@@ -918,7 +918,13 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     w.noninteractive.fg_stroke.color = t.weak_text;
     w.inactive.bg_fill = t.control_fill;
     w.inactive.weak_bg_fill = t.control_fill;
-    w.inactive.bg_stroke = egui::Stroke::NONE;
+    // Light theme: white text-edit fields on the near-white panel are
+    // invisible borderless, so inactive controls keep a hairline.
+    w.inactive.bg_stroke = if dark {
+        egui::Stroke::NONE
+    } else {
+        egui::Stroke::new(1.0_f32, t.stroke)
+    };
     w.hovered.bg_fill = t.control_hover;
     w.hovered.weak_bg_fill = hover;
     w.hovered.bg_stroke = egui::Stroke::new(1.0_f32, accent);

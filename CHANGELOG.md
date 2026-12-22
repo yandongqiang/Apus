@@ -42,6 +42,12 @@ are labelled in the UI/reports and are all GUI-editable.
 - 注册表删 Global Axes / View Cube / View Tabs 三条 extra：
   133/267/158（558），命令 339→336。U2 去重（Agent 占位、
   经典外壳、坐标单框）未在本轮。
+- 窄窗口溢出修复（默认 1200 px）：右栏模式条窄时图标化
+  （标签进 tooltip），添加节点/构件行显式分行不再裁 z 框，
+  右栏默认占比 22%→27%；状态栏按宽度分级隐藏低优先段
+  （模块/选择→求解器/分析/模式→计数）、长模型/工况名
+  截断、操作提示限宽，捕捉芯片不再与文字重叠。浅色主题
+  输入框加描边（白底无边框看不见）。
 - Navy-grey layered tokens (dark/light), type scale
   14.5/13/11.5/12.5, Noto Sans SC first + Bold subset for true
   bold headings, 102 Lucide icons (ISC) in the Ribbon, title-bar

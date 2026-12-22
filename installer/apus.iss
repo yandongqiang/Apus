@@ -64,6 +64,13 @@ OutputBaseFilename=Apus-v{#AppVersion}-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+; Brand wizard images (high-res round 2026-12-22): PNG needs
+; Inno Setup >= 6.5.2 (CI installs the latest 6.x).  Setup picks the
+; file that best matches the system DPI (100 / 150 / 200 %).
+; Large: navy panel + vertical APUS lockup (164x314 @100 %);
+; small: transparent stand-alone mark (58x58 @100 %).
+WizardImageFile=brand\wizard-100.png,brand\wizard-150.png,brand\wizard-200.png
+WizardSmallImageFile=brand\wizard-small-100.png,brand\wizard-small-150.png,brand\wizard-small-200.png
 ; Close a running Apus before overwriting apus.exe, restart it
 ; afterwards if Setup closed it (Restart Manager).
 CloseApplications=yes

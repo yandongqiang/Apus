@@ -8,6 +8,7 @@
 *.ttf binary
 *.png binary
 *.jpg binary
+*.jpeg binary
 *.bmp binary
 *.ico binary
 *.bundle binary

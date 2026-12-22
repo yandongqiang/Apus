@@ -96,10 +96,10 @@ jobs:
           $version = $env:GITHUB_REF_NAME.TrimStart("v")
           # build.rs generated the multi-size icon into OUT_DIR;
           # copy it next to the script (SetupIconFile=apus.ico).
-          $ico = Get-ChildItem "target/release/build/apus-*/out/apus.ico" |
+          $ico = Get-ChildItem -Recurse -Filter apus.ico target/release/build -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if (-not $ico) { throw "generated apus.ico not found under target/release/build" }
-          Copy-Item $ico.FullName "installer/apus.ico"
+          if ($ico) { Copy-Item $ico.FullName "installer/apus.ico" }
+          if (-not (Test-Path "installer/apus.ico")) { throw "apus.ico not found (build OUT_DIR or installer/)" }
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           & $iscc "/DAppVersion=$version" "installer\apus.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }

@@ -301,6 +301,19 @@ impl EditModel {
                 c,
             ));
         }
+        // L2 nodal temperatures follow the copied node.
+        let temps: Vec<_> = self
+            .loads
+            .nodal_temps
+            .iter()
+            .filter(|t| t.node == src.0)
+            .map(|t| {
+                let mut t = t.clone();
+                t.node = dst.0;
+                t
+            })
+            .collect();
+        self.loads.nodal_temps.extend(temps);
     }
 
     /// Copy the (local) member loads of `src` onto the new member `dst`.
@@ -319,6 +332,42 @@ impl EditModel {
             .map(|(_, l, c)| (dst, *l, *c))
             .collect();
         self.member_point_loads.extend(pts);
+        // L2 beam moment loads.  Under a reflection the local z axis
+        // flips and moments are pseudovectors: local x/y components
+        // change sign, local z keeps it.  Global-direction records
+        // keep their value (partial: exact only when the mirror
+        // normal is parallel to the direction).
+        let moms: Vec<_> = self
+            .loads
+            .moment_loads
+            .iter()
+            .filter(|l| l.member == src.0)
+            .map(|l| {
+                let mut l = l.clone();
+                l.member = dst.0;
+                // (no reflection on this path: values copy as-is)
+                if matches!(
+                    l.dir,
+                    crate::loads::LoadDir::LocalX | crate::loads::LoadDir::LocalY
+                ) {
+                    l.kind = match l.kind {
+                        crate::loads::BeamMomentKind::Point { xi, m } => {
+                            crate::loads::BeamMomentKind::Point { xi, m: -m }
+                        }
+                        crate::loads::BeamMomentKind::Distributed { xi1, xi2, m1, m2 } => {
+                            crate::loads::BeamMomentKind::Distributed {
+                                xi1,
+                                xi2,
+                                m1: -m1,
+                                m2: -m2,
+                            }
+                        }
+                    };
+                }
+                l
+            })
+            .collect();
+        self.loads.moment_loads.extend(moms);
     }
 
     fn member_nodes_of(&self, ids: &[MemberId]) -> Result<Vec<NodeId>, EditError> {
@@ -823,6 +872,56 @@ impl EditModel {
                 xi: ((xi - bounds[k]) / span).clamp(0.0, 1.0),
                 ..e.1
             };
+        }
+        // L2 beam moment loads: point moments re-parametrised onto
+        // their piece; distributed moments clipped per piece with
+        // interpolated intensities.
+        {
+            let old: Vec<_> = self
+                .loads
+                .moment_loads
+                .iter()
+                .filter(|l| l.member == id.0)
+                .cloned()
+                .collect();
+            self.loads.moment_loads.retain(|l| l.member != id.0);
+            for l in old {
+                match l.kind {
+                    crate::loads::BeamMomentKind::Point { xi, m } => {
+                        let k = (0..n)
+                            .find(|&k| xi <= bounds[k + 1] + 1e-12)
+                            .unwrap_or(n - 1);
+                        let span = bounds[k + 1] - bounds[k];
+                        self.loads.moment_loads.push(crate::loads::BeamMomentLoad {
+                            member: ids[k].0,
+                            kind: crate::loads::BeamMomentKind::Point {
+                                xi: ((xi - bounds[k]) / span).clamp(0.0, 1.0),
+                                m,
+                            },
+                            ..l
+                        });
+                    }
+                    crate::loads::BeamMomentKind::Distributed { xi1, xi2, m1, m2 } => {
+                        let at = |x: f64| m1 + (m2 - m1) * (x - xi1) / (xi2 - xi1);
+                        for k in 0..n {
+                            let (a, b) = (xi1.max(bounds[k]), xi2.min(bounds[k + 1]));
+                            if b - a > 1e-15 {
+                                let span = bounds[k + 1] - bounds[k];
+                                self.loads.moment_loads.push(crate::loads::BeamMomentLoad {
+                                    member: ids[k].0,
+                                    kind: crate::loads::BeamMomentKind::Distributed {
+                                        xi1: (a - bounds[k]) / span,
+                                        xi2: (b - bounds[k]) / span,
+                                        m1: at(a),
+                                        m2: at(b),
+                                    },
+                                    ..l.clone()
+                                });
+                            }
+                        }
+                    }
+                }
+            }
         }
         // B1b: every piece inherits the soil-spring definition of
         // the split pile segment (regeneration after Divide).
@@ -1920,6 +2019,24 @@ impl EditModel {
                                 })
                                 .collect();
                             self.plates.pressures.extend(loads);
+                            // L2 plate temperatures follow the copy;
+                            // a reflection reverses the winding, so
+                            // top/bottom swap.
+                            let temps: Vec<_> = self
+                                .loads
+                                .plate_temps
+                                .iter()
+                                .filter(|t| t.plate == p.id)
+                                .map(|t| {
+                                    let mut t = t.clone();
+                                    t.plate = id;
+                                    if flip {
+                                        std::mem::swap(&mut t.t_top, &mut t.t_bottom);
+                                    }
+                                    t
+                                })
+                                .collect();
+                            self.loads.plate_temps.extend(temps);
                         }
                         plate_map.insert(p.id, id);
                         out.plates.push(id);
@@ -2111,6 +2228,19 @@ impl EditModel {
                     c,
                 ));
             }
+            // L2 nodal temperatures follow the copied node.
+            let temps: Vec<_> = self
+                .loads
+                .nodal_temps
+                .iter()
+                .filter(|t| t.node == src.0)
+                .map(|t| {
+                    let mut t = t.clone();
+                    t.node = dst.0;
+                    t
+                })
+                .collect();
+            self.loads.nodal_temps.extend(temps);
         }
     }
 
@@ -2140,6 +2270,43 @@ impl EditModel {
             })
             .collect();
         self.member_point_loads.extend(pts);
+        // L2 beam moment loads.  Under a reflection the local z axis
+        // flips and moments are pseudovectors: local x/y components
+        // change sign, local z keeps it.  Global-direction records
+        // keep their value (partial: exact only when the mirror
+        // normal is parallel to the direction).
+        let moms: Vec<_> = self
+            .loads
+            .moment_loads
+            .iter()
+            .filter(|l| l.member == src.0)
+            .map(|l| {
+                let mut l = l.clone();
+                l.member = dst.0;
+                if flip
+                    && matches!(
+                        l.dir,
+                        crate::loads::LoadDir::LocalX | crate::loads::LoadDir::LocalY
+                    )
+                {
+                    l.kind = match l.kind {
+                        crate::loads::BeamMomentKind::Point { xi, m } => {
+                            crate::loads::BeamMomentKind::Point { xi, m: -m }
+                        }
+                        crate::loads::BeamMomentKind::Distributed { xi1, xi2, m1, m2 } => {
+                            crate::loads::BeamMomentKind::Distributed {
+                                xi1,
+                                xi2,
+                                m1: -m1,
+                                m2: -m2,
+                            }
+                        }
+                    };
+                }
+                l
+            })
+            .collect();
+        self.loads.moment_loads.extend(moms);
     }
 
     /// *Split Elements at Ratio*: split each element at `ratio`

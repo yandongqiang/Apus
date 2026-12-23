@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use structural_analysis::{FrameModel3D, ShellElement3D, ShellFormulation};
 
 use super::{DEFAULT_DENSITY, EditError, EditModel, LoadCaseId, NodeId};
+use crate::loads::DEFAULT_ALPHA;
 use crate::plate::{DEFAULT_THICKNESS, EditPlate, PlateData, PlateKind};
 
 /// Default plate material (same as the default member: steel).
@@ -37,6 +38,7 @@ impl EditModel {
                 .collect();
             self.plates = data;
             self.boundary.remove_plates(&gone);
+            self.loads.remove_plates(&gone);
             self.bump_revision();
         }
         Ok(())
@@ -131,6 +133,15 @@ impl EditModel {
         }
     }
 
+    /// Thermal expansion coefficient of a plate (its material's, else
+    /// [`DEFAULT_ALPHA`]).
+    pub fn plate_alpha(&self, p: &EditPlate) -> f64 {
+        p.material
+            .and_then(|m| self.material(crate::properties::MaterialId(m)))
+            .map(|m| m.alpha)
+            .unwrap_or(DEFAULT_ALPHA)
+    }
+
     /// Common in-plane reference for the element local x: global X, or
     /// global Z for plates (nearly) normal to X — so neighbouring elements
     /// share their result axes and nodal averaging is meaningful.
@@ -215,6 +226,53 @@ impl EditModel {
             if let Some(&k) = index.get(&l.plate) {
                 model
                     .add_shell_pressure(k, l.p, l.dir.solver())
+                    .map_err(build)?;
+            }
+        }
+        // L2 temperatures on plates: system temperature (membrane;
+        // previously members only — behaviour change, see CHANGELOG),
+        // nodal temperatures (corner average, undefined = 0, membrane) and
+        // plate thickness temperatures (mean membrane + gradient
+        // curvature).  α from the plate material else DEFAULT_ALPHA.
+        let sys_dt: f64 = self
+            .loads
+            .system_temps
+            .iter()
+            .filter(|t| t.case == case.0)
+            .map(|t| t.final_t - t.initial)
+            .sum();
+        for p in &self.plates.plates {
+            let alpha = self.plate_alpha(p);
+            let mut dt_mean = sys_dt;
+            if !p.nodes.is_empty() {
+                let corner_sum: f64 = p
+                    .nodes
+                    .iter()
+                    .map(|n| {
+                        self.loads
+                            .nodal_temps
+                            .iter()
+                            .find(|t| t.case == case.0 && t.node == *n)
+                            .map_or(0.0, |t| t.dt)
+                    })
+                    .sum();
+                dt_mean += corner_sum / p.nodes.len() as f64;
+            }
+            let mut dt_through = 0.0;
+            for t in self
+                .loads
+                .plate_temps
+                .iter()
+                .filter(|t| t.case == case.0 && t.plate == p.id)
+            {
+                dt_mean += 0.5 * (t.t_top + t.t_bottom);
+                dt_through += t.t_top - t.t_bottom;
+            }
+            let strain = alpha * dt_mean;
+            let curv = alpha * dt_through / p.thickness;
+            if strain != 0.0 || curv != 0.0 {
+                model
+                    .add_shell_temperature(index[&p.id], strain, curv)
                     .map_err(build)?;
             }
         }

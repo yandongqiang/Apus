@@ -19,6 +19,7 @@ fn empty_scene_bounding_box() {
         member_loads: vec![],
         member_point_loads: vec![],
         member_trapezoids: Vec::new(),
+        member_moments: Vec::new(),
         member_sections: vec![],
     };
     let (min, max) = scene.bounding_box();
@@ -40,6 +41,7 @@ fn empty_scene_deformed_positions() {
         member_loads: vec![],
         member_point_loads: vec![],
         member_trapezoids: Vec::new(),
+        member_moments: Vec::new(),
         member_sections: vec![],
     };
     let deformed = scene.deformed_positions(&[], 100.0);
@@ -60,6 +62,7 @@ fn single_node_scene() {
         member_loads: vec![],
         member_point_loads: vec![],
         member_trapezoids: Vec::new(),
+        member_moments: Vec::new(),
         member_sections: vec![],
     };
     let (min, max) = scene.bounding_box();
@@ -89,6 +92,7 @@ fn coincident_nodes_bounding_box() {
         member_loads: vec![None, None],
         member_point_loads: vec![vec![], vec![]],
         member_trapezoids: Vec::new(),
+        member_moments: Vec::new(),
         member_sections: vec![
             apus::scene::MemberSection::default(),
             apus::scene::MemberSection::default(),
@@ -117,6 +121,7 @@ fn non_finite_displacement_returns_original() {
         member_loads: vec![],
         member_point_loads: vec![],
         member_trapezoids: Vec::new(),
+        member_moments: Vec::new(),
         member_sections: vec![],
     };
     let disp = vec![
@@ -167,6 +172,7 @@ fn zero_length_member() {
         member_loads: vec![None],
         member_point_loads: vec![vec![]],
         member_trapezoids: Vec::new(),
+        member_moments: Vec::new(),
         member_sections: vec![apus::scene::MemberSection::default()],
     };
     let len = scene.member_length(0).unwrap();

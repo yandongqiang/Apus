@@ -14,9 +14,10 @@ use egui;
 use apus::app_state::AppMessage;
 use apus::edit_model::{EditModel, LoadCaseId};
 use apus::loads::{
-    BeamLoadTemplate, BeamSectionTemperature, ComboExt, ComboKind, ElementTemperature, LoadDir,
-    LoadsData, NodalMass, SpecifiedDisplacement, SystemTemperature, TemperatureGradient,
-    TemplateLoad, TemplateLoadKind, TrapezoidLoad,
+    BeamLoadTemplate, BeamMomentKind, BeamMomentLoad, BeamSectionTemperature, ComboExt, ComboKind,
+    ElementTemperature, LoadDir, LoadsData, NodalBodyForce, NodalMass, NodalTemperature,
+    PlateTemperature, SpecifiedDisplacement, SystemTemperature, TemperatureGradient, TemplateLoad,
+    TemplateLoadKind, TrapezoidLoad,
 };
 use apus::units::Quantity;
 
@@ -34,27 +35,42 @@ pub enum LoadTool {
     ElementTemp,
     Gradient,
     SectionTemp,
+    /// L2 plate thickness temperatures (selected plates).
+    PlateTemp,
+    /// L2 nodal temperatures (selected nodes, partial averaging).
+    NodalTemp,
     Trapezoid,
     LineBeam,
     TypicalBeam,
+    /// L2 beam concentrated / distributed moment loads.
+    BeamMoment,
     Settlement,
     NodalMass,
+    /// L2 nodal body force (acceleration × nodal mass, partial).
+    BodyForce,
     ComboType,
+    /// L2 create a load case from an Add combination.
+    ComboToCase,
 }
 
 impl LoadTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [LoadTool; 10] = [
+    pub const ALL: [LoadTool; 15] = [
         LoadTool::SystemTemp,
         LoadTool::ElementTemp,
         LoadTool::Gradient,
         LoadTool::SectionTemp,
+        LoadTool::PlateTemp,
+        LoadTool::NodalTemp,
         LoadTool::Trapezoid,
         LoadTool::LineBeam,
         LoadTool::TypicalBeam,
+        LoadTool::BeamMoment,
         LoadTool::Settlement,
         LoadTool::NodalMass,
+        LoadTool::BodyForce,
         LoadTool::ComboType,
+        LoadTool::ComboToCase,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -63,12 +79,17 @@ impl LoadTool {
             LoadTool::ElementTemp => "Element Temperatures",
             LoadTool::Gradient => "Temperature Gradient",
             LoadTool::SectionTemp => "Beam Section Temperatures",
+            LoadTool::PlateTemp => "Plate Thickness Temperatures",
+            LoadTool::NodalTemp => "Nodal Temperatures",
             LoadTool::Trapezoid => "Element Beam Loads (Trapezoidal)",
             LoadTool::LineBeam => "Line Beam Loads",
             LoadTool::TypicalBeam => "Typical Beam Loads",
+            LoadTool::BeamMoment => "Element Beam Loads (Moment)",
             LoadTool::Settlement => "Specified Displacements (Load Case)",
             LoadTool::NodalMass => "Nodal Masses",
+            LoadTool::BodyForce => "Nodal Body Force",
             LoadTool::ComboType => "Load Combination Type",
+            LoadTool::ComboToCase => "Create Load Cases Using Load Combinations",
         }
     }
 }
@@ -101,6 +122,16 @@ pub struct LoadDraft {
     pub template_sel: Option<usize>,
     pub disp: [Option<f64>; 6],
     pub mass: [f64; 6],
+    /// L2 body force: acceleration single-field text "ax, ay, az"
+    /// (m/s², global) + apply to all mass nodes vs the selection.
+    pub accel_text: String,
+    pub body_all_nodes: bool,
+    /// L2 beam moment: point vs distributed, values m1/m2 (N·m or
+    /// N·m/m) over d.xi.
+    pub moment_point: bool,
+    pub moment: [f64; 2],
+    /// L2 combo-to-case: new load case name.
+    pub combo_case_name: String,
     pub combo: Option<LoadCaseId>,
     pub kind: ComboKind,
     pub sub: Vec<(u32, f64)>,
@@ -123,10 +154,10 @@ impl LoadDraft {
             sec_h: 0.5,
             t_top: 25.0,
             t_bottom: 5.0,
-            dir: if tool == LoadTool::LineBeam {
-                LoadDir::GlobalZ
-            } else {
-                LoadDir::GlobalY
+            dir: match tool {
+                LoadTool::LineBeam => LoadDir::GlobalZ,
+                LoadTool::BeamMoment => LoadDir::LocalZ,
+                _ => LoadDir::GlobalY,
             },
             xi: if tool == LoadTool::LineBeam {
                 [0.0, 1.0]
@@ -141,6 +172,11 @@ impl LoadDraft {
             template_sel: None,
             disp: [None, Some(-0.01), None, None, None, None],
             mass: [1000.0, 1000.0, 1000.0, 0.0, 0.0, 0.0],
+            accel_text: "0, 0, -9.81".to_string(),
+            body_all_nodes: true,
+            moment_point: true,
+            moment: [10_000.0, 10_000.0],
+            combo_case_name: String::new(),
             combo: None,
             kind: ComboKind::EnvelopeMax,
             sub: Vec::new(),
@@ -161,6 +197,14 @@ impl ViewportApp {
             return;
         };
         let mut d = LoadDraft::new(tool);
+        if tool == LoadTool::ComboToCase {
+            d.combo = self
+                .editing_combination
+                .or_else(|| model.combinations().first().map(|c| c.id));
+            if let Some(c) = d.combo.and_then(|c| model.combination(c)) {
+                d.combo_case_name = format!("{}-case", c.name);
+            }
+        }
         if tool == LoadTool::ComboType {
             d.combo = self
                 .editing_combination
@@ -222,6 +266,22 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
         app.selected.nodes().to_vec(),
         app.selected.members().to_vec(),
     );
+    let plates: Vec<u32> = app.selected.plates().iter().map(|p| p.0).collect();
+    // L2 body-force mass actually acted on (warning when zero).
+    let body_mass: [f64; 3] = if d.tool == LoadTool::BodyForce {
+        let rec = NodalBodyForce {
+            case: case.0,
+            nodes: if d.body_all_nodes {
+                Vec::new()
+            } else {
+                nodes.iter().map(|n| n.0).collect()
+            },
+            accel: [0.0; 3],
+        };
+        model.body_force_mass(&rec)
+    } else {
+        [0.0; 3]
+    };
     let mut open = true;
     let (mut apply, mut remove, mut close) = (false, false, false);
     let mut reload_combo = None;
@@ -263,7 +323,10 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
         .show_scrolled(ctx, |ui| {
             let target = match d.tool {
                 LoadTool::SystemTemp => trf!("Load case: {case_name} (all elements)", "荷载工况：{case_name}（全部单元）"),
-                LoadTool::ComboType => "Load combination".to_string(),
+                LoadTool::ComboType | LoadTool::ComboToCase => tr("Load combination").to_string(),
+                LoadTool::PlateTemp => trf!("{} selected plate(s) \u{00b7} load case {case_name}", "已选 {} 个板单元 · 荷载工况 {case_name}", plates.len()),
+                LoadTool::NodalTemp => trf!("{} selected node(s) \u{00b7} load case {case_name}", "已选 {} 个节点 · 荷载工况 {case_name}", nodes.len()),
+                LoadTool::BodyForce => trf!("load case {case_name} (nodal masses)", "荷载工况 {case_name}（节点质量）"),
                 LoadTool::NodalMass => trf!("{} selected node(s) (all cases)", "已选 {} 个节点（全部工况）", nodes.len()),
                 LoadTool::Settlement => trf!("{} selected node(s) \u{00b7} load case {case_name}", "已选 {} 个节点 · 荷载工况 {case_name}", nodes.len()),
                 _ => trf!("{} selected element(s) \u{00b7} load case {case_name}", "已选 {} 个单元 · 荷载工况 {case_name}", members.len()),
@@ -328,7 +391,32 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             .color(ui.visuals().warn_fg_color),
                     );
                 }
-                LoadTool::Trapezoid => {
+                LoadTool::PlateTemp => {
+                    egui::Grid::new("p5_plate_temp").num_columns(2).show(ui, |ui| {
+                        ui.label(tr("T at top face (+z) (K)"));
+                        ui.add(egui::DragValue::new(&mut d.t_top).speed(0.5));
+                        ui.end_row();
+                        ui.label(tr("T at bottom face (−z) (K)"));
+                        ui.add(egui::DragValue::new(&mut d.t_bottom).speed(0.5));
+                        ui.end_row();
+                    });
+                    ui.label(theme::small(tr(
+                        "Mean temperature drives membrane expansion, top-bottom difference the free curvature α·ΔT/t (α from the plate material). System and nodal temperatures also act on plates (membrane).",
+                    )));
+                }
+                LoadTool::NodalTemp => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Temperature change ΔT (K)"));
+                        ui.add(egui::DragValue::new(&mut d.dt).speed(0.5));
+                    });
+                    ui.label(
+                        theme::small(tr(
+                            "Partial: a member takes the average of its two end values, an undefined end counting as 0 (uniform along the member); a plate takes the average of its corner values, an undefined corner counting as 0 (membrane only).",
+                        ))
+                        .color(ui.visuals().warn_fg_color),
+                    );
+                }
+        LoadTool::Trapezoid => {
                     egui::ComboBox::from_label(tr("Direction"))
                         .selected_text(trs(d.dir.label()))
                         .show_ui(ui, |ui| {
@@ -487,6 +575,41 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         .color(ui.visuals().warn_fg_color),
                     );
                 }
+                LoadTool::BeamMoment => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.radio_value(&mut d.moment_point, true, tr("Concentrated moment"));
+                        ui.radio_value(&mut d.moment_point, false, tr("Distributed moment"));
+                    });
+                    egui::ComboBox::from_label(tr("Direction"))
+                        .selected_text(trs(d.dir.label()))
+                        .show_ui(ui, |ui| {
+                            for k in LoadDir::ALL {
+                                ui.selectable_value(&mut d.dir, k, trs(k.label()));
+                            }
+                        });
+                    egui::Grid::new("p5_moment").num_columns(3).show(ui, |ui| {
+                        if d.moment_point {
+                            ui.label(trs("x / L, M"));
+                            ui.add(egui::DragValue::new(&mut d.xi[0]).speed(0.01).range(0.0..=1.0));
+                            num_field(ui, &u, Quantity::Moment, &mut d.moment[0], 10.0);
+                            ui.end_row();
+                        } else {
+                            for (i, n) in ["x1 / L, m1", "x2 / L, m2"].iter().enumerate() {
+                                ui.label(trs(*n));
+                                ui.add(egui::DragValue::new(&mut d.xi[i]).speed(0.01).range(0.0..=1.0));
+                                // N·m/m displays as the Force quantity.
+                                num_field(ui, &u, Quantity::Force, &mut d.moment[i], 10.0);
+                                ui.end_row();
+                            }
+                        }
+                    });
+                    ui.label(theme::small(trf!(
+                        "Moment about the chosen axis (right-hand rule); concentrated M in {}, distributed m in {}/length. Relative distances.",
+                        "绕所选轴的弯矩（右手法则）；集中弯矩 M 单位 {}，分布弯矩 m 单位 {}/长度。相对距离。",
+                        u.label(Quantity::Moment),
+                        u.label(Quantity::Moment)
+                    )));
+                }
                 LoadTool::Settlement => {
                     egui::Grid::new("p5_disp").num_columns(3).show(ui, |ui| {
                         for a in 0..6 {
@@ -513,6 +636,50 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     ui.label(
                         theme::small(tr("Used by the eigenvalue / response-spectrum analysis (P6); not by the static solver."))
                             .color(ui.visuals().warn_fg_color),
+                    );
+                }
+                LoadTool::BodyForce => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Acceleration (m/s²)"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut d.accel_text)
+                                .desired_width(150.0)
+                                .hint_text("0, 0, -9.81"),
+                        );
+                    });
+                    match structural_model::modeling::parse_vec3_input(&d.accel_text) {
+                        Ok(_) => {}
+                        Err(e) => {
+                            ui.label(
+                                theme::small(format!("{}: {e}", tr("Invalid coordinate")))
+                                    .color(ui.visuals().error_fg_color),
+                            );
+                        }
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.radio_value(&mut d.body_all_nodes, true, tr("All nodes with mass"));
+                        ui.radio_value(&mut d.body_all_nodes, false, tr("Selected nodes"));
+                    });
+                    ui.label(theme::small(trf!(
+                        "Nodal mass acted on: {} / {} / {} kg (X / Y / Z).",
+                        "作用的节点质量：{} / {} / {} kg（X / Y / Z）。",
+                        fmt_num(body_mass[0]),
+                        fmt_num(body_mass[1]),
+                        fmt_num(body_mass[2])
+                    )));
+                    if body_mass.iter().all(|v| *v == 0.0) {
+                        ui.label(
+                            theme::small(tr(
+                                "No nodal mass in scope: this load produces no force. Add Nodal Masses first.",
+                            ))
+                            .color(ui.visuals().warn_fg_color),
+                        );
+                    }
+                    ui.label(
+                        theme::small(tr(
+                            "Partial subset: F = m·a on translational nodal masses only; element mass and rotational mass / angular acceleration are not included.",
+                        ))
+                        .color(ui.visuals().warn_fg_color),
                     );
                 }
                 LoadTool::ComboType => {
@@ -595,17 +762,57 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         tr("Load-case terms are edited in the Load panel. Envelopes are component-wise (not concurrent)."),
                     ));
                 }
+                LoadTool::ComboToCase => {
+                    let sel = d.combo.and_then(|c| combos.iter().find(|x| x.0 == c)).map(|x| x.1.clone());
+                    egui::ComboBox::from_label(tr("Combination"))
+                        .selected_text(trs(sel.unwrap_or_else(|| "(none)".into())))
+                        .show_ui(ui, |ui| {
+                            for (id, n) in &combos {
+                                if ui.selectable_label(d.combo == Some(*id), trs(n)).clicked() {
+                                    d.combo = Some(*id);
+                                    d.combo_case_name = format!("{n}-case");
+                                }
+                            }
+                        });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("New load case name"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut d.combo_case_name)
+                                .desired_width(180.0),
+                        );
+                    });
+                    ui.label(theme::small(tr(
+                        "Copies and scales every load of the combination terms (sub-combinations expanded) into a new load case; solving it reproduces the Add combination exactly. Envelope / ABS / SRSS and RS / moving / stage terms are rejected with an explanation.",
+                    )));
+                    ui.label(
+                        theme::small(tr(
+                            "Partial: analysis references (loads-to-masses, buckling, P-Δ), construction-stage membership and design-input case references are not copied.",
+                        ))
+                        .color(ui.visuals().warn_fg_color),
+                    );
+                }
             }
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 let ok = match d.tool {
-                    LoadTool::SystemTemp => true,
+                    LoadTool::SystemTemp | LoadTool::BodyForce => true,
                     LoadTool::ComboType => d.combo.is_some(),
-                    LoadTool::Settlement | LoadTool::NodalMass => !nodes.is_empty(),
+                    LoadTool::ComboToCase => {
+                        d.combo.is_some() && !d.combo_case_name.trim().is_empty()
+                    }
+                    LoadTool::PlateTemp => !plates.is_empty(),
+                    LoadTool::Settlement | LoadTool::NodalMass | LoadTool::NodalTemp => {
+                        !nodes.is_empty()
+                    }
                     _ => !members.is_empty(),
                 };
                 apply = ui.add_enabled(ok, egui::Button::new(tr("Apply"))).clicked();
-                remove = ui.add_enabled(ok, egui::Button::new(tr("Delete"))).clicked();
+                remove = ui
+                    .add_enabled(
+                        ok && d.tool != LoadTool::ComboToCase,
+                        egui::Button::new(tr("Delete")),
+                    )
+                    .clicked();
                 close = ui.button(tr("Close")).clicked();
             });
         });
@@ -672,6 +879,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
         let ns: Vec<u32> = nodes.iter().map(|n| n.0).collect();
         let ms: Vec<u32> = members.iter().map(|m| m.0).collect();
         let member_ids = members.clone();
+        let plate_ids = plates.clone();
         app.commit_prop(label, move |m| {
             if apply && dd.tool == LoadTool::LineBeam {
                 let (xi1, xi2, q2) = if dd.line_uniform {
@@ -710,8 +918,25 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     m.clear_member_point_loads(*id)?;
                 }
                 Ok(())
+            } else if apply && dd.tool == LoadTool::ComboToCase {
+                let combo = dd.combo.ok_or_else(|| {
+                    apus::edit_model::EditError::InvalidOperation(
+                        tr("no combination selected").to_string(),
+                    )
+                })?;
+                m.solidify_combination(combo, &dd.combo_case_name)?;
+                Ok(())
+            } else if apply && dd.tool == LoadTool::BodyForce {
+                let accel =
+                    structural_model::modeling::parse_vec3_input(&dd.accel_text).map_err(|e| {
+                        apus::edit_model::EditError::InvalidOperation(format!(
+                            "{}: {e}",
+                            tr("Invalid coordinate")
+                        ))
+                    })?;
+                m.edit_loads(|l| apply_body_force(l, &dd, case.0, &ns, accel, true))
             } else {
-                m.edit_loads(|l| apply_draft(l, &dd, case.0, &ns, &ms, apply))
+                m.edit_loads(|l| apply_draft(l, &dd, case.0, &ns, &ms, &plate_ids, apply))
             }
         });
     }
@@ -728,6 +953,7 @@ pub(crate) fn apply_draft(
     case: u32,
     nodes: &[u32],
     members: &[u32],
+    plates: &[u32],
     add: bool,
 ) {
     let on_sel = |m: u32| members.contains(&m);
@@ -830,6 +1056,75 @@ pub(crate) fn apply_draft(
                     .extend(nodes.iter().map(|&n| NodalMass { node: n, m: d.mass }));
             }
         }
+        LoadTool::PlateTemp => {
+            l.plate_temps
+                .retain(|t| !(t.case == case && plates.contains(&t.plate)));
+            if add {
+                l.plate_temps
+                    .extend(plates.iter().map(|&p| PlateTemperature {
+                        case,
+                        plate: p,
+                        t_top: d.t_top,
+                        t_bottom: d.t_bottom,
+                    }));
+            }
+        }
+        LoadTool::NodalTemp => {
+            l.nodal_temps
+                .retain(|t| !(t.case == case && nodes.contains(&t.node)));
+            if add {
+                l.nodal_temps
+                    .extend(nodes.iter().map(|&n| NodalTemperature {
+                        case,
+                        node: n,
+                        dt: d.dt,
+                    }));
+            }
+        }
+        LoadTool::BeamMoment => {
+            // Moment loads accumulate (like trapezoids); Delete
+            // removes every moment load of the selection in this case.
+            if add {
+                let kind = if d.moment_point {
+                    BeamMomentKind::Point {
+                        xi: d.xi[0],
+                        m: d.moment[0],
+                    }
+                } else {
+                    BeamMomentKind::Distributed {
+                        xi1: d.xi[0],
+                        xi2: d.xi[1],
+                        m1: d.moment[0],
+                        m2: d.moment[1],
+                    }
+                };
+                l.moment_loads
+                    .extend(members.iter().map(|&m| BeamMomentLoad {
+                        case,
+                        member: m,
+                        dir: d.dir,
+                        kind,
+                    }));
+            } else {
+                l.moment_loads
+                    .retain(|t| !(t.case == case && on_sel(t.member)));
+            }
+        }
+        LoadTool::BodyForce => {
+            // Apply parses the acceleration first (show_windows);
+            // the draft path only deletes this case's records that
+            // match the scope.
+            if !add {
+                l.body_forces.retain(|b| {
+                    !(b.case == case
+                        && (b.nodes.is_empty() == d.body_all_nodes)
+                        && (d.body_all_nodes || b.nodes.iter().all(|n| nodes.contains(n))))
+                });
+            }
+        }
+        LoadTool::ComboToCase => {
+            // Model-level (show_windows); nothing at draft level.
+        }
         LoadTool::ComboType => {
             let Some(c) = d.combo else {
                 return;
@@ -844,6 +1139,32 @@ pub(crate) fn apply_draft(
                 });
             }
         }
+    }
+}
+
+/// Apply a body-force draft with its parsed acceleration (replace
+/// the same-scope record of the case).
+pub(crate) fn apply_body_force(
+    l: &mut LoadsData,
+    d: &LoadDraft,
+    case: u32,
+    nodes: &[u32],
+    accel: [f64; 3],
+    add: bool,
+) {
+    let scope: Vec<u32> = if d.body_all_nodes {
+        Vec::new()
+    } else {
+        nodes.to_vec()
+    };
+    l.body_forces
+        .retain(|b| !(b.case == case && b.nodes == scope));
+    if add {
+        l.body_forces.push(NodalBodyForce {
+            case,
+            nodes: scope,
+            accel,
+        });
     }
 }
 
@@ -973,6 +1294,120 @@ pub(crate) fn load_rows(
                         fmt_num(t.xi2),
                         fmt_num(u.to_display(Quantity::ForcePerLength, t.q1)),
                         fmt_num(u.to_display(Quantity::ForcePerLength, t.q2)),
+                    ]
+                })
+                .collect(),
+        ),
+        T::PlateTemp => (
+            [
+                s("Plate"),
+                s("Load Case"),
+                s("T top (K)"),
+                s("T bottom (K)"),
+                s("Mean (K)"),
+                s("ΔT through (K)"),
+                s("α (1/K)"),
+            ]
+            .to_vec(),
+            l.plate_temps
+                .iter()
+                .map(|t| {
+                    let a = model
+                        .plates()
+                        .plate(t.plate)
+                        .map(|p| model.plate_alpha(p))
+                        .unwrap_or(0.0);
+                    vec![
+                        t.plate.to_string(),
+                        cn(t.case),
+                        fmt_num(t.t_top),
+                        fmt_num(t.t_bottom),
+                        fmt_num(0.5 * (t.t_top + t.t_bottom)),
+                        fmt_num(t.t_top - t.t_bottom),
+                        fmt_num(a),
+                    ]
+                })
+                .collect(),
+        ),
+        T::NodalTemp => (
+            [s("Node"), s("Load Case"), s("ΔT (K)")].to_vec(),
+            l.nodal_temps
+                .iter()
+                .map(|t| vec![t.node.to_string(), cn(t.case), fmt_num(t.dt)])
+                .collect(),
+        ),
+        T::BodyForce => (
+            [
+                s("Load Case"),
+                s("Nodes"),
+                s("ax (m/s²)"),
+                s("ay (m/s²)"),
+                s("az (m/s²)"),
+                s("Mass X (kg)"),
+                s("Mass Y (kg)"),
+                s("Mass Z (kg)"),
+            ]
+            .to_vec(),
+            l.body_forces
+                .iter()
+                .map(|b| {
+                    let mass = model.body_force_mass(b);
+                    vec![
+                        cn(b.case),
+                        if b.nodes.is_empty() {
+                            s("(all with mass)")
+                        } else {
+                            b.nodes
+                                .iter()
+                                .map(|n| n.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        },
+                        fmt_num(b.accel[0]),
+                        fmt_num(b.accel[1]),
+                        fmt_num(b.accel[2]),
+                        fmt_num(mass[0]),
+                        fmt_num(mass[1]),
+                        fmt_num(mass[2]),
+                    ]
+                })
+                .collect(),
+        ),
+        T::BeamMoment => (
+            vec![
+                s("Element"),
+                s("Load Case"),
+                s("Direction"),
+                s("Type"),
+                s("x1/L"),
+                s("x2/L"),
+                u.header("m1", Quantity::Moment),
+                u.header("m2", Quantity::Moment),
+            ],
+            l.moment_loads
+                .iter()
+                .map(|t| {
+                    let (ty, x1, x2, m1, m2) = match t.kind {
+                        BeamMomentKind::Point { xi, m } => {
+                            ("Point", xi, xi, u.to_display(Quantity::Moment, m), 0.0)
+                        }
+                        BeamMomentKind::Distributed { xi1, xi2, m1, m2 } => (
+                            "Distributed",
+                            xi1,
+                            xi2,
+                            u.to_display(Quantity::Force, m1),
+                            u.to_display(Quantity::Force, m2),
+                        ),
+                    };
+                    vec![
+                        t.member.to_string(),
+                        cn(t.case),
+                        s(t.dir.label()),
+                        s(ty),
+                        fmt_num(x1),
+                        fmt_num(x2),
+                        fmt_num(m1),
+                        fmt_num(m2),
                     ]
                 })
                 .collect(),
@@ -1750,6 +2185,80 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
                 app.open_load_tool(LoadTool::LineBeam);
             }
         }
+
+        // L2 dialog screenshot scenarios.
+        "l2_plate_temp" | "l2_nodal_temp" | "l2_beam_moment" | "l2_body_force" | "l2_combo" => {
+            if let Some(t) =
+                crate::ui::nx::registry::tab_for_module(crate::ui::module::WorkModule::Load)
+            {
+                app.nx_tab = t;
+            }
+            app.module = crate::ui::module::WorkModule::Load;
+            match scenario.as_str() {
+                "l2_plate_temp" => {
+                    // Add a plate over the portal rectangle and select it.
+                    app.commit_prop("Demo plate".into(), |m| {
+                        let ids: Vec<NodeId> = nodes.iter().take(4).map(|n| NodeId(*n)).collect();
+                        m.add_plate(&ids).map(|_| ())
+                    });
+                    app.selected.clear();
+                    if let Some(pid) = app
+                        .project
+                        .model
+                        .as_ref()
+                        .and_then(|m| m.plates().plates.first().map(|p| p.id))
+                    {
+                        app.selected.add_plate(apus::selection::PlateId(pid));
+                    }
+                    app.table_kind = TableKind::PlateTemp;
+                    app.open_load_tool(LoadTool::PlateTemp);
+                }
+                "l2_nodal_temp" => {
+                    app.selected.clear();
+                    for n in &nodes {
+                        app.selected.add_node(NodeId(*n));
+                    }
+                    app.table_kind = TableKind::NodalTemp;
+                    app.open_load_tool(LoadTool::NodalTemp);
+                }
+                "l2_beam_moment" => {
+                    app.selected.clear();
+                    for m in &members {
+                        app.selected.add_member(MemberId(*m));
+                    }
+                    app.table_kind = TableKind::BeamMoment;
+                    app.open_load_tool(LoadTool::BeamMoment);
+                }
+                "l2_body_force" => {
+                    app.selected.clear();
+                    for n in &nodes {
+                        app.selected.add_node(NodeId(*n));
+                    }
+                    app.table_kind = TableKind::BodyForce;
+                    app.open_load_tool(LoadTool::BodyForce);
+                }
+                _ => {
+                    app.commit_prop("Demo combo".into(), |m| {
+                        let ll = m.add_load_case("LL")?;
+                        let c = m.add_load_combination("ULS")?;
+                        m.set_combination_terms(
+                            c,
+                            vec![
+                                ComboTerm {
+                                    case: LoadCaseId(0),
+                                    factor: 1.2,
+                                },
+                                ComboTerm {
+                                    case: ll,
+                                    factor: 1.4,
+                                },
+                            ],
+                        )
+                    });
+                    app.open_load_tool(LoadTool::ComboToCase);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -1762,30 +2271,58 @@ mod tests {
     fn apply_and_delete_drafts() {
         let mut l = LoadsData::default();
         let mut d = LoadDraft::new(LoadTool::ElementTemp);
-        apply_draft(&mut l, &d, 0, &[], &[1, 2], true);
-        apply_draft(&mut l, &d, 0, &[], &[2], true);
+        apply_draft(&mut l, &d, 0, &[], &[1, 2], &[], true);
+        apply_draft(&mut l, &d, 0, &[], &[2], &[], true);
         assert_eq!(l.element_temps.len(), 2, "re-assign replaces");
-        apply_draft(&mut l, &d, 1, &[], &[2], true);
+        apply_draft(&mut l, &d, 1, &[], &[2], &[], true);
         assert_eq!(l.element_temps.len(), 3, "other case kept");
-        apply_draft(&mut l, &d, 0, &[], &[1], false);
+        apply_draft(&mut l, &d, 0, &[], &[1], &[], false);
         assert_eq!(l.element_temps.len(), 2);
         d.tool = LoadTool::Trapezoid;
-        apply_draft(&mut l, &d, 0, &[], &[1], true);
-        apply_draft(&mut l, &d, 0, &[], &[1], true);
+        apply_draft(&mut l, &d, 0, &[], &[1], &[], true);
+        apply_draft(&mut l, &d, 0, &[], &[1], &[], true);
         assert_eq!(l.trapezoids.len(), 2, "trapezoids accumulate");
         d.tool = LoadTool::SystemTemp;
-        apply_draft(&mut l, &d, 0, &[], &[], true);
-        apply_draft(&mut l, &d, 0, &[], &[], true);
+        apply_draft(&mut l, &d, 0, &[], &[], &[], true);
+        apply_draft(&mut l, &d, 0, &[], &[], &[], true);
         assert_eq!(l.system_temps.len(), 1);
         d.tool = LoadTool::ComboType;
         d.combo = Some(LoadCaseId(3));
-        apply_draft(&mut l, &d, 0, &[], &[], true);
+        apply_draft(&mut l, &d, 0, &[], &[], &[], true);
         assert_eq!(l.combo_kind(3), ComboKind::EnvelopeMax);
         d.kind = ComboKind::Add;
-        apply_draft(&mut l, &d, 0, &[], &[], true);
+        apply_draft(&mut l, &d, 0, &[], &[], &[], true);
         assert!(l.combos.is_empty(), "plain Add needs no record");
         for t in LoadTool::ALL {
             assert!(!t.label().is_empty());
         }
+    }
+
+    #[test]
+    fn l2_drafts() {
+        let mut l = LoadsData::default();
+        let mut d = LoadDraft::new(LoadTool::PlateTemp);
+        apply_draft(&mut l, &d, 0, &[], &[], &[7, 8], true);
+        apply_draft(&mut l, &d, 0, &[], &[], &[8], true);
+        assert_eq!(l.plate_temps.len(), 2, "re-assign replaces");
+        apply_draft(&mut l, &d, 0, &[], &[], &[7], false);
+        assert_eq!(l.plate_temps.len(), 1);
+        d.tool = LoadTool::NodalTemp;
+        apply_draft(&mut l, &d, 0, &[3, 4], &[], &[], true);
+        apply_draft(&mut l, &d, 0, &[4], &[], &[], true);
+        assert_eq!(l.nodal_temps.len(), 2);
+        d.tool = LoadTool::BeamMoment;
+        apply_draft(&mut l, &d, 0, &[], &[1], &[], true);
+        apply_draft(&mut l, &d, 0, &[], &[1], &[], true);
+        assert_eq!(l.moment_loads.len(), 2, "moment loads accumulate");
+        apply_draft(&mut l, &d, 0, &[], &[1], &[], false);
+        assert!(l.moment_loads.is_empty());
+        d.tool = LoadTool::BodyForce;
+        apply_body_force(&mut l, &d, 0, &[], [0.0, 0.0, -9.81], true);
+        apply_body_force(&mut l, &d, 0, &[], [0.0, 0.0, -5.0], true);
+        assert_eq!(l.body_forces.len(), 1, "same scope replaces");
+        assert_eq!(l.body_forces[0].accel[2], -5.0);
+        apply_draft(&mut l, &d, 0, &[], &[], &[], false);
+        assert!(l.body_forces.is_empty());
     }
 }

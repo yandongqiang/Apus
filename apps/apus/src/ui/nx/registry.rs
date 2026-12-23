@@ -1027,13 +1027,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 338 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 338);
+        // All 343 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 343);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/338");
+        println!("commands with a Ribbon location: {located}/343");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1277,6 +1277,13 @@ mod tests {
         // U3b adds the Structural Toolbox placeholder (partial,
         // extra, yan 2026-12-23); -> 133/269/156 (558),
         // commands 338.
+        // L2 wires Create Load Cases Using Load Combinations
+        // (todo -> partial, Add only), Nodal Body Force (todo ->
+        // partial subset), Plate Thickness Temperatures (todo ->
+        // done), Nodal Temperatures (todo -> partial averaging) and
+        // deepens Element Beam Loads (moment loads) + load /
+        // temperature table notes; -> 134/272/152 (558),
+        // commands 343, tables 95 -> 99.
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.

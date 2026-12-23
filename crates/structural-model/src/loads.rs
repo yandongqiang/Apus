@@ -279,6 +279,75 @@ pub struct BeamSectionTemperature {
     pub t_bottom: f64,
 }
 
+/// L2 Civil NX *Plate Thickness Temperatures*: temperature change of
+/// the top (+z face) and bottom (−z face) of a plate, °C.  The mean
+/// `(t_top + t_bottom)/2` drives membrane expansion, the difference
+/// `t_top − t_bottom` the free curvature `α·(t_top − t_bottom)/t`.
+/// α comes from the plate material, else [`DEFAULT_ALPHA`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlateTemperature {
+    pub case: u32,
+    pub plate: u32,
+    pub t_top: f64,
+    pub t_bottom: f64,
+}
+
+/// L2 Civil NX *Nodal Temperatures* — **partial**: temperature change
+/// ΔT (°C) at a node.  A member takes the average of its two end
+/// values, an undefined end counting as 0 (uniform along the
+/// member — no along-length gradient); a plate takes the average
+/// of its corner values, an undefined corner counting as 0, as a
+/// uniform membrane temperature (no through-thickness gradient
+/// from nodal values).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodalTemperature {
+    pub case: u32,
+    pub node: u32,
+    pub dt: f64,
+}
+
+/// L2 Civil NX *Nodal Body Force* — **partial** subset: a uniform
+/// acceleration vector `accel` (m/s², global) applied to the
+/// translational nodal masses (`F = m·a` per component).  `nodes`
+/// empty = every node that has a nodal mass.  Rotational mass /
+/// angular acceleration and element (member/plate/solid) mass are
+/// not included; nodes without mass contribute nothing (the caller
+/// warns when no mass is found at all).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodalBodyForce {
+    pub case: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<u32>,
+    pub accel: [f64; 3],
+}
+
+/// L2 beam moment load kind (Civil NX *Element Beam Loads* moment
+/// types).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum BeamMomentKind {
+    /// Concentrated moment `m` (N·m) at relative position `xi`.
+    Point { xi: f64, m: f64 },
+    /// Distributed moment (N·m/m) linear from `m1` at `xi1` to `m2`
+    /// at `xi2`.
+    Distributed {
+        xi1: f64,
+        xi2: f64,
+        m1: f64,
+        m2: f64,
+    },
+}
+
+/// L2 beam moment load: scalar moment about `dir` (local axis or
+/// global direction resolved into local components).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BeamMomentLoad {
+    pub case: u32,
+    pub member: u32,
+    #[serde(default)]
+    pub dir: LoadDir,
+    pub kind: BeamMomentKind,
+}
+
 /// Civil NX *Specified Displacements of Supports* as a **load** of one
 /// load case.  Every specified DOF must be restrained by a support (so the
 /// stiffness is identical across cases and superposition stays exact).
@@ -393,6 +462,18 @@ pub struct LoadsData {
     pub gradients: Vec<TemperatureGradient>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub section_temps: Vec<BeamSectionTemperature>,
+    /// L2 plate thickness temperatures (additive).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plate_temps: Vec<PlateTemperature>,
+    /// L2 nodal temperatures (additive).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodal_temps: Vec<NodalTemperature>,
+    /// L2 nodal body forces (additive).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_forces: Vec<NodalBodyForce>,
+    /// L2 beam moment loads (additive).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moment_loads: Vec<BeamMomentLoad>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settlements: Vec<SpecifiedDisplacement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -559,6 +640,10 @@ impl LoadsData {
             + self.gradients.iter().filter(|l| l.case == case).count()
             + self.section_temps.iter().filter(|l| l.case == case).count()
             + self.settlements.iter().filter(|l| l.case == case).count()
+            + self.plate_temps.iter().filter(|l| l.case == case).count()
+            + self.nodal_temps.iter().filter(|l| l.case == case).count()
+            + self.body_forces.iter().filter(|l| l.case == case).count()
+            + self.moment_loads.iter().filter(|l| l.case == case).count()
             + self.storey.n_in_case(case)
     }
 
@@ -570,6 +655,10 @@ impl LoadsData {
         self.element_temps.retain(|l| l.case != case);
         self.gradients.retain(|l| l.case != case);
         self.section_temps.retain(|l| l.case != case);
+        self.plate_temps.retain(|l| l.case != case);
+        self.nodal_temps.retain(|l| l.case != case);
+        self.body_forces.retain(|l| l.case != case);
+        self.moment_loads.retain(|l| l.case != case);
         self.settlements.retain(|l| l.case != case);
         let a = &mut self.analysis;
         a.loads_to_masses.retain(|l| l.case != case);
@@ -597,12 +686,24 @@ impl LoadsData {
     pub fn remove_node(&mut self, n: u32) {
         self.storey.remove_node(n);
         self.settlements.retain(|s| s.node != n);
+        self.nodal_temps.retain(|s| s.node != n);
+        for b in &mut self.body_forces {
+            b.nodes.retain(|x| *x != n);
+        }
         self.masses.retain(|s| s.node != n);
         for line in &mut self.bridge.girder_lines {
             line.retain(|x| *x != n);
         }
         self.precamber.rows.retain(|r| r.node != n);
         self.precamber.applied.retain(|(x, _)| *x != n);
+    }
+
+    /// Drop plate-temperature loads of deleted plates (L2; called
+    /// from the plate-deletion upkeep).
+    pub fn remove_plates(&mut self, gone: &[u32]) {
+        if !gone.is_empty() {
+            self.plate_temps.retain(|l| !gone.contains(&l.plate));
+        }
     }
 
     /// Drop combination terms whose RS / moving case no longer exists.
@@ -626,6 +727,7 @@ impl LoadsData {
         self.element_temps.retain(|l| l.member != m);
         self.gradients.retain(|l| l.member != m);
         self.section_temps.retain(|l| l.member != m);
+        self.moment_loads.retain(|l| l.member != m);
     }
 
     /// Validate values and references.  `combos` are the combination ids
@@ -721,6 +823,51 @@ impl LoadsData {
                     "element {}: beam section temperature needs h > 0 and direction y or z",
                     "单元 {}：梁截面温度需要 h > 0 且方向为 y 或 z",
                     t.member
+                ));
+            }
+        }
+        for t in &self.plate_temps {
+            case(t.case)?;
+            fin(&[t.t_top, t.t_bottom], "plate temperature")?;
+        }
+        let mut seen_nt = std::collections::HashSet::new();
+        for t in &self.nodal_temps {
+            case(t.case)?;
+            node(t.node)?;
+            fin(&[t.dt], "nodal temperature")?;
+            if !seen_nt.insert((t.case, t.node)) {
+                return Err(trf!(
+                    "node {} has two nodal temperatures in one load case",
+                    "节点 {} 在同一荷载工况中有两个节点温度",
+                    t.node
+                ));
+            }
+        }
+        for b in &self.body_forces {
+            case(b.case)?;
+            fin(&b.accel, "nodal body force")?;
+            for n in &b.nodes {
+                node(*n)?;
+            }
+        }
+        for l in &self.moment_loads {
+            case(l.case)?;
+            member(l.member)?;
+            let ok = match l.kind {
+                BeamMomentKind::Point { xi, m } => {
+                    fin(&[xi, m], "beam moment load")?;
+                    (0.0..=1.0).contains(&xi)
+                }
+                BeamMomentKind::Distributed { xi1, xi2, m1, m2 } => {
+                    fin(&[xi1, xi2, m1, m2], "beam moment load")?;
+                    (0.0..=1.0).contains(&xi1) && (0.0..=1.0).contains(&xi2) && xi2 > xi1
+                }
+            };
+            if !ok {
+                return Err(trf!(
+                    "element {}: beam moment load needs 0 ≤ x ≤ 1 (distributed: 0 ≤ x1 < x2 ≤ 1)",
+                    "单元 {}：梁弯矩荷载需满足 0 ≤ x ≤ 1（分布：0 ≤ x1 < x2 ≤ 1）",
+                    l.member
                 ));
             }
         }

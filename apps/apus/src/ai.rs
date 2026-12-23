@@ -1949,6 +1949,31 @@ pub enum AiCommand {
         #[serde(default)]
         direction: Option<[f64; 3]>,
     },
+    /// L2 solidify an Add combination into a new load case
+    /// (combination by id or name; new case name defaults to
+    /// "<combo>-case").  Envelope / ABS / SRSS and RS / moving /
+    /// stage terms are rejected with an explanation.
+    ComboToCase {
+        #[serde(default)]
+        combination_id: Option<u32>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        new_name: Option<String>,
+    },
+    /// L2 nodal temperature ΔT (K) on nodes (active case unless
+    /// `case_id`); `delete` removes the records.  Partial
+    /// averaging: member average of end values (undefined = 0),
+    /// plate average of corner values (undefined = 0, membrane).
+    NodalTemperature {
+        nodes: Vec<u32>,
+        #[serde(default)]
+        dt: Option<f64>,
+        #[serde(default)]
+        case_id: Option<u32>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
     /// Configure one analysis type (round 2).  `kind`: `linear` /
     /// `p_delta` / `buckling` / `modal` / `nonlinear` /
     /// `construction_stages`.  Only the fields relevant to the kind
@@ -2379,6 +2404,8 @@ impl AiCommand {
             AiCommand::ScaleLoads { .. } => "scale_loads",
             AiCommand::LineLoad { .. } => "line_load",
             AiCommand::SetSelfWeight { .. } => "set_self_weight",
+            AiCommand::ComboToCase { .. } => "combo_to_case",
+            AiCommand::NodalTemperature { .. } => "nodal_temperature",
             AiCommand::SetAnalysis { .. } => "set_analysis",
             AiCommand::CreateCombination { .. } => "create_combination",
             AiCommand::ModifyCombination { .. } => "modify_combination",
@@ -2507,6 +2534,8 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "case_id",
         ],
         "set_self_weight" => &["op", "case_id", "enabled", "factor", "direction"],
+        "combo_to_case" => &["op", "combination_id", "name", "new_name"],
+        "nodal_temperature" => &["op", "nodes", "dt", "case_id", "delete"],
         "set_analysis" => &[
             "op",
             "kind",
@@ -3225,6 +3254,36 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
             if let Some(d) = direction {
                 if d.iter().any(|v| !v.is_finite()) || d.iter().all(|v| *v == 0.0) {
                     return Err(tr("direction must be finite and non-zero").to_string());
+                }
+            }
+            Ok(())
+        }
+        AiCommand::ComboToCase {
+            combination_id,
+            name,
+            new_name,
+        } => {
+            if combination_id.is_none() && name.as_deref().is_none_or(|n| n.trim().is_empty()) {
+                return Err(tr("combo_to_case needs combination_id or name").to_string());
+            }
+            if let Some(n) = new_name {
+                check_combo_name(n)?;
+            }
+            Ok(())
+        }
+        AiCommand::NodalTemperature {
+            nodes, dt, delete, ..
+        } => {
+            if nodes.is_empty() {
+                return Err(tr("nodal_temperature needs at least one node").to_string());
+            }
+            check_id_list(nodes.len())?;
+            if !delete.unwrap_or(false) {
+                let Some(dt) = dt else {
+                    return Err(tr("nodal_temperature needs dt (or delete: true)").to_string());
+                };
+                if !dt.is_finite() || dt.abs() > 1000.0 {
+                    return Err(tr("dt must be finite within ±1000 K").to_string());
                 }
             }
             Ok(())
@@ -5113,6 +5172,94 @@ pub fn apply_batch_with_mesh(
                     after.self_weight_dir[2]
                 ));
             }
+            AiCommand::ComboToCase {
+                combination_id,
+                name,
+                new_name,
+            } => {
+                let combo = match (combination_id, name) {
+                    (Some(id), _) => m.combination(LoadCaseId(*id)).cloned().ok_or_else(|| {
+                        step(trf!("combination {} does not exist", "组合 {} 不存在", id))
+                    })?,
+                    (None, Some(n)) => m
+                        .combinations()
+                        .iter()
+                        .find(|c| c.name == n.trim())
+                        .cloned()
+                        .ok_or_else(|| {
+                            step(trf!(
+                                "combination \"{}\" does not exist",
+                                "组合“{}”不存在",
+                                n.trim()
+                            ))
+                        })?,
+                    (None, None) => unreachable!("validated"),
+                };
+                let case_name = new_name
+                    .clone()
+                    .unwrap_or_else(|| format!("{}-case", combo.name));
+                let id = m
+                    .solidify_combination(combo.id, &case_name)
+                    .map_err(|e| step(e.message()))?;
+                lines.push(trf!(
+                    "Load case {1} \"{2}\" created from combination \"{0}\" (Add terms copied + scaled; now active)",
+                    "已由组合“{}”生成荷载工况 {}“{}”（Add 项复制并缩放；已设为当前工况）",
+                    combo.name,
+                    id.0,
+                    case_name
+                ));
+            }
+            AiCommand::NodalTemperature {
+                nodes,
+                dt,
+                case_id,
+                delete,
+            } => {
+                let case = case_id.map(LoadCaseId).unwrap_or_else(|| m.active_case());
+                if m.load_case(case).is_none() {
+                    return Err(step(trf!(
+                        "load case {} does not exist",
+                        "荷载工况 {} 不存在",
+                        case.0
+                    )));
+                }
+                for n in nodes {
+                    if m.node(NodeId(*n)).is_none() {
+                        return Err(step(trf!("node {} does not exist", "节点 {} 不存在", n)));
+                    }
+                }
+                let del = delete.unwrap_or(false);
+                m.edit_loads(|l| {
+                    l.nodal_temps
+                        .retain(|t| !(t.case == case.0 && nodes.contains(&t.node)));
+                    if !del {
+                        l.nodal_temps.extend(nodes.iter().map(|&n| {
+                            structural_model::loads::NodalTemperature {
+                                case: case.0,
+                                node: n,
+                                dt: dt.unwrap_or(0.0),
+                            }
+                        }));
+                    }
+                })
+                .map_err(|e| step(e.message()))?;
+                lines.push(if del {
+                    trf!(
+                        "Nodal temperatures deleted on {} node(s) (case {})",
+                        "已删除 {} 个节点的节点温度（工况 {}）",
+                        nodes.len(),
+                        case.0
+                    )
+                } else {
+                    trf!(
+                        "Nodal temperature {} K on {} node(s) (case {}; member = average of end values (undefined = 0), plate = average of corner values (undefined = 0))",
+                        "节点温度 {} K 施加于 {} 个节点（工况 {}；杆件取两端平均（未定义按 0），板取角点平均（未定义按 0））",
+                        dt.unwrap_or(0.0),
+                        nodes.len(),
+                        case.0
+                    )
+                });
+            }
             AiCommand::SetAnalysis { .. } => {
                 let line = apply_set_analysis(&mut m, cmd).map_err(step)?;
                 lines.push(line);
@@ -6969,8 +7116,132 @@ fn scale_case_loads(m: &mut EditModel, case: LoadCaseId, factor: f64) -> Result<
             }
         }
     }
+    // L2: also scale the remaining case-tagged loads (trapezoids,
+    // temperatures, settlements, moment / body-force loads,
+    // pretensions, plane / group loads, plate / solid pressures).
+    // Floor loads are not scaled: their type is shared between the
+    // dead and live cases (partial, stated in the schema text).
+    let mut extra = 0usize;
+    if result.is_ok() {
+        let c = case.0;
+        result = m
+            .edit_loads(|l| {
+                for t in l.trapezoids.iter_mut().filter(|t| t.case == c) {
+                    t.q1 *= factor;
+                    t.q2 *= factor;
+                    extra += 1;
+                }
+                for t in l.system_temps.iter_mut().filter(|t| t.case == c) {
+                    t.final_t = t.initial + (t.final_t - t.initial) * factor;
+                    extra += 1;
+                }
+                for t in l.element_temps.iter_mut().filter(|t| t.case == c) {
+                    t.dt *= factor;
+                    extra += 1;
+                }
+                for t in l.gradients.iter_mut().filter(|t| t.case == c) {
+                    t.dt_y *= factor;
+                    t.dt_z *= factor;
+                    extra += 1;
+                }
+                for t in l.section_temps.iter_mut().filter(|t| t.case == c) {
+                    t.t_top *= factor;
+                    t.t_bottom *= factor;
+                    extra += 1;
+                }
+                for t in l.plate_temps.iter_mut().filter(|t| t.case == c) {
+                    t.t_top *= factor;
+                    t.t_bottom *= factor;
+                    extra += 1;
+                }
+                for t in l.nodal_temps.iter_mut().filter(|t| t.case == c) {
+                    t.dt *= factor;
+                    extra += 1;
+                }
+                for t in l.body_forces.iter_mut().filter(|t| t.case == c) {
+                    t.accel = t.accel.map(|a| a * factor);
+                    extra += 1;
+                }
+                for t in l.moment_loads.iter_mut().filter(|t| t.case == c) {
+                    t.kind = match t.kind {
+                        structural_model::loads::BeamMomentKind::Point { xi, m } => {
+                            structural_model::loads::BeamMomentKind::Point { xi, m: m * factor }
+                        }
+                        structural_model::loads::BeamMomentKind::Distributed {
+                            xi1,
+                            xi2,
+                            m1,
+                            m2,
+                        } => structural_model::loads::BeamMomentKind::Distributed {
+                            xi1,
+                            xi2,
+                            m1: m1 * factor,
+                            m2: m2 * factor,
+                        },
+                    };
+                    extra += 1;
+                }
+                for t in l.settlements.iter_mut().filter(|t| t.case == c) {
+                    t.disp = t.disp.map(|d| d.map(|v| v * factor));
+                    extra += 1;
+                }
+                for t in l.cable.pretensions.iter_mut().filter(|t| t.case == c) {
+                    t.force *= factor;
+                    extra += 1;
+                }
+                for t in l.storey.plane_loads.iter_mut().filter(|t| t.case == c) {
+                    match t.kind {
+                        structural_model::storey::PlaneKind::Uniform
+                        | structural_model::storey::PlaneKind::Trapezoidal => {
+                            t.p0 *= factor;
+                            t.p1 *= factor;
+                        }
+                        structural_model::storey::PlaneKind::Hydrostatic => t.rho *= factor,
+                        structural_model::storey::PlaneKind::Earth => t.ka *= factor,
+                    }
+                    extra += 1;
+                }
+                for t in l.storey.temp_groups.iter_mut().filter(|t| t.case == c) {
+                    t.dt *= factor;
+                    t.dt_grad *= factor;
+                    extra += 1;
+                }
+                for t in l
+                    .storey
+                    .settlement_groups
+                    .iter_mut()
+                    .filter(|t| t.case == c)
+                {
+                    t.disp = t.disp.map(|d| d.map(|v| v * factor));
+                    extra += 1;
+                }
+            })
+            .map_err(|e| e.message());
+    }
+    if result.is_ok() {
+        let c = case.0;
+        result = m
+            .edit_plates(|pd| {
+                for t in pd.pressures.iter_mut().filter(|t| t.case == c) {
+                    t.p *= factor;
+                    extra += 1;
+                }
+            })
+            .map_err(|e| e.message());
+    }
+    if result.is_ok() {
+        let c = case.0;
+        result = m
+            .edit_solids(|sd| {
+                for t in sd.pressures.iter_mut().filter(|t| t.case == c) {
+                    t.p *= factor;
+                    extra += 1;
+                }
+            })
+            .map_err(|e| e.message());
+    }
     let _ = m.set_active_case(active);
-    result.map(|()| n)
+    result.map(|()| n + extra)
 }
 
 fn validate_query_ids(m: &EditModel, cmd: &AiCommand) -> Result<(), String> {
@@ -7070,6 +7341,32 @@ pub fn model_summary(model: &EditModel) -> String {
                 .collect::<Vec<_>>()
                 .join(" + ");
             out.push_str(&format!("  {}: {} = {}\n", c.id.0, c.name, terms));
+        }
+    }
+    {
+        // L2 load counts (plate / nodal temperatures, body forces,
+        // beam moment loads).
+        let l = model.loads();
+        out.push_str(&format!(
+            "temperature / moment / body-force loads: plate temps {}, nodal temps {}, body forces {}, beam moment loads {}\n",
+            l.plate_temps.len(),
+            l.nodal_temps.len(),
+            l.body_forces.len(),
+            l.moment_loads.len()
+        ));
+        for b in l.body_forces.iter().take(20) {
+            out.push_str(&format!(
+                "  body force case {}: accel [{}, {}, {}] m/s² nodes {}\n",
+                b.case,
+                b.accel[0],
+                b.accel[1],
+                b.accel[2],
+                if b.nodes.is_empty() {
+                    "all with mass".to_string()
+                } else {
+                    format!("{:?}", b.nodes)
+                }
+            ));
         }
     }
     if model.surface_springs().is_empty() {
@@ -7939,9 +8236,11 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - nodal_load {{node, fx?, fy?, fz?, mx?, my?, mz?}} (active load case, global axes; all zero clears)\n\
 - element_load {{element, qx?, qy?, qz?}} (uniform, local axes; all zero clears)\n\
 - delete_elements {{elements?: [ids/refs], plates?: [plate ids]}}\n\
-- scale_loads {{factor, case_id?}}\n\
+- scale_loads {{factor, case_id?}} (all case-tagged loads incl. temperatures / moment / body-force; floor loads not scaled — shared type, partial)\n\
 - line_load {{elements: [ids/refs], dir?: \"local_x\"|\"local_y\"|\"local_z\"|\"global_x\"|\"global_y\"|\"global_z\" (default global_z), xi1?, xi2? (relative, default 0..1), q1 (kN/m), q2? (default q1), projected? (q per projected length, global dirs), case_id?}} (batch line load, active case by default)\n\
 - set_self_weight {{case_id?, enabled?, factor? (default 1), direction?: [x,y,z] (default [0,0,-1])}}\n\
+- combo_to_case {{combination_id? or name?, new_name? (default combo name + -case)}} (solidify an Add combination into a new load case: loads copied + scaled, exact; Envelope/ABS/SRSS and RS/moving/stage terms rejected)\n\
+- nodal_temperature {{nodes: [ids], dt? (K), case_id?, delete?}} (partial averaging: member average of end values (undefined = 0), plate average of corner values (undefined = 0))\n\
 - set_analysis {{kind: \"linear\"|\"p_delta\"|\"buckling\"|\"modal\"|\"nonlinear\"|\"construction_stages\", enabled?, n_modes?, max_iterations?, tolerance?, terms?: [{{case_id, factor, constant?}}] (buckling/p_delta reference loads), control?: \"load\"|\"displacement\"|\"arc_length\", steps?, target_lambda?, target_disp_m?, pattern_case_id?, gravity_case_id?, control_node?, control_dir?: \"x\"|\"y\"|\"z\", stage_mode? (nonlinear), creep?, shrinkage?, auto_steps? (construction_stages)}} — only fields relevant to the kind\n\
 - create_combination {{name, terms: [{{case_id, factor}}], ref?}}\n\
 - modify_combination {{combination_id? or name?, new_name?, terms?}}\n\
@@ -9530,6 +9829,52 @@ mod tests {
         let back: AiPrefs = serde_json::from_str(&text).unwrap();
         assert_eq!(back.templates.truss_span_m, 30.0);
         assert!(!text.contains("api_key"), "empty key not written: {text}");
+    }
+
+    #[test]
+    fn l2_combo_to_case_and_nodal_temperature() {
+        let model = fixture_model();
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"nodal_load","node":1,"fz":-50},
+                {"op":"nodal_temperature","nodes":[0,1],"dt":30},
+                {"op":"create_combination","name":"1.4DL","terms":[{"case_id":0,"factor":1.4}]},
+                {"op":"combo_to_case","name":"1.4DL"},
+                {"op":"model_summary"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(batch.has_mutations());
+        let (m, outcome) = apply_batch(&model, &batch).unwrap();
+        assert!(outcome.changed);
+        // Solidified case exists, is active, loads scaled by 1.4.
+        let case = m
+            .load_cases()
+            .iter()
+            .find(|c| c.name == "1.4DL-case")
+            .unwrap();
+        assert_eq!(m.active_case(), case.id);
+        let l = m.loads();
+        assert!(
+            l.nodal_temps
+                .iter()
+                .any(|t| t.case == case.id.0 && (t.dt - 42.0).abs() < 1e-9)
+        );
+        assert!(outcome.lines.iter().any(|s| s.contains("1.4DL-case")));
+        // Delete nodal temperatures; unknown combo rejected atomically.
+        let batch = parse_batch_json(
+            r#"{"commands":[{"op":"nodal_temperature","nodes":[0,1],"case_id":0,"delete":true}]}"#,
+        )
+        .unwrap();
+        let (m2, _) = apply_batch(&m, &batch).unwrap();
+        assert!(m2.loads().nodal_temps.iter().all(|t| t.case != 0));
+        let bad =
+            parse_batch_json(r#"{"commands":[{"op":"combo_to_case","name":"nope"}]}"#).unwrap();
+        assert!(apply_batch(&m, &bad).is_err());
+        let bad =
+            parse_batch_json(r#"{"commands":[{"op":"nodal_temperature","nodes":[99],"dt":10}]}"#)
+                .unwrap();
+        assert!(apply_batch(&m, &bad).is_err());
     }
 
     /// Every literal passed to `tr` here has a Chinese entry.

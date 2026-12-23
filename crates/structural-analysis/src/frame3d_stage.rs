@@ -152,6 +152,34 @@ fn scale_member_load(l: &FrameMemberLoad, s: f64) -> FrameMemberLoad {
             q1: q1 * s,
             q2: q2 * s,
         },
+        L::PointMoment {
+            member_idx,
+            xi,
+            m_x,
+            m_y,
+            m_z,
+        } => L::PointMoment {
+            member_idx,
+            xi,
+            m_x: m_x * s,
+            m_y: m_y * s,
+            m_z: m_z * s,
+        },
+        L::MomentTrapezoid {
+            member_idx,
+            dir,
+            xi1,
+            xi2,
+            m1,
+            m2,
+        } => L::MomentTrapezoid {
+            member_idx,
+            dir,
+            xi1,
+            xi2,
+            m1: m1 * s,
+            m2: m2 * s,
+        },
         L::Thermal {
             member_idx,
             strain,
@@ -176,6 +204,8 @@ fn remap_member_load(l: &FrameMemberLoad, to: usize) -> FrameMemberLoad {
         | FrameMemberLoad::LinearZ { member_idx, .. }
         | FrameMemberLoad::PointLoad { member_idx, .. }
         | FrameMemberLoad::Trapezoid { member_idx, .. }
+        | FrameMemberLoad::PointMoment { member_idx, .. }
+        | FrameMemberLoad::MomentTrapezoid { member_idx, .. }
         | FrameMemberLoad::Thermal { member_idx, .. } => *member_idx = to,
     }
     c

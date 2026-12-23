@@ -75,6 +75,30 @@ impl EditModel {
             t.q1 *= s;
             t.q2 *= s;
         }
+        // L2: body-force acceleration is a global vector; beam
+        // moment direction rotates like a trapezoid direction
+        // (proper rotation: pseudovector = vector).  Plate / nodal
+        // temperatures are scalars.
+        for b in &mut l.body_forces {
+            b.accel = rot(b.accel);
+        }
+        for t in &mut l.moment_loads {
+            let (d, s) = rot_dir(t.dir);
+            t.dir = d;
+            t.kind = match t.kind {
+                crate::loads::BeamMomentKind::Point { xi, m } => {
+                    crate::loads::BeamMomentKind::Point { xi, m: m * s }
+                }
+                crate::loads::BeamMomentKind::Distributed { xi1, xi2, m1, m2 } => {
+                    crate::loads::BeamMomentKind::Distributed {
+                        xi1,
+                        xi2,
+                        m1: m1 * s,
+                        m2: m2 * s,
+                    }
+                }
+            };
+        }
         for s in &mut l.settlements {
             if !framed.contains(&s.node) {
                 s.disp = rot6_opt(s.disp);

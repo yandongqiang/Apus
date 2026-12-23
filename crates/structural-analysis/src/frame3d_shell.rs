@@ -116,6 +116,32 @@ impl FrameModel3D {
         Ok(())
     }
 
+    /// Imposed thermal strain / curvature on shell `shell` (L2, see
+    /// [`ShellLoad::Temperature`]).  Multiple calls accumulate.
+    ///
+    /// # Errors
+    ///
+    /// Out-of-range shell or non-finite values.
+    pub fn add_shell_temperature(
+        &mut self,
+        shell: usize,
+        strain: f64,
+        curv: f64,
+    ) -> Result<(), FemError> {
+        self.check_shell(shell)?;
+        if !strain.is_finite() || !curv.is_finite() {
+            return Err(FemError::InvalidInput(format!(
+                "shell thermal strain/curvature must be finite, got {strain}, {curv}"
+            )));
+        }
+        self.shell_loads.push(ShellLoad::Temperature {
+            shell,
+            strain,
+            curv,
+        });
+        Ok(())
+    }
+
     /// Remove all shell loads.
     pub fn clear_shell_loads(&mut self) {
         self.shell_loads.clear();
@@ -206,8 +232,11 @@ impl FrameModel3D {
                 .map_err(|e| FemError::InvalidModel(format!("shell {i}: {e}")))?;
         }
         for l in &self.shell_loads {
-            if let ShellLoad::Pressure { shell, .. } = l {
-                self.check_shell(*shell)?;
+            match *l {
+                ShellLoad::Pressure { shell, .. } | ShellLoad::Temperature { shell, .. } => {
+                    self.check_shell(shell)?;
+                }
+                ShellLoad::SelfWeight { .. } => {}
             }
         }
         Ok(())
@@ -246,6 +275,14 @@ impl FrameModel3D {
                     let s = self.check_shell(shell)?;
                     add(s, s.pressure_loads(&self.shell_coords(s), p, dir)?);
                 }
+                ShellLoad::Temperature {
+                    shell,
+                    strain,
+                    curv,
+                } => {
+                    let s = self.check_shell(shell)?;
+                    add(s, s.thermal_loads(&self.shell_coords(s), strain, curv)?);
+                }
                 ShellLoad::SelfWeight { gravity } => {
                     for s in &self.shells {
                         if s.density() > 0.0 {
@@ -260,8 +297,12 @@ impl FrameModel3D {
 
     /// Shell results of a **global-axis** displacement vector (6 per node,
     /// e.g. [`FrameAnalysisResult3D::displacements`](super::FrameAnalysisResult3D)).
-    /// Results are linear in `u`, so this also gives exact shell results of
-    /// linear load combinations (not of SRSS/CQC envelopes).
+    /// The initial thermal strain / curvature of this model's shell
+    /// temperature loads is subtracted in recovery, so results are
+    /// affine in `u`: exact for this model's own solve, and load
+    /// combinations stay exact by combining per-case results
+    /// ([`combine_shell_results`](crate::shell::combine_shell_results)),
+    /// not by feeding a combined `u` into a single case's model.
     ///
     /// # Errors
     ///
@@ -276,13 +317,27 @@ impl FrameModel3D {
         }
         self.shells
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(i, s)| {
                 let u: Vec<f64> = s
                     .nodes()
                     .iter()
                     .flat_map(|&n| displacements[n * 6..n * 6 + 6].iter().copied())
                     .collect();
-                s.recover(&self.shell_coords(s), &u)
+                let (mut strain, mut curv) = (0.0, 0.0);
+                for l in &self.shell_loads {
+                    if let ShellLoad::Temperature {
+                        shell,
+                        strain: e,
+                        curv: k,
+                    } = *l
+                        && shell == i
+                    {
+                        strain += e;
+                        curv += k;
+                    }
+                }
+                s.recover_with_initial(&self.shell_coords(s), &u, strain, curv)
             })
             .collect()
     }

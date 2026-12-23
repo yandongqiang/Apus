@@ -14,6 +14,7 @@ use crate::ucs::ProjectSettings;
 
 pub mod batch;
 mod boundary;
+mod combo;
 mod gen_ops;
 mod loads;
 mod plates;
@@ -2629,7 +2630,7 @@ impl EditModel {
         }
 
         // P5 loads: trapezoidal / partial beam loads, temperatures.
-        self.apply_p5_loads(&mut model, case, &member_id_to_idx)?;
+        self.apply_p5_loads(&mut model, case, &member_id_to_idx, &id_to_idx)?;
         // Round 3: floor / plane / hydrostatic / earth / group-temp loads.
         self.apply_storey_loads(&mut model, case, &member_id_to_idx, &id_to_idx)?;
         // P10 pretension loads: initial strain −T/(E·A).

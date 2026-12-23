@@ -1179,6 +1179,39 @@ pub enum FrameMemberLoad {
         /// Intensity at `xi2` (N/m).
         q2: f64,
     },
+    /// Concentrated moment at an arbitrary position along a member
+    /// (L2 *Element Beam Loads*, moment type).  `m_x`, `m_y`, `m_z` are
+    /// moment components in **local** coordinates (N·m), positive about
+    /// the positive local axes.
+    PointMoment {
+        /// Member index.
+        member_idx: usize,
+        /// Nondimensional position along the member (0 = node i, 1 = node j).
+        xi: f64,
+        /// Local torsional moment component (N·m).
+        m_x: f64,
+        /// Local bending moment component about y (N·m).
+        m_y: f64,
+        /// Local bending moment component about z (N·m).
+        m_z: f64,
+    },
+    /// Partial-span trapezoidal distributed moment (L2): intensity
+    /// (N·m/m) about local axis `dir` (0 = x, 1 = y, 2 = z) between
+    /// `xi1 < xi2`, varying linearly from `m1` at `xi1` to `m2` at `xi2`.
+    MomentTrapezoid {
+        /// Member index.
+        member_idx: usize,
+        /// Local axis the moment acts about: 0 = x, 1 = y, 2 = z.
+        dir: usize,
+        /// Start position (0..1).
+        xi1: f64,
+        /// End position (0..1), `> xi1`.
+        xi2: f64,
+        /// Intensity at `xi1` (N·m/m).
+        m1: f64,
+        /// Intensity at `xi2` (N·m/m).
+        m2: f64,
+    },
     /// Imposed (thermal) initial strain, uniform along the member:
     /// axial strain `strain` (e.g. `α·ΔT`) and curvatures `curv_z = dθz/dx`
     /// (bending in the x–y plane, `θz = +dv/dx`) and `curv_y = dθy/dx`
@@ -1210,6 +1243,8 @@ impl FrameMemberLoad {
             | FrameMemberLoad::LinearZ { member_idx, .. }
             | FrameMemberLoad::PointLoad { member_idx, .. }
             | FrameMemberLoad::Trapezoid { member_idx, .. }
+            | FrameMemberLoad::PointMoment { member_idx, .. }
+            | FrameMemberLoad::MomentTrapezoid { member_idx, .. }
             | FrameMemberLoad::Thermal { member_idx, .. } => member_idx,
         }
     }
@@ -1336,6 +1371,86 @@ impl FrameMemberLoad {
                             f[4] -= wq * n2;
                             f[8] += wq * n3;
                             f[10] -= wq * n4;
+                        }
+                    }
+                }
+            }
+            FrameMemberLoad::PointMoment {
+                xi, m_x, m_y, m_z, ..
+            } => {
+                // Virtual work M·δθ with θz = +dv/dx, θy = −dw/dx and
+                // w = N1·w_i − N2·θy_i + N3·w_j − N4·θy_j.
+                let s = xi;
+                let dn = [
+                    (-6.0 * s + 6.0 * s * s) / L,
+                    1.0 - 4.0 * s + 3.0 * s * s,
+                    (6.0 * s - 6.0 * s * s) / L,
+                    -2.0 * s + 3.0 * s * s,
+                ];
+                if m_x != 0.0 {
+                    f[3] = m_x * (1.0 - s);
+                    f[9] = m_x * s;
+                }
+                if m_z != 0.0 {
+                    f[1] = m_z * dn[0];
+                    f[5] = m_z * dn[1];
+                    f[7] = m_z * dn[2];
+                    f[11] = m_z * dn[3];
+                }
+                if m_y != 0.0 {
+                    f[2] = -m_y * dn[0];
+                    f[4] = m_y * dn[1];
+                    f[8] = -m_y * dn[2];
+                    f[10] = m_y * dn[3];
+                }
+            }
+            FrameMemberLoad::MomentTrapezoid {
+                dir,
+                xi1,
+                xi2,
+                m1,
+                m2,
+                ..
+            } => {
+                // ∫ m(x)·N'(x) dx over [x1, x2], 3-point Gauss.
+                let (a, b) = (xi1 * L, xi2 * L);
+                if b <= a || b.is_nan() || a.is_nan() || dir > 2 {
+                    return f;
+                }
+                let h = (b - a) / 2.0;
+                let mid = (a + b) / 2.0;
+                let g = [
+                    (-(0.6f64).sqrt(), 5.0 / 9.0),
+                    (0.0, 8.0 / 9.0),
+                    ((0.6f64).sqrt(), 5.0 / 9.0),
+                ];
+                for (t, w) in g {
+                    let x = mid + h * t;
+                    let m = m1 + (m2 - m1) * (x - a) / (b - a);
+                    let s = x / L;
+                    let wm = w * h * m;
+                    let dn = [
+                        (-6.0 * s + 6.0 * s * s) / L,
+                        1.0 - 4.0 * s + 3.0 * s * s,
+                        (6.0 * s - 6.0 * s * s) / L,
+                        -2.0 * s + 3.0 * s * s,
+                    ];
+                    match dir {
+                        0 => {
+                            f[3] += wm * (1.0 - s);
+                            f[9] += wm * s;
+                        }
+                        1 => {
+                            f[2] -= wm * dn[0];
+                            f[4] += wm * dn[1];
+                            f[8] -= wm * dn[2];
+                            f[10] += wm * dn[3];
+                        }
+                        _ => {
+                            f[1] += wm * dn[0];
+                            f[5] += wm * dn[1];
+                            f[7] += wm * dn[2];
+                            f[11] += wm * dn[3];
                         }
                     }
                 }
@@ -1879,6 +1994,76 @@ impl FrameModel3D {
             xi2,
             q1,
             q2,
+        });
+        Ok(())
+    }
+
+    /// Add a concentrated moment at position `xi` along a member (L2),
+    /// components in **local** coordinates (N·m).  Multiple calls
+    /// accumulate.
+    ///
+    /// # Errors
+    ///
+    /// Out-of-range member, `xi` outside [0, 1], or non-finite values.
+    pub fn add_point_moment(
+        &mut self,
+        member_idx: usize,
+        xi: f64,
+        m_x: f64,
+        m_y: f64,
+        m_z: f64,
+    ) -> Result<(), FemError> {
+        self.validate_member_load(member_idx, &[xi, m_x, m_y, m_z])?;
+        if !(0.0..=1.0).contains(&xi) {
+            return Err(FemError::InvalidInput(format!(
+                "point moment position xi must be in [0, 1], got {xi}"
+            )));
+        }
+        self.member_loads.push(FrameMemberLoad::PointMoment {
+            member_idx,
+            xi,
+            m_x,
+            m_y,
+            m_z,
+        });
+        Ok(())
+    }
+
+    /// Add a partial-span trapezoidal distributed moment (L2) about
+    /// local axis `dir` (0 = x, 1 = y, 2 = z) from `xi1` (`m1`) to
+    /// `xi2` (`m2`), intensities in N·m/m.
+    ///
+    /// # Errors
+    ///
+    /// Out-of-range member / direction, `xi` outside `0 ≤ xi1 < xi2 ≤ 1`,
+    /// or non-finite values.
+    pub fn add_moment_trapezoid(
+        &mut self,
+        member_idx: usize,
+        dir: usize,
+        xi1: f64,
+        xi2: f64,
+        m1: f64,
+        m2: f64,
+    ) -> Result<(), FemError> {
+        self.validate_member_load(member_idx, &[xi1, xi2, m1, m2])?;
+        if dir > 2 {
+            return Err(FemError::InvalidInput(format!(
+                "moment load direction must be 0..=2, got {dir}"
+            )));
+        }
+        if !(0.0..=1.0).contains(&xi1) || !(0.0..=1.0).contains(&xi2) || xi2 <= xi1 {
+            return Err(FemError::InvalidInput(format!(
+                "moment load needs 0 ≤ xi1 < xi2 ≤ 1, got {xi1}, {xi2}"
+            )));
+        }
+        self.member_loads.push(FrameMemberLoad::MomentTrapezoid {
+            member_idx,
+            dir,
+            xi1,
+            xi2,
+            m1,
+            m2,
         });
         Ok(())
     }
@@ -3140,6 +3325,10 @@ struct LocalLoad {
     points: Vec<(f64, [f64; 3])>,
     /// Partial-span linear segments `(component, a, b, q_a, q_b)`.
     segs: Vec<(usize, f64, f64, f64, f64)>,
+    /// Concentrated moments `(a, [mx, my, mz])` (L2).
+    m_points: Vec<(f64, [f64; 3])>,
+    /// Distributed-moment segments `(axis, a, b, m_a, m_b)` (L2).
+    m_segs: Vec<(usize, f64, f64, f64, f64)>,
 }
 
 impl LocalLoad {
@@ -3149,6 +3338,8 @@ impl LocalLoad {
             q_j: [0.0; 3],
             points: Vec::new(),
             segs: Vec::new(),
+            m_points: Vec::new(),
+            m_segs: Vec::new(),
         };
         match *load {
             FrameMemberLoad::UniformAxial { q_x, .. } => (l.q_i[0], l.q_j[0]) = (q_x, q_x),
@@ -3171,6 +3362,21 @@ impl LocalLoad {
                     l.segs.push((dir, xi1 * L, xi2 * L, q1, q2));
                 }
             }
+            FrameMemberLoad::PointMoment {
+                xi, m_x, m_y, m_z, ..
+            } => l.m_points.push((xi * L, [m_x, m_y, m_z])),
+            FrameMemberLoad::MomentTrapezoid {
+                dir,
+                xi1,
+                xi2,
+                m1,
+                m2,
+                ..
+            } => {
+                if dir < 3 && xi2 > xi1 {
+                    l.m_segs.push((dir, xi1 * L, xi2 * L, m1, m2));
+                }
+            }
             FrameMemberLoad::Thermal { .. } => {}
         }
         l
@@ -3179,7 +3385,12 @@ impl LocalLoad {
     /// Breakpoints of the load (point positions and segment ends).
     fn breaks(&self) -> Vec<f64> {
         let mut b: Vec<f64> = self.points.iter().map(|p| p.0).collect();
+        b.extend(self.m_points.iter().map(|p| p.0));
         for s in &self.segs {
+            b.push(s.1);
+            b.push(s.2);
+        }
+        for s in &self.m_segs {
             b.push(s.1);
             b.push(s.2);
         }
@@ -3220,12 +3431,39 @@ impl LocalLoad {
         (f, m)
     }
 
+    /// Total applied moment about local axis `k` right of `x` (L2:
+    /// concentrated + distributed moments).
+    fn moment_tail(&self, k: usize, x: f64) -> f64 {
+        let mut m = 0.0;
+        for &(a, p) in &self.m_points {
+            if a > x {
+                m += p[k];
+            }
+        }
+        for &(c, a, b, ma, mb) in &self.m_segs {
+            if c != k || b <= x {
+                continue;
+            }
+            let lo = a.max(x);
+            let slope = (mb - ma) / (b - a);
+            let m_lo = ma + slope * (lo - a);
+            let len = b - lo;
+            m += m_lo * len + slope * len * len / 2.0;
+        }
+        m
+    }
+
     /// Cantilever (clamped at i) section resultants `(N, T, Mz, My)` at x.
     fn resultants(&self, L: f64, x: f64) -> [f64; 4] {
         let (n, _) = self.tail(0, L, x);
         let (_, mz) = self.tail(1, L, x);
         let (_, mzz) = self.tail(2, L, x);
-        [n, 0.0, mz, -mzz]
+        [
+            n,
+            self.moment_tail(0, x),
+            mz + self.moment_tail(2, x),
+            -mzz + self.moment_tail(1, x),
+        ]
     }
 }
 
@@ -3277,7 +3515,8 @@ fn tapered_equivalent_loads(
     }
     // Load totals and moments about node i.
     let mut q = [0.0; 3];
-    let (mut mz, mut my) = (0.0, 0.0);
+    let (mut mz, mut my) = (ll.moment_tail(2, 0.0), ll.moment_tail(1, 0.0));
+    let tx = ll.moment_tail(0, 0.0);
     for (k, qk) in q.iter_mut().enumerate() {
         let (f, m_about_0) = ll.tail(k, L, 0.0);
         *qk = f;
@@ -3292,7 +3531,7 @@ fn tapered_equivalent_loads(
         -pj[0] - q[0],
         -pj[1] - q[1],
         -pj[2] - q[2],
-        -pj[3],
+        -pj[3] - tx,
         -pj[4] + L * pj[2] - my,
         -pj[5] - L * pj[1] - mz,
     ];

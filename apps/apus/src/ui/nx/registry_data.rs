@@ -130,7 +130,7 @@ pub const TABS: &[NxTab] = &[
                         "Settings",
                         &[
                             done("Unit System", C::UnitSystem).note("force / length / heat / temperature; display + input only, model stays SI; live in the status bar"),
-                            part("Structure Type", C::Dynamics(Dt::StructureType), 9, "3-D / X-Z / Y-Z plane frame / X-Y plane (out-of-plane DOFs restrained), editable gravity acceleration, self weight → masses, consistent / lumped mass; gravity direction fixed −Z (Z up, as Civil NX); no Constraint RZ / align-top-of-beam options"),
+                            part("Structure Type", C::Dynamics(Dt::StructureType), 9, "3-D / X-Z / Y-Z plane frame / X-Y plane (out-of-plane DOFs restrained), editable gravity acceleration, self weight → masses with GUI-editable factor (default 1.0, members/plates/solids, B3c), consistent / lumped mass; gravity direction fixed −Z (Z up, as Civil NX); no Constraint RZ / align-top-of-beam options"),
                         ],
                     ),
                     panel(
@@ -468,7 +468,7 @@ pub const TABS: &[NxTab] = &[
                         &[
                             done("Query Nodes", C::Query).note("Query window: coordinates (active system / units), connectivity, support, loads"),
                             done("Query Elements", C::Query).note("Query window: nodes, length, section, releases, loads"),
-                            part("Model Checker", C::ModelChecker, 9, "extra (not a Civil NX command): isolated/duplicate nodes, degenerate/duplicate elements, dangling material/section links, no-path-to-support and unshared-end hints; click a row to select, delete isolated nodes with confirm (one undo); connectivity hints do not prove a mechanism (partial)"),
+                            part("Model Checker", C::ModelChecker, 9, "extra (not a Civil NX command): isolated/duplicate nodes, degenerate/duplicate elements, dangling material/section links, no-path-to-support, unshared-end and released-plate-edge rotation-mechanism hints (B3c); click a row to select, delete isolated nodes with confirm (one undo); connectivity hints do not prove a mechanism (partial)"),
                         ],
                     ),
                 ],
@@ -562,7 +562,7 @@ pub const TABS: &[NxTab] = &[
                         &[
                             part("Beam End Release", C::Boundary(Bt::BeamEndRelease), 2, "rotational rigid/pin/semi-rigid spring ends (B3a, bulk dialog + inspector + AI); translational/warping releases unsupported, spring rotation not displayed, MGT spring values warn-and-degrade (partial)"),
                             done("Beam End Offsets", C::Boundary(Bt::EndOffset)).note("element-axis lengths or global vectors (rigid end zones)"),
-                            todo("Plate End Release", 9),
+                            part("Plate End Release", C::Boundary(Bt::PlateEndRelease), 3, "B3c weak-form corner hinge: selected plate edges hinged about their tangents by generalised condensation (corner normal moments vanish exactly, mid-edge normal moment residual shrinks O(h^2) under refinement, shared corners partly soften adjacent edges); bulk dialog on selected plates + table + AI set_plate_release + model-check mechanism hint; partial: no edge springs, mass matrix not condensed, MGT export writes rigid edges (counted warning), a released edge held by nothing else is a rotation mechanism"),
                         ],
                     ),
                     panel(
@@ -570,7 +570,7 @@ pub const TABS: &[NxTab] = &[
                         &[
                             part("Seismic Device", C::Seismic(Se::Isolation), 6, "F3 isolation/damping devices: lead-rubber / friction-pendulum bearings, viscous and metallic dampers placed between nodes, equivalent stiffness in the linear solver, bilinear/viscous links in the nonlinear solver and nonlinear time history (F4), parameters GUI-editable (partial: horizontal links only)").sub(&["Seismic Device Properties"]),
                             part("Soil Spring", C::Boundary(Bt::SoilSpring), 4, "B1b pile soil springs by the m-method: kh = m*z below a definition ground elevation, K = kh*b0*L per pile node (tributary length, multi-chain definitions), m preset tiers partial/secondary, b0x/b0y + factor GUI-editable with section-width fill, generation preview, spring force / displacement / soil-pressure result table + CSV and resultant cloud (vertical legend); partial: global X/Y directions (inclined piles flagged), vertical tip/shaft springs manual, one-sided kind iterated per component Kx/Ky since B2a (released force/pressure 0, status in the table), tributary not clipped at ground"),
-                            part("Linear Constraints", C::Boundary(Bt::LinearConstraint), 3, "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T C^T M r and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT export does not carry them (counted warning), Define Constraint Label Direction not implemented"),
+                            part("Linear Constraints", C::Boundary(Bt::LinearConstraint), 3, "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T M_r r_free (effective masses sum to the total) and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT export does not carry them (counted warning), Define Constraint Label Direction not implemented"),
                             todo("Define Constraint Label Direction", 4),
                             todo("Panel Zone Effects", 9),
                         ],
@@ -578,7 +578,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Tables",
                         &[
-                            part("Boundary Tables", C::OpenTable(TableKind::Support), 4, "supports, point / general / surface / soil spring, elastic / rigid / general link (properties + assignments), end release, linear constraint, end offset tables (read-only)").sub(&["Supports Table", "Point Spring Supports Table", "General Spring Supports Table", "Surface Spring Table", "Soil Spring Table", "Change General Link Property Table", "Elastic Link Table", "General Link Table", "Beam End Release Table", "Beam End Offsets Table", "Plate End Release Table", "Rigid Link Table", "Linear Constraints Table"]),
+                            part("Boundary Tables", C::OpenTable(TableKind::Support), 4, "supports, point / general / surface / soil spring, elastic / rigid / general link (properties + assignments), beam / plate end release, linear constraint, end offset tables (read-only)").sub(&["Supports Table", "Point Spring Supports Table", "General Spring Supports Table", "Surface Spring Table", "Soil Spring Table", "Change General Link Property Table", "Elastic Link Table", "General Link Table", "Beam End Release Table", "Beam End Offsets Table", "Plate End Release Table", "Rigid Link Table", "Linear Constraints Table"]),
                         ],
                     ),
                 ],

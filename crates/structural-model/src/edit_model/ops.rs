@@ -2004,6 +2004,18 @@ impl EditModel {
                             } else {
                                 Default::default()
                             },
+                            edge_releases: if opts.properties {
+                                if flip {
+                                    crate::plate::mirrored_edge_releases(
+                                        p.edge_releases,
+                                        p.nodes.len(),
+                                    )
+                                } else {
+                                    p.edge_releases
+                                }
+                            } else {
+                                [false; 4]
+                            },
                         });
                         if opts.loads {
                             let loads: Vec<_> = self

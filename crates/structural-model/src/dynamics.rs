@@ -128,8 +128,14 @@ pub struct StructureType {
     /// spectra in g.  Direction is always global −Z.
     #[serde(default = "default_gravity")]
     pub gravity: f64,
-    /// Convert member self weight (`ρ·A`) into masses.
+    /// Convert self weight into masses (member `ρ·A`, plate `ρ·t`,
+    /// solid `ρ·V`).
     pub self_weight_mass: bool,
+    /// B3c factor on the converted self-weight mass (yan
+    /// 2026-12-23, parallel to the per-case Loads to Masses
+    /// factor).  Default 1.0; additive serde, old files read 1.0.
+    #[serde(default = "one")]
+    pub self_weight_mass_factor: f64,
     /// Directions of the converted self-weight mass.
     #[serde(default)]
     pub mass_dirs: MassDirs,
@@ -154,6 +160,7 @@ impl Default for StructureType {
             dim: AnalysisDim::Space3D,
             gravity: DEFAULT_GRAVITY,
             self_weight_mass: true,
+            self_weight_mass_factor: 1.0,
             mass_dirs: MassDirs::Xyz,
             consistent: true,
             shear_deformation: true,
@@ -251,6 +258,10 @@ pub struct BucklingControl {
     #[serde(default = "yes")]
     pub positive_only: bool,
     pub terms: Vec<BucklingTerm>,
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 fn yes() -> bool {
@@ -767,6 +778,13 @@ impl EditModel {
     pub fn mass_input(&self) -> Result<MassInput, String> {
         let ctl = self.analysis_control();
         let st = ctl.structure;
+        if !st.self_weight_mass_factor.is_finite() || st.self_weight_mass_factor < 0.0 {
+            return Err(trf!(
+                "self-weight-to-mass factor must be finite and ≥ 0, got {}",
+                "自重转质量系数必须有限且 ≥ 0，得到 {}",
+                st.self_weight_mass_factor
+            ));
+        }
         let mut line = Vec::with_capacity(self.members().len());
         for m in self.members() {
             let area = match self.member_taper(m).map_err(|e| e.message())? {
@@ -774,7 +792,7 @@ impl EditModel {
                 None => m.section.area(),
             };
             line.push(if st.self_weight_mass {
-                m.density * area
+                m.density * area * st.self_weight_mass_factor
             } else {
                 0.0
             });
@@ -812,6 +830,14 @@ impl EditModel {
             }
         }
         Ok(MassInput {
+            // B3c: plate/solid density mass follows the same
+            // switch + factor as member self weight (previously it
+            // was always included — behaviour change, CHANGELOG).
+            density_mass_factor: if st.self_weight_mass {
+                st.self_weight_mass_factor
+            } else {
+                0.0
+            },
             member_line_mass: line,
             consistent: st.consistent,
             directions: st.mass_dirs.mask(),
@@ -1353,5 +1379,45 @@ mod demo_frame_tests {
         assert!(vb > 0.0);
         p.set_active_dynamic(crate::app_state::ActiveResult::Mode, 0);
         assert!(p.analysis_result().is_some());
+    }
+
+    #[test]
+    fn self_weight_mass_factor_scales_members_and_plates() {
+        // B3c: factor default 1.0 (old files), scales member line
+        // mass and plate/solid density mass; switch off removes
+        // both (plate density mass previously always included).
+        let st: StructureType =
+            serde_json::from_str(r#"{"self_weight_mass":true,"consistent":true}"#).unwrap();
+        assert_eq!(st.self_weight_mass_factor, 1.0);
+
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(3.0, 0.0, 0.0).unwrap();
+        let c = m.add_node(3.0, 2.0, 0.0).unwrap();
+        let d = m.add_node(0.0, 2.0, 0.0).unwrap();
+        m.add_member(a, b).unwrap();
+        m.add_plate(&[a, b, c, d]).unwrap();
+        let base = m.mass_input().unwrap();
+        assert!(base.member_line_mass[0] > 0.0);
+        assert_eq!(base.density_mass_factor, 1.0);
+
+        m.edit_loads(|l| l.analysis.structure.self_weight_mass_factor = 0.5)
+            .unwrap();
+        let half = m.mass_input().unwrap();
+        assert!((half.member_line_mass[0] - 0.5 * base.member_line_mass[0]).abs() < 1e-12);
+        assert_eq!(half.density_mass_factor, 0.5);
+
+        m.edit_loads(|l| l.analysis.structure.self_weight_mass = false)
+            .unwrap();
+        let off = m.mass_input().unwrap();
+        assert_eq!(off.member_line_mass[0], 0.0);
+        assert_eq!(off.density_mass_factor, 0.0);
+
+        m.edit_loads(|l| {
+            l.analysis.structure.self_weight_mass = true;
+            l.analysis.structure.self_weight_mass_factor = -1.0;
+        })
+        .unwrap();
+        assert!(m.mass_input().is_err());
     }
 }

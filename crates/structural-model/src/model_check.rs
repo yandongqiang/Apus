@@ -76,6 +76,9 @@ pub enum CheckDetail {
     ComponentNoSupport(usize),
     /// This member end node is not shared.
     UnsharedEnd(u32),
+    /// B3c: plate edge releases leave this node's rotation about a
+    /// released edge tangent without stiffness (hint).
+    ReleasedEdgeRotation(u32),
 }
 
 /// One finding.
@@ -95,10 +98,11 @@ pub enum CheckCategory {
     DanglingLinks,
     NoPathToSupport,
     UnsharedMemberEnds,
+    ReleasedPlateEdges,
 }
 
 impl CheckCategory {
-    pub const ALL: [CheckCategory; 7] = [
+    pub const ALL: [CheckCategory; 8] = [
         CheckCategory::IsolatedNodes,
         CheckCategory::DegenerateElements,
         CheckCategory::DuplicateNodes,
@@ -106,6 +110,7 @@ impl CheckCategory {
         CheckCategory::DanglingLinks,
         CheckCategory::NoPathToSupport,
         CheckCategory::UnsharedMemberEnds,
+        CheckCategory::ReleasedPlateEdges,
     ];
 
     /// English label (the string-table key).
@@ -118,6 +123,7 @@ impl CheckCategory {
             CheckCategory::DanglingLinks => "Missing material / section links",
             CheckCategory::NoPathToSupport => "No path to support (hint)",
             CheckCategory::UnsharedMemberEnds => "Member ends not shared (hint)",
+            CheckCategory::ReleasedPlateEdges => "Plate edge release rotation mechanisms (hint)",
         }
     }
 
@@ -125,7 +131,9 @@ impl CheckCategory {
     pub const fn is_hint(self) -> bool {
         matches!(
             self,
-            CheckCategory::NoPathToSupport | CheckCategory::UnsharedMemberEnds
+            CheckCategory::NoPathToSupport
+                | CheckCategory::UnsharedMemberEnds
+                | CheckCategory::ReleasedPlateEdges
         )
     }
 }
@@ -140,6 +148,7 @@ pub struct ModelCheckReport {
     pub dangling_links: Vec<CheckIssue>,
     pub no_path_to_support: Vec<CheckIssue>,
     pub unshared_member_ends: Vec<CheckIssue>,
+    pub released_plate_edges: Vec<CheckIssue>,
 }
 
 impl ModelCheckReport {
@@ -152,6 +161,7 @@ impl ModelCheckReport {
             CheckCategory::DanglingLinks => &self.dangling_links,
             CheckCategory::NoPathToSupport => &self.no_path_to_support,
             CheckCategory::UnsharedMemberEnds => &self.unshared_member_ends,
+            CheckCategory::ReleasedPlateEdges => &self.released_plate_edges,
         }
     }
 
@@ -523,6 +533,97 @@ pub fn check_model(model: &EditModel, options: ModelCheckOptions) -> ModelCheckR
         }
     }
 
+    // 8. B3c plate edge release rotation mechanisms (hint): a node
+    // whose rotation about a released edge tangent is held by
+    // nothing — every incident plate releases that edge direction,
+    // no unreleased plate edge spans it, and no member / support /
+    // spring / link touches the node.  The condensed stiffness in
+    // that direction is exactly zero, so the solve is singular
+    // unless something else (beam, wall, rotational support)
+    // provides it.
+    {
+        use structural_analysis::frame3d::Dof3D;
+        let rot_supported: HashSet<u32> = model
+            .supports()
+            .iter()
+            .filter(|(_, spec)| {
+                [Dof3D::Rx, Dof3D::Ry, Dof3D::Rz]
+                    .iter()
+                    .any(|d| spec.dof(*d).is_some())
+            })
+            .map(|(id, _)| id.0)
+            .collect();
+        // node -> (released tangent dirs, unreleased tangent dirs)
+        let mut dirs: HashMap<u32, (Vec<[f64; 3]>, Vec<[f64; 3]>)> = HashMap::new();
+        for p in &model.plates().plates {
+            let n = p.nodes.len();
+            for e in 0..n {
+                let (a, b) = (p.nodes[e], p.nodes[(e + 1) % n]);
+                let (Some(pa), Some(pb)) = (pos.get(&a), pos.get(&b)) else {
+                    continue;
+                };
+                let t = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+                let l = dist(*pa, *pb);
+                if l <= 0.0 {
+                    continue;
+                }
+                let t = [t[0] / l, t[1] / l, t[2] / l];
+                for node in [a, b] {
+                    let entry = dirs.entry(node).or_default();
+                    if p.edge_releases[e] {
+                        entry.0.push(t);
+                    } else {
+                        entry.1.push(t);
+                    }
+                }
+            }
+        }
+        let mut flagged: Vec<u32> = Vec::new();
+        for (node, (released, unreleased)) in &dirs {
+            if released.is_empty() || rot_supported.contains(node) {
+                continue;
+            }
+            // Held by a member / spring / link / solid?
+            let held = touching
+                .get(node)
+                .is_some_and(|keys| keys.iter().any(|k| k.0 != 1));
+            if held {
+                continue;
+            }
+            // Orthonormal basis of the unreleased directions.
+            let mut basis: Vec<[f64; 3]> = Vec::new();
+            for u in unreleased {
+                let mut v = *u;
+                for b in &basis {
+                    let d = v[0] * b[0] + v[1] * b[1] + v[2] * b[2];
+                    v = [v[0] - d * b[0], v[1] - d * b[1], v[2] - d * b[2]];
+                }
+                let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                if l > 1e-9 {
+                    basis.push([v[0] / l, v[1] / l, v[2] / l]);
+                }
+            }
+            let mechanism = released.iter().any(|r| {
+                let mut v = *r;
+                for b in &basis {
+                    let d = v[0] * b[0] + v[1] * b[1] + v[2] * b[2];
+                    v = [v[0] - d * b[0], v[1] - d * b[1], v[2] - d * b[2]];
+                }
+                (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() > 1e-9
+            });
+            if mechanism {
+                flagged.push(*node);
+            }
+        }
+        flagged.sort_unstable();
+        for node in flagged {
+            report.released_plate_edges.push(CheckIssue {
+                object: CheckObject::Node(node),
+                detail: CheckDetail::ReleasedEdgeRotation(node),
+            });
+        }
+    }
+
     report
 }
 
@@ -651,6 +752,7 @@ mod tests {
             thickness: 0.2,
             material: Some(777),
             kind: Default::default(),
+            edge_releases: [false; 4],
         });
         plates.plates.push(EditPlate {
             id: 42,
@@ -658,6 +760,7 @@ mod tests {
             thickness: 0.2,
             material: None,
             kind: Default::default(),
+            edge_releases: [false; 4],
         });
         plates.plates.push(EditPlate {
             id: 43,
@@ -665,6 +768,7 @@ mod tests {
             thickness: 0.2,
             material: None,
             kind: Default::default(),
+            edge_releases: [false; 4],
         });
         m.set_plates_parts(plates);
         let mut solids = m.solids().clone();
@@ -746,6 +850,43 @@ mod tests {
         .unwrap();
         let r = check_model(&m, ModelCheckOptions::default());
         assert!(r.isolated_nodes.is_empty(), "{:?}", r.isolated_nodes);
+    }
+
+    #[test]
+    fn released_plate_edge_mechanism_hint() {
+        // B3c: one plate, edge 1 (nodes a-b) released, nothing else
+        // holds a/b rotation about the edge tangent -> hint on both.
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(3.0, 0.0, 0.0).unwrap();
+        let c = m.add_node(3.0, 3.0, 0.0).unwrap();
+        let d = m.add_node(0.0, 3.0, 0.0).unwrap();
+        let plate = m.add_plate(&[a, b, c, d]).unwrap();
+        m.set_plate_edge_releases(plate, [true, false, false, false])
+            .unwrap();
+        let r = check_model(&m, ModelCheckOptions::default());
+        let mut nodes: Vec<u32> = r
+            .released_plate_edges
+            .iter()
+            .map(|i| match i.detail {
+                CheckDetail::ReleasedEdgeRotation(n) => n,
+                _ => panic!("detail kind"),
+            })
+            .collect();
+        nodes.sort_unstable();
+        assert_eq!(nodes, vec![a.0, b.0], "{:?}", r.released_plate_edges);
+        // A beam along the released edge holds the rotation: no hint.
+        m.add_member(a, b).unwrap();
+        let r = check_model(&m, ModelCheckOptions::default());
+        assert!(
+            r.released_plate_edges.is_empty(),
+            "{:?}",
+            r.released_plate_edges
+        );
+        // Rigid edges again: no hint even without the beam path.
+        m.set_plate_edge_releases(plate, [false; 4]).unwrap();
+        let r = check_model(&m, ModelCheckOptions::default());
+        assert!(r.released_plate_edges.is_empty());
     }
 
     #[test]

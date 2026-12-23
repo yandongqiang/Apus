@@ -37,6 +37,7 @@ fn rel(a: f64, b: f64) -> f64 {
 
 fn line_mass(m: &FrameModel3D, mbar: f64, consistent: bool) -> MassInput {
     MassInput {
+        density_mass_factor: 1.0,
         member_line_mass: vec![mbar; m.n_members()],
         consistent,
         directions: [true; 3],

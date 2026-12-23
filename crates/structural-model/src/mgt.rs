@@ -518,6 +518,19 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
             model.solids().solids.len()
         ));
     }
+    // B3c: plate edge releases have no calibrated record in the
+    // subset — count them instead of dropping silently.
+    let released_plates = model
+        .plates()
+        .plates
+        .iter()
+        .filter(|p| p.has_edge_releases())
+        .count();
+    if released_plates > 0 {
+        warnings.push(format!(
+            "{released_plates} plate(s) with edge releases exported as rigid edges (subset has no plate-release record; partial)"
+        ));
+    }
     if !model.plates().pressures.is_empty() {
         warnings.push(format!(
             "{} plate pressure load(s) not exported (subset has no pressure record)",
@@ -1893,6 +1906,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     thickness,
                     material: (e.mat != 0).then_some(e.mat),
                     kind: Default::default(),
+                    edge_releases: [false; 4],
                 });
             }
             other => {
@@ -2747,6 +2761,7 @@ mod tests {
             thickness: 0.25,
             material: None,
             kind: Default::default(),
+            edge_releases: [false; 4],
         });
         plates.next_id = 8;
         m.set_plates(plates).unwrap();

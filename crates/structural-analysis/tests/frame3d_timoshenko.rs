@@ -215,6 +215,7 @@ fn deep_simply_supported_beam_frequencies() {
         m
     };
     let mass = |m: &FrameModel3D| MassInput {
+        density_mass_factor: 1.0,
         member_line_mass: vec![rho * a; m.n_members()],
         consistent: true,
         directions: [true; 3],

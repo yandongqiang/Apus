@@ -385,7 +385,26 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     });
                     ui.label(theme::small(tr("verified-secondary: Civil NX section option, on by default")));
                     ui.label(theme::small(tr("Uses each section's effective shear areas (Auto: warping FEM after Refine, otherwise estimate; per-section override in the Section dialog). Files from before format 5 open with it off.")));
-                    ui.checkbox(&mut c.structure.self_weight_mass, tr("Convert self weight into masses (\u{3c1}\u{b7}A)"));
+                    ui.checkbox(&mut c.structure.self_weight_mass, tr("Convert self weight into masses (members \u{3c1}\u{b7}A, plates \u{3c1}\u{b7}t, solids \u{3c1}\u{b7}V)"));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Self-weight-to-mass factor"));
+                        ui.add_enabled(
+                            c.structure.self_weight_mass,
+                            egui::DragValue::new(&mut c.structure.self_weight_mass_factor)
+                                .speed(0.05)
+                                .range(0.0..=100.0),
+                        );
+                        if ui
+                            .add_enabled(
+                                c.structure.self_weight_mass_factor != 1.0,
+                                egui::Button::new(tr("Reset")).small(),
+                            )
+                            .clicked()
+                        {
+                            c.structure.self_weight_mass_factor = 1.0;
+                        }
+                    });
+                    ui.label(theme::small(tr("Scales the converted self-weight mass of members (ρ·A), plates (ρ·t) and solids (ρ·V) in modal / response-spectrum / time-history analyses. Default 1.0; the Loads to Masses factor below is separate, per load case.")));
                     ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Mass directions"));
                         dirs_combo(ui, "p6_st_dirs", &mut c.structure.mass_dirs);

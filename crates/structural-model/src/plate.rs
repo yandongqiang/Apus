@@ -40,6 +40,52 @@ pub struct EditPlate {
     pub material: Option<u32>,
     #[serde(default)]
     pub kind: PlateKind,
+    /// B3c plate end (edge) releases: edge `i` (nodes `i → (i+1) % n`
+    /// in element node order) hinged about its tangent at both
+    /// corners — weak-form corner hinge, partial (see
+    /// `structural_analysis::shell` module docs).  Index 3 is unused
+    /// for triangles.  Additive: old files read all-`false`.
+    #[serde(default, skip_serializing_if = "no_edge_releases")]
+    pub edge_releases: [bool; 4],
+}
+
+fn no_edge_releases(r: &[bool; 4]) -> bool {
+    r.iter().all(|&x| !x)
+}
+
+impl EditPlate {
+    /// `true` when any edge is released.
+    pub fn has_edge_releases(&self) -> bool {
+        self.edge_releases.iter().any(|&r| r)
+    }
+
+    /// Compact label of the released edges, e.g. `"1,3"` (1-based
+    /// edge numbers), or `"-"` when none.
+    pub fn edge_release_label(&self) -> String {
+        let edges: Vec<String> = self
+            .edge_releases
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| **r)
+            .map(|(i, _)| (i + 1).to_string())
+            .collect();
+        if edges.is_empty() {
+            "-".to_string()
+        } else {
+            edges.join(",")
+        }
+    }
+}
+
+/// Edge releases after reversing the node order (mirror copy):
+/// quad `[a,b,c,d] → [d,c,b,a]` permutes edges `[2,1,0,3]`,
+/// triangle `[a,b,c] → [c,b,a]` permutes `[1,0,2]`.
+pub fn mirrored_edge_releases(r: [bool; 4], n_nodes: usize) -> [bool; 4] {
+    if n_nodes == 3 {
+        [r[1], r[0], r[2], false]
+    } else {
+        [r[2], r[1], r[0], r[3]]
+    }
 }
 
 /// Direction of a plate pressure load.
@@ -191,6 +237,7 @@ mod tests {
             thickness: 0.2,
             material: None,
             kind: PlateKind::Thin,
+            edge_releases: [false; 4],
         });
         d.plates.push(EditPlate {
             id: 1,
@@ -198,6 +245,7 @@ mod tests {
             thickness: 0.2,
             material: None,
             kind: PlateKind::Thin,
+            edge_releases: [false; 4],
         });
         // 2×1 quads: 7 boundary edges, the shared 1–4 edge is interior.
         let e = d.free_edges();

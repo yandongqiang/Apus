@@ -1586,6 +1586,7 @@ mod tests {
                         thickness: DEFAULT_THICKNESS,
                         material: None,
                         kind: PlateKind::Thin,
+                        edge_releases: [false; 4],
                     });
                 }
             }

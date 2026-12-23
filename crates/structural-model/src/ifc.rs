@@ -461,6 +461,7 @@ mod tests {
             thickness: 0.2,
             material: None,
             kind: Default::default(),
+            edge_releases: [false; 4],
         });
         plates.next_id = 2;
         m.set_plates(plates).unwrap();

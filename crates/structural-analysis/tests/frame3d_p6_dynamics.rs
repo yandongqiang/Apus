@@ -43,6 +43,7 @@ fn planar_beam(n: usize, len: f64) -> FrameModel3D {
 
 fn line_mass(model: &FrameModel3D, consistent: bool) -> MassInput {
     MassInput {
+        density_mass_factor: 1.0,
         member_line_mass: vec![RHO_A; model.n_members()],
         consistent,
         directions: [true; 3],
@@ -307,6 +308,7 @@ fn response_spectrum_sdof_base_shear() {
     m.fix_node(0).unwrap();
     let mass = 2000.0;
     let mi = MassInput {
+        density_mass_factor: 1.0,
         member_line_mass: Vec::new(),
         consistent: true,
         directions: [true; 3],
@@ -385,6 +387,7 @@ fn response_spectrum_two_dof_srss_cqc_hand_check() {
     let mut mdl = planar_beam(2, L);
     mdl.fix_node(0).unwrap();
     let mi = MassInput {
+        density_mass_factor: 1.0,
         member_line_mass: Vec::new(),
         consistent: true,
         directions: [true; 3],
@@ -437,6 +440,7 @@ fn modal_with_rigid_link_mass() {
     .unwrap();
     let mass = 1000.0;
     let mi = MassInput {
+        density_mass_factor: 1.0,
         member_line_mass: Vec::new(),
         consistent: true,
         directions: [true; 3],

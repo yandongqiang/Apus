@@ -2,6 +2,69 @@
 // Review data: docs/i18n/zh/*.jsonl; regenerate instead of editing by hand.
 
 pub(super) static ZH: &[(&str, &str)] = &[
+    (
+        "3-D / X-Z / Y-Z plane frame / X-Y plane (out-of-plane DOFs restrained), editable gravity acceleration, self weight → masses with GUI-editable factor (default 1.0, members/plates/solids, B3c), consistent / lumped mass; gravity direction fixed −Z (Z up, as Civil NX); no Constraint RZ / align-top-of-beam options",
+        "三维 / X-Z / Y-Z 平面框架 / X-Y 平面（面外自由度约束），重力加速度可编辑，自重转质量带 GUI 可编辑系数（默认 1.0，构件/板/实体，B3c），一致/集中质量；重力方向固定 −Z（Z 向上，同 Civil NX）；无 Constraint RZ / 梁顶对齐选项",
+    ),
+    (
+        "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T M_r r_free (effective masses sum to the total) and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT export does not carry them (counted warning), Define Constraint Label Direction not implemented",
+        "B3b 子集：u_从 = Σ 系数·u_项，无常数项，系数在节点局部坐标系（无则整体），精确消元并与刚性连接合并（混合链解析，环/从自由度重复约束拒绝），变长项对话框+表格+AI linear_constraint；模态参与 φᵀM_r r_free（有效质量合计为总质量）、时程从节点输出精确；partial：施工阶段/非线性/Pushover 忽略并警告，MGT 导出不携带（计数警告），Define Constraint Label Direction 未实现",
+    ),
+    (
+        "B3c weak-form corner hinge: selected plate edges hinged about their tangents by generalised condensation (corner normal moments vanish exactly, mid-edge normal moment residual shrinks O(h^2) under refinement, shared corners partly soften adjacent edges); bulk dialog on selected plates + table + AI set_plate_release + model-check mechanism hint; partial: no edge springs, mass matrix not condensed, MGT export writes rigid edges (counted warning), a released edge held by nothing else is a rotation mechanism",
+        "B3c 弱形式角点铰：所选板边绕切线铰接，广义凝聚实现（角点法向弯矩严格为零，边中点法向弯矩残余随加密 O(h²) 减小，共享角点相邻边部分软化）；选择集批量对话框+表格+AI set_plate_release+模型检查机构提示；partial：无边弹簧，质量矩阵不凝聚，MGT 导出写刚接边（计数警告），已释放边无其他约束时为转动机构",
+    ),
+    (
+        "extra (not a Civil NX command): isolated/duplicate nodes, degenerate/duplicate elements, dangling material/section links, no-path-to-support, unshared-end and released-plate-edge rotation-mechanism hints (B3c); click a row to select, delete isolated nodes with confirm (one undo); connectivity hints do not prove a mechanism (partial)",
+        "额外功能（非 Civil NX 命令）：孤立/重复节点、退化/重复单元、材料/截面悬空引用、无支承路径、未共享端与板端释放转动机构提示（B3c）；点击行选择，确认后删除孤立节点（一步撤销）；连通性提示不证明机构（partial）",
+    ),
+    (
+        "supports, point / general / surface / soil spring, elastic / rigid / general link (properties + assignments), beam / plate end release, linear constraint, end offset tables (read-only)",
+        "支座、点/一般/面/土弹簧、弹性/刚性/一般连接（属性+赋予）、梁/板端释放、线性约束、端偏移表格（只读）",
+    ),
+    (
+        "Convert self weight into masses (members ρ·A, plates ρ·t, solids ρ·V)",
+        "将自重转换为质量（构件 ρ·A、板 ρ·t、实体 ρ·V）",
+    ),
+    ("Edge 1", "边 1"),
+    ("Edge 2", "边 2"),
+    ("Edge 3", "边 3"),
+    ("Edge 4", "边 4"),
+    ("Edge {}", "边 {}"),
+    ("nodes {} → {}", "节点 {} → {}"),
+    (
+        "Hinge the selected edges about their tangents (edge i runs from node i to node i+1 in element node order; triangles have edges 1–3). Apply writes the same edges to every selected plate; Delete resets them to rigid.",
+        "将所选边绕其切线铰接（边 i 为单元节点顺序的节点 i → 节点 i+1；三角形只有边 1–3）。赋予将同一组边写入每个所选板单元；删除将其恢复为刚接。",
+    ),
+    (
+        "Partial (weak-form hinge): only the corner moments about the edge tangent vanish; the mid-edge normal moment is generally non-zero on coarse meshes and shrinks under refinement, adjacent edges are partly softened at shared corners, and the Thick (MITC) formulation also softens along-edge shear. No edge springs; mass is not condensed; MGT export writes rigid edges with a warning.",
+        "partial（弱形式铰）：仅角点绕边切线的弯矩为零；粗网格下边中点法向弯矩一般不为零，随加密减小，共享角点处相邻边部分软化，厚板（MITC）公式还软化沿边剪切。无边弹簧；质量不凝聚；MGT 导出按刚接边写出并警告。",
+    ),
+    (
+        "If nothing else (beam, wall, rotational support) holds the rotation about a released edge, that rotation is a mechanism and the solve is singular — the Model Checker flags such nodes.",
+        "若无其他构件（梁、墙、转动支座）约束绕已释放边的转角，该转角即为机构、求解奇异——模型检查会标记此类节点。",
+    ),
+    ("Self-weight-to-mass factor", "自重转质量系数"),
+    (
+        "Scales the converted self-weight mass of members (ρ·A), plates (ρ·t) and solids (ρ·V) in modal / response-spectrum / time-history analyses. Default 1.0; the Loads to Masses factor below is separate, per load case.",
+        "缩放模态/反应谱/时程分析中由自重转换的质量：构件（ρ·A）、板（ρ·t）、实体（ρ·V）。默认 1.0；下方“荷载转质量”系数为另一系数，按荷载工况设置。",
+    ),
+    (
+        "Plate edge release rotation mechanisms (hint)",
+        "板端释放转动机构（提示）",
+    ),
+    (
+        "set_plate_release needs at least one plate",
+        "set_plate_release 至少需要一个板单元",
+    ),
+    (
+        "set_plate_release needs edges [edge1,edge2,edge3,edge4]",
+        "set_plate_release 需要 edges [edge1,edge2,edge3,edge4]",
+    ),
+    (
+        "set_plate_release edges are all null (nothing to set)",
+        "set_plate_release edges 全为 null（无可设置项）",
+    ),
     ("Linear Constraints Table", "线性约束表格"),
     ("New constraint", "新建约束"),
     ("Slave node", "从节点"),

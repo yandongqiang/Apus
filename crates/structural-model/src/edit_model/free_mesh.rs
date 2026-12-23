@@ -141,6 +141,7 @@ impl EditModel {
                 thickness,
                 material,
                 kind,
+                edge_releases: [false; 4],
             });
             out.push(id);
         }
@@ -736,6 +737,38 @@ impl EditModel {
             }
             let src = self.plates().plate(w.source).unwrap().clone();
             for child in &children[i] {
+                // B3c: a child edge lying on a released parent edge
+                // inherits the release (geometric test: both child
+                // endpoints on the parent edge segment); interior /
+                // diagonal child edges stay rigid.
+                let mut child_rel = [false; 4];
+                if src.has_edge_releases() {
+                    let on_segment = |pt: [f64; 3], a: [f64; 3], b: [f64; 3]| -> bool {
+                        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                        let ap = [pt[0] - a[0], pt[1] - a[1], pt[2] - a[2]];
+                        let l2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+                        if l2 <= 0.0 {
+                            return false;
+                        }
+                        let t = (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / l2;
+                        if !(-1e-9..=1.0 + 1e-9).contains(&t) {
+                            return false;
+                        }
+                        let d = [ap[0] - t * ab[0], ap[1] - t * ab[1], ap[2] - t * ab[2]];
+                        d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= 1e-18 * l2.max(1.0)
+                    };
+                    for e in 0..3 {
+                        let (ca, cb) = (child[e], child[(e + 1) % 3]);
+                        let (pa, pb) = (self.pos_of(ca), self.pos_of(cb));
+                        child_rel[e] = (0..src.nodes.len()).any(|pe| {
+                            src.edge_releases[pe] && {
+                                let a = self.pos_of(src.nodes[pe]);
+                                let b = self.pos_of(src.nodes[(pe + 1) % src.nodes.len()]);
+                                on_segment(pa, a, b) && on_segment(pb, a, b)
+                            }
+                        });
+                    }
+                }
                 let id = d.alloc_id();
                 d.plates.push(EditPlate {
                     id,
@@ -743,6 +776,7 @@ impl EditModel {
                     thickness: src.thickness,
                     material: src.material,
                     kind: src.kind,
+                    edge_releases: child_rel,
                 });
                 new_plates.push(id);
                 child_map.entry(w.source).or_default().push(id);

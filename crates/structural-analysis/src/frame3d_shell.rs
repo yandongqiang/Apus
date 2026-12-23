@@ -349,12 +349,20 @@ impl FrameModel3D {
         mm: &mut SparseMatrix,
         consistent: bool,
         directions: [bool; 3],
+        factor: f64,
     ) -> Result<(), FemError> {
         for s in &self.shells {
-            if s.density() == 0.0 {
+            if s.density() == 0.0 || factor == 0.0 {
                 continue;
             }
             let mut m = s.mass_matrix(&self.shell_coords(s), consistent)?;
+            if factor != 1.0 {
+                for row in m.iter_mut() {
+                    for v in row.iter_mut() {
+                        *v *= factor;
+                    }
+                }
+            }
             let nd = m.len();
             for (d, on) in directions.iter().enumerate() {
                 if !on {

@@ -1049,3 +1049,69 @@ fn b2b_validation_guards_and_old_files() {
     bd.next_general_link_id = 2;
     assert!(bd.validate(&[1, 2], &[], &[]).is_err());
 }
+
+#[test]
+fn b3b_one_way_spring_on_linear_constraint_slave() {
+    // Master b: linear SDz spring k.  Slave c: c.DZ = b.DZ (LC)
+    // with a compression-only SDz spring k.  Downward load on c:
+    // both springs share, u = -F/2k.  Upward load: the slave
+    // spring separates and deactivates in the iteration, u = +F/k
+    // (the LC is carried through every iteration solve).
+    use crate::boundary::{LinearConstraint, LinearConstraintTerm};
+    let build = |fz: f64| {
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(1.0, 0.0, 0.0).unwrap();
+        let c = m.add_node(2.0, 0.0, 0.0).unwrap();
+        for n in [b, c] {
+            let e = m.add_member(a, n).unwrap();
+            m.set_member_section(e, 2.0e11, 8.0e10, 1e-12, 1e-14, 1e-14, 1e-14)
+                .unwrap();
+            m.set_support(
+                n,
+                SupportSpec::custom([Some(0.0), Some(0.0), None, Some(0.0), Some(0.0), Some(0.0)]),
+            )
+            .unwrap();
+        }
+        m.set_support(a, SupportSpec::fixed()).unwrap();
+        m.edit_boundary(|d| {
+            d.point_springs.push(ps(b, sdz(K), SpringKind::Linear));
+            d.point_springs
+                .push(ps(c, sdz(K), SpringKind::CompressionOnly));
+            let id = d.alloc_linear_constraint_id();
+            d.linear_constraints.push(LinearConstraint {
+                id,
+                slave_node: c.0,
+                slave_dof: 2,
+                terms: vec![LinearConstraintTerm {
+                    node: b.0,
+                    dof: 2,
+                    coeff: 1.0,
+                }],
+            });
+        })
+        .unwrap();
+        load(
+            &mut m,
+            c,
+            NodalLoadSpec {
+                fz,
+                ..Default::default()
+            },
+        );
+        m
+    };
+    let an = compute_analysis(&build(-2.0e5), SolverBackend::default()).unwrap();
+    assert!(rel(uz(&an, 1), -0.01) < 1e-4, "down: {}", uz(&an, 1));
+    assert!(rel(uz(&an, 2), -0.01) < 1e-4, "down slave: {}", uz(&an, 2));
+    let an = compute_analysis(&build(2.0e5), SolverBackend::default()).unwrap();
+    assert!(rel(uz(&an, 1), 0.02) < 1e-4, "up: {}", uz(&an, 1));
+    assert!(rel(uz(&an, 2), 0.02) < 1e-4, "up slave: {}", uz(&an, 2));
+    assert!(
+        an.one_way.cases[0]
+            .released
+            .iter()
+            .any(|r| r.component == 2),
+        "slave spring must be released upward"
+    );
+}

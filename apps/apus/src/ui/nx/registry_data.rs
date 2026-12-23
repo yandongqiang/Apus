@@ -570,7 +570,7 @@ pub const TABS: &[NxTab] = &[
                         &[
                             part("Seismic Device", C::Seismic(Se::Isolation), 6, "F3 isolation/damping devices: lead-rubber / friction-pendulum bearings, viscous and metallic dampers placed between nodes, equivalent stiffness in the linear solver, bilinear/viscous links in the nonlinear solver and nonlinear time history (F4), parameters GUI-editable (partial: horizontal links only)").sub(&["Seismic Device Properties"]),
                             part("Soil Spring", C::Boundary(Bt::SoilSpring), 4, "B1b pile soil springs by the m-method: kh = m*z below a definition ground elevation, K = kh*b0*L per pile node (tributary length, multi-chain definitions), m preset tiers partial/secondary, b0x/b0y + factor GUI-editable with section-width fill, generation preview, spring force / displacement / soil-pressure result table + CSV and resultant cloud (vertical legend); partial: global X/Y directions (inclined piles flagged), vertical tip/shaft springs manual, one-sided kind iterated per component Kx/Ky since B2a (released force/pressure 0, status in the table), tributary not clipped at ground"),
-                            todo("Linear Constraints", 4),
+                            part("Linear Constraints", C::Boundary(Bt::LinearConstraint), 3, "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T C^T M r and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT export does not carry them (counted warning), Define Constraint Label Direction not implemented"),
                             todo("Define Constraint Label Direction", 4),
                             todo("Panel Zone Effects", 9),
                         ],
@@ -578,7 +578,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Tables",
                         &[
-                            part("Boundary Tables", C::OpenTable(TableKind::Support), 4, "supports, point / general / surface / soil spring, elastic / rigid / general link (properties + assignments), end release, end offset tables (read-only)").sub(&["Supports Table", "Point Spring Supports Table", "General Spring Supports Table", "Surface Spring Table", "Soil Spring Table", "Change General Link Property Table", "Elastic Link Table", "General Link Table", "Beam End Release Table", "Beam End Offsets Table", "Plate End Release Table", "Rigid Link Table"]),
+                            part("Boundary Tables", C::OpenTable(TableKind::Support), 4, "supports, point / general / surface / soil spring, elastic / rigid / general link (properties + assignments), end release, linear constraint, end offset tables (read-only)").sub(&["Supports Table", "Point Spring Supports Table", "General Spring Supports Table", "Surface Spring Table", "Soil Spring Table", "Change General Link Property Table", "Elastic Link Table", "General Link Table", "Beam End Release Table", "Beam End Offsets Table", "Plate End Release Table", "Rigid Link Table", "Linear Constraints Table"]),
                         ],
                     ),
                 ],

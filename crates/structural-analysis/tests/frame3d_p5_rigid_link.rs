@@ -305,7 +305,7 @@ fn chains_and_conflicts() {
     })
     .unwrap();
     let err = format!("{:?}", m.solve().unwrap_err());
-    assert!(err.contains("more than one rigid link"), "{err}");
+    assert!(err.contains("constrained more than once"), "{err}");
 
     // Restrained slave DOF.
     let mut m = FrameModel3D::new();

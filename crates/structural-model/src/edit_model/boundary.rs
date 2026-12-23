@@ -301,6 +301,22 @@ impl EditModel {
                 })
                 .map_err(build)?;
         }
+        // B3b linear constraints (node frames, no constant term):
+        // merged with the rigid rows in the solver's constraint
+        // table, so mixed chains resolve exactly.
+        for c in &b.linear_constraints {
+            model
+                .add_linear_constraint(structural_analysis::LinearConstraint3D {
+                    slave_node: idx(c.slave_node)?,
+                    slave_dof: c.slave_dof,
+                    terms: c
+                        .terms
+                        .iter()
+                        .map(|t| Ok((idx(t.node)?, t.dof, t.coeff)))
+                        .collect::<Result<Vec<_>, EditError>>()?,
+                })
+                .map_err(build)?;
+        }
         for o in &b.end_offsets {
             let Some(mi) = self.members.iter().position(|m| m.id.0 == o.member) else {
                 return Err(op(format!("element {} does not exist", o.member)));
@@ -375,5 +391,60 @@ mod tests {
         m.delete_node_cascade(b).unwrap();
         assert!(m.boundary().point_springs.is_empty() && m.boundary().end_offsets.is_empty());
         let _ = Dof3D::Ux;
+    }
+
+    #[test]
+    fn linear_constraint_reaches_solver_and_follows_edits() {
+        use crate::boundary::{LinearConstraint, LinearConstraintTerm};
+        use crate::edit_model::NumberingOrder;
+        // Two spring nodes, DZ free only; a.DZ prescribed 10 mm,
+        // b.DZ = 2 a.DZ => b moves 20 mm against its spring.
+        let mut m = EditModel::new();
+        let a = m.add_node(1.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let guided = |dz: Option<f64>| {
+            SupportSpec::custom([Some(0.0), Some(0.0), dz, Some(0.0), Some(0.0), Some(0.0)])
+        };
+        m.set_support(a, guided(Some(0.01))).unwrap();
+        m.set_support(b, guided(None)).unwrap();
+        m.edit_boundary(|d| {
+            for n in [a.0, b.0] {
+                d.point_springs.push(PointSpring {
+                    node: n,
+                    k: [0.0, 0.0, 1.0e7, 0.0, 0.0, 0.0],
+                    kind: SpringKind::Linear,
+                });
+            }
+            let id = d.alloc_linear_constraint_id();
+            d.linear_constraints.push(LinearConstraint {
+                id,
+                slave_node: b.0,
+                slave_dof: 2,
+                terms: vec![LinearConstraintTerm {
+                    node: a.0,
+                    dof: 2,
+                    coeff: 2.0,
+                }],
+            });
+        })
+        .unwrap();
+        let fm = m.to_frame_model().unwrap();
+        assert_eq!(fm.linear_constraints().len(), 1);
+        let r = fm.solve().unwrap();
+        // Solver node order follows model node order (a first).
+        assert!(
+            (r.displacements[8] - 0.02).abs() < 1e-12,
+            "{}",
+            r.displacements[8]
+        );
+        // Renumbering (b at x=0 becomes node 1, a node 2) remaps
+        // slave and term references.
+        m.renumber_nodes(NumberingOrder::Xyz, 1);
+        let c = &m.boundary().linear_constraints[0];
+        assert_eq!((c.slave_node, c.terms[0].node), (1, 2));
+        // Deleting a term node deletes the whole constraint.
+        let term = crate::edit_model::NodeId(c.terms[0].node);
+        m.delete_node_cascade(term).unwrap();
+        assert!(m.boundary().linear_constraints.is_empty());
     }
 }

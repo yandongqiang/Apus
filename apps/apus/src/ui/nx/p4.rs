@@ -12,8 +12,8 @@ use egui;
 use apus::app_state::AppMessage;
 use apus::boundary::{
     ElasticLink, EndOffset, GeneralLink, GeneralLinkKind, GeneralLinkProperty, GeneralSpring,
-    NodeAxes, OffsetCoord, OneWayControl, PointSpring, RigidLink, SoilSpringDef, SpringKind,
-    SurfaceSpringDef, SurfaceSpringDirection,
+    LinearConstraint, LinearConstraintTerm, NodeAxes, OffsetCoord, OneWayControl, PointSpring,
+    RigidLink, SoilSpringDef, SpringKind, SurfaceSpringDef, SurfaceSpringDirection,
 };
 use apus::edit_model::{EditModel, EndFixity};
 use apus::units::Quantity;
@@ -44,11 +44,13 @@ pub enum BoundaryTool {
     GeneralLink,
     /// B3a beam end release / semi-rigid fixity on selected elements.
     BeamEndRelease,
+    /// B3b linear constraint `u_slave = Σ coeff·u_term` (node frames).
+    LinearConstraint,
 }
 
 impl BoundaryTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [BoundaryTool; 11] = [
+    pub const ALL: [BoundaryTool; 12] = [
         BoundaryTool::PointSpring,
         BoundaryTool::GeneralSpring,
         BoundaryTool::ElasticLink,
@@ -60,6 +62,7 @@ impl BoundaryTool {
         BoundaryTool::SoilSpring,
         BoundaryTool::GeneralLink,
         BoundaryTool::BeamEndRelease,
+        BoundaryTool::LinearConstraint,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -75,6 +78,7 @@ impl BoundaryTool {
             BoundaryTool::SoilSpring => "Soil Spring",
             BoundaryTool::GeneralLink => "General Link",
             BoundaryTool::BeamEndRelease => "Beam End Release",
+            BoundaryTool::LinearConstraint => "Linear Constraints",
         }
     }
 }
@@ -128,6 +132,13 @@ pub struct BoundaryDraft {
     pub er_fixity: [EndFixity; 6],
     pub er_ratio_mode: bool,
     pub er_ratio: f64,
+    /// B3b linear constraint draft: existing id (0 = new), slave
+    /// node / DOF, and the variable-length term list
+    /// `(node, dof, coefficient)` in node frames.
+    pub lc_id: u32,
+    pub lc_slave_node: u32,
+    pub lc_slave_dof: usize,
+    pub lc_terms: Vec<(u32, usize, f64)>,
 }
 
 impl BoundaryDraft {
@@ -166,6 +177,10 @@ impl BoundaryDraft {
             er_fixity: [EndFixity::Rigid; 6],
             er_ratio_mode: false,
             er_ratio: 2.0,
+            lc_id: 0,
+            lc_slave_node: 0,
+            lc_slave_dof: 2,
+            lc_terms: vec![(0, 2, 1.0)],
         }
     }
 }
@@ -253,6 +268,30 @@ impl ViewportApp {
                 d.dofs = p.dofs;
             } else {
                 d.k = apus::boundary::DEFAULT_GENERAL_LINK_K;
+            }
+        }
+        if tool == BoundaryTool::LinearConstraint {
+            // Prefill from the first constraint whose slave is
+            // selected, else slave = first selected node and one
+            // term on the second selected node (same DOF, coeff 1).
+            let b = model.boundary();
+            let sel: Vec<u32> = self.selected.nodes().iter().map(|n| n.0).collect();
+            if let Some(c) = b
+                .linear_constraints
+                .iter()
+                .find(|c| sel.contains(&c.slave_node))
+            {
+                d.lc_id = c.id;
+                d.lc_slave_node = c.slave_node;
+                d.lc_slave_dof = c.slave_dof;
+                d.lc_terms = c.terms.iter().map(|t| (t.node, t.dof, t.coeff)).collect();
+            } else {
+                if let Some(&first) = sel.first() {
+                    d.lc_slave_node = first;
+                }
+                if let Some(&second) = sel.get(1) {
+                    d.lc_terms = vec![(second, d.lc_slave_dof, 1.0)];
+                }
             }
         }
         if tool == BoundaryTool::BeamEndRelease {
@@ -473,6 +512,12 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     } else {
         (None, None)
     };
+    let lc_existing: Vec<LinearConstraint> = app
+        .project
+        .model
+        .as_ref()
+        .map(|m| m.boundary().linear_constraints.clone())
+        .unwrap_or_default();
     let gl_properties: Vec<GeneralLinkProperty> = app
         .project
         .model
@@ -496,6 +541,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 BoundaryTool::SurfaceSpring => trf!("{} selected plate(s) — Apply assigns them to one definition (no plate selected: iteration control only)", "已选 {} 个板单元——应用将它们归入一个定义（未选板时仅改迭代控制）", plates.len()),
                 BoundaryTool::SoilSpring => trf!("{} selected pile element(s) — Apply assigns them to one m-method definition (chains may be several piles)", "已选 {} 个桩单元——应用将它们归入一个 m 法定义（可含多根桩链）", members.len()),
                 BoundaryTool::GeneralLink => trf!("{} selected node(s) — Apply pairs them in order (1–2, 3–4, …) with the property below", "已选 {} 个节点——应用按顺序两两配对（1–2、3–4……）赋予下方属性", nodes.len()),
+                BoundaryTool::LinearConstraint => trf!("{} linear constraint(s) defined — edit one or create a new equation below", "已定义 {} 个线性约束——在下方编辑或新建方程", lc_existing.len()),
                 _ => trf!("{} selected node(s)", "已选 {} 个节点", nodes.len()),
             };
             ui.label(theme::small(target).color(ui.visuals().weak_text_color()));
@@ -941,6 +987,120 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     }
                     ui.label(theme::small(tr("Partial: translational / warping releases are not supported; the spring rotation itself is not displayed in results; MGT export writes spring DOFs as rigid with a warning (spring record uncalibrated).")));
                 }
+                BoundaryTool::LinearConstraint => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Constraint"));
+                        let current = if d.lc_id == 0 {
+                            tr("New constraint").to_string()
+                        } else {
+                            lc_existing
+                                .iter()
+                                .find(|c| c.id == d.lc_id)
+                                .map(|c| format!("#{} {}", c.id, c.equation()))
+                                .unwrap_or_else(|| tr("New constraint").to_string())
+                        };
+                        egui::ComboBox::from_id_salt("p4_lc_existing")
+                            .selected_text(current)
+                            .width(260.0)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(d.lc_id == 0, tr("New constraint"))
+                                    .clicked()
+                                {
+                                    d.lc_id = 0;
+                                }
+                                for c in &lc_existing {
+                                    if ui
+                                        .selectable_label(
+                                            d.lc_id == c.id,
+                                            format!("#{} {}", c.id, c.equation()),
+                                        )
+                                        .clicked()
+                                    {
+                                        d.lc_id = c.id;
+                                        d.lc_slave_node = c.slave_node;
+                                        d.lc_slave_dof = c.slave_dof;
+                                        d.lc_terms = c
+                                            .terms
+                                            .iter()
+                                            .map(|t| (t.node, t.dof, t.coeff))
+                                            .collect();
+                                    }
+                                }
+                            });
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Slave node"));
+                        ui.add(egui::DragValue::new(&mut d.lc_slave_node).range(0..=u32::MAX));
+                        ui.label(tr("DOF"));
+                        egui::ComboBox::from_id_salt("p4_lc_slave_dof")
+                            .selected_text(trs(DOF[d.lc_slave_dof.min(5)]))
+                            .width(64.0)
+                            .show_ui(ui, |ui| {
+                                for (a, n) in DOF.iter().enumerate() {
+                                    ui.selectable_value(&mut d.lc_slave_dof, a, trs(*n));
+                                }
+                            });
+                        ui.label("=");
+                    });
+                    let mut drop_term: Option<usize> = None;
+                    egui::Grid::new("p4_lc_terms")
+                        .num_columns(5)
+                        .spacing([6.0, 3.0])
+                        .show(ui, |ui| {
+                            ui.label(tr("Coeff."));
+                            ui.label("×");
+                            ui.label(tr("Node"));
+                            ui.label(tr("DOF"));
+                            ui.label("");
+                            ui.end_row();
+                            for (i, (node, dof, coeff)) in d.lc_terms.iter_mut().enumerate() {
+                                ui.add(
+                                    egui::DragValue::new(coeff)
+                                        .speed(0.05)
+                                        .range(-1.0e6..=1.0e6),
+                                );
+                                ui.label("×");
+                                ui.add(egui::DragValue::new(node).range(0..=u32::MAX));
+                                egui::ComboBox::from_id_salt(("p4_lc_term_dof", i))
+                                    .selected_text(trs(DOF[(*dof).min(5)]))
+                                    .width(64.0)
+                                    .show_ui(ui, |ui| {
+                                        for (a, n) in DOF.iter().enumerate() {
+                                            ui.selectable_value(dof, a, trs(*n));
+                                        }
+                                    });
+                                if ui.small_button(tr("Remove term")).clicked() {
+                                    drop_term = Some(i);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    if let Some(i) = drop_term {
+                        d.lc_terms.remove(i);
+                    }
+                    if ui.button(tr("Add term")).clicked() {
+                        let node = d.lc_terms.last().map(|t| t.0).unwrap_or(0);
+                        d.lc_terms.push((node, d.lc_slave_dof, 1.0));
+                    }
+                    let preview = LinearConstraint {
+                        id: d.lc_id,
+                        slave_node: d.lc_slave_node,
+                        slave_dof: d.lc_slave_dof,
+                        terms: d
+                            .lc_terms
+                            .iter()
+                            .map(|&(node, dof, coeff)| LinearConstraintTerm {
+                                node,
+                                dof,
+                                coeff,
+                            })
+                            .collect(),
+                    };
+                    ui.strong(preview.equation());
+                    ui.label(theme::small(tr("Exact elimination (no penalty stiffness), merged with rigid links: chains across both kinds resolve, cycles and doubly constrained slave DOFs are rejected. Coefficients are in node local axes (global when the node has none); no constant term. Apply replaces the selected constraint, or creates a new one; Delete removes it (new: constraints whose slave is selected).")));
+                    ui.label(theme::small(tr("Partial: construction stages / nonlinear / pushover ignore linear constraints (warned); MGT export does not carry them (counted warning); Define Constraint Label Direction is not implemented. Deleting the slave or a term node deletes the whole constraint.")));
+                }
                 BoundaryTool::Settlement => {
                     egui::Grid::new("p4_disp").num_columns(3).show(ui, |ui| {
                         for a in 0..6 {
@@ -961,7 +1121,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     });
                     ui.label(theme::small(tr("Support value in every load case (legacy). Per-case settlement: Load › Specified Displacements.")));
                 }
-                BoundaryTool::NodeAxes => {
+        BoundaryTool::NodeAxes => {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Angle (deg) about X / Y / Z"));
                         for v in &mut d.angles {
@@ -978,12 +1138,18 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     BoundaryTool::ElasticLink | BoundaryTool::RigidLink | BoundaryTool::GeneralLink => nodes.len() >= 2,
                     // No plate selected still allows control-only Apply.
                     BoundaryTool::SurfaceSpring => true,
+                    BoundaryTool::LinearConstraint => {
+                        d.lc_slave_node != 0 && !d.lc_terms.is_empty()
+                    }
                     _ => !nodes.is_empty(),
                 };
                 apply = ui.add_enabled(ok, egui::Button::new(tr("Apply"))).clicked();
                 remove = ui
                     .add_enabled(
-                        !nodes.is_empty() || !members.is_empty() || !plates.is_empty(),
+                        !nodes.is_empty()
+                            || !members.is_empty()
+                            || !plates.is_empty()
+                            || d.lc_id != 0,
                         egui::Button::new(tr("Delete")),
                     )
                     .on_hover_text(tr("Remove this boundary type from the selection"))
@@ -1284,6 +1450,40 @@ pub(crate) fn apply_draft(
                     .retain(|l| !(nodes.contains(&l.node_i) && nodes.contains(&l.node_j)));
             }
         }
+        BoundaryTool::LinearConstraint => {
+            if add {
+                let terms: Vec<LinearConstraintTerm> = d
+                    .lc_terms
+                    .iter()
+                    .map(|&(node, dof, coeff)| LinearConstraintTerm { node, dof, coeff })
+                    .collect();
+                match b
+                    .linear_constraints
+                    .iter_mut()
+                    .find(|c| d.lc_id != 0 && c.id == d.lc_id)
+                {
+                    Some(c) => {
+                        c.slave_node = d.lc_slave_node;
+                        c.slave_dof = d.lc_slave_dof;
+                        c.terms = terms;
+                    }
+                    None => {
+                        let id = b.alloc_linear_constraint_id();
+                        b.linear_constraints.push(LinearConstraint {
+                            id,
+                            slave_node: d.lc_slave_node,
+                            slave_dof: d.lc_slave_dof,
+                            terms,
+                        });
+                    }
+                }
+            } else if d.lc_id != 0 {
+                b.linear_constraints.retain(|c| c.id != d.lc_id);
+            } else {
+                b.linear_constraints
+                    .retain(|c| !nodes.contains(&c.slave_node));
+            }
+        }
         BoundaryTool::NodeAxes => {
             b.node_axes.retain(|a| !nodes.contains(&a.node));
             if add {
@@ -1546,6 +1746,29 @@ pub(crate) fn boundary_rows(
                 })
                 .collect(),
         ),
+        T::LinearConstraint => (
+            [
+                "Constraint",
+                "Slave node",
+                "Slave DOF",
+                "Equation (node frames)",
+                "Terms",
+            ]
+            .map(s)
+            .to_vec(),
+            b.linear_constraints
+                .iter()
+                .map(|c| {
+                    vec![
+                        c.id.to_string(),
+                        c.slave_node.to_string(),
+                        DOF[c.slave_dof.min(5)].to_string(),
+                        c.equation(),
+                        c.terms.len().to_string(),
+                    ]
+                })
+                .collect(),
+        ),
         T::BeamRelease => (
             ["Element", "Rx-i", "Ry-i", "Rz-i", "Rx-j", "Ry-j", "Rz-j"]
                 .map(s)
@@ -1579,6 +1802,59 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
     let Ok(scenario) = std::env::var("NX_P4_DEMO") else {
         return;
     };
+    if scenario == "linear_constraint" {
+        // B3b screenshot: two columns whose top DZ are tied by a
+        // linear constraint (u_right.DZ = u_left.DZ) + dialog open
+        // on the constraint + linear-constraint table.
+        use apus::edit_model::{EditModel, NodalLoadSpec, SupportSpec};
+        let mut m = EditModel::new();
+        let mut tops = Vec::new();
+        for x in [0.0, 6.0] {
+            let a = m.add_node(x, 0.0, 0.0).unwrap();
+            let b = m.add_node(x, 0.0, 3.5).unwrap();
+            m.add_member(a, b).unwrap();
+            m.set_support(a, SupportSpec::fixed()).unwrap();
+            tops.push(b);
+        }
+        m.add_member(tops[0], tops[1]).unwrap();
+        m.edit_boundary(|b| {
+            let id = b.alloc_linear_constraint_id();
+            b.linear_constraints.push(LinearConstraint {
+                id,
+                slave_node: tops[1].0,
+                slave_dof: 2,
+                terms: vec![LinearConstraintTerm {
+                    node: tops[0].0,
+                    dof: 2,
+                    coeff: 1.0,
+                }],
+            });
+        })
+        .unwrap();
+        m.set_nodal_load(
+            tops[0],
+            NodalLoadSpec {
+                fz: -50_000.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        app.project
+            .load_model("B3b linear constraint demo".into(), m);
+        app.history.clear();
+        app.rebuild_scene();
+        app.run_solve();
+        app.bottom_dock_collapsed = false;
+        app.bottom_tab = BottomTab::Table;
+        app.table_kind = TableKind::LinearConstraint;
+        app.selected.clear();
+        app.selected.add_node(tops[1]);
+        app.selected.add_node(tops[0]);
+        app.open_boundary_tool(BoundaryTool::LinearConstraint);
+        app.camera.set_view(apus::camera::StandardView::Iso);
+        app.fit_view_tight(1.6);
+        return;
+    }
     if scenario == "beam_end_release" {
         // B3a screenshot: frame with semi-rigid beam ends + dialog.
         use apus::edit_model::{EditModel, NodalLoadSpec, SupportSpec};
@@ -2059,6 +2335,37 @@ mod tests {
         for t in BoundaryTool::ALL {
             assert!(!t.label().is_empty());
         }
+    }
+
+    #[test]
+    fn linear_constraint_draft_create_edit_delete() {
+        let mut b = BoundaryData::default();
+        let mut d = BoundaryDraft::new(BoundaryTool::LinearConstraint);
+        d.lc_slave_node = 2;
+        d.lc_slave_dof = 2;
+        d.lc_terms = vec![(1, 2, 2.0), (3, 4, -0.5)];
+        apply_draft(&mut b, &d, &[], &[], &[], true);
+        assert_eq!(b.linear_constraints.len(), 1);
+        assert_eq!(b.linear_constraints[0].id, 1);
+        assert_eq!(
+            b.linear_constraints[0].equation(),
+            "u2.DZ = 2\u{d7}u1.DZ \u{2212} 0.5\u{d7}u3.RY"
+        );
+        // Edit in place by id: same constraint, new coefficient.
+        d.lc_id = 1;
+        d.lc_terms = vec![(1, 2, 3.0)];
+        apply_draft(&mut b, &d, &[], &[], &[], true);
+        assert_eq!(b.linear_constraints.len(), 1);
+        assert_eq!(b.linear_constraints[0].terms[0].coeff, 3.0);
+        // Delete by id.
+        apply_draft(&mut b, &d, &[], &[], &[], false);
+        assert!(b.linear_constraints.is_empty());
+        // New + Delete removes constraints whose slave is selected.
+        d.lc_id = 0;
+        apply_draft(&mut b, &d, &[], &[], &[], true);
+        assert_eq!(b.linear_constraints.len(), 1);
+        apply_draft(&mut b, &d, &[2], &[], &[], false);
+        assert!(b.linear_constraints.is_empty());
     }
 
     #[test]

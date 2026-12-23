@@ -1789,9 +1789,10 @@ pub fn nonlinear_frame(
         || !model.solids.is_empty()
         || !model.links.is_empty()
         || !model.springs.is_empty()
+        || !model.linear_constraints.is_empty()
     {
         result.warnings.push(
-            "nonlinear tangent carries frame members only — shells/solids/links/springs ignored (partial)"
+            "nonlinear tangent carries frame members only — shells/solids/links/springs/linear constraints ignored (partial)"
                 .into(),
         );
     }

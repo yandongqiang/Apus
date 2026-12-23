@@ -228,8 +228,20 @@ fn check_options(opts: &TimeHistoryOptions, n_steps: usize) -> Result<(), FemErr
 struct ReducedSystem {
     k: Vec<Vec<f64>>,
     m: Vec<Vec<f64>>,
+    /// Full (unreduced) mass matrix, for the ground load
+    /// `−Cᵀ M r·a_g` and base shear `rᵀ M a_abs` (B3b: with
+    /// arbitrary constraint coefficients neither reduces to the
+    /// free-DOF restriction).
+    m_full: SparseMatrix,
     free: Vec<usize>,
     n_dof: usize,
+    /// Resolved dependent DOFs (rigid links + linear constraints);
+    /// empty without constraints.  Slave displacements / velocities
+    /// / accelerations are filled from these on output, and slave
+    /// force components are carried to the independent DOFs.
+    dependent: super::DependentDofs,
+    /// Global DOF → free index (for `transpose_apply`).
+    g2f: Vec<Option<usize>>,
     /// Influence vectors (full) for TX/TY/TZ.
     influence: [Vec<f64>; 3],
 }
@@ -255,8 +267,17 @@ fn reduced_system(
         ReducedSystem {
             k,
             m,
+            m_full,
             free: red.free.clone(),
             n_dof: model.n_dof(),
+            dependent: red.dependent().clone(),
+            g2f: {
+                let mut g2f = vec![None; model.n_dof()];
+                for (fi, &g) in red.free.iter().enumerate() {
+                    g2f[g] = Some(fi);
+                }
+                g2f
+            },
             influence: [infl[0].clone(), infl[1].clone(), infl[2].clone()],
         },
     ))
@@ -269,10 +290,35 @@ impl ReducedSystem {
             .map(|&g| full.get(g).copied().unwrap_or(0.0))
             .collect()
     }
+    /// `(Cᵀ f)` on the free DOFs (slave force components carried
+    /// to their independent DOFs with the coefficients).
+    fn transpose_apply(&self, full: &[f64]) -> Vec<f64> {
+        let mut out = self.restrict(full);
+        for (g, dep) in self.dependent.iter().enumerate() {
+            if let Some(terms) = dep {
+                let fg = full.get(g).copied().unwrap_or(0.0);
+                if fg != 0.0 {
+                    for &(a, c) in terms {
+                        if let Some(fi) = self.g2f.get(a).copied().flatten() {
+                            out[fi] += c * fg;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+    /// Free values → full vector, slave DOFs filled from the
+    /// constraint rows (B3b: previously slaves reported 0).
     fn expand(&self, x: &[f64]) -> Vec<f64> {
         let mut u = vec![0.0; self.n_dof];
         for (fi, &g) in self.free.iter().enumerate() {
             u[g] = x[fi];
+        }
+        for (g, dep) in self.dependent.iter().enumerate() {
+            if let Some(terms) = dep {
+                u[g] = terms.iter().map(|&(a, c)| c * u[a]).sum();
+            }
         }
         u
     }
@@ -296,14 +342,19 @@ fn excitation_load(sys: &ReducedSystem, exc: &ThExcitation, s: f64) -> (Vec<f64>
                 }
             }
             let r = sys.restrict(&r_full);
-            let mr = matvec(&sys.m, &r);
+            // Ground load of the constrained system: −Cᵀ M r·a_g
+            // (B3b; M_r·r_free only agrees when r satisfies the
+            // constraints, i.e. rigid links).
+            let mr = sys.transpose_apply(&sys.m_full.matvec(&r_full));
             (
                 mr.iter().map(|v| -v * s).collect(),
                 r.iter().map(|v| v * s).collect(),
             )
         }
         ThExcitation::Force { pattern, .. } => {
-            let p = sys.restrict(pattern);
+            // Cᵀ p: a force on a slave DOF acts on its independent
+            // DOFs through the coefficients (not dropped).
+            let p = sys.transpose_apply(pattern);
             (p.iter().map(|v| v * s).collect(), vec![0.0; sys.free.len()])
         }
     }
@@ -315,7 +366,7 @@ fn finish_result(
     disp_r: Vec<Vec<f64>>,
     vel_r: Vec<Vec<f64>>,
     accel_r: Vec<Vec<f64>>,
-    ground_r: &[Vec<f64>],
+    _ground_r: &[Vec<f64>],
     ground_accel: Vec<[f64; 3]>,
 ) -> TimeHistoryResult {
     let mut out = TimeHistoryResult::default();
@@ -331,17 +382,22 @@ fn finish_result(
         out.disp.push(full);
         out.vel.push(sys.expand(&vel_r[i]));
         out.accel.push(sys.expand(&accel_r[i]));
-        // Base shear r_dᵀ M a_abs (a_abs = a_rel + ground).
-        let a_abs: Vec<f64> = accel_r[i]
-            .iter()
-            .zip(&ground_r[i])
-            .map(|(a, g)| a + g)
-            .collect();
-        let ma = matvec(&sys.m, &a_abs);
+        // Base shear r_dᵀ M a_abs, full vectors (B3b): slave
+        // absolute acceleration = constrained relative part plus
+        // the ground field at the slave, a_abs = C·a_rel + r·s.
+        let mut a_abs = sys.expand(&accel_r[i]);
+        for e in 0..3 {
+            let ga = ground_accel[i][e];
+            if ga != 0.0 {
+                for (j, v) in a_abs.iter_mut().enumerate() {
+                    *v += sys.influence[e][j] * ga;
+                }
+            }
+        }
+        let ma = sys.m_full.matvec(&a_abs);
         let mut bs = [0.0; 3];
         for d in 0..3 {
-            let r = sys.restrict(&sys.influence[d]);
-            bs[d] = dot(&r, &ma);
+            bs[d] = dot(&sys.influence[d], &ma);
         }
         out.base_shear.push(bs);
     }
@@ -475,7 +531,9 @@ pub fn time_history_modal(
     let n = sys.free.len();
     let (dt, gam, bet) = (opts.dt, opts.gamma, opts.beta);
     // Modal load factor per mode: ground −Γ_d, force φᵀp.
-    let shapes_r: Vec<Vec<f64>> = modal.shapes.iter().map(|s| sys.restrict(s)).collect();
+    // Node-frame shapes (the reduced system is in node frames;
+    // `modal.shapes` are global).  Force factor φᵀCᵀp (B3b).
+    let shapes_r: Vec<Vec<f64>> = modal.shapes_node.iter().map(|s| sys.restrict(s)).collect();
     let load_factor: Vec<f64> = match exc {
         ThExcitation::Ground { dir, .. } => {
             let nrm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
@@ -488,7 +546,7 @@ pub fn time_history_modal(
                 .collect()
         }
         ThExcitation::Force { pattern, .. } => {
-            let p = sys.restrict(pattern);
+            let p = sys.transpose_apply(pattern);
             shapes_r.iter().map(|phi| dot(phi, &p)).collect()
         }
     };
@@ -593,7 +651,7 @@ pub fn harmonic_response(
     let amp = exc.series().first().copied().unwrap_or(1.0);
     let (solver, sys) = reduced_system(model, mass)?;
     let modal = modal_analysis_with(&solver, mass, n_modes.max(1), EigenOptions::default())?;
-    let shapes_r: Vec<Vec<f64>> = modal.shapes.iter().map(|s| sys.restrict(s)).collect();
+    let shapes_r: Vec<Vec<f64>> = modal.shapes_node.iter().map(|s| sys.restrict(s)).collect();
     let load_factor: Vec<f64> = match exc {
         ThExcitation::Ground { dir, .. } => {
             let nrm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
@@ -606,7 +664,7 @@ pub fn harmonic_response(
                 .collect()
         }
         ThExcitation::Force { pattern, .. } => {
-            let p = sys.restrict(pattern);
+            let p = sys.transpose_apply(pattern);
             shapes_r.iter().map(|phi| dot(phi, &p) * amp).collect()
         }
     };
@@ -635,13 +693,24 @@ pub fn harmonic_response(
                 im[i] += shapes_r[mi][i] * qi;
             }
         }
-        let amp_r: Vec<f64> = (0..n)
-            .map(|i| (re[i] * re[i] + im[i] * im[i]).sqrt())
+        // Expand the complex response first (slave = Σ c·master,
+        // sign included), then magnitude / phase per DOF (B3b:
+        // expanding amplitudes would lose the coefficient sign).
+        let re_full = sys.expand(&re);
+        let im_full = sys.expand(&im);
+        let amp_full: Vec<f64> = re_full
+            .iter()
+            .zip(&im_full)
+            .map(|(r, i)| (r * r + i * i).sqrt())
             .collect();
-        let phase_r: Vec<f64> = (0..n).map(|i| (-im[i]).atan2(re[i])).collect();
-        out.peak.push(amp_r.iter().copied().fold(0.0, f64::max));
-        out.amplitude.push(sys.expand(&amp_r));
-        out.phase.push(sys.expand(&phase_r));
+        let phase_full: Vec<f64> = re_full
+            .iter()
+            .zip(&im_full)
+            .map(|(r, i)| (-i).atan2(*r))
+            .collect();
+        out.peak.push(amp_full.iter().copied().fold(0.0, f64::max));
+        out.amplitude.push(amp_full);
+        out.phase.push(phase_full);
     }
     for i in 1..out.peak.len().saturating_sub(1) {
         if out.peak[i] >= out.peak[i - 1] && out.peak[i] >= out.peak[i + 1] && out.peak[i] > 0.0 {
@@ -852,9 +921,13 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
         ));
     }
     let mut result = PushoverResult::default();
-    if !model.shells.is_empty() || !model.links.is_empty() || !model.springs.is_empty() {
+    if !model.shells.is_empty()
+        || !model.links.is_empty()
+        || !model.springs.is_empty()
+        || !model.linear_constraints.is_empty()
+    {
         result.warnings.push(
-            "pushover tangent carries frame members only — shells/links/springs ignored (partial)"
+            "pushover tangent carries frame members only — shells/links/springs/linear constraints ignored (partial)"
                 .into(),
         );
     }

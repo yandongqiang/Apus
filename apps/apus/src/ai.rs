@@ -1645,6 +1645,17 @@ pub struct ComboTermIn {
     pub constant: bool,
 }
 
+/// One term of an AI `linear_constraint` (B3b):
+/// `coeff · u[node, dof]`, dof `dx|dy|dz|rx|ry|rz` in the node's
+/// own frame (node local axes when set, else global).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinearConstraintTermIn {
+    pub node: NodeRef,
+    pub dof: String,
+    pub coeff: f64,
+}
+
 /// One element-group activation at the AI boundary (round 3):
 /// structure-group name plus concrete age in days (default 7).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -1885,6 +1896,24 @@ pub enum AiCommand {
         fixity: Option<[Option<String>; 6]>,
         #[serde(default)]
         stiffness_kn_m_rad: Option<[Option<f64>; 6]>,
+    },
+    /// B3b linear constraint: `u[slave_node, slave_dof] =
+    /// Σ coeff·u[term]` (no constant term; DOFs `dx|dy|dz|rx|ry|rz`
+    /// in node frames).  Without `id` creates a new constraint
+    /// (rejected when the slave DOF is already constrained); with
+    /// `id` replaces that constraint.  `delete: true` removes the
+    /// constraint with `id`, or the one on the slave DOF.
+    LinearConstraint {
+        #[serde(default)]
+        id: Option<u32>,
+        #[serde(default)]
+        slave_node: Option<NodeRef>,
+        #[serde(default)]
+        slave_dof: Option<String>,
+        #[serde(default)]
+        terms: Option<Vec<LinearConstraintTermIn>>,
+        #[serde(default)]
+        delete: Option<bool>,
     },
     /// Nodal load in the active load case (kN, kN·m, global axes).
     /// All-zero clears the load.
@@ -2411,6 +2440,7 @@ impl AiCommand {
             AiCommand::ElasticLink { .. } => "elastic_link",
             AiCommand::GeneralLink { .. } => "general_link",
             AiCommand::SetEndRelease { .. } => "set_end_release",
+            AiCommand::LinearConstraint { .. } => "linear_constraint",
             AiCommand::NodalLoad { .. } => "nodal_load",
             AiCommand::ElementLoad { .. } => "element_load",
             AiCommand::DeleteElements { .. } => "delete_elements",
@@ -2532,6 +2562,7 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "ref_vec", "kind", "delete",
         ],
         "set_end_release" => &["op", "elements", "fixity", "stiffness_kn_m_rad"],
+        "linear_constraint" => &["op", "id", "slave_node", "slave_dof", "terms", "delete"],
         "nodal_load" => &["op", "node", "fx", "fy", "fz", "mx", "my", "mz"],
         "element_load" => &["op", "element", "qx", "qy", "qz"],
         "delete_elements" => &["op", "elements", "plates"],
@@ -3222,6 +3253,58 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                         ));
                     }
                 }
+            }
+            Ok(())
+        }
+        AiCommand::LinearConstraint {
+            id,
+            slave_node,
+            slave_dof,
+            terms,
+            delete,
+        } => {
+            let dof_ok = |d: &str| matches!(d, "dx" | "dy" | "dz" | "rx" | "ry" | "rz");
+            if *delete == Some(true) {
+                if id.is_none() && (slave_node.is_none() || slave_dof.is_none()) {
+                    return Err(
+                        tr("linear_constraint delete needs id, or slave_node + slave_dof")
+                            .to_string(),
+                    );
+                }
+            } else {
+                if slave_node.is_none() || slave_dof.is_none() {
+                    return Err(tr("linear_constraint needs slave_node and slave_dof").to_string());
+                }
+                let Some(terms) = terms else {
+                    return Err(tr("linear_constraint needs terms").to_string());
+                };
+                if terms.is_empty() {
+                    return Err(tr("linear_constraint needs at least one term").to_string());
+                }
+                check_id_list(terms.len())?;
+                for t in terms {
+                    if !dof_ok(&t.dof) {
+                        return Err(trf!(
+                            "unknown linear_constraint dof \"{}\" (dx/dy/dz/rx/ry/rz)",
+                            "未知 linear_constraint dof“{}”（dx/dy/dz/rx/ry/rz）",
+                            t.dof
+                        ));
+                    }
+                    if !t.coeff.is_finite() || t.coeff == 0.0 || t.coeff.abs() > MAX_LOAD {
+                        return Err(trf!(
+                            "linear_constraint coeff must be finite, non-zero and within ±{MAX_LOAD}",
+                            "linear_constraint coeff 必须为有限非零值且在 ±{MAX_LOAD} 内"
+                        ));
+                    }
+                }
+            }
+            if let Some(d) = slave_dof
+                && !dof_ok(d)
+            {
+                return Err(trf!(
+                    "unknown linear_constraint slave_dof \"{d}\" (dx/dy/dz/rx/ry/rz)",
+                    "未知 linear_constraint slave_dof“{d}”（dx/dy/dz/rx/ry/rz）"
+                ));
             }
             Ok(())
         }
@@ -5100,6 +5183,110 @@ pub fn apply_batch_with_mesh(
                     ids.len(),
                     desc.join(", ")
                 ));
+            }
+            AiCommand::LinearConstraint {
+                id,
+                slave_node,
+                slave_dof,
+                terms,
+                delete,
+            } => {
+                use crate::boundary::{LinearConstraint, LinearConstraintTerm};
+                let dof_idx = |d: &str| match d {
+                    "dx" => 0,
+                    "dy" => 1,
+                    "dz" => 2,
+                    "rx" => 3,
+                    "ry" => 4,
+                    _ => 5,
+                };
+                if *delete == Some(true) {
+                    let target = match id {
+                        Some(cid) => Some(*cid),
+                        None => {
+                            let sn = resolve_node(
+                                &m,
+                                &node_refs,
+                                slave_node.as_ref().expect("validated"),
+                            )
+                            .map_err(step)?;
+                            let sd = dof_idx(slave_dof.as_deref().expect("validated"));
+                            m.boundary()
+                                .linear_constraints
+                                .iter()
+                                .find(|c| c.slave_node == sn.0 && c.slave_dof == sd)
+                                .map(|c| c.id)
+                        }
+                    };
+                    let Some(cid) = target else {
+                        return Err(step(tr("no such linear constraint").to_string()));
+                    };
+                    if !m.boundary().linear_constraints.iter().any(|c| c.id == cid) {
+                        return Err(step(trf!(
+                            "linear constraint {cid} does not exist",
+                            "线性约束 {cid} 不存在"
+                        )));
+                    }
+                    m.edit_boundary(|b| b.linear_constraints.retain(|c| c.id != cid))
+                        .map_err(|e| step(e.message()))?;
+                    lines.push(trf!("Delete linear constraint {cid}", "删除线性约束 {cid}"));
+                } else {
+                    let sn = resolve_node(&m, &node_refs, slave_node.as_ref().expect("validated"))
+                        .map_err(step)?;
+                    let sd = dof_idx(slave_dof.as_deref().expect("validated"));
+                    let mut resolved_terms = Vec::new();
+                    for t in terms.as_ref().expect("validated") {
+                        let tn = resolve_node(&m, &node_refs, &t.node).map_err(step)?;
+                        resolved_terms.push(LinearConstraintTerm {
+                            node: tn.0,
+                            dof: dof_idx(&t.dof),
+                            coeff: t.coeff,
+                        });
+                    }
+                    if let Some(cid) = id
+                        && !m.boundary().linear_constraints.iter().any(|c| c.id == *cid)
+                    {
+                        return Err(step(trf!(
+                            "linear constraint {cid} does not exist",
+                            "线性约束 {cid} 不存在"
+                        )));
+                    }
+                    let mut written_id = 0u32;
+                    m.edit_boundary(|b| {
+                        match id
+                            .and_then(|cid| b.linear_constraints.iter_mut().find(|c| c.id == cid))
+                        {
+                            Some(c) => {
+                                c.slave_node = sn.0;
+                                c.slave_dof = sd;
+                                c.terms = resolved_terms.clone();
+                                written_id = c.id;
+                            }
+                            None => {
+                                let cid = b.alloc_linear_constraint_id();
+                                b.linear_constraints.push(LinearConstraint {
+                                    id: cid,
+                                    slave_node: sn.0,
+                                    slave_dof: sd,
+                                    terms: resolved_terms.clone(),
+                                });
+                                written_id = cid;
+                            }
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    let eq = m
+                        .boundary()
+                        .linear_constraints
+                        .iter()
+                        .find(|c| c.id == written_id)
+                        .map(|c| c.equation())
+                        .unwrap_or_default();
+                    lines.push(trf!(
+                        "Linear constraint {written_id}: {eq} (node frames, no constant term)",
+                        "线性约束 {written_id}：{eq}（节点坐标系，无常数项）"
+                    ));
+                }
             }
             AiCommand::NodalLoad {
                 node,
@@ -7636,6 +7823,21 @@ pub fn model_summary(model: &EditModel) -> String {
         out.push_str(&detail);
     }
     {
+        // B3b linear constraints (capped detail).
+        let lcs = &model.boundary().linear_constraints;
+        if lcs.is_empty() {
+            out.push_str("linear constraints: none defined\n");
+        } else {
+            out.push_str(&format!(
+                "linear constraints ({}; node frames, no constant term):\n",
+                lcs.len()
+            ));
+            for c in lcs.iter().take(50) {
+                out.push_str(&format!("  {}: {}\n", c.id, c.equation()));
+            }
+        }
+    }
+    {
         let a = &model.loads().analysis;
         let nl = &model.loads().nonlinear;
         out.push_str(&format!(
@@ -8379,6 +8581,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - elastic_link {{node_i, node_j, sdx?, sdy?, sdz? (kN/m), srx?, sry?, srz? (kN·m/rad), ref_vec?: [x,y,z], kind?: \"linear\" (default) | \"compression_only\" | \"tension_only\", delete?: true (remove links between the nodes)}} (springs in link axes, x i→j at mid-length; one-sided iterated per component, δx>0 = elongation)\n\
 - general_link {{name, node_i?, node_j?, sdx?, sdy?, sdz? (kN/m), srx?, sry?, srz? (kN·m/rad), dofs?: [ux,uy,uz,rx,ry,rz] booleans (rigid), ref_vec?: [x,y,z], kind?: \"general\" (default) | \"rigid\" | \"compression_only\" | \"tension_only\", delete?: true}} (named property: define or reuse by name, provided fields update the property so every assigned link follows; node pair assigns one link; delete with pair removes that pair, without pair deletes the property — rejected while used; Hook/Cable not offered)\n\
 - set_end_release {{elements: [ids/refs], fixity: [rx_i,ry_i,rz_i,rx_j,ry_j,rz_j] each \"rigid\"|\"pin\"|\"spring\"|null (null keeps), stiffness_kn_m_rad?: [6 values or nulls] (kN·m/rad, required where fixity is \"spring\")}} (rotational semi-rigid ends; translational/warping unsupported)\n\
+- linear_constraint {{slave_node, slave_dof: \"dx\"|\"dy\"|\"dz\"|\"rx\"|\"ry\"|\"rz\", terms: [{{node, dof, coeff}}], id?: existing constraint id to replace, delete?: true with id or slave_node+slave_dof}} (u[slave] = sum coeff*u[term], node local axes when set else global, no constant term; exact elimination, chains with rigid links resolve, cycles / doubly constrained slaves rejected; construction stages / nonlinear / pushover ignore them)\n\
 - nodal_load {{node, fx?, fy?, fz?, mx?, my?, mz?}} (active load case, global axes; all zero clears)\n\
 - element_load {{element, qx?, qy?, qz?}} (uniform, local axes; all zero clears)\n\
 - delete_elements {{elements?: [ids/refs], plates?: [plate ids]}}\n\
@@ -8961,6 +9164,75 @@ mod tests {
             assert!(parse_batch_json(bad).is_err(), "{bad}");
         }
         assert!(system_prompt().contains("set_end_release"));
+    }
+
+    #[test]
+    fn b3b_linear_constraint_command() {
+        let model = fixture_model();
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"linear_constraint","slave_node":2,"slave_dof":"dz","terms":[{"node":1,"dof":"dz","coeff":2},{"node":3,"dof":"ry","coeff":-0.5}]},
+                {"op":"model_summary"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(batch.has_mutations(), "preview-confirm path");
+        let (m, outcome) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(outcome.lines.len(), 2);
+        let lcs = &m.boundary().linear_constraints;
+        assert_eq!(lcs.len(), 1);
+        assert_eq!(lcs[0].slave_node, 2);
+        assert_eq!(lcs[0].terms.len(), 2);
+        assert!(
+            model.boundary().linear_constraints.is_empty(),
+            "dry-run: original untouched"
+        );
+        let summary = model_summary(&m);
+        assert!(summary.contains("linear constraints (1"), "{summary}");
+        assert!(summary.contains("u2.DZ = 2"), "{summary}");
+        // Replace by id, then delete by slave DOF.
+        let id = lcs[0].id;
+        let batch = parse_batch_json(&format!(
+            r#"{{"commands":[{{"op":"linear_constraint","id":{id},"slave_node":2,"slave_dof":"dz","terms":[{{"node":1,"dof":"dz","coeff":3}}]}}]}}"#
+        ))
+        .unwrap();
+        let (m, _) = apply_batch(&m, &batch).unwrap();
+        assert_eq!(m.boundary().linear_constraints[0].terms[0].coeff, 3.0);
+        let batch = parse_batch_json(
+            r#"{"commands":[{"op":"linear_constraint","slave_node":2,"slave_dof":"dz","delete":true}]}"#,
+        )
+        .unwrap();
+        let (m, _) = apply_batch(&m, &batch).unwrap();
+        assert!(m.boundary().linear_constraints.is_empty());
+        // Duplicate slave and cycle are rejected at apply time
+        // (whole batch rolls back).
+        let dup = parse_batch_json(
+            r#"{"commands":[
+                {"op":"linear_constraint","slave_node":2,"slave_dof":"dz","terms":[{"node":1,"dof":"dz","coeff":1}]},
+                {"op":"linear_constraint","slave_node":2,"slave_dof":"dz","terms":[{"node":3,"dof":"dz","coeff":1}]}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(apply_batch(&model, &dup).is_err());
+        let cycle = parse_batch_json(
+            r#"{"commands":[
+                {"op":"linear_constraint","slave_node":1,"slave_dof":"dz","terms":[{"node":2,"dof":"dz","coeff":1}]},
+                {"op":"linear_constraint","slave_node":2,"slave_dof":"dz","terms":[{"node":1,"dof":"dz","coeff":1}]}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(apply_batch(&model, &cycle).is_err());
+        for bad in [
+            r#"{"commands":[{"op":"linear_constraint","slave_node":2,"slave_dof":"dz","terms":[]}]}"#,
+            r#"{"commands":[{"op":"linear_constraint","slave_node":2,"slave_dof":"zz","terms":[{"node":1,"dof":"dz","coeff":1}]}]}"#,
+            r#"{"commands":[{"op":"linear_constraint","slave_node":2,"slave_dof":"dz","terms":[{"node":1,"dof":"dz","coeff":0}]}]}"#,
+            r#"{"commands":[{"op":"linear_constraint","slave_dof":"dz","terms":[{"node":1,"dof":"dz","coeff":1}]}]}"#,
+            r#"{"commands":[{"op":"linear_constraint","delete":true}]}"#,
+            r#"{"commands":[{"op":"linear_constraint","slave_node":2,"slave_dof":"dz","terms":[{"node":1,"dof":"dz","coeff":1}],"bogus":1}]}"#,
+        ] {
+            assert!(parse_batch_json(bad).is_err(), "{bad}");
+        }
+        assert!(system_prompt().contains("linear_constraint"));
     }
 
     #[test]

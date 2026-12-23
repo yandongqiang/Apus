@@ -621,7 +621,7 @@ pub fn solve_cable_nonlinear(
         let solver = FrameSolver3D::from_model_with_axial(model, axial.as_deref())?;
         if solver.dependent.iter().any(|d| d.is_some()) {
             return Err(FemError::InvalidModel(
-                "rigid links are not supported in the nonlinear cable analysis".into(),
+                "rigid links / linear constraints are not supported in the nonlinear cable analysis".into(),
             ));
         }
         let n = solver.n_dof;

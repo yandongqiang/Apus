@@ -367,8 +367,39 @@ impl Reduced {
         out
     }
 
+    /// `(Cᵀ f)` restricted to the free DOFs: a force on a slave DOF
+    /// is carried to its independent DOFs with the constraint
+    /// coefficients (B3b: arbitrary coefficients, not just rigid
+    /// links — restricting `f` to the free DOFs would silently drop
+    /// the slave component).
+    pub(super) fn transpose_apply(&self, full: &[f64]) -> Vec<f64> {
+        let mut out: Vec<f64> = self
+            .free
+            .iter()
+            .map(|&g| full.get(g).copied().unwrap_or(0.0))
+            .collect();
+        for (g, dep) in self.dependent.iter().enumerate() {
+            if let Some(terms) = dep {
+                let fg = full.get(g).copied().unwrap_or(0.0);
+                if fg != 0.0 {
+                    for &(a, c) in terms {
+                        if let Some(fi) = self.g2f.get(a).copied().flatten() {
+                            out[fi] += c * fg;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The resolved dependent-DOF table (empty without constraints).
+    pub(super) fn dependent(&self) -> &DependentDofs {
+        &self.dependent
+    }
+
     /// Free values → full node-frame vector (restrained = 0, slaves filled).
-    fn expand(&self, x: &[f64]) -> Vec<f64> {
+    pub(super) fn expand(&self, x: &[f64]) -> Vec<f64> {
         let mut u = vec![0.0; self.g2f.len()];
         for (fi, &g) in self.free.iter().enumerate() {
             u[g] = x[fi];
@@ -776,7 +807,7 @@ pub struct ModalResult {
     /// Per-mode stiffness recovery of the shape (end forces of φ).
     pub mode_results: Vec<FrameAnalysisResult3D>,
     /// Node-frame shapes (internal, for the spectrum recovery).
-    shapes_node: Vec<Vec<f64>>,
+    pub(super) shapes_node: Vec<Vec<f64>>,
     /// Sturm sequence check of the computed spectrum (`None` when the
     /// factorisation could not be done, e.g. an empty free set).
     pub sturm: Option<SturmCheck>,
@@ -1046,8 +1077,15 @@ pub fn modal_analysis_with(
         EigenMethod::Subspace => modal_subspace(&k, &m, n_modes, opts, sel)?,
     };
     let infl = model.influence_vectors();
-    // r is a displacement pattern: restrict (not Cᵀ-sum) to free DOFs.  A
-    // rigid-body field satisfies the rigid-link constraints exactly.
+    // Participation Γ = φᵀ M_r r_free on the free DOFs, with
+    // total_mass = r_freeᵀ M_r r_free, so the effective masses sum
+    // to total_mass with all modes (also under linear constraints:
+    // r_free generates the constrained field C·r_free).  The
+    // ground-motion load in time history is −Cᵀ M r·a_g, a
+    // different vector when r does not satisfy the constraints or
+    // restrained DOFs carry consistent-mass coupling; it is not
+    // used here (it would break the ΣΓ² = total_mass identity,
+    // e.g. ratios summing past 100 % with consistent mass).
     let infl_r: Vec<Vec<f64>> = infl
         .iter()
         .map(|v| red.free.iter().map(|&g| v[g]).collect())

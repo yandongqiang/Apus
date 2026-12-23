@@ -682,11 +682,12 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
         + b.seismic_devices.len()
         + b.rigid_links.len()
         + b.general_links.len()
+        + b.linear_constraints.len()
         + b.end_offsets.len()
         + b.node_axes.len();
     if n_boundary > 0 {
         warnings.push(format!(
-            "{n_boundary} boundary item(s) (springs / links / offsets / node axes) not exported"
+            "{n_boundary} boundary item(s) (springs / links / linear constraints / offsets / node axes) not exported"
         ));
     }
     // L2 (+ P5): temperature / trapezoid / moment / body-force loads
@@ -2648,6 +2649,35 @@ mod tests {
             .map(|(_, l, _)| l.fx + l.fz)
             .sum();
         assert!(close(loads, loads0), "{loads} vs {loads0}");
+    }
+
+    #[test]
+    fn linear_constraints_counted_in_export_warning() {
+        use crate::boundary::{LinearConstraint, LinearConstraintTerm};
+        let mut model = PresetModel::Portal.build_edit();
+        let (a, b) = (model.nodes()[0].id.0, model.nodes()[1].id.0);
+        model
+            .edit_boundary(|d| {
+                let id = d.alloc_linear_constraint_id();
+                d.linear_constraints.push(LinearConstraint {
+                    id,
+                    slave_node: b,
+                    slave_dof: 2,
+                    terms: vec![LinearConstraintTerm {
+                        node: a,
+                        dof: 2,
+                        coeff: 1.0,
+                    }],
+                });
+            })
+            .unwrap();
+        let (_text, warnings) = export_mgt(&model);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("linear constraints") && w.contains("not exported")),
+            "{warnings:?}"
+        );
     }
 
     #[test]

@@ -1763,6 +1763,9 @@ pub struct FrameModel3D {
     springs: Vec<NodeSpring3D>,
     /// Elastic and rigid links.
     links: Vec<Link3D>,
+    /// B3b linear constraints `u_slave = Σ c·u_term` (node frames,
+    /// no constant term), eliminated exactly like rigid links.
+    linear_constraints: Vec<LinearConstraint3D>,
     /// Flat shell elements (see [`crate::shell`]).
     shells: Vec<crate::shell::ShellElement3D>,
     /// Shell surface loads.
@@ -1791,6 +1794,7 @@ impl FrameModel3D {
             node_axes: Vec::new(),
             springs: Vec::new(),
             links: Vec::new(),
+            linear_constraints: Vec::new(),
             shells: Vec::new(),
             shell_loads: Vec::new(),
             solids: Vec::new(),
@@ -2346,9 +2350,10 @@ pub struct FrameSolver3D {
     member_equiv_loads: Vec<[f64; 12]>,
     /// Unreduced load vector (node frames) for reaction recovery.
     f_full: Vec<f64>,
-    /// Rigid-link master–slave constraints: `dependent[g]` expresses the
-    /// slave DOF `g` in independent DOFs (`u_g = Σ c·u_a`); `None` for
-    /// independent DOFs.  Empty when the model has no rigid links.
+    /// Master–slave constraints (rigid links + B3b linear
+    /// constraints): `dependent[g]` expresses the slave DOF `g` in
+    /// independent DOFs (`u_g = Σ c·u_a`); `None` for independent
+    /// DOFs.  Empty when the model has neither.
     dependent: DependentDofs,
     /// Member axial forces (tension +) whose geometric stiffness is added
     /// to `K` (P-Δ); `None` for a plain linear analysis.
@@ -2508,7 +2513,7 @@ impl FrameSolver3D {
         model.assemble_solids(&mut k_global, &mut max_diag)?;
         model.assemble_boundary(&mut k_global, max_diag)?;
         k_global.compress();
-        let dependent = model.rigid_constraints()?;
+        let dependent = model.constraints()?;
 
         // Assemble global load vector
         let mut f_global = vec![0.0; n_dof];
@@ -2598,8 +2603,8 @@ impl FrameSolver3D {
             let idx = model.dof_index(node_idx, dof);
             if dependent.get(idx).is_some_and(|d| d.is_some()) {
                 return Err(FemError::InvalidModel(format!(
-                    "node {node_idx} {} is restrained but is also the slave DOF of a rigid link; \
-                     restrain the master instead",
+                    "node {node_idx} {} is restrained but is also a constrained slave DOF \
+                     (rigid link / linear constraint); restrain an independent DOF instead",
                     DOF_NAMES[dof]
                 )));
             }
@@ -2735,7 +2740,7 @@ impl FrameSolver3D {
             let _ = solver_name; // used in result below
         }
 
-        // Rigid-link slaves follow their (independent) masters exactly.
+        // Constrained slaves follow their independent DOFs exactly.
         for (g, dep) in self.dependent.iter().enumerate() {
             if let Some(terms) = dep {
                 u_global[g] = terms.iter().map(|&(a, c)| c * u_global[a]).sum();
@@ -2781,9 +2786,10 @@ impl FrameSolver3D {
         let n_dof = self.n_dof;
 
         // Recover reactions: R = K·u - f (node-axis frame), then rotate
-        // nodes with local axes back to global.  With rigid links the
-        // residual at slave DOFs is the link force; it is carried to the
-        // masters (R_r = Cᵀ R) so supports report the full reaction.
+        // nodes with local axes back to global.  With constraints the
+        // residual at slave DOFs is the constraint force; it is carried
+        // to the independent DOFs (R_r = Cᵀ R) so supports report the
+        // full reaction.
         let ku = self.k_original.matvec(&u_global);
         let mut reactions: Vec<f64> = (0..n_dof)
             .map(|i| ku[i] - f_load.map_or(0.0, |f| f[i]))
@@ -3972,6 +3978,25 @@ pub enum Link3D {
     },
 }
 
+/// B3b linear constraint (Civil NX *Linear Constraints* subset):
+/// one slave DOF expressed as a linear combination of other DOFs,
+/// `u[slave] = Σ coeff · u[term]`, with **no constant term**.
+/// Node indices are solver indices; DOFs are `0..6`
+/// (`[ux, uy, uz, rx, ry, rz]`) in each node's own frame (node
+/// local axes when set, else global) — the same convention as
+/// supports and springs.  Enforced exactly by elimination
+/// (`K_r = Cᵀ K C`), merged with the rigid-link rows into one
+/// direct table so chains (a term that is itself a slave, of a
+/// rigid link or another linear constraint), cycles and doubly
+/// constrained slave DOFs are resolved / rejected uniformly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinearConstraint3D {
+    pub slave_node: usize,
+    pub slave_dof: usize,
+    /// `(node, dof, coefficient)` terms; coefficients finite, ≠ 0.
+    pub terms: Vec<(usize, usize, f64)>,
+}
+
 fn link_axes(pi: (f64, f64, f64), pj: (f64, f64, f64), ref_vec: [f64; 3]) -> [[f64; 3]; 3] {
     let d = [pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2];
     let l = d[0].hypot(d[1]).hypot(d[2]);
@@ -4177,6 +4202,68 @@ impl FrameModel3D {
         }
         self.links.push(link);
         Ok(())
+    }
+
+    /// Add a B3b linear constraint (see [`LinearConstraint3D`]).
+    ///
+    /// # Errors
+    ///
+    /// [`FemError::InvalidInput`] for an out-of-range DOF, no terms,
+    /// a zero / non-finite coefficient, a repeated term DOF, or the
+    /// slave DOF appearing among its own terms.  A slave DOF that
+    /// is already constrained (rigid link or another linear
+    /// constraint) and constraint cycles are rejected when the
+    /// constraint table is built ([`FrameModel3D::constraints`],
+    /// i.e. at solver construction), where all rows are visible.
+    pub fn add_linear_constraint(
+        &mut self,
+        constraint: LinearConstraint3D,
+    ) -> Result<(), FemError> {
+        self.check_node(constraint.slave_node)?;
+        if constraint.slave_dof >= 6 {
+            return Err(FemError::InvalidInput(format!(
+                "linear constraint slave DOF {} out of range (0..6)",
+                constraint.slave_dof
+            )));
+        }
+        if constraint.terms.is_empty() {
+            return Err(FemError::InvalidInput(
+                "linear constraint needs at least one term".into(),
+            ));
+        }
+        let mut seen: Vec<(usize, usize)> = Vec::new();
+        for &(node, dof, coeff) in &constraint.terms {
+            self.check_node(node)?;
+            if dof >= 6 {
+                return Err(FemError::InvalidInput(format!(
+                    "linear constraint term DOF {dof} out of range (0..6)"
+                )));
+            }
+            if !coeff.is_finite() || coeff == 0.0 {
+                return Err(FemError::InvalidInput(
+                    "linear constraint coefficients must be finite and non-zero".into(),
+                ));
+            }
+            if node == constraint.slave_node && dof == constraint.slave_dof {
+                return Err(FemError::InvalidInput(
+                    "linear constraint slave DOF cannot be its own term".into(),
+                ));
+            }
+            if seen.contains(&(node, dof)) {
+                return Err(FemError::InvalidInput(format!(
+                    "linear constraint repeats term node {node} {}",
+                    DOF_NAMES[dof]
+                )));
+            }
+            seen.push((node, dof));
+        }
+        self.linear_constraints.push(constraint);
+        Ok(())
+    }
+
+    /// B3b linear constraints.
+    pub fn linear_constraints(&self) -> &[LinearConstraint3D] {
+        &self.linear_constraints
     }
 
     /// Member loads.
@@ -4630,17 +4717,24 @@ fn reduce_by_constraints(
 pub type DependentDofs = Vec<Option<Vec<(usize, f64)>>>;
 
 impl FrameModel3D {
-    /// Master–slave constraint rows of all rigid links, chains resolved to
-    /// independent DOFs.  DOFs are in node frames (global, or the node
-    /// local axes when set).  Returns an empty vector without rigid links.
+    /// Master–slave constraint rows of all rigid links **and** B3b
+    /// linear constraints, merged into one direct table and chains
+    /// resolved to independent DOFs (a linear-constraint term may be
+    /// a rigid-link slave and vice versa).  DOFs are in node frames
+    /// (global, or the node local axes when set).  Returns an empty
+    /// vector when the model has neither.
     ///
     /// # Errors
     ///
-    /// [`FemError::InvalidModel`] for a slave DOF constrained by two links,
-    /// a cyclic chain, or a partial translation / rotation mask on a slave
-    /// that has node local axes (its node-frame DOFs mix global directions).
-    pub fn rigid_constraints(&self) -> Result<DependentDofs, FemError> {
-        if !self.links.iter().any(|l| matches!(l, Link3D::Rigid { .. })) {
+    /// [`FemError::InvalidModel`] for a slave DOF constrained twice
+    /// (two rigid links, two linear constraints, or one of each), a
+    /// cyclic chain, or a partial translation / rotation mask on a
+    /// rigid-link slave that has node local axes (its node-frame
+    /// DOFs mix global directions).
+    pub fn constraints(&self) -> Result<DependentDofs, FemError> {
+        if self.linear_constraints.is_empty()
+            && !self.links.iter().any(|l| matches!(l, Link3D::Rigid { .. }))
+        {
             return Ok(Vec::new());
         }
         let n = self.n_dof();
@@ -4727,7 +4821,8 @@ impl FrameModel3D {
                 let gd = self.dof_index(slave, d);
                 if direct[gd].is_some() {
                     return Err(FemError::InvalidModel(format!(
-                        "node {slave} {} is the slave of more than one rigid link",
+                        "node {slave} {} is constrained more than once \
+                         (rigid link / linear constraint)",
                         DOF_NAMES[d]
                     )));
                 }
@@ -4737,6 +4832,39 @@ impl FrameModel3D {
                     .collect();
                 direct[gd] = Some(row);
             }
+        }
+
+        // B3b linear constraints join the same direct table, so the
+        // chain resolution / cycle detection below covers mixed
+        // rigid + linear chains and duplicate slaves uniformly.
+        for c in &self.linear_constraints {
+            self.check_node(c.slave_node)?;
+            if c.slave_dof >= 6 || c.terms.is_empty() {
+                return Err(FemError::InvalidModel(
+                    "linear constraint needs a slave DOF in 0..6 and at least one term".into(),
+                ));
+            }
+            let gd = self.dof_index(c.slave_node, c.slave_dof);
+            if direct[gd].is_some() {
+                return Err(FemError::InvalidModel(format!(
+                    "node {} {} is constrained more than once \
+                     (rigid link / linear constraint)",
+                    c.slave_node, DOF_NAMES[c.slave_dof]
+                )));
+            }
+            let mut row: Vec<(usize, f64)> = Vec::with_capacity(c.terms.len());
+            for &(node, dof, coeff) in &c.terms {
+                self.check_node(node)?;
+                if dof >= 6 || !coeff.is_finite() || coeff == 0.0 {
+                    return Err(FemError::InvalidModel(
+                        "linear constraint terms need a DOF in 0..6 and a finite \
+                         non-zero coefficient"
+                            .into(),
+                    ));
+                }
+                row.push((self.dof_index(node, dof), coeff));
+            }
+            direct[gd] = Some(row);
         }
 
         // Resolve chains: substitute dependent masters until only
@@ -4754,7 +4882,8 @@ impl FrameModel3D {
             }
             if state[g] == 1 {
                 return Err(FemError::InvalidModel(format!(
-                    "rigid links form a cycle through node {} {}",
+                    "constraints form a cycle through node {} {} \
+                     (rigid link / linear constraint)",
                     g / 6,
                     DOF_NAMES[g % 6]
                 )));
@@ -4780,6 +4909,12 @@ impl FrameModel3D {
         }
         Ok(resolved)
     }
+
+    /// Compatibility alias of [`FrameModel3D::constraints`] (the
+    /// table covers rigid links and linear constraints alike).
+    pub fn rigid_constraints(&self) -> Result<DependentDofs, FemError> {
+        self.constraints()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4794,6 +4929,11 @@ pub use dynamics::*;
 #[path = "frame3d_analysis_round.rs"]
 mod analysis_round;
 pub use analysis_round::*;
+
+// B3b linear-constraint benchmarks (hand-checkable, scope §6).
+#[cfg(test)]
+#[path = "frame3d_linear_constraint_tests.rs"]
+mod linear_constraint_tests;
 
 // Core nonlinear solver: concentrated hinges, gap links, arc-length.
 #[path = "nonlinear.rs"]

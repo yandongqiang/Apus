@@ -100,6 +100,105 @@ fn default_ref() -> [f64; 3] {
     [0.0, 0.0, 1.0]
 }
 
+/// Civil NX *General Link* type (B2b subset).  Only the four types
+/// that truly take effect exist: Hook (tension-only with an initial
+/// gap) and Cable are deliberately **not** in the enum — a gap needs
+/// an affine term `F = k(δ − gap)` the linear active-set scaling
+/// cannot express, and storing a flag that is analysed as linear is
+/// the misleading pattern B1a removed (the nonlinear gap dialog can
+/// express a hook by hand).  Comp.-only / Tens.-only ride the B2a
+/// one-way iteration per component (`q = δ`, `δx > 0` = elongation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum GeneralLinkKind {
+    /// Six springs, bidirectional (Civil NX *General*).
+    #[default]
+    General,
+    /// Exact master–slave constraint in the selected DOFs.
+    Rigid,
+    /// Springs active only in compression (`δ ≤ band`).
+    CompressionOnly,
+    /// Springs active only in tension (`δ ≥ −band`).
+    TensionOnly,
+}
+
+impl GeneralLinkKind {
+    pub const ALL: [GeneralLinkKind; 4] = [
+        GeneralLinkKind::General,
+        GeneralLinkKind::Rigid,
+        GeneralLinkKind::CompressionOnly,
+        GeneralLinkKind::TensionOnly,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            GeneralLinkKind::General => "General",
+            GeneralLinkKind::Rigid => "Rigid",
+            GeneralLinkKind::CompressionOnly => "Comp.-only",
+            GeneralLinkKind::TensionOnly => "Tens.-only",
+        }
+    }
+
+    /// Spring direction handed to the solver (`None` = Rigid, which
+    /// expands to an exact constraint instead of springs).
+    pub fn spring_kind(self) -> Option<SpringKind> {
+        match self {
+            GeneralLinkKind::General => Some(SpringKind::Linear),
+            GeneralLinkKind::Rigid => None,
+            GeneralLinkKind::CompressionOnly => Some(SpringKind::CompressionOnly),
+            GeneralLinkKind::TensionOnly => Some(SpringKind::TensionOnly),
+        }
+    }
+}
+
+/// Default stiffnesses of a new general-link property
+/// `[SDx, SDy, SDz, SRx, SRy, SRz]` (N/m, N·m/rad; GUI-editable).
+pub const DEFAULT_GENERAL_LINK_K: [f64; 6] = [1.0e7, 1.0e7, 1.0e7, 1.0e6, 1.0e6, 1.0e6];
+
+/// Civil NX *General Link Properties* (B2b): a named link property.
+/// Editing the property changes every assignment at once — that is
+/// the point of the named layer.  `k` is used by the spring types,
+/// `dofs` only by Rigid.  Names are unique (hard-rejected on
+/// duplicate); deleting a referenced property is hard-rejected with
+/// the reference count.  Existing unnamed [`ElasticLink`] /
+/// [`RigidLink`] data is not migrated — this is a parallel layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralLinkProperty {
+    pub id: u32,
+    pub name: String,
+    pub kind: GeneralLinkKind,
+    /// `[SDx, SDy, SDz, SRx, SRy, SRz]` in the link axes.
+    pub k: [f64; 6],
+    /// Coupled DOFs (Rigid only).
+    pub dofs: [bool; 6],
+}
+
+impl Default for GeneralLinkProperty {
+    fn default() -> Self {
+        GeneralLinkProperty {
+            id: 0,
+            name: String::new(),
+            kind: GeneralLinkKind::General,
+            k: DEFAULT_GENERAL_LINK_K,
+            dofs: [true; 6],
+        }
+    }
+}
+
+/// One *General Link* assignment: property `property_id` between
+/// nodes i and j (link axes x from i to j, springs at mid-length,
+/// as for [`ElasticLink`]; Rigid: i is the master, j the slave).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GeneralLink {
+    pub id: u32,
+    pub node_i: u32,
+    pub node_j: u32,
+    pub property_id: u32,
+    /// Reference vector for the link's local z (as for beams).
+    #[serde(default = "default_ref")]
+    pub ref_vec: [f64; 3],
+}
+
 /// F3 seismic isolation / damping device between two nodes (Civil NX
 /// *Seismic Device*, partial): lead-rubber bearing, friction pendulum,
 /// viscous damper or metallic damper.  The linear solver sees the
@@ -566,6 +665,18 @@ pub struct BoundaryData {
     /// Next soil-spring definition number (never reused).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub next_soil_spring_id: u32,
+    /// B2b general-link properties (named layer).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub general_link_properties: Vec<GeneralLinkProperty>,
+    /// Next general-link property number (never reused).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub next_general_link_property_id: u32,
+    /// B2b general-link assignments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub general_links: Vec<GeneralLink>,
+    /// Next general-link assignment number (never reused).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub next_general_link_id: u32,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -619,6 +730,78 @@ impl BoundaryData {
         self.node_axes.retain(|a| a.node != n);
         self.seismic_devices
             .retain(|d| d.node_i != n && d.node_j != n);
+        self.general_links
+            .retain(|l| l.node_i != n && l.node_j != n);
+    }
+
+    /// Allocate a general-link property number (never reused).
+    pub fn alloc_general_link_property_id(&mut self) -> u32 {
+        let id = self
+            .next_general_link_property_id
+            .max(
+                self.general_link_properties
+                    .iter()
+                    .map(|p| p.id)
+                    .max()
+                    .unwrap_or(0)
+                    + 1,
+            )
+            .max(1);
+        self.next_general_link_property_id = id + 1;
+        id
+    }
+
+    /// Allocate a general-link assignment number (never reused).
+    pub fn alloc_general_link_id(&mut self) -> u32 {
+        let id = self
+            .next_general_link_id
+            .max(self.general_links.iter().map(|l| l.id).max().unwrap_or(0) + 1)
+            .max(1);
+        self.next_general_link_id = id + 1;
+        id
+    }
+
+    /// The general-link property with this id, if any.
+    pub fn general_link_property(&self, id: u32) -> Option<&GeneralLinkProperty> {
+        self.general_link_properties.iter().find(|p| p.id == id)
+    }
+
+    /// The general-link property with this (trimmed) name, if any.
+    pub fn general_link_property_named(&self, name: &str) -> Option<&GeneralLinkProperty> {
+        let name = name.trim();
+        self.general_link_properties
+            .iter()
+            .find(|p| p.name.trim() == name)
+    }
+
+    /// Assignments referencing property `id`.
+    pub fn general_link_refs(&self, id: u32) -> usize {
+        self.general_links
+            .iter()
+            .filter(|l| l.property_id == id)
+            .count()
+    }
+
+    /// Delete a general-link property.  Hard-rejected while
+    /// assignments still reference it (the count is reported), so a
+    /// property edit can never silently orphan links.
+    pub fn remove_general_link_property(&mut self, id: u32) -> Result<(), String> {
+        let refs = self.general_link_refs(id);
+        if refs > 0 {
+            let name = self
+                .general_link_property(id)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            return Err(trf!(
+                "general link property {} '{}' is used by {} link(s) — delete those links first",
+                "一般连接属性 {}“{}”正被 {} 个连接使用——请先删除这些连接",
+                id,
+                name,
+                refs
+            ));
+        }
+        self.general_link_properties.retain(|p| p.id != id);
+        Ok(())
     }
 
     /// Allocate a soil-spring definition number (never reused).
@@ -914,6 +1097,93 @@ impl BoundaryData {
                     ));
                 }
                 claimed_m.insert(mm, d.id);
+            }
+        }
+        // B2b general links: property ids / names unique, stiffness
+        // finite ≥ 0, Rigid couples at least one DOF; assignments
+        // reference existing nodes and properties.
+        let mut prop_ids = std::collections::HashSet::new();
+        let mut prop_names = std::collections::HashSet::new();
+        for p in &self.general_link_properties {
+            if p.id == 0 || !prop_ids.insert(p.id) {
+                return Err(trf!(
+                    "duplicate or zero general link property number {}",
+                    "一般连接属性编号 {} 重复或为零",
+                    p.id
+                ));
+            }
+            if self.next_general_link_property_id != 0 && p.id >= self.next_general_link_property_id
+            {
+                return Err(trf!(
+                    "general link property {}: number not below the next free number",
+                    "一般连接属性 {}：编号不小于下一个可用编号",
+                    p.id
+                ));
+            }
+            let name = p.name.trim();
+            if name.is_empty() {
+                return Err(trf!(
+                    "general link property {} has no name",
+                    "一般连接属性 {} 没有名称",
+                    p.id
+                ));
+            }
+            if !prop_names.insert(name.to_string()) {
+                return Err(trf!(
+                    "duplicate general link property name '{}'",
+                    "一般连接属性名称“{}”重复",
+                    name
+                ));
+            }
+            fin(&p.k, "general link property")?;
+            if p.kind == GeneralLinkKind::Rigid && !p.dofs.iter().any(|d| *d) {
+                return Err(trf!(
+                    "general link property {} '{}': Rigid type couples no DOF",
+                    "一般连接属性 {}“{}”:Rigid 类型未耦合任何自由度",
+                    p.id,
+                    name
+                ));
+            }
+        }
+        let mut gl_ids = std::collections::HashSet::new();
+        for l in &self.general_links {
+            if l.id == 0 || !gl_ids.insert(l.id) {
+                return Err(trf!(
+                    "duplicate or zero general link number {}",
+                    "一般连接编号 {} 重复或为零",
+                    l.id
+                ));
+            }
+            if self.next_general_link_id != 0 && l.id >= self.next_general_link_id {
+                return Err(trf!(
+                    "general link {}: number not below the next free number",
+                    "一般连接 {}：编号不小于下一个可用编号",
+                    l.id
+                ));
+            }
+            node(l.node_i)?;
+            node(l.node_j)?;
+            if l.node_i == l.node_j {
+                return Err(trf!(
+                    "general link {}: i and j must differ",
+                    "一般连接 {}：i 端和 j 端节点必须不同",
+                    l.id
+                ));
+            }
+            if self.general_link_property(l.property_id).is_none() {
+                return Err(trf!(
+                    "general link {}: property {} does not exist",
+                    "一般连接 {}：属性 {} 不存在",
+                    l.id,
+                    l.property_id
+                ));
+            }
+            if l.ref_vec.iter().any(|v| !v.is_finite()) || l.ref_vec.iter().all(|v| *v == 0.0) {
+                return Err(trf!(
+                    "general link {}: reference vector must be finite and non-zero",
+                    "一般连接 {}：参考向量必须为有限非零值",
+                    l.id
+                ));
             }
         }
         Ok(())

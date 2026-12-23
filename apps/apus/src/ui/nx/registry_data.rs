@@ -552,7 +552,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Links",
                         &[
-                            todo("General Link", 4).sub(&["General Link Properties", "Change General Link Property"]),
+                            part("General Link", C::Boundary(Bt::GeneralLink), 4, "B2b named property layer: General / Rigid / Comp.-only / Tens.-only types truly effective (comp./tens. iterated per component on δ since B2a, rigid = exact master–slave); bulk assign pairs selected nodes in order, editing a property changes every link, referenced-property and duplicate-name deletes hard-rejected; partial: Hook / Cable types not offered (gap needs the nonlinear dialog), existing elastic / rigid links not migrated, MGT export does not carry general links").sub(&["General Link Properties", "Change General Link Property"]),
                             part("Elastic Link", C::Boundary(Bt::ElasticLink), 4, "General type, 6 springs at mid-length; B2a comp./tension-only iterated per component on the local deformation δ (δx > 0 = elongation); gap iteration with friction in Analysis > Nonlinear dialog; no rigid / hook / cable types (partial)"),
                             done("Rigid Link", C::Boundary(Bt::RigidLink)).note("exact master–slave constraint (slave DOFs eliminated), DOF mask, chains"),
                         ],
@@ -578,7 +578,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Tables",
                         &[
-                            part("Boundary Tables", C::OpenTable(TableKind::Support), 4, "supports, point / general / surface / soil spring, elastic / rigid link, end release, end offset tables (read-only); no general link").sub(&["Supports Table", "Point Spring Supports Table", "General Spring Supports Table", "Surface Spring Table", "Soil Spring Table", "Change General Link Property Table", "Elastic Link Table", "General Link Table", "Beam End Release Table", "Beam End Offsets Table", "Plate End Release Table", "Rigid Link Table"]),
+                            part("Boundary Tables", C::OpenTable(TableKind::Support), 4, "supports, point / general / surface / soil spring, elastic / rigid / general link (properties + assignments), end release, end offset tables (read-only)").sub(&["Supports Table", "Point Spring Supports Table", "General Spring Supports Table", "Surface Spring Table", "Soil Spring Table", "Change General Link Property Table", "Elastic Link Table", "General Link Table", "Beam End Release Table", "Beam End Offsets Table", "Plate End Release Table", "Rigid Link Table"]),
                         ],
                     ),
                 ],

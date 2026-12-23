@@ -50,6 +50,8 @@ pub enum OneWaySource {
     GeneralSpring,
     SoilSpring,
     ElasticLink,
+    /// B2b Comp.-only / Tens.-only general link (named property).
+    GeneralLink,
 }
 
 impl OneWaySource {
@@ -60,6 +62,7 @@ impl OneWaySource {
             OneWaySource::GeneralSpring => trf!("General spring", "通用弹簧"),
             OneWaySource::SoilSpring => trf!("Soil spring", "土弹簧"),
             OneWaySource::ElasticLink => trf!("Elastic link", "弹性连接"),
+            OneWaySource::GeneralLink => trf!("General link", "一般连接"),
         }
     }
 
@@ -111,6 +114,8 @@ pub struct OneWayEntry {
     /// Solver node index of `node`.
     pub node_index: usize,
     pub kind: SpringKind,
+    /// Property name (general links only; empty otherwise).
+    pub name: String,
     pub target: OneWayTarget,
     pub base: OneWayBase,
     /// Components that can release (`k_a > 0`, ascending).
@@ -146,7 +151,7 @@ impl OneWayEntry {
                 }
             }
             OneWaySource::SoilSpring => [g(0), g(1), 0.0, 0.0, 0.0, 0.0],
-            OneWaySource::ElasticLink => match self.target {
+            OneWaySource::ElasticLink | OneWaySource::GeneralLink => match self.target {
                 OneWayTarget::Link(i) => fm.elastic_link_deformation(i, disp).unwrap_or([0.0; 6]),
                 OneWayTarget::Spring(_) => [0.0; 6],
             },
@@ -331,6 +336,8 @@ pub fn reconcile(
 pub struct ReleasedComponent {
     pub source: OneWaySource,
     pub id: u32,
+    /// Property name (general links only; empty otherwise).
+    pub name: String,
     pub node: u32,
     pub node_j: Option<u32>,
     pub component: usize,
@@ -346,6 +353,13 @@ impl ReleasedComponent {
         let src = self.source.label();
         let comp = self.source.component(self.component);
         match self.source {
+            OneWaySource::GeneralLink => format!(
+                "{src} {} '{}' (N{}–N{}) {comp}",
+                self.id,
+                self.name,
+                self.node,
+                self.node_j.unwrap_or(0)
+            ),
             OneWaySource::ElasticLink => format!(
                 "{src} {} (N{}–N{}) {comp}",
                 self.id,
@@ -486,8 +500,8 @@ impl OneWayReport {
             out.push((
                 true,
                 trf!(
-                    "Point/general/soil springs or elastic links are marked compression/tension-only ({}) but the one-way iteration switch is OFF — analysed as linear.",
-                    "点/通用/土弹簧或弹性连接标记为仅受压/仅受拉（{}），但单向迭代开关已关闭——按线性计算。",
+                    "Point/general/soil springs or elastic/general links are marked compression/tension-only ({}) but the one-way iteration switch is OFF — analysed as linear.",
+                    "点/通用/土弹簧或弹性/一般连接标记为仅受压/仅受拉（{}），但单向迭代开关已关闭——按线性计算。",
                     classes
                 ),
             ));
@@ -524,6 +538,7 @@ impl EditModel {
                 node_j: None,
                 node_index: ni(s.node)?,
                 kind: s.kind,
+                name: String::new(),
                 target: OneWayTarget::Spring(i),
                 base: OneWayBase::Diag(s.k),
                 components,
@@ -543,6 +558,7 @@ impl EditModel {
                 node_j: None,
                 node_index: ni(s.node)?,
                 kind: s.kind,
+                name: String::new(),
                 target: OneWayTarget::Spring(np + i),
                 base: OneWayBase::Matrix(s.k),
                 components,
@@ -565,6 +581,7 @@ impl EditModel {
                 node_j: None,
                 node_index: g.node_index,
                 kind: g.kind,
+                name: String::new(),
                 target: OneWayTarget::Spring(g.spring_index),
                 base: OneWayBase::Soil(g.k.0, g.k.1),
                 components,
@@ -584,10 +601,42 @@ impl EditModel {
                 node_j: Some(l.node_j),
                 node_index: ni(l.node_i)?,
                 kind: l.kind,
+                name: String::new(),
                 target: OneWayTarget::Link(i),
                 base: OneWayBase::Link(l.k),
                 components,
             });
+        }
+        // B2b general links (spring types) expand right after the
+        // manual elastic links; Rigid-type assignments expand to
+        // constraints later and never enter the registry.  The
+        // link index counts every spring-type assignment (Linear
+        // ones included), matching `apply_boundary`.
+        let mut link_index = b.elastic_links.len();
+        for (i, l) in b.general_links.iter().enumerate() {
+            let Some(p) = b.general_link_property(l.property_id) else {
+                continue;
+            };
+            let Some(kind) = p.kind.spring_kind() else {
+                continue;
+            };
+            let components: Vec<usize> = (0..6).filter(|&a| p.k[a] > 0.0).collect();
+            if kind != SpringKind::Linear && !components.is_empty() {
+                out.push(OneWayEntry {
+                    source: OneWaySource::GeneralLink,
+                    source_index: i,
+                    id: l.id,
+                    node: l.node_i,
+                    node_j: Some(l.node_j),
+                    node_index: ni(l.node_i)?,
+                    kind,
+                    name: p.name.clone(),
+                    target: OneWayTarget::Link(link_index),
+                    base: OneWayBase::Link(p.k),
+                    components,
+                });
+            }
+            link_index += 1;
         }
         Ok(out)
     }
@@ -602,6 +651,12 @@ impl EditModel {
                 .any(|s| s.kind != SpringKind::Linear)
             || b.elastic_links.iter().any(|s| s.kind != SpringKind::Linear)
             || b.soil_springs.iter().any(|s| s.kind != SpringKind::Linear)
+            || b.general_link_properties.iter().any(|p| {
+                matches!(
+                    p.kind.spring_kind(),
+                    Some(SpringKind::CompressionOnly | SpringKind::TensionOnly)
+                ) && b.general_links.iter().any(|l| l.property_id == p.id)
+            })
     }
 }
 

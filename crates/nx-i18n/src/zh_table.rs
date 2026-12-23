@@ -2447,6 +2447,44 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("General Link", "一般连接"),
     ("General Link Forces/Moments", "一般连接内力/弯矩"),
     ("General Link Properties", "一般连接特性值"),
+    ("General Link Properties Table", "一般连接特性值表格"),
+    ("General link", "一般连接"),
+    (
+        "B2b named property layer: General / Rigid / Comp.-only / Tens.-only types truly effective (comp./tens. iterated per component on \u{3b4} since B2a, rigid = exact master\u{2013}slave); bulk assign pairs selected nodes in order, editing a property changes every link, referenced-property and duplicate-name deletes hard-rejected; partial: Hook / Cable types not offered (gap needs the nonlinear dialog), existing elastic / rigid links not migrated, MGT export does not carry general links",
+        "B2b 命名属性层：General / Rigid / 仅受压 / 仅受拉四类型真生效（仅受压/仅受拉自 B2a 起按 \u{3b4} 逐分量迭代，Rigid 为精确主从约束）；批量赋予按所选节点顺序两两配对，改属性全部连接同步，被引用属性删除与同名硬拒绝；partial：Hook / Cable 类型不提供（间隙需非线性对话框），现有弹性/刚性连接不迁移，MGT 导出不携带一般连接",
+    ),
+    (
+        "supports, point / general / surface / soil spring, elastic / rigid / general link (properties + assignments), end release, end offset tables (read-only)",
+        "支承、点/通用/面/土弹簧、弹性/刚性/一般连接（特性值+赋予）、梁端释放、梁端偏心表格（只读）",
+    ),
+    (
+        "general_link needs a property name",
+        "general_link 需要属性名称",
+    ),
+    (
+        "general_link needs both node_i and node_j, or neither",
+        "general_link 需要同时给出 node_i 与 node_j，或都不给",
+    ),
+    (
+        "general_link rigid type couples no DOF",
+        "general_link 刚性类型未耦合任何自由度",
+    ),
+    (
+        "general_link ref_vec must be finite and non-zero",
+        "general_link 参考向量必须有限且非零",
+    ),
+    (
+        "general_link needs two different nodes",
+        "general_link 需要两个不同的节点",
+    ),
+    ("New property", "新建属性"),
+    ("Delete property", "删除属性"),
+    ("Delete general link property", "删除一般连接属性"),
+    (
+        "Rejected while links still use the property",
+        "仍有连接使用该属性时拒绝删除",
+    ),
+    ("Reference vector must be non-zero.", "参考向量不能为零。"),
     ("General Link Result Table", "一般连接结果表格"),
     ("General Link Table", "一般连接表格"),
     ("General Section Designer", "一般截面设计器"),

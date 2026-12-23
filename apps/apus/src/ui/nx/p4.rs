@@ -11,8 +11,9 @@ use egui;
 
 use apus::app_state::AppMessage;
 use apus::boundary::{
-    ElasticLink, EndOffset, GeneralSpring, NodeAxes, OffsetCoord, OneWayControl, PointSpring,
-    RigidLink, SoilSpringDef, SpringKind, SurfaceSpringDef, SurfaceSpringDirection,
+    ElasticLink, EndOffset, GeneralLink, GeneralLinkKind, GeneralLinkProperty, GeneralSpring,
+    NodeAxes, OffsetCoord, OneWayControl, PointSpring, RigidLink, SoilSpringDef, SpringKind,
+    SurfaceSpringDef, SurfaceSpringDirection,
 };
 use apus::edit_model::EditModel;
 use apus::units::Quantity;
@@ -39,11 +40,13 @@ pub enum BoundaryTool {
     SurfaceSpring,
     /// B1b soil spring (m-method) on the selected pile elements.
     SoilSpring,
+    /// B2b general link (named property) on the selected node pairs.
+    GeneralLink,
 }
 
 impl BoundaryTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [BoundaryTool; 9] = [
+    pub const ALL: [BoundaryTool; 10] = [
         BoundaryTool::PointSpring,
         BoundaryTool::GeneralSpring,
         BoundaryTool::ElasticLink,
@@ -53,6 +56,7 @@ impl BoundaryTool {
         BoundaryTool::Settlement,
         BoundaryTool::SurfaceSpring,
         BoundaryTool::SoilSpring,
+        BoundaryTool::GeneralLink,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -66,6 +70,7 @@ impl BoundaryTool {
             BoundaryTool::Settlement => "Specified Displacements of Supports",
             BoundaryTool::SurfaceSpring => "Surface Spring Supports",
             BoundaryTool::SoilSpring => "Soil Spring",
+            BoundaryTool::GeneralLink => "General Link",
         }
     }
 }
@@ -106,6 +111,13 @@ pub struct BoundaryDraft {
     pub so_b0_y: f64,
     pub so_b0_factor: f64,
     pub so_ground_z: f64,
+    /// B2b general link: selected property id (0 = new property),
+    /// name / type; stiffness reuses `k`, Rigid DOFs reuse `dofs`,
+    /// the reference vector is one `x, y, z` field (U2 rule).
+    pub gl_property_id: u32,
+    pub gl_name: String,
+    pub gl_kind: GeneralLinkKind,
+    pub gl_ref_text: String,
 }
 
 impl BoundaryDraft {
@@ -137,6 +149,10 @@ impl BoundaryDraft {
             so_b0_y: apus::boundary::DEFAULT_B0,
             so_b0_factor: 1.0,
             so_ground_z: 0.0,
+            gl_property_id: 0,
+            gl_name: String::new(),
+            gl_kind: GeneralLinkKind::General,
+            gl_ref_text: "0, 0, 1".to_string(),
         }
     }
 }
@@ -160,6 +176,7 @@ impl ViewportApp {
                 | BoundaryTool::ElasticLink
                 | BoundaryTool::SurfaceSpring
                 | BoundaryTool::SoilSpring
+                | BoundaryTool::GeneralLink
         ) {
             d.ow_control = model.boundary().one_way_control;
         }
@@ -202,6 +219,27 @@ impl ViewportApp {
                 d.so_b0_factor = def.b0_factor;
                 d.so_ground_z = def.ground_z;
                 d.kind = def.kind;
+            }
+        }
+        if tool == BoundaryTool::GeneralLink {
+            // Prefill from the first general link touching the
+            // selection, else the first property, else defaults.
+            let b = model.boundary();
+            let sel: Vec<u32> = self.selected.nodes().iter().map(|n| n.0).collect();
+            let prop = b
+                .general_links
+                .iter()
+                .find(|l| sel.contains(&l.node_i) || sel.contains(&l.node_j))
+                .and_then(|l| b.general_link_property(l.property_id))
+                .or_else(|| b.general_link_properties.first());
+            if let Some(p) = prop {
+                d.gl_property_id = p.id;
+                d.gl_name = p.name.clone();
+                d.gl_kind = p.kind;
+                d.k = p.k;
+                d.dofs = p.dofs;
+            } else {
+                d.k = apus::boundary::DEFAULT_GENERAL_LINK_K;
             }
         }
         self.p4.draft = Some(d);
@@ -302,8 +340,14 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     } else {
         (None, None)
     };
+    let gl_properties: Vec<GeneralLinkProperty> = app
+        .project
+        .model
+        .as_ref()
+        .map(|m| m.boundary().general_link_properties.clone())
+        .unwrap_or_default();
     let mut open = true;
-    let (mut apply, mut remove, mut close) = (false, false, false);
+    let (mut apply, mut remove, mut close, mut delete_property) = (false, false, false, false);
     egui::Window::new(trs(d.tool.label()))
         .id(egui::Id::unique("nx_p4_boundary"))
         .collapsible(true)
@@ -318,6 +362,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 BoundaryTool::RigidLink => trf!("{} selected node(s) — first = master, rest = slaves", "已选 {} 个节点 — 第一个 = 主节点，其余 = 从属节点", nodes.len()),
                 BoundaryTool::SurfaceSpring => trf!("{} selected plate(s) — Apply assigns them to one definition (no plate selected: iteration control only)", "已选 {} 个板单元——应用将它们归入一个定义（未选板时仅改迭代控制）", plates.len()),
                 BoundaryTool::SoilSpring => trf!("{} selected pile element(s) — Apply assigns them to one m-method definition (chains may be several piles)", "已选 {} 个桩单元——应用将它们归入一个 m 法定义（可含多根桩链）", members.len()),
+                BoundaryTool::GeneralLink => trf!("{} selected node(s) — Apply pairs them in order (1–2, 3–4, …) with the property below", "已选 {} 个节点——应用按顺序两两配对（1–2、3–4……）赋予下方属性", nodes.len()),
                 _ => trf!("{} selected node(s)", "已选 {} 个节点", nodes.len()),
             };
             ui.label(theme::small(target).color(ui.visuals().weak_text_color()));
@@ -599,6 +644,109 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         tr("Show soil-pressure cloud (vertical legend; pile resultant when no face springs)"),
                     );
                 }
+                BoundaryTool::GeneralLink => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Property"));
+                        let current = if d.gl_property_id == 0 {
+                            tr("New property").to_string()
+                        } else {
+                            gl_properties
+                                .iter()
+                                .find(|p| p.id == d.gl_property_id)
+                                .map(|p| format!("{}: {}", p.id, p.name))
+                                .unwrap_or_else(|| tr("New property").to_string())
+                        };
+                        egui::ComboBox::from_id_salt("p4_gl_property")
+                            .selected_text(current)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(d.gl_property_id == 0, tr("New property"))
+                                    .clicked()
+                                {
+                                    d.gl_property_id = 0;
+                                    d.gl_name.clear();
+                                    d.gl_kind = GeneralLinkKind::General;
+                                    d.k = apus::boundary::DEFAULT_GENERAL_LINK_K;
+                                    d.dofs = [true; 6];
+                                }
+                                for p in &gl_properties {
+                                    if ui
+                                        .selectable_label(
+                                            d.gl_property_id == p.id,
+                                            format!("{}: {} ({})", p.id, p.name, trs(p.kind.label())),
+                                        )
+                                        .clicked()
+                                    {
+                                        d.gl_property_id = p.id;
+                                        d.gl_name = p.name.clone();
+                                        d.gl_kind = p.kind;
+                                        d.k = p.k;
+                                        d.dofs = p.dofs;
+                                    }
+                                }
+                            });
+                        ui.label(tr("Name"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut d.gl_name)
+                                .desired_width(150.0)
+                                .hint_text(tr("General link")),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Type"));
+                        for k in GeneralLinkKind::ALL {
+                            ui.radio_value(&mut d.gl_kind, k, trs(k.label()));
+                        }
+                    });
+                    if d.gl_kind == GeneralLinkKind::Rigid {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(tr("DOF"));
+                            for (a, n) in DOF.iter().enumerate() {
+                                ui.checkbox(&mut d.dofs[a], trs(*n));
+                            }
+                        });
+                        ui.label(theme::small(tr("Exact master–slave constraint (i = master, j = slave); stiffnesses are unused.")));
+                    } else {
+                        egui::Grid::new("p4_gl_k").num_columns(3).spacing([8.0, 3.0]).show(ui, |ui| {
+                            for a in 0..6 {
+                                ui.label(trs(SK[a]));
+                                drag(ui, &mut d.k[a]);
+                                ui.label(theme::small(k_unit(a)));
+                                ui.end_row();
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(tr("Ref. vector (local z)"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut d.gl_ref_text)
+                                    .desired_width(110.0)
+                                    .hint_text("0, 0, 1"),
+                            );
+                        });
+                        match structural_model::modeling::parse_vec3_input(&d.gl_ref_text) {
+                            Ok(v) if v.iter().any(|x| *x != 0.0) => {}
+                            Ok(_) => {
+                                ui.label(theme::small(tr("Reference vector must be non-zero.")).color(ui.visuals().error_fg_color));
+                            }
+                            Err(e) => {
+                                ui.label(theme::small(format!("{}: {e}", tr("Invalid coordinate"))).color(ui.visuals().error_fg_color));
+                            }
+                        }
+                        ui.label(theme::small(tr("Springs act at mid-length in the link axes (x from i to j). Editing the property changes every link that uses it.")));
+                    }
+                    ui.label(theme::small(tr("Hook / Cable types are not offered: a gap cannot be expressed by the linear one-way iteration (use Analysis > Nonlinear gap by hand). Existing elastic / rigid links are not migrated.")));
+                    one_way_section(
+                        ui,
+                        &mut d.ow_control,
+                        "Sign: q = local relative deformation δ (δx > 0 = elongation / tension); compression-only is active while δ ≤ band. To flip the sign, swap i and j. Components with k = 0 never release. General / Rigid types are bidirectional / exact.",
+                    );
+                    if d.gl_property_id != 0 {
+                        delete_property = ui
+                            .button(tr("Delete property"))
+                            .on_hover_text(tr("Rejected while links still use the property"))
+                            .clicked();
+                    }
+                }
                 BoundaryTool::RigidLink => {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(tr("DOF"));
@@ -663,7 +811,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             ui.horizontal_wrapped(|ui| {
                 let ok = match d.tool {
                     BoundaryTool::EndOffset | BoundaryTool::SoilSpring => !members.is_empty(),
-                    BoundaryTool::ElasticLink | BoundaryTool::RigidLink => nodes.len() >= 2,
+                    BoundaryTool::ElasticLink | BoundaryTool::RigidLink | BoundaryTool::GeneralLink => nodes.len() >= 2,
                     // No plate selected still allows control-only Apply.
                     BoundaryTool::SurfaceSpring => true,
                     _ => !nodes.is_empty(),
@@ -704,6 +852,30 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             }
             Ok(())
         });
+        app.p4.draft = (open && !close).then_some(d);
+        return;
+    }
+    if delete_property && d.gl_property_id != 0 {
+        let pid = d.gl_property_id;
+        let done = app.commit_prop(tr("Delete general link property").to_string(), move |m| {
+            let mut b = m.boundary().clone();
+            b.remove_general_link_property(pid)
+                .map_err(apus::EditError::InvalidOperation)?;
+            m.set_boundary(b)
+        });
+        if done {
+            d.gl_property_id = 0;
+            d.gl_name.clear();
+        }
+        app.p4.draft = (open && !close).then_some(d);
+        return;
+    }
+    if apply && d.tool == BoundaryTool::GeneralLink && nodes.len() % 2 == 1 {
+        app.messages.push(AppMessage::error(trf!(
+            "General Link pairs the selected nodes in order — {} node(s) selected, an even number is needed",
+            "一般连接按顺序两两配对已选节点——已选 {} 个节点，需要偶数个",
+            nodes.len()
+        )));
         app.p4.draft = (open && !close).then_some(d);
         return;
     }
@@ -859,6 +1031,63 @@ pub(crate) fn apply_draft(
                 // Delete: selected elements leave their definitions
                 // (empty definitions are dropped).
                 b.remove_soil_members(members);
+            }
+        }
+        BoundaryTool::GeneralLink => {
+            if add {
+                b.one_way_control = d.ow_control;
+                // Resolve or create the property, then write the
+                // edited fields back (Change General Link Property:
+                // every assignment follows at once).  Duplicate
+                // names are rejected by validation on commit.
+                let pid = if d.gl_property_id != 0
+                    && b.general_link_property(d.gl_property_id).is_some()
+                {
+                    d.gl_property_id
+                } else {
+                    b.alloc_general_link_property_id()
+                };
+                let name = if d.gl_name.trim().is_empty() {
+                    format!("General link {pid}")
+                } else {
+                    d.gl_name.trim().to_string()
+                };
+                match b.general_link_properties.iter_mut().find(|p| p.id == pid) {
+                    Some(p) => {
+                        p.name = name;
+                        p.kind = d.gl_kind;
+                        p.k = d.k;
+                        p.dofs = d.dofs;
+                    }
+                    None => b.general_link_properties.push(GeneralLinkProperty {
+                        id: pid,
+                        name,
+                        kind: d.gl_kind,
+                        k: d.k,
+                        dofs: d.dofs,
+                    }),
+                }
+                let ref_vec = structural_model::modeling::parse_vec3_input(&d.gl_ref_text)
+                    .unwrap_or([0.0, 0.0, 1.0]);
+                // Pair the selected nodes in order (odd counts are
+                // rejected in the dialog before commit).  Re-applying
+                // an ordered pair reassigns it to this property.
+                for pair in nodes.chunks_exact(2) {
+                    let (i, j) = (pair[0], pair[1]);
+                    b.general_links
+                        .retain(|l| !(l.node_i == i && l.node_j == j));
+                    let id = b.alloc_general_link_id();
+                    b.general_links.push(GeneralLink {
+                        id,
+                        node_i: i,
+                        node_j: j,
+                        property_id: pid,
+                        ref_vec,
+                    });
+                }
+            } else {
+                b.general_links
+                    .retain(|l| !(nodes.contains(&l.node_i) && nodes.contains(&l.node_j)));
             }
         }
         BoundaryTool::NodeAxes => {
@@ -1079,6 +1308,50 @@ pub(crate) fn boundary_rows(
                 })
                 .collect(),
         ),
+        T::GeneralLinkProperty => (
+            [
+                "Property", "Name", "Type", "SDx", "SDy", "SDz", "SRx", "SRy", "SRz", "DOF",
+                "Links",
+            ]
+            .map(s)
+            .to_vec(),
+            b.general_link_properties
+                .iter()
+                .map(|p| {
+                    let mut r = vec![p.id.to_string(), p.name.clone(), p.kind.label().to_string()];
+                    r.extend(p.k.iter().map(|v| fmt_num(*v)));
+                    r.push(
+                        DOF.iter()
+                            .zip(p.dofs)
+                            .filter(|(_, on)| *on)
+                            .map(|(n, _)| *n)
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    );
+                    r.push(b.general_link_refs(p.id).to_string());
+                    r
+                })
+                .collect(),
+        ),
+        T::GeneralLink => (
+            ["Link", "Node i", "Node j", "Property", "Name", "Type"]
+                .map(s)
+                .to_vec(),
+            b.general_links
+                .iter()
+                .map(|l| {
+                    let p = b.general_link_property(l.property_id);
+                    vec![
+                        l.id.to_string(),
+                        l.node_i.to_string(),
+                        l.node_j.to_string(),
+                        l.property_id.to_string(),
+                        p.map(|p| p.name.clone()).unwrap_or_default(),
+                        p.map(|p| p.kind.label().to_string()).unwrap_or_default(),
+                    ]
+                })
+                .collect(),
+        ),
         T::BeamRelease => (
             ["Element", "Rx-i", "Ry-i", "Rz-i", "Rx-j", "Ry-j", "Rz-j"]
                 .map(s)
@@ -1112,6 +1385,73 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
     let Ok(scenario) = std::env::var("NX_P4_DEMO") else {
         return;
     };
+    if scenario == "general_link" {
+        // B2b screenshot: two columns tied by comp.-only general
+        // links (named property) + dialog open on the selection.
+        use apus::edit_model::{EditModel, NodalLoadSpec, SupportSpec};
+        let mut m = EditModel::new();
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        for z in [0.0, 3.0, 6.0] {
+            left.push(m.add_node(0.0, 0.0, z).unwrap());
+            right.push(m.add_node(4.0, 0.0, z).unwrap());
+        }
+        for w in left.windows(2).chain(right.windows(2)) {
+            m.add_member(w[0], w[1]).unwrap();
+        }
+        m.add_member(left[2], right[2]).unwrap();
+        m.set_support(left[0], SupportSpec::fixed()).unwrap();
+        m.set_support(right[0], SupportSpec::fixed()).unwrap();
+        m.edit_boundary(|b| {
+            let pid = b.alloc_general_link_property_id();
+            b.general_link_properties.push(GeneralLinkProperty {
+                id: pid,
+                name: "Tie".into(),
+                kind: GeneralLinkKind::CompressionOnly,
+                k: [5.0e7, 5.0e7, 5.0e7, 0.0, 0.0, 0.0],
+                dofs: [true; 6],
+            });
+            for (i, j) in [(left[1], right[1]), (left[2], right[2])] {
+                let id = b.alloc_general_link_id();
+                b.general_links.push(GeneralLink {
+                    id,
+                    node_i: i.0,
+                    node_j: j.0,
+                    property_id: pid,
+                    ref_vec: [0.0, 0.0, 1.0],
+                });
+            }
+        })
+        .unwrap();
+        m.set_nodal_load(
+            left[2],
+            NodalLoadSpec {
+                fx: 200e3,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        app.project.load_model("B2b general link demo".into(), m);
+        app.history.clear();
+        app.rebuild_scene();
+        app.run_solve();
+        app.bottom_dock_collapsed = false;
+        app.bottom_tab = BottomTab::Table;
+        app.table_kind = TableKind::GeneralLink;
+        if let Some(t) =
+            crate::ui::nx::registry::tab_for_module(crate::ui::module::WorkModule::Model)
+        {
+            app.nx_tab = t;
+        }
+        app.selected.clear();
+        for &n in &[left[1], right[1], left[2], right[2]] {
+            app.selected.add_node(n);
+        }
+        app.open_boundary_tool(BoundaryTool::GeneralLink);
+        app.camera.set_view(apus::camera::StandardView::Iso);
+        app.fit_view_tight(1.6);
+        return;
+    }
     if scenario == "soil" || scenario == "soil_cloud" {
         // B1b screenshot: two piles (free length above ground)
         // with a cap beam, m-method soil springs, lateral load —
@@ -1507,6 +1847,41 @@ mod tests {
         // Delete removes plates and empty definitions.
         apply_draft(&mut b, &d, &[], &[], &[10, 11], false);
         assert!(b.surface_springs.is_empty());
+    }
+
+    #[test]
+    fn general_link_draft_pairs_in_order() {
+        // B2b: apply pairs selected nodes in order under one named
+        // property; re-apply with the property selected edits it in
+        // place (assignments follow); delete removes the pairs.
+        let mut b = BoundaryData::default();
+        let mut d = BoundaryDraft::new(BoundaryTool::GeneralLink);
+        d.gl_name = "GL1".into();
+        d.gl_kind = GeneralLinkKind::CompressionOnly;
+        d.k = [1.0e7, 0.0, 0.0, 0.0, 0.0, 0.0];
+        d.gl_ref_text = "0，0，1".into(); // Chinese commas tolerated
+        apply_draft(&mut b, &d, &[1, 2, 3, 4], &[], &[], true);
+        assert_eq!(b.general_link_properties.len(), 1);
+        assert_eq!(b.general_links.len(), 2);
+        assert_eq!(
+            (b.general_links[0].node_i, b.general_links[0].node_j),
+            (1, 2)
+        );
+        assert_eq!(
+            (b.general_links[1].node_i, b.general_links[1].node_j),
+            (3, 4)
+        );
+        // Edit the property: same id, stiffness doubles, no new links.
+        d.gl_property_id = b.general_link_properties[0].id;
+        d.k[0] = 2.0e7;
+        apply_draft(&mut b, &d, &[1, 2], &[], &[], true);
+        assert_eq!(b.general_link_properties.len(), 1);
+        assert_eq!(b.general_link_properties[0].k[0], 2.0e7);
+        assert_eq!(b.general_links.len(), 2, "pair reassigned, not duplicated");
+        // Delete removes assignments touching the selection only.
+        apply_draft(&mut b, &d, &[3, 4], &[], &[], false);
+        assert_eq!(b.general_links.len(), 1);
+        assert_eq!(b.general_link_properties.len(), 1, "property stays");
     }
 
     #[test]

@@ -47,6 +47,9 @@ impl EditModel {
         for l in &mut b.elastic_links {
             l.ref_vec = rot(l.ref_vec);
         }
+        for l in &mut b.general_links {
+            l.ref_vec = rot(l.ref_vec);
+        }
         for r in &mut b.rigid_links {
             r.dofs = perm6(r.dofs);
         }

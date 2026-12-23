@@ -1546,6 +1546,7 @@ pub fn compute_analysis(
                     crate::one_way::ReleasedComponent {
                         source: e.source,
                         id: e.id,
+                        name: e.name.clone(),
                         node: e.node,
                         node_j: e.node_j,
                         component: a,

@@ -238,6 +238,14 @@ pub fn check_model(model: &EditModel, options: ModelCheckOptions) -> ModelCheckR
             &mut adjacency,
         );
     }
+    for l in &model.boundary().general_links {
+        connect(
+            &[l.node_i, l.node_j],
+            (3, l.id),
+            &mut touching,
+            &mut adjacency,
+        );
+    }
     for d in &model.boundary().seismic_devices {
         connect(
             &[d.node_i, d.node_j],

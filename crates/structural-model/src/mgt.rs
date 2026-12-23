@@ -667,6 +667,7 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
         + b.elastic_links.len()
         + b.seismic_devices.len()
         + b.rigid_links.len()
+        + b.general_links.len()
         + b.end_offsets.len()
         + b.node_axes.len();
     if n_boundary > 0 {

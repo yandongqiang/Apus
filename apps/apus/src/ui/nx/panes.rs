@@ -177,6 +177,9 @@ pub enum TableKind {
     GeneralSpring,
     ElasticLink,
     RigidLink,
+    /// B2b general-link properties / assignments.
+    GeneralLinkProperty,
+    GeneralLink,
     EndOffset,
     NodeAxes,
     BeamRelease,
@@ -282,7 +285,7 @@ pub enum TableKind {
 }
 
 impl TableKind {
-    pub const ALL: [TableKind; 93] = [
+    pub const ALL: [TableKind; 95] = [
         TableKind::Node,
         TableKind::Element,
         TableKind::Section,
@@ -298,6 +301,8 @@ impl TableKind {
         TableKind::GeneralSpring,
         TableKind::ElasticLink,
         TableKind::RigidLink,
+        TableKind::GeneralLinkProperty,
+        TableKind::GeneralLink,
         TableKind::BeamRelease,
         TableKind::EndOffset,
         TableKind::NodeAxes,
@@ -440,6 +445,8 @@ impl TableKind {
             TableKind::GeneralSpring => "General Spring Supports Table",
             TableKind::ElasticLink => "Elastic Link Table",
             TableKind::RigidLink => "Rigid Link Table",
+            TableKind::GeneralLinkProperty => "General Link Properties Table",
+            TableKind::GeneralLink => "General Link Table",
             TableKind::BeamRelease => "Beam End Release Table",
             TableKind::EndOffset => "Beam End Offsets Table",
             TableKind::NodeAxes => "Node Local Axis Table",
@@ -539,6 +546,8 @@ impl TableKind {
             TableKind::GeneralSpring => "general_spring",
             TableKind::ElasticLink => "elastic_link",
             TableKind::RigidLink => "rigid_link",
+            TableKind::GeneralLinkProperty => "general_link_property",
+            TableKind::GeneralLink => "general_link",
             TableKind::BeamRelease => "beam_release",
             TableKind::EndOffset => "end_offset",
             TableKind::NodeAxes => "node_axes",
@@ -1086,6 +1095,8 @@ pub(crate) fn table_rows(model: &EditModel, kind: TableKind) -> (Vec<String>, Ve
         | TableKind::GeneralSpring
         | TableKind::ElasticLink
         | TableKind::RigidLink
+        | TableKind::GeneralLinkProperty
+        | TableKind::GeneralLink
         | TableKind::BeamRelease
         | TableKind::EndOffset
         | TableKind::NodeAxes

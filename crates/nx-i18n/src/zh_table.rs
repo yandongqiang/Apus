@@ -3,6 +3,48 @@
 
 pub(super) static ZH: &[(&str, &str)] = &[
     (
+        "combo_to_case needs combination_id or name",
+        "combo_to_case 需要 combination_id 或 name",
+    ),
+    ("T at top face (+z) (K)", "顶面（+z）温度 (K)"),
+    ("T at bottom face (−z) (K)", "底面（−z）温度 (K)"),
+    ("Plate Thickness Temperatures Table", "板厚温度表"),
+    (
+        "Partial: analysis references (loads-to-masses, buckling, P-Δ), construction-stage membership and design-input case references are not copied.",
+        "Partial：分析引用（荷载转质量、屈曲、P-Δ）、施工阶段归属与设计输入的工况引用不复制。",
+    ),
+    (
+        "Partial: a member takes the average of its two end values, an undefined end counting as 0 (uniform along the member); a plate takes the average of its corner values, an undefined corner counting as 0 (membrane only).",
+        "Partial：杆件取两端值的平均、未定义端按 0 计（沿杆均匀）；板取角点值的平均、未定义角点按 0 计（仅膜）。",
+    ),
+    (
+        "Partial subset: F = m·a on translational nodal masses only; element mass and rotational mass / angular acceleration are not included.",
+        "Partial 子集：F = m·a 仅作用于平动节点质量；不含单元质量与转动质量/角加速度。",
+    ),
+    (
+        "No nodal mass in scope: this load produces no force. Add Nodal Masses first.",
+        "范围内无节点质量：该荷载不产生力。请先添加节点质量。",
+    ),
+    ("New load case name", "新荷载工况名称"),
+    (
+        "Mean temperature drives membrane expansion, top-bottom difference the free curvature α·ΔT/t (α from the plate material). System and nodal temperatures also act on plates (membrane).",
+        "平均温度产生膜膨胀，顶底温差产生自由曲率 α·ΔT/t（α 取板材料）。系统温度与节点温度也作用于板（膜）。",
+    ),
+    ("Element Beam Loads (Moment)", "梁单元荷载（弯矩）"),
+    ("Distributed moment", "分布弯矩"),
+    (
+        "Copies and scales every load of the combination terms (sub-combinations expanded) into a new load case; solving it reproduces the Add combination exactly. Envelope / ABS / SRSS and RS / moving / stage terms are rejected with an explanation.",
+        "把组合项（子组合展开）的全部荷载复制并缩放进新荷载工况；求解该工况与 Add 组合结果完全一致。包络 / ABS / SRSS 与反应谱 / 移动 / 施工阶段项会被拒绝并说明原因。",
+    ),
+    ("Concentrated moment", "集中弯矩"),
+    ("Beam Moment Loads Table", "梁弯矩荷载表"),
+    ("All nodes with mass", "全部有质量节点"),
+    (
+        "Add combinations only: every case-tagged load of the (recursively expanded) terms copied + scaled into a new load case, solving it reproduces the combination exactly; Envelope / ABS / SRSS and RS / moving / stage terms rejected with an explanation; partial: analysis references, stage membership and design case references not copied",
+        "仅 Add 组合：把（递归展开的）组合项全部带工况荷载复制+缩放进新荷载工况，求解与组合完全一致；包络 / ABS / SRSS 与反应谱 / 移动 / 施工阶段项拒绝并说明；partial：分析引用、阶段归属与设计工况引用不复制",
+    ),
+    ("Acceleration (m/s²)", "加速度 (m/s²)"),
+    (
         "continuous beam wizard: span list, divisions, supports; inputs persisted in the project file, reopen refills (M3; regeneration merge/replace explicit, generated entities not tracked, partial)",
         "连续梁向导：跨径列表、划分、支承；输入存项目文件、重开回填（M3；重生成合并/替换明示，生成实体不追踪，partial）",
     ),
@@ -11,8 +53,33 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "柱向导：分段高度、划分、柱底支承；输入存项目文件、重开回填（M3；重生成合并/替换明示，生成实体不追踪，partial）",
     ),
     (
+        "nodal_temperature needs dt (or delete: true)",
+        "nodal_temperature 需要 dt（或 delete: true）",
+    ),
+    (
+        "nodal_temperature needs at least one node",
+        "nodal_temperature 需要至少一个节点",
+    ),
+    (
+        "nodal, beam (uniform / concentrated / trapezoidal / moment), specified displacement, nodal mass, nodal body force, floor load, storey and BOM tables; no pressure / summary tables",
+        "节点、梁（均布/集中/梯形/弯矩）、支座强制位移、节点质量、节点体力、楼面荷载、楼层与工程量表；无压力/汇总表",
+    ),
+    ("no combination selected", "未选择组合"),
+    (
+        "element / gradient / beam section / plate thickness / nodal / system temperature tables",
+        "单元/梯度/梁截面/板厚/节点/系统温度表",
+    ),
+    (
+        "dt must be finite within ±1000 K",
+        "dt 必须为 ±1000 K 内的有限值",
+    ),
+    (
         "parabolic / circular arch wizard: span, rise, divisions, fixed / pinned springings; inputs persisted in the project file, reopen refills (M3; regeneration merge/replace explicit, generated entities not tracked, partial)",
         "抛物线/圆弧拱向导：跨径、矢高、划分、拱脚固结/铰接；输入存项目文件、重开回填（M3；重生成合并/替换明示，生成实体不追踪，partial）",
+    ),
+    (
+        "per node and load case; partial: member takes the average of its two end values, an undefined end counting as 0 (uniform along the member); plate the average of its corner values, an undefined corner counting as 0 (membrane only)",
+        "按节点与荷载工况；partial：杆件取两端平均、未定义端按 0 计（沿杆均匀）；板取角点平均、未定义角点按 0 计（仅膜）",
     ),
     (
         "plane / space frame wizard: bay and storey spacing lists, Z bays; inputs persisted in the project file, reopen refills (M3; regeneration merge/replace explicit, generated entities not tracked, partial)",
@@ -305,6 +372,18 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "绘制点与已有节点距离小于此值时复用该节点",
     ),
     ("Plane grid", "平面网格"),
+    (
+        "uniform / concentrated (Load panel) + trapezoidal / partial-span in local or global direction + projected loads (L1, Global projection subset: q per projected length, scaled sqrt(1-(axis.n)^2)) + concentrated / distributed moment loads about local or global axes (L2, exact equivalent nodal loads incl. tapered / shear-flexible path, diagram sampler follows)",
+        "均布/集中（荷载面板）+ 局部或全局方向梯形/部分跨 + 投影荷载（L1，全局投影子集：q 按投影长度，乘 sqrt(1-(axis.n)^2)）+ 绕局部或全局轴的集中/分布弯矩荷载（L2，精确等效节点荷载，含变截面/剪切柔性路径，内力图采样跟随）",
+    ),
+    (
+        "uniform acceleration vector (single-field input) x translational nodal masses, all mass nodes or the selection, mass-in-scope shown with a no-mass warning; partial subset: element mass and rotational mass / angular acceleration not included",
+        "均匀加速度向量（单框输入）×平动节点质量，全部有质量节点或所选节点，显示范围内质量并在无质量时警告；partial 子集：不含单元质量与转动质量/角加速度",
+    ),
+    (
+        "top/bottom face temperatures on selected plates: mean membrane + through-thickness gradient curvature, alpha from the plate material; system / nodal temperatures also act on plates (membrane)",
+        "所选板顶/底面温度：平均膜温度+沿厚度梯度曲率，α 取板材料；系统/节点温度也作用于板（膜）",
+    ),
     (
         "x, y, z | @dx, dy, dz | length",
         "x, y, z | @dx, dy, dz | 长度",

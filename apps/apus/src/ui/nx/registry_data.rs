@@ -596,7 +596,7 @@ pub const TABS: &[NxTab] = &[
                         "Create Load Cases",
                         &[
                             part("Static Load Cases", C::SwitchModule(M::Load), 5, "add / rename / delete cases in the Properties panel (Load); no load-case type"),
-                            todo("Create Load Cases Using Load Combinations", 5),
+                            part("Create Load Cases Using Load Combinations", C::Loads(Lt::ComboToCase), 5, "Add combinations only: every case-tagged load of the (recursively expanded) terms copied + scaled into a new load case, solving it reproduces the combination exactly; Envelope / ABS / SRSS and RS / moving / stage terms rejected with an explanation; partial: analysis references, stage membership and design case references not copied"),
                         ],
                     ),
                     panel(
@@ -604,7 +604,7 @@ pub const TABS: &[NxTab] = &[
                         &[
                             part("Self Weight", C::SwitchModule(M::Load), 5, "per-case toggle + factor (default 1.0) and direction vector (default -Z), GUI-editable with reset, applied to members/plates/solids; partial: cable weight uses the -Z component only, construction stages share the first self-weight case vector"),
                             done("Nodal Loads", C::AddNodeLoad).note("at the selected node, active load case"),
-                            part("Element Beam Loads", C::Loads(Lt::Trapezoid), 5, "uniform / concentrated (Load panel) + trapezoidal / partial-span in local or global direction + projected loads (L1, Global projection subset: q per projected length, scaled sqrt(1-(axis.n)^2)); no moment loads (L2)"),
+                            part("Element Beam Loads", C::Loads(Lt::Trapezoid), 5, "uniform / concentrated (Load panel) + trapezoidal / partial-span in local or global direction + projected loads (L1, Global projection subset: q per projected length, scaled sqrt(1-(axis.n)^2)) + concentrated / distributed moment loads about local or global axes (L2, exact equivalent nodal loads incl. tapered / shear-flexible path, diagram sampler follows)"),
                             part("Line Beam Loads", C::Loads(Lt::LineBeam), 5, "uniform/trapezoidal parameters entered once, applied to the selected / rule-selected beam chain as one undo step, optional projected (Global subset); partial: no named line-load definition kept after applying"),
                             part("Typical Beam Loads", C::Loads(Lt::TypicalBeam), 5, "template library in app settings (cross-project): relative-position uniform/trapezoidal/concentrated items expanded into ordinary beam loads on the selection, one undo step; partial: no binding after expansion (editing a template does not update applied loads)"),
                             done("Specified Displacements of Supports", C::Loads(Lt::Settlement)).note("per load case; DOFs must be restrained (legacy all-case support values still honoured)")
@@ -615,7 +615,7 @@ pub const TABS: &[NxTab] = &[
                         &[
                             done("Nodal Masses", C::Loads(Lt::NodalMass)).note("translational + rotational, global axes; used by the eigenvalue / RS analysis"),
                             done("Loads to Masses", C::Dynamics(Dt::LoadsToMasses)).note("−Z (gravity) part of nodal + member equivalent loads → nodal mass F/g × factor, mass directions"),
-                            todo("Nodal Body Force", 5),
+                            part("Nodal Body Force", C::Loads(Lt::BodyForce), 5, "uniform acceleration vector (single-field input) x translational nodal masses, all mass nodes or the selection, mass-in-scope shown with a no-mass warning; partial subset: element mass and rotational mass / angular acceleration not included"),
                         ],
                     ),
                     panel(
@@ -634,7 +634,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Static Load Tables",
                         &[
-                            part("Static Load Tables", C::OpenTable(TableKind::NodalLoad), 5, "nodal, beam (uniform / concentrated / trapezoidal), specified displacement, nodal mass, floor load, storey and BOM tables; no pressure / summary tables").sub(&["Nodal Body Force Table", "Nodal Masses Table", "Nodal Loads Table", "Specified Displacements Table", "Beam Loads Table", "Floor Load Type Table", "Floor Loads Table", "Finishing Material Loads Table", "Pressure Loads Table", "Plane Loads Table", "Mass Summary Table", "Load Summary Table"]),
+                            part("Static Load Tables", C::OpenTable(TableKind::NodalLoad), 5, "nodal, beam (uniform / concentrated / trapezoidal / moment), specified displacement, nodal mass, nodal body force, floor load, storey and BOM tables; no pressure / summary tables").sub(&["Nodal Body Force Table", "Nodal Masses Table", "Nodal Loads Table", "Specified Displacements Table", "Beam Loads Table", "Floor Load Type Table", "Floor Loads Table", "Finishing Material Loads Table", "Pressure Loads Table", "Plane Loads Table", "Mass Summary Table", "Load Summary Table"]),
                             done("Beam Load Table", C::OpenTable(TableKind::BeamLoad)).note("extra (not a Civil NX command)"),
                             done("Load Case Table", C::OpenTable(TableKind::LoadCase)).note("extra (not a Civil NX command)"),
                         ],
@@ -650,16 +650,16 @@ pub const TABS: &[NxTab] = &[
                             done("Element Temperatures", C::Loads(Lt::ElementTemp)).note("uniform ΔT, α from the element material"),
                             done("Temperature Gradient", C::Loads(Lt::Gradient)).note("beam ΔT y / z over a depth (free curvature α·ΔT/h)"),
                             part("Beam Section Temperatures", C::Loads(Lt::SectionTemp), 5, "linear two-point profile (uniform + gradient); no multi-point / self-equilibrating stresses"),
-                            todo("Plate Thickness Temperatures", 5),
+                            done("Plate Thickness Temperatures", C::Loads(Lt::PlateTemp)).note("top/bottom face temperatures on selected plates: mean membrane + through-thickness gradient curvature, alpha from the plate material; system / nodal temperatures also act on plates (membrane)"),
                             done("System Temperature", C::Loads(Lt::SystemTemp)).note("initial → final temperature, all elements of the load case"),
                             part("Group Temperature", C::Storey(Sy::TempGroup), 9, "extra (not a Civil NX command): uniform dT + through-depth gradient on a selected element set per load case"),
-                            todo("Nodal Temperatures", 5),
+                            part("Nodal Temperatures", C::Loads(Lt::NodalTemp), 5, "per node and load case; partial: member takes the average of its two end values, an undefined end counting as 0 (uniform along the member); plate the average of its corner values, an undefined corner counting as 0 (membrane only)"),
                         ],
                     ),
                     panel(
                         "Temperature Load Tables",
                         &[
-                            part("Temperature Load Tables", C::OpenTable(TableKind::Gradient), 5, "element / gradient / beam section / system temperature tables; no nodal temperatures").sub(&["Nodal Temperatures Table", "Element Temperatures Table", "Temperature Gradient Table", "Beam Section Temperatures Table"]),
+                            part("Temperature Load Tables", C::OpenTable(TableKind::Gradient), 5, "element / gradient / beam section / plate thickness / nodal / system temperature tables").sub(&["Nodal Temperatures Table", "Element Temperatures Table", "Temperature Gradient Table", "Beam Section Temperatures Table"]),
                         ],
                     ),
                 ],

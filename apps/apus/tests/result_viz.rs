@@ -63,6 +63,7 @@ fn deformation_amplification_scales_linearly() {
         member_loads: vec![None],
         member_point_loads: vec![vec![]],
         member_trapezoids: Vec::new(),
+        member_moments: Vec::new(),
         member_sections: vec![apus::scene::MemberSection::default()],
     };
     let disp = vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];

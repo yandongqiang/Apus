@@ -197,6 +197,11 @@ pub enum TableKind {
     ElementTemp,
     Gradient,
     SectionTemp,
+    /// L2 plate / nodal temperatures, body force, beam moment loads.
+    PlateTemp,
+    NodalTemp,
+    BodyForce,
+    BeamMoment,
     Settlement,
     NodalMass,
     /// P5 result tables (all cases and combinations).
@@ -285,7 +290,7 @@ pub enum TableKind {
 }
 
 impl TableKind {
-    pub const ALL: [TableKind; 95] = [
+    pub const ALL: [TableKind; 99] = [
         TableKind::Node,
         TableKind::Element,
         TableKind::Section,
@@ -315,6 +320,10 @@ impl TableKind {
         TableKind::ElementTemp,
         TableKind::Gradient,
         TableKind::SectionTemp,
+        TableKind::PlateTemp,
+        TableKind::NodalTemp,
+        TableKind::BodyForce,
+        TableKind::BeamMoment,
         TableKind::Settlement,
         TableKind::NodalMass,
         TableKind::ResultReaction,
@@ -459,6 +468,10 @@ impl TableKind {
             TableKind::ElementTemp => "Element Temperatures Table",
             TableKind::Gradient => "Temperature Gradient Table",
             TableKind::SectionTemp => "Beam Section Temperatures Table",
+            TableKind::PlateTemp => "Plate Thickness Temperatures Table",
+            TableKind::NodalTemp => "Nodal Temperatures Table",
+            TableKind::BodyForce => "Nodal Body Force Table",
+            TableKind::BeamMoment => "Beam Moment Loads Table",
             TableKind::Settlement => "Specified Displacements Table",
             TableKind::NodalMass => "Nodal Masses Table",
             TableKind::ResultReaction => "Reaction Result Table",
@@ -560,6 +573,10 @@ impl TableKind {
             TableKind::ElementTemp => "element_temp",
             TableKind::Gradient => "gradient",
             TableKind::SectionTemp => "section_temp",
+            TableKind::PlateTemp => "plate_temp",
+            TableKind::NodalTemp => "nodal_temp",
+            TableKind::BodyForce => "body_force",
+            TableKind::BeamMoment => "beam_moment",
             TableKind::Settlement => "settlement",
             TableKind::NodalMass => "nodal_mass",
             TableKind::ResultReaction => "result_reaction",
@@ -1116,6 +1133,10 @@ pub(crate) fn table_rows(model: &EditModel, kind: TableKind) -> (Vec<String>, Ve
         | TableKind::ElementTemp
         | TableKind::Gradient
         | TableKind::SectionTemp
+        | TableKind::PlateTemp
+        | TableKind::NodalTemp
+        | TableKind::BodyForce
+        | TableKind::BeamMoment
         | TableKind::Settlement
         | TableKind::NodalMass => super::p5::load_rows(model, kind),
         // Result tables are drawn from the analysis in `table_view`.

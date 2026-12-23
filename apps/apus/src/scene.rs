@@ -276,6 +276,9 @@ pub struct ViewportScene {
     /// into local components `(dir 0/1/2, xi1, xi2, q1, q2)` (parallel to
     /// `member_ids`; may be shorter — missing = none).
     pub member_trapezoids: Vec<Vec<LocalTrapezoid>>,
+    /// L2 moment loads per member (active case), local components:
+    /// point `(xi, [mx, my, mz])` + distributed trapezoids.
+    pub member_moments: Vec<(Vec<(f64, [f64; 3])>, Vec<LocalTrapezoid>)>,
     /// Section stiffness properties for each member (parallel to
     /// `member_ids`).  Used by the GPU renderer to size equivalent prisms.
     pub member_sections: Vec<MemberSection>,
@@ -334,6 +337,12 @@ impl ViewportScene {
             .map(|m| model.member_trapezoids_local(m.id, model.active_case()))
             .collect();
 
+        let member_moments: Vec<(Vec<(f64, [f64; 3])>, Vec<LocalTrapezoid>)> = model
+            .members()
+            .iter()
+            .map(|m| model.member_moments_local(m.id, model.active_case()))
+            .collect();
+
         let member_sections: Vec<MemberSection> = model
             .members()
             .iter()
@@ -378,6 +387,7 @@ impl ViewportScene {
             member_loads,
             member_point_loads,
             member_trapezoids,
+            member_moments,
             member_sections,
         }
     }
@@ -611,7 +621,10 @@ impl ViewportScene {
                     continue;
                 }
                 let x_p = pl.xi * length;
-                if x_p < x {
+                // At the j end itself a tip point load is included
+                // (right limit) so the closed sampler's end residual
+                // stays zero for loads the scene knows about.
+                if x_p < x || (x >= length && x_p <= length) {
                     sum_fx += pl.fx;
                     sum_fy += pl.fy;
                     sum_fz += pl.fz;
@@ -653,6 +666,31 @@ impl ViewportScene {
             }
         }
 
+        // L2 applied moments left of the cut: internal moment drops
+        // by the applied moment (point: step; distributed: integral
+        // over [0, x]).
+        let mut applied_m = [0.0; 3];
+        if let Some((points, dist)) = self.member_moments.get(member_idx) {
+            for &(pxi, pm) in points {
+                if (pxi * length < x || (x >= length && pxi <= 1.0))
+                    && pm.iter().all(|v| v.is_finite())
+                {
+                    for k in 0..3 {
+                        applied_m[k] += pm[k];
+                    }
+                }
+            }
+            for &(k, xi1, xi2, m1, m2) in dist {
+                let (a, b) = (xi1 * length, xi2 * length);
+                if b <= a || x <= a || ![m1, m2].iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                let len = b.min(x) - a;
+                let slope = (m2 - m1) / (b - a);
+                applied_m[k] += m1 * len + slope * len * len / 2.0;
+            }
+        }
+
         // Integrals of the uniform load over [0, x].
         let qx_t = qx * x;
         let qy_t = qy * x;
@@ -662,9 +700,9 @@ impl ViewportScene {
         let n = -(g[0] + qx_t + sum_fx);
         let vy = g[1] + qy_t + sum_fy;
         let vz = g[2] + qz_t + sum_fz;
-        let t = -g[3];
-        let my = -g[4] - x * g[2] - 0.5 * qz * x * x + mom_y;
-        let mz = -g[5] + x * g[1] + 0.5 * qy * x * x - mom_z;
+        let t = -g[3] - applied_m[0];
+        let my = -g[4] - x * g[2] - 0.5 * qz * x * x + mom_y - applied_m[1];
+        let mz = -g[5] + x * g[1] + 0.5 * qy * x * x - mom_z - applied_m[2];
 
         Some(SectionForces3D {
             n,
@@ -831,6 +869,7 @@ mod tests {
             member_loads: vec![None, None],
             member_point_loads: vec![vec![], vec![]],
             member_trapezoids: Vec::new(),
+            member_moments: Vec::new(),
             member_sections: vec![MemberSection::default(), MemberSection::default()],
         }
     }
@@ -857,6 +896,7 @@ mod tests {
             member_loads: vec![],
             member_point_loads: vec![],
             member_trapezoids: Vec::new(),
+            member_moments: Vec::new(),
             member_sections: vec![],
         };
         let (min, max) = s.bounding_box();
@@ -891,6 +931,7 @@ mod tests {
             member_loads: vec![],
             member_point_loads: vec![],
             member_trapezoids: Vec::new(),
+            member_moments: Vec::new(),
             member_sections: vec![],
         };
         assert_eq!(s.projection_range([1.0, 0.0, 0.0]), (0.0, 0.0));
@@ -1082,6 +1123,66 @@ mod tests {
             let f = scene.member_section_forces(0, xi, &res).unwrap();
             assert!(f.vy.abs() < 1e-6 * p, "Vy right at xi={xi}: {}", f.vy);
             assert!(f.mz.abs() < 1e-6 * p * l, "Mz right at xi={xi}: {}", f.mz);
+        }
+    }
+
+    /// L2 beam moment loads in the diagram sampler: cantilever tip
+    /// point moment Mz -> constant internal Mz, zero shear; uniform
+    /// distributed moment m -> Mz(x) = m(L-x).  The closed sampler
+    /// must not smear the tip moment (end residual zero).
+    #[test]
+    fn section_forces_beam_moment_loads() {
+        use structural_model::loads::{BeamMomentKind, BeamMomentLoad, LoadDir};
+        let l = 4.0;
+        let (mut m, mem) = cantilever(l);
+        m.edit_loads(|d| {
+            d.moment_loads.push(BeamMomentLoad {
+                case: 0,
+                member: mem.0,
+                dir: LoadDir::LocalZ,
+                kind: BeamMomentKind::Point {
+                    xi: 1.0,
+                    m: 40_000.0,
+                },
+            })
+        })
+        .unwrap();
+        let scene = ViewportScene::from_edit_model(&m);
+        let res = m.to_frame_model().unwrap().solve().unwrap();
+        for &xi in &[0.0, 0.5, 0.99] {
+            let f = scene.member_section_forces(0, xi, &res).unwrap();
+            assert!((f.mz - 40_000.0).abs() < 1e-6, "Mz xi={xi}: {}", f.mz);
+            assert!(f.vy.abs() < 1e-9, "Vy xi={xi}: {}", f.vy);
+            let c = scene.member_section_forces_closed(0, xi, &res).unwrap();
+            assert!(
+                (c.mz - 40_000.0).abs() < 1e-6,
+                "closed Mz xi={xi}: {}",
+                c.mz
+            );
+        }
+        // Distributed moment only.
+        let (mut m, mem) = cantilever(l);
+        m.edit_loads(|d| {
+            d.moment_loads.push(BeamMomentLoad {
+                case: 0,
+                member: mem.0,
+                dir: LoadDir::LocalZ,
+                kind: BeamMomentKind::Distributed {
+                    xi1: 0.0,
+                    xi2: 1.0,
+                    m1: 2_000.0,
+                    m2: 2_000.0,
+                },
+            })
+        })
+        .unwrap();
+        let scene = ViewportScene::from_edit_model(&m);
+        let res = m.to_frame_model().unwrap().solve().unwrap();
+        for &xi in &[0.0, 0.25, 0.5, 1.0] {
+            let f = scene.member_section_forces_closed(0, xi, &res).unwrap();
+            let want = 2_000.0 * (l - xi * l);
+            assert!((f.mz - want).abs() < 1e-6, "Mz xi={xi}: {} vs {want}", f.mz);
+            assert!(f.vy.abs() < 1e-9, "Vy xi={xi}: {}", f.vy);
         }
     }
 

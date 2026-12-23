@@ -114,6 +114,21 @@ pub enum ShellLoad {
         /// Direction.
         dir: ShellLoadDir,
     },
+    /// Imposed thermal strain of one shell (L2 *Plate Thickness
+    /// Temperatures*): uniform membrane strain `strain = α·ΔT_mean`
+    /// and free curvature `curv = α·(T_top − T_bottom)/t` (1/m, both
+    /// in-plane directions).  Equivalent nodal loads are
+    /// `∫BᵀDε₀ dA`; stress recovery subtracts the initial strain /
+    /// curvature, so a fully restrained plate reports
+    /// `N = −Et·αΔT/(1−ν)`, `M = −Et²·αΔT_through/(12(1−ν))`.
+    Temperature {
+        /// Shell index.
+        shell: usize,
+        /// Free membrane strain `α·ΔT_mean` (dimensionless).
+        strain: f64,
+        /// Free curvature `α·ΔT_through/t` (1/m).
+        curv: f64,
+    },
     /// Self-weight of every shell: `ρ·t·g` per area, `g` the acceleration
     /// vector in global axes (e.g. `[0, 0, -9.80665]`).
     SelfWeight {
@@ -1222,6 +1237,56 @@ impl ShellElement3D {
         self.traction_loads(&g, scale(gravity, self.density * self.thickness))
     }
 
+    /// Equivalent nodal loads (global, `6n`) of an imposed thermal
+    /// strain / curvature (see [`ShellLoad::Temperature`]):
+    /// `∫(B_mᵀD_mε₀ + B_bᵀD_bκ₀) dA` with `ε₀ = [strain, strain, 0]`,
+    /// `κ₀ = [curv, curv, 0]`.
+    ///
+    /// # Errors
+    ///
+    /// Invalid geometry or non-finite values.
+    pub fn thermal_loads(
+        &self,
+        coords: &[[f64; 3]],
+        strain: f64,
+        curv: f64,
+    ) -> Result<Vec<f64>, FemError> {
+        if !strain.is_finite() || !curv.is_finite() {
+            return Err(FemError::InvalidInput(format!(
+                "shell thermal strain/curvature must be finite, got {strain}, {curv}"
+            )));
+        }
+        let g = self.geometry(coords)?;
+        let n = self.n;
+        let nd = 6 * n;
+        let dm = self.d_membrane();
+        let db = self.d_bending();
+        // D·[v, v, 0] = [c(1+ν)v, c(1+ν)v, 0] for both D matrices.
+        let nm = (dm[0][0] + dm[0][1]) * strain;
+        let mm = (db[0][0] + db[0][1]) * curv;
+        let al = allman_coeffs(&g.local_xy);
+        let dk = dk_coeffs(&g.local_xy);
+        let mut fl = vec![0.0; nd];
+        for (xi, eta, w) in gauss(n) {
+            let s = eval_shape(&g.local_xy, xi, eta)?;
+            let wt = w * s.det;
+            let (m, _) = membrane_rows(&al, &s, n);
+            let kb = curvature_rows(self.formulation, &dk, &s, n);
+            for a in 0..nd {
+                fl[a] += wt * (nm * (m[0][a] + m[1][a]) + mm * (kb[0][a] + kb[1][a]));
+            }
+        }
+        // Local -> global per 3-block: g = Rᵀ f (rows of R = local axes).
+        let r = &g.axes;
+        let mut f = vec![0.0; nd];
+        for b in 0..2 * n {
+            for c in 0..3 {
+                f[3 * b + c] = (0..3).map(|a| r[a][c] * fl[3 * b + a]).sum();
+            }
+        }
+        Ok(f)
+    }
+
     fn traction_loads(&self, g: &ShellGeometry, q: [f64; 3]) -> Result<Vec<f64>, FemError> {
         let n = self.n;
         let mut f = vec![0.0; 6 * n];
@@ -1308,6 +1373,23 @@ impl ShellElement3D {
     ///
     /// Invalid geometry or wrong `u` length.
     pub fn recover(&self, coords: &[[f64; 3]], u: &[f64]) -> Result<ShellResult, FemError> {
+        self.recover_with_initial(coords, u, 0.0, 0.0)
+    }
+
+    /// [`recover`](Self::recover) with an imposed thermal strain /
+    /// curvature (see [`ShellLoad::Temperature`]): resultants are
+    /// `D_m(ε − ε₀)` / `D_b(κ − κ₀)`.
+    ///
+    /// # Errors
+    ///
+    /// Invalid geometry or wrong `u` length.
+    pub fn recover_with_initial(
+        &self,
+        coords: &[[f64; 3]],
+        u: &[f64],
+        strain: f64,
+        curv: f64,
+    ) -> Result<ShellResult, FemError> {
         let n = self.n;
         if u.len() != 6 * n {
             return Err(FemError::InvalidInput(format!(
@@ -1345,9 +1427,15 @@ impl ShellElement3D {
         let at = |xi: f64, eta: f64| -> Result<(ShellStressResultants, [f64; 2]), FemError> {
             let s = eval_shape(xy, xi, eta)?;
             let (m, _) = membrane_rows(&al, &s, n);
-            let nn = mv(&dm, &apply(&m, &ul));
+            let mut eps = apply(&m, &ul);
+            eps[0] -= strain;
+            eps[1] -= strain;
+            let nn = mv(&dm, &eps);
             let kb = curvature_rows(self.formulation, &dk, &s, n);
-            let mm = mv(&db, &apply(&kb, &ul));
+            let mut kap = apply(&kb, &ul);
+            kap[0] -= curv;
+            kap[1] -= curv;
+            let mm = mv(&db, &kap);
             let q = match &ty {
                 Some(t) => {
                     let gs = assumed_shear(t, &s, xi, eta, n);

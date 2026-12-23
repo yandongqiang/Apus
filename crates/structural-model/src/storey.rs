@@ -854,17 +854,20 @@ impl StoreyData {
             ] {
                 fin(v, "plane load")?;
             }
-            if l.kind == PlaneKind::Hydrostatic && l.rho <= 0.0 {
+            // L2: a solidified combination with a negative factor
+            // scales rho / Ka below zero (reversed pressure field),
+            // so only the degenerate zero density is rejected.
+            if l.kind == PlaneKind::Hydrostatic && l.rho == 0.0 {
                 return Err(trf!(
-                    "hydrostatic load {}: density must be positive",
-                    "静水压力 {}：密度必须为正",
+                    "hydrostatic load {}: density must be non-zero",
+                    "静水压力 {}：密度不能为零",
                     l.id
                 ));
             }
-            if l.kind == PlaneKind::Earth && (l.ka < 0.0 || l.gamma < 0.0) {
+            if l.kind == PlaneKind::Earth && l.gamma < 0.0 {
                 return Err(trf!(
-                    "earth pressure {}: Ka and gamma must be ≥ 0",
-                    "土压力 {}：Ka 与重度必须 ≥ 0",
+                    "earth pressure {}: gamma must be ≥ 0",
+                    "土压力 {}：重度必须 ≥ 0",
                     l.id
                 ));
             }

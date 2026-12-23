@@ -675,6 +675,25 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
             "{n_boundary} boundary item(s) (springs / links / offsets / node axes) not exported"
         ));
     }
+    // L2 (+ P5): temperature / trapezoid / moment / body-force loads
+    // have no record in the exported subset — count them in the
+    // warning instead of dropping silently.
+    let l = model.loads();
+    let n_loads = l.trapezoids.len()
+        + l.system_temps.len()
+        + l.element_temps.len()
+        + l.gradients.len()
+        + l.section_temps.len()
+        + l.plate_temps.len()
+        + l.nodal_temps.len()
+        + l.body_forces.len()
+        + l.moment_loads.len()
+        + l.settlements.len();
+    if n_loads > 0 {
+        warnings.push(format!(
+            "{n_loads} temperature / trapezoidal / beam-moment / body-force / settlement load(s) not exported (subset has no record for them)"
+        ));
+    }
     if !model.tapered_groups().is_empty() {
         warnings.push("tapered section groups exported as plain VALUE sections".into());
     }

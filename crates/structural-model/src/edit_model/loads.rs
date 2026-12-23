@@ -11,7 +11,8 @@ use super::{
     PARALLEL_TOL, SupportSpec,
 };
 use crate::loads::{
-    BeamLoadTemplate, DEFAULT_ALPHA, LoadDir, LoadsData, TemplateLoadKind, TrapezoidLoad,
+    BeamLoadTemplate, BeamMomentKind, DEFAULT_ALPHA, LoadDir, LoadsData, TemplateLoadKind,
+    TrapezoidLoad,
 };
 
 fn op(msg: impl Into<String>) -> EditError {
@@ -91,6 +92,14 @@ impl EditModel {
             self.check_settlement_restrained(NodeId(s.node), &s.disp)?;
         }
         let plates: Vec<u32> = self.plates.plates.iter().map(|p| p.id).collect();
+        for t in &data.plate_temps {
+            if !plates.contains(&t.plate) {
+                return Err(op(format!(
+                    "plate temperature on missing plate {}",
+                    t.plate
+                )));
+            }
+        }
         data.storey
             .validate(&nodes, &members, &cases, &plates)
             .map_err(op)?;
@@ -242,6 +251,46 @@ impl EditModel {
         out
     }
 
+    /// L2 moment loads of `member` in `case`, resolved into local
+    /// components: `(points, distributed)` with points
+    /// `(xi, [mx, my, mz])` and distributed
+    /// `(axis 0/1/2, xi1, xi2, m1, m2)` (for diagrams).
+    #[allow(clippy::type_complexity)]
+    pub fn member_moments_local(
+        &self,
+        member: MemberId,
+        case: LoadCaseId,
+    ) -> (Vec<(f64, [f64; 3])>, Vec<crate::edit_model::LocalTrapezoid>) {
+        let Some(m) = self.member(member) else {
+            return (Vec::new(), Vec::new());
+        };
+        let Ok(axes) = self.member_local_axes(m) else {
+            return (Vec::new(), Vec::new());
+        };
+        let (mut points, mut dist) = (Vec::new(), Vec::new());
+        for l in self
+            .loads
+            .moment_loads
+            .iter()
+            .filter(|l| l.case == case.0 && l.member == member.0)
+        {
+            let c = l.dir.local_components(&axes);
+            match l.kind {
+                BeamMomentKind::Point { xi, m } => {
+                    points.push((xi, [m * c[0], m * c[1], m * c[2]]));
+                }
+                BeamMomentKind::Distributed { xi1, xi2, m1, m2 } => {
+                    for (k, ck) in c.iter().enumerate() {
+                        if ck.abs() > 1e-14 {
+                            dist.push((k, xi1, xi2, m1 * ck, m2 * ck));
+                        }
+                    }
+                }
+            }
+        }
+        (points, dist)
+    }
+
     /// L1 *Line Beam Loads*: apply one uniform/trapezoidal line load
     /// (parameters entered once) to every member in `members` in
     /// `case`, as trapezoidal records (uniform = q1 == q2 over the
@@ -390,6 +439,19 @@ impl EditModel {
                 ky += alpha * g.dt_z / g.h_z;
             }
         }
+        // L2 nodal temperatures: average of the two end values,
+        // an undefined end counting as 0 (partial: uniform along
+        // the member, no along-length gradient).
+        let end_sum: f64 = [member.node_i.0, member.node_j.0]
+            .iter()
+            .map(|n| {
+                l.nodal_temps
+                    .iter()
+                    .find(|t| t.case == c && t.node == *n)
+                    .map_or(0.0, |t| t.dt)
+            })
+            .sum();
+        dt += 0.5 * end_sum;
         for t in l
             .section_temps
             .iter()
@@ -412,6 +474,7 @@ impl EditModel {
         model: &mut FrameModel3D,
         case: LoadCaseId,
         member_idx: &HashMap<MemberId, usize>,
+        node_idx: &HashMap<NodeId, usize>,
     ) -> Result<(), EditError> {
         // Specified displacements on nodes without a (restraining) support.
         for s in self.loads.settlements.iter().filter(|s| s.case == case.0) {
@@ -430,8 +493,74 @@ impl EditModel {
             if eps != 0.0 || kz != 0.0 || ky != 0.0 {
                 model.add_thermal_load(idx, eps, kz, ky).map_err(build)?;
             }
+            // L2 beam moment loads, resolved into local components.
+            for l in self
+                .loads
+                .moment_loads
+                .iter()
+                .filter(|l| l.case == case.0 && l.member == member.id.0)
+            {
+                let axes = self.member_local_axes(member)?;
+                let c = l.dir.local_components(&axes);
+                match l.kind {
+                    BeamMomentKind::Point { xi, m } => {
+                        model
+                            .add_point_moment(idx, xi, m * c[0], m * c[1], m * c[2])
+                            .map_err(build)?;
+                    }
+                    BeamMomentKind::Distributed { xi1, xi2, m1, m2 } => {
+                        for (k, ck) in c.iter().enumerate() {
+                            if ck.abs() > 1e-14 {
+                                model
+                                    .add_moment_trapezoid(idx, k, xi1, xi2, m1 * ck, m2 * ck)
+                                    .map_err(build)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // L2 nodal body force (partial subset): F = m·a on the
+        // translational nodal masses.  No mass anywhere = no load
+        // (the UI/AI layer warns; see `body_force_mass`).
+        for b in self.loads.body_forces.iter().filter(|b| b.case == case.0) {
+            for mass in &self.loads.masses {
+                if !b.nodes.is_empty() && !b.nodes.contains(&mass.node) {
+                    continue;
+                }
+                let f = [
+                    mass.m[0] * b.accel[0],
+                    mass.m[1] * b.accel[1],
+                    mass.m[2] * b.accel[2],
+                ];
+                if f.iter().all(|v| *v == 0.0) {
+                    continue;
+                }
+                let idx = *node_idx
+                    .get(&NodeId(mass.node))
+                    .ok_or(EditError::NodeNotFound(NodeId(mass.node)))?;
+                model
+                    .add_nodal_load(idx, f[0], f[1], f[2], 0.0, 0.0, 0.0)
+                    .map_err(build)?;
+            }
         }
         Ok(())
+    }
+
+    /// Total translational nodal mass (kg, per axis) a body-force
+    /// record acts on — zero means the record produces no load
+    /// (partial subset: element mass is not included).  For UI/AI
+    /// warnings.
+    pub fn body_force_mass(&self, b: &crate::loads::NodalBodyForce) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        for mass in &self.loads.masses {
+            if b.nodes.is_empty() || b.nodes.contains(&mass.node) {
+                for k in 0..3 {
+                    out[k] += mass.m[k];
+                }
+            }
+        }
+        out
     }
 }
 
@@ -824,5 +953,289 @@ mod tests {
                 .is_err()
         );
         assert_eq!(a.loads().trapezoids.len(), 2);
+    }
+
+    // ── L2 benchmarks (hand-calc) ────────────────────────────────────
+
+    #[test]
+    fn l2_nodal_temperature_member_mean_of_ends() {
+        // Both ends ΔT=30 → clamped bar force EA·α·30; one end only
+        // → mean 15 (partial rule, documented).
+        let mut m = clamped();
+        let (a, b) = (m.nodes()[0].id.0, m.nodes()[1].id.0);
+        let s = m.members()[0].section;
+        let ea_alpha = s.E() * s.area() * m.member_alpha(&m.members()[0]);
+        m.edit_loads(|d| {
+            d.nodal_temps.push(NodalTemperature {
+                case: 0,
+                node: a,
+                dt: 30.0,
+            });
+            d.nodal_temps.push(NodalTemperature {
+                case: 0,
+                node: b,
+                dt: 30.0,
+            });
+        })
+        .unwrap();
+        let f = solve(&m, LoadCaseId(0))
+            .member_end_forces(0)
+            .unwrap()
+            .to_vec();
+        assert!(
+            (f[0] - ea_alpha * 30.0).abs() < 1e-9 * ea_alpha * 30.0,
+            "{} vs {}",
+            f[0],
+            ea_alpha * 30.0
+        );
+        m.edit_loads(|d| d.nodal_temps.retain(|t| t.node == a))
+            .unwrap();
+        let f = solve(&m, LoadCaseId(0))
+            .member_end_forces(0)
+            .unwrap()
+            .to_vec();
+        assert!(
+            (f[0] - ea_alpha * 15.0).abs() < 1e-9 * ea_alpha * 15.0,
+            "{}",
+            f[0]
+        );
+        // Duplicate node in one case rejected; deleting the node
+        // drops the record.
+        assert!(
+            m.edit_loads(|d| d.nodal_temps.push(NodalTemperature {
+                case: 0,
+                node: a,
+                dt: 1.0
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn l2_new_load_fields_persistence_round_trip_and_additive() {
+        let mut m = clamped();
+        let (a, b) = (m.nodes()[0].id.0, m.nodes()[1].id.0);
+        let mem = m.members()[0].id.0;
+        m.edit_loads(|d| {
+            d.nodal_temps.push(NodalTemperature {
+                case: 0,
+                node: a,
+                dt: 30.0,
+            });
+            d.body_forces.push(NodalBodyForce {
+                case: 0,
+                nodes: vec![b],
+                accel: [0.0, 0.0, -9.81],
+            });
+            d.moment_loads.push(BeamMomentLoad {
+                case: 0,
+                member: mem,
+                dir: LoadDir::LocalZ,
+                kind: BeamMomentKind::Point {
+                    xi: 1.0,
+                    m: 40_000.0,
+                },
+            });
+        })
+        .unwrap();
+        let json = crate::persistence::serialize_project(&m).unwrap();
+        let back = crate::persistence::deserialize_project(&json).unwrap();
+        assert_eq!(back.loads().nodal_temps.len(), 1);
+        assert_eq!(back.loads().body_forces.len(), 1);
+        assert_eq!(back.loads().moment_loads.len(), 1);
+        assert_eq!(back.loads().body_forces[0].accel, [0.0, 0.0, -9.81]);
+        // Additive: an older file without the L2 fields still loads.
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        fn strip(v: &mut serde_json::Value) {
+            match v {
+                serde_json::Value::Object(o) => {
+                    for k in ["plate_temps", "nodal_temps", "body_forces", "moment_loads"] {
+                        o.remove(k);
+                    }
+                    for x in o.values_mut() {
+                        strip(x);
+                    }
+                }
+                serde_json::Value::Array(a) => a.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        strip(&mut v);
+        let old = crate::persistence::deserialize_project(&v.to_string()).unwrap();
+        assert!(old.loads().nodal_temps.is_empty());
+        assert!(old.loads().moment_loads.is_empty());
+    }
+
+    #[test]
+    fn l2_plate_thickness_temperature_restrained() {
+        // 1x1 plate, all nodes fixed, t_top=30 / t_bottom=10:
+        // mean 20 → N = -E t α 20/(1-nu); through 20 →
+        // M = -E t^2 α 20/(12(1-nu)).  Default plate E=200e9,
+        // nu=0.25, t=0.2, alpha=DEFAULT_ALPHA.
+        let mut m = EditModel::new();
+        let n: Vec<_> = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ]
+        .iter()
+        .map(|p| m.add_node(p[0], p[1], p[2]).unwrap())
+        .collect();
+        let plate = m.add_plate(&n).unwrap();
+        for id in &n {
+            m.set_support(*id, SupportSpec::fixed()).unwrap();
+        }
+        m.edit_loads(|d| {
+            d.plate_temps.push(PlateTemperature {
+                case: 0,
+                plate,
+                t_top: 30.0,
+                t_bottom: 10.0,
+            })
+        })
+        .unwrap();
+        let r = solve(&m, LoadCaseId(0));
+        let c = r.shell_results[0].at_centroid.resultants;
+        let (e, nu, t) = (200e9, 0.25, 0.2);
+        let want_n = -e * t * DEFAULT_ALPHA * 20.0 / (1.0 - nu);
+        let want_m = -e * t * t * DEFAULT_ALPHA * 20.0 / (12.0 * (1.0 - nu));
+        assert!(
+            (c.nx - want_n).abs() < 1e-9 * want_n.abs(),
+            "nx {} vs {want_n}",
+            c.nx
+        );
+        assert!((c.ny - want_n).abs() < 1e-9 * want_n.abs(), "ny {}", c.ny);
+        assert!(
+            (c.mx - want_m).abs() < 1e-9 * want_m.abs(),
+            "mx {} vs {want_m}",
+            c.mx
+        );
+        assert!((c.my - want_m).abs() < 1e-9 * want_m.abs(), "my {}", c.my);
+        // System temperature now also acts on plates (membrane).
+        m.edit_loads(|d| {
+            d.plate_temps.clear();
+            d.system_temps.push(SystemTemperature {
+                case: 0,
+                initial: 0.0,
+                final_t: 20.0,
+            });
+        })
+        .unwrap();
+        let c = solve(&m, LoadCaseId(0)).shell_results[0]
+            .at_centroid
+            .resultants;
+        assert!(
+            (c.nx - want_n).abs() < 1e-9 * want_n.abs(),
+            "sys nx {}",
+            c.nx
+        );
+        assert!(c.mx.abs() < 1e-6 * want_m.abs(), "sys mx {}", c.mx);
+        // Missing plate rejected.
+        assert!(
+            m.edit_loads(|d| d.plate_temps.push(PlateTemperature {
+                case: 0,
+                plate: 999,
+                t_top: 1.0,
+                t_bottom: 1.0,
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn l2_nodal_body_force_mass_times_accel() {
+        // Cantilever, tip mass 1000 kg, accel -9.81 z → reaction
+        // Rz = +9810 N.  No mass → no load (partial subset).
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(4.0, 0.0, 0.0).unwrap();
+        m.add_member(a, b).unwrap();
+        m.set_support(a, SupportSpec::fixed()).unwrap();
+        m.edit_loads(|d| {
+            d.body_forces.push(NodalBodyForce {
+                case: 0,
+                nodes: Vec::new(),
+                accel: [0.0, 0.0, -9.81],
+            })
+        })
+        .unwrap();
+        assert_eq!(m.body_force_mass(&m.loads().body_forces[0]), [0.0; 3]);
+        assert!(reaction_sum(&m, LoadCaseId(0), Dof3D::Uz).abs() < 1e-9);
+        m.edit_loads(|d| {
+            d.masses.push(NodalMass {
+                node: b.0,
+                m: [1000.0, 1000.0, 1000.0, 0.0, 0.0, 0.0],
+            })
+        })
+        .unwrap();
+        let rz = reaction_sum(&m, LoadCaseId(0), Dof3D::Uz);
+        assert!((rz - 9810.0).abs() < 1e-6, "rz {rz}");
+        // Node-restricted record on the fixed node only: mass there
+        // is none, so still no extra load.
+        m.edit_loads(|d| {
+            d.body_forces.push(NodalBodyForce {
+                case: 0,
+                nodes: vec![a.0],
+                accel: [0.0, 0.0, -9.81],
+            })
+        })
+        .unwrap();
+        let rz = reaction_sum(&m, LoadCaseId(0), Dof3D::Uz);
+        assert!((rz - 9810.0).abs() < 1e-6, "rz {rz}");
+    }
+
+    #[test]
+    fn l2_beam_moment_load_through_model() {
+        // Cantilever L=4, point moment Mz=40 kN·m at the tip (local
+        // z): reaction moment -40 kN·m, no shear.  Distributed
+        // moment 2 kN·m/m uniform: reaction -8 kN·m.
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(4.0, 0.0, 0.0).unwrap();
+        let mem = m.add_member(a, b).unwrap();
+        m.set_support(a, SupportSpec::fixed()).unwrap();
+        m.edit_loads(|d| {
+            d.moment_loads.push(BeamMomentLoad {
+                case: 0,
+                member: mem.0,
+                dir: LoadDir::LocalZ,
+                kind: BeamMomentKind::Point {
+                    xi: 1.0,
+                    m: 40_000.0,
+                },
+            })
+        })
+        .unwrap();
+        let r = solve(&m, LoadCaseId(0));
+        assert!((r.reaction(0, Dof3D::Rz).unwrap() + 40_000.0).abs() < 1e-6);
+        assert!(r.reaction(0, Dof3D::Uy).unwrap().abs() < 1e-6);
+        m.edit_loads(|d| {
+            d.moment_loads[0].kind = BeamMomentKind::Distributed {
+                xi1: 0.0,
+                xi2: 1.0,
+                m1: 2_000.0,
+                m2: 2_000.0,
+            }
+        })
+        .unwrap();
+        let r = solve(&m, LoadCaseId(0));
+        assert!((r.reaction(0, Dof3D::Rz).unwrap() + 8_000.0).abs() < 1e-6);
+        assert!(r.reaction(0, Dof3D::Uy).unwrap().abs() < 1e-6);
+        // Bad span rejected.
+        assert!(
+            m.edit_loads(|d| d.moment_loads.push(BeamMomentLoad {
+                case: 0,
+                member: mem.0,
+                dir: LoadDir::LocalZ,
+                kind: BeamMomentKind::Distributed {
+                    xi1: 0.8,
+                    xi2: 0.2,
+                    m1: 1.0,
+                    m2: 1.0
+                },
+            }))
+            .is_err()
+        );
     }
 }

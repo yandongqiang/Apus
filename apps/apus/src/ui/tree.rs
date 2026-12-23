@@ -33,15 +33,8 @@ pub fn show_model_tree(app: &mut ViewportApp, root: &mut egui::Ui) {
     // comes from the dock layout (`ui::dock`), not a side panel.
     (|ui: &mut egui::Ui| {
         // Compact panel header: leading glyph + label + trailing Hide.
-        theme::panel_header(ui, icons::panel_left, "Tree Menu", |ui| {
-            if ui
-                .button(tr("\u{25c0} Hide"))
-                .on_hover_text(tr("Hide the Project panel"))
-                .clicked()
-            {
-                app.left_panel_collapsed = true;
-            }
-        });
+        // U2: no in-panel Hide (dock tab \u{2715} + title-bar toggle).
+        theme::panel_header(ui, icons::panel_left, "Tree Menu", |_ui| {});
         ui.separator();
         // MIDAS Civil NX Tree Menu tabs (Menu / Tables / Group / Works).
         super::nx::panes::tree_tabs(app, ui);

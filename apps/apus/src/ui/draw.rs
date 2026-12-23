@@ -1127,7 +1127,7 @@ pub fn show_panel(app: &mut ViewportApp, ui: &mut egui::Ui, rect: egui::Rect) {
                     ui.checkbox(&mut app.draw.prefs.show_plane, tr("Plane grid"));
                     ui.checkbox(&mut app.snap_prefs.enabled, tr("Snap (F9)"));
                     if ui.small_button(tr("Snap Settings")).clicked() {
-                        app.snapview.snap_dialog = true;
+                        app.open_preferences(crate::ui::preferences::PrefSection::Snap);
                     }
                 });
                 ui.horizontal(|ui| {

@@ -5,7 +5,6 @@
 
 use apus::i18n::{tr, trf};
 
-use super::dock::DockableWindow;
 use crate::ViewportApp;
 
 /// Draw the settings; returns `true` when something changed (already
@@ -237,23 +236,4 @@ pub fn settings_ui(app: &mut ViewportApp, ui: &mut egui::Ui) -> bool {
     } else {
         false
     }
-}
-
-/// Dialog wrapper.
-pub fn show_window(app: &mut ViewportApp, ctx: &egui::Context) {
-    if !app.view_options_open {
-        return;
-    }
-    let mut open = true;
-    let id = egui::Id::unique("view_options_dialog");
-    egui::Window::new(tr("View Options"))
-        .id(id)
-        .resizable(false)
-        .default_pos(egui::pos2(900.0, 140.0))
-        .dockable(ctx, id, tr("View Options"))
-        .open(&mut open)
-        .show_scrolled(ctx, |ui| {
-            settings_ui(app, ui);
-        });
-    app.view_options_open = open;
 }

@@ -11,10 +11,7 @@ use egui;
 use apus::edit_model::{EditModel, SupportSpec};
 use apus::units::Quantity;
 
-use super::registry::{FILE_MENU, NxTab, Status, TABS};
-use super::ribbon;
 use crate::ViewportApp;
-use crate::ui::module::WorkModule;
 use crate::ui::status::BottomTab;
 use crate::ui::theme;
 use apus::i18n::tr;
@@ -23,14 +20,13 @@ use apus::trf;
 
 // ── Tree Menu ───────────────────────────────────────────────────────────
 
-/// Tabs of the left Tree Menu (Civil NX: Menu / Tables / Group / Works).
+/// Tabs of the left panel.  U2 de-duplication: the Menu tab (a tree
+/// copy of the Ribbon; the command palette covers search) and the
+/// Tables tab (the Table window has its own kind picker) were
+/// removed — only Works (model explorer) and Group remain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TreeTab {
-    /// Every ribbon command as a tree (status-marked).
-    Menu,
-    /// Model / result tables; a click opens the Table window.
-    Tables,
-    /// Structure / boundary / load groups (placeholder).
+    /// Structure / boundary / load groups.
     Group,
     /// The model works tree (existing Model Explorer).
     #[default]
@@ -38,29 +34,22 @@ pub enum TreeTab {
 }
 
 impl TreeTab {
-    pub const ALL: [TreeTab; 4] = [
-        TreeTab::Menu,
-        TreeTab::Tables,
-        TreeTab::Group,
-        TreeTab::Works,
-    ];
+    pub const ALL: [TreeTab; 2] = [TreeTab::Works, TreeTab::Group];
 
     pub const fn label(self) -> &'static str {
         match self {
-            TreeTab::Menu => "Menu",
-            TreeTab::Tables => "Tables",
             TreeTab::Group => "Group",
             TreeTab::Works => "Works",
         }
     }
 }
 
-/// Draw the Tree Menu tab strip.
+/// Draw the left-panel tab strip.
 pub fn tree_tabs(app: &mut ViewportApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         for t in TreeTab::ALL {
             if ui
-                .selectable_label(app.tree_tab == t, theme::body(t.label()))
+                .selectable_label(app.tree_tab == t, theme::body(tr(t.label())))
                 .clicked()
             {
                 app.tree_tab = t;
@@ -69,131 +58,13 @@ pub fn tree_tabs(app: &mut ViewportApp, ui: &mut egui::Ui) {
     });
 }
 
-/// Body of the non-Works Tree Menu tabs.
+/// Body of the non-Works left-panel tab.
 pub fn tree_tab_body(app: &mut ViewportApp, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| match app.tree_tab {
-            TreeTab::Menu => menu_tree(app, ui),
-            TreeTab::Tables => tables_tree(app, ui),
             TreeTab::Group => group_tree(app, ui),
             TreeTab::Works => {}
-        });
-}
-
-fn menu_tree(app: &mut ViewportApp, ui: &mut egui::Ui) {
-    let ctx = ui.ctx().clone();
-    let (d, p, t) = super::registry::status_counts();
-    ui.label(
-        theme::small(trf!(
-            "Civil NX commands: {d} implemented, {p} partial, {t} placeholders",
-            "Civil NX 命令：已实现 {d}，部分实现 {p}，占位 {t}"
-        ))
-        .color(ui.visuals().weak_text_color()),
-    );
-    for tab in std::iter::once(&FILE_MENU).chain(TABS.iter()) {
-        menu_tab_branch(app, ui, &ctx, tab);
-    }
-}
-
-fn menu_tab_branch(app: &mut ViewportApp, ui: &mut egui::Ui, ctx: &egui::Context, tab: &NxTab) {
-    egui::CollapsingHeader::new(trs(tab.name))
-        .id_salt(("nx_menu_tab", tab.name))
-        .show(ui, |ui| {
-            for (m, p) in tab
-                .modes
-                .iter()
-                .flat_map(|m| m.panels.iter().map(move |p| (m, p)))
-            {
-                let title = if m.name.is_empty() {
-                    p.name.to_string()
-                } else {
-                    format!("{} \u{203a} {}", m.name, p.name)
-                };
-                egui::CollapsingHeader::new(title)
-                    .id_salt(("nx_menu_panel", tab.name, m.name, p.name))
-                    .show(ui, |ui| {
-                        for item in p.items {
-                            let weak = ui.visuals().weak_text_color();
-                            let (marker, color) =
-                                ribbon::status_marker(item.status, weak, app.dark_mode)
-                                    .unwrap_or(("\u{2022}", theme::accent(app.dark_mode)));
-                            let font = egui::FontId::proportional(theme::TEXT_BODY);
-                            let mut text = egui::text::LayoutJob::default();
-                            text.append(marker, 0.0, egui::TextFormat::simple(font.clone(), color));
-                            let label_color = if item.status == Status::Todo {
-                                weak
-                            } else {
-                                ui.visuals().text_color()
-                            };
-                            text.append(
-                                item.label,
-                                5.0,
-                                egui::TextFormat::simple(font, label_color),
-                            );
-                            let resp = ui
-                                .add(egui::Label::new(text).sense(egui::Sense::click()))
-                                .on_hover_text(trs(item.status.ui_label()));
-                            if resp.double_clicked() || resp.clicked() {
-                                let path = format!(
-                                    "{} \u{203a} {} \u{203a} {}",
-                                    tab.name, p.name, item.label
-                                );
-                                ribbon::activate(app, ctx, path, *item);
-                            }
-                        }
-                    });
-            }
-        });
-}
-
-fn tables_tree(app: &mut ViewportApp, ui: &mut egui::Ui) {
-    egui::CollapsingHeader::new(tr("Structure Tables"))
-        .default_open(true)
-        .show(ui, |ui| {
-            for kind in TableKind::ALL.into_iter().filter(|k| !k.is_result()) {
-                if ui
-                    .selectable_label(
-                        app.bottom_tab == BottomTab::Table && app.table_kind == kind,
-                        trs(kind.label()),
-                    )
-                    .clicked()
-                {
-                    app.open_table(kind);
-                }
-            }
-        });
-    egui::CollapsingHeader::new(tr("Result Tables"))
-        .default_open(true)
-        .show(ui, |ui| {
-            if ui
-                .selectable_label(false, tr("Displacements / Member Forces"))
-                .on_hover_text(tr("Shown in the Results work area"))
-                .clicked()
-            {
-                app.module = WorkModule::Results;
-            }
-            for kind in [TableKind::ResultReaction, TableKind::ResultBeamForce] {
-                if ui
-                    .selectable_label(
-                        app.bottom_tab == BottomTab::Table && app.table_kind == kind,
-                        trs(kind.label()),
-                    )
-                    .on_hover_text(tr(
-                        "Every load case and combination (envelopes component-wise)",
-                    ))
-                    .clicked()
-                {
-                    app.open_table(kind);
-                }
-            }
-            for name in ["Beam Stress", "Truss Force"] {
-                ui.label(
-                    egui::RichText::new(format!("\u{25cb} {name}"))
-                        .color(ui.visuals().weak_text_color()),
-                )
-                .on_hover_text(tr("Not implemented (planned P6+)"));
-            }
         });
 }
 

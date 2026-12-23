@@ -834,22 +834,9 @@ fn inputs_ui(ui: &mut egui::Ui, d: &mut GenDraft, units: UnitSystem) {
 
 fn vec_row(ui: &mut egui::Ui, label: &str, v: &mut [f64; 3], def: [f64; 3], q: Option<UnitSystem>) {
     ui.label(trs(label));
-    ui.horizontal(|ui| {
-        for (k, ax) in ["X", "Y", "Z"].iter().enumerate() {
-            ui.label(*ax);
-            match q {
-                Some(units) => {
-                    ui.add(
-                        unit_drag(&mut v[k], units, Quantity::Length)
-                            .speed(0.05 * units.factor(Quantity::Length)),
-                    );
-                }
-                None => {
-                    ui.add(egui::DragValue::new(&mut v[k]).speed(0.05).max_decimals(4));
-                }
-            }
-        }
-    });
+    // U2: one `x, y, z` field (display units when `q` is set).
+    let factor = q.map_or(1.0, |units| units.factor(Quantity::Length));
+    crate::ui::coord::vec3_field_scaled(ui, ("gen_vec", label), v, factor);
     if theme::reset_button(ui, *v != def) {
         *v = def;
     }

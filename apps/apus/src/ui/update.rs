@@ -98,7 +98,7 @@ impl ViewportApp {
 
     /// Manual check from the About dialog / command palette.
     pub(crate) fn check_updates_now(&mut self, ctx: &egui::Context) {
-        self.open_about();
+        self.open_preferences(crate::ui::preferences::PrefSection::Updates);
         self.start_update_check(true, ctx);
     }
 

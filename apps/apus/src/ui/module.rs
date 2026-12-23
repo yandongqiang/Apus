@@ -1,13 +1,9 @@
-//! MIDAS-style work modules and the top module tab strip.
+//! MIDAS-style work modules (U2 removed the module tab strip;
+//! the Ribbon tab drives the module).
 //!
 //! A [`WorkModule`] is the coarse-grained task the user is currently
 //! performing.  The active module selects which inspector sections are
 //! shown.  Modules are *not* documents — there is still exactly one model.
-
-use egui;
-
-use super::theme;
-use crate::ViewportApp;
 
 /// The active work module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -26,16 +22,7 @@ pub enum WorkModule {
 }
 
 impl WorkModule {
-    /// All modules in tab order.
-    pub const ALL: [WorkModule; 5] = [
-        WorkModule::Model,
-        WorkModule::Section,
-        WorkModule::Load,
-        WorkModule::Analysis,
-        WorkModule::Results,
-    ];
-
-    /// Short tab label.
+    /// Short label (command id / palette).
     pub const fn label(self) -> &'static str {
         match self {
             WorkModule::Model => "Model",
@@ -45,20 +32,4 @@ impl WorkModule {
             WorkModule::Results => "Results",
         }
     }
-}
-
-/// Draw the module tab strip as a top panel.
-pub fn show_module_tabs(app: &mut ViewportApp, root: &mut egui::Ui) {
-    egui::Panel::top("module_tabs").show(root, |ui| {
-        ui.horizontal(|ui| {
-            ui.add_space(2.0);
-            for module in WorkModule::ALL {
-                let selected = app.module == module;
-                let text = theme::header(module.label());
-                if ui.add(egui::Button::selectable(selected, text)).clicked() {
-                    app.module = module;
-                }
-            }
-        });
-    });
 }

@@ -1,37 +1,21 @@
-//! Centre-scoped Output dock (Problems / Solver Log / History) plus the thin
-//! status line.
+//! Output dock (Messages / History) plus the thin status line.
 //!
-//! Phase 159-B introduced the three purpose-built dock tabs; Phase 159-B2/C
-//! **scoped the dock to the centre workspace**: [`show_output_dock`] lays the
-//! panel out *inside* the caller's `Ui` with
-//! [`egui::Panel::bottom`]`::show_inside`, so its left/right edges
-//! align exactly with the centre workspace (between the left Project panel and
-//! the right auxiliary panel) instead of spanning the whole window.  The
-//! compositional entry point is `ui::workspace::show_center_workspace`.
-//!
-//! * **Problems** — the warning / error diagnostics from the message stream;
-//! * **Solver Log** — the informational messages (analysis / solve output);
-//! * **History** — the edit history, newest first, with a short label per
-//!   committed edit.
-//!
-//! (The former temporary **Results** tab was retired in 159-C: the tabular
-//! results now live in the centre workspace, shown when the **Results** work
-//! module is active — see `ui::workspace`.)
-//!
-//! [`show_status_line`] is the separate, always-visible one-line status strip.
-//! It is a **root-level** bottom panel, added before the side panels, so it
-//! spans the full window width and sits *outside* the main workspace; it also
-//! carries a problem count and the output-dock collapse toggle so diagnostics
-//! remain visible while the dock is collapsed.
+//! U2 merged the former Problems + Solver Log tabs into one
+//! **Messages** tab with level filter chips; **History** stays.
+//! The Table is a centre dock tab beside the Workspace.
+//! [`show_status_line`] is the separate, always-visible one-line
+//! status strip spanning the full window width; it carries a
+//! problem count and the output-dock collapse toggle.
 
 use egui;
 
 use apus::app_state::{AnalysisStatus, AppMessage, MessageLevel};
 use apus::selection::{SelectionSet, SelectionState};
 
-use super::icons::{self, IconFn};
+use super::icons;
+#[cfg(test)]
+use super::icons::IconFn;
 use super::layout;
-use super::module::WorkModule;
 use super::theme::{self, TextPalette};
 use crate::ViewportApp;
 use apus::i18n::tr;
@@ -52,6 +36,7 @@ pub enum BottomTab {
     Table,
 }
 
+#[cfg(test)]
 impl BottomTab {
     const ALL: [BottomTab; 4] = [
         BottomTab::Problems,
@@ -173,70 +158,65 @@ pub(crate) fn show_output_dock(app: &mut ViewportApp, ui: &mut egui::Ui) {
     (|ui: &mut egui::Ui| {
         ui.horizontal(|ui| {
             ui.set_min_height(theme::ROW_HEIGHT);
-            // The Table is its own dock tab now (`ui::dock::Pane::Table`).
-            for tab in BottomTab::ALL
-                .into_iter()
-                .filter(|t| *t != BottomTab::Table)
+            // U2: Problems + Solver Log merged into one Messages tab
+            // with level filter chips; History stays.  (Table is a
+            // centre dock tab beside the Workspace.)
+            let on_messages = app.bottom_tab != BottomTab::History;
+            let label = trf!("Messages ({})", "消息（{}）", app.messages.len());
+            if icons::icon_text_button(ui, icons::problems, &label, on_messages, true)
+                .on_hover_text(tr("All messages, filterable by level"))
+                .clicked()
             {
-                let label = match tab {
-                    BottomTab::Problems => trf!("Problems ({})", "问题（{}）", problem_count(app)),
-                    BottomTab::History => {
-                        trf!("History ({})", "历史（{}）", app.history.undo_depth())
-                    }
-                    _ => apus::i18n::tr(tab.label()).to_string(),
-                };
-                let selected = app.bottom_tab == tab
-                    || (tab == BottomTab::Problems && app.bottom_tab == BottomTab::Table);
-                let response = icons::icon_text_button(ui, tab.icon(), &label, selected, true);
-                if response.clicked() {
-                    app.bottom_tab = tab;
-                }
-                if response.hovered() {
-                    response.on_hover_text(trs(tab_hint(tab)));
-                }
+                app.bottom_tab = BottomTab::Problems;
             }
-            // Per-tab clear action (Problems / Solver Log only).
-            match app.bottom_tab {
-                BottomTab::Problems if problem_count(app) > 0 => {
-                    ui.separator();
-                    if ui
-                        .button(tr("Clear"))
-                        .on_hover_text(tr("Clear warning / error messages"))
-                        .clicked()
-                    {
-                        app.messages.retain(|m| !is_problem(m));
-                    }
-                }
-                BottomTab::SolverLog => {
-                    ui.separator();
-                    if ui
-                        .button(tr("Clear"))
-                        .on_hover_text(tr("Clear informational messages"))
-                        .clicked()
-                    {
-                        app.messages.retain(|m| is_problem(m));
-                    }
-                }
-                _ => {}
+            let label = trf!("History ({})", "历史（{}）", app.history.undo_depth());
+            if icons::icon_text_button(
+                ui,
+                icons::history,
+                &label,
+                app.bottom_tab == BottomTab::History,
+                true,
+            )
+            .on_hover_text(tr("Edit history (newest first)"))
+            .clicked()
+            {
+                app.bottom_tab = BottomTab::History;
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button(tr("\u{25bc} Hide"))
-                    .on_hover_text(tr("Hide the Output dock (Ctrl+M)"))
-                    .clicked()
+            if on_messages {
+                ui.separator();
+                for (f, en, zh) in [
+                    (0u8, "All", "全部"),
+                    (1, "Problems", "问题"),
+                    (2, "Warnings", "警告"),
+                    (3, "Errors", "错误"),
+                    (4, "Info", "信息"),
+                ] {
+                    let text = if apus::i18n::lang() == apus::i18n::Lang::Zh {
+                        zh
+                    } else {
+                        en
+                    };
+                    if ui.selectable_label(app.message_filter == f, text).clicked() {
+                        app.message_filter = f;
+                    }
+                }
+                if !app.messages.is_empty()
+                    && ui
+                        .button(tr("Clear"))
+                        .on_hover_text(tr("Clear messages"))
+                        .clicked()
                 {
-                    app.bottom_dock_collapsed = true;
+                    app.messages.clear();
                 }
-            });
+            }
         });
         ui.separator();
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| match app.bottom_tab {
-                BottomTab::Problems | BottomTab::Table => problems_view(app, ui),
-                BottomTab::SolverLog => solver_log_view(app, ui),
                 BottomTab::History => history_view(app, ui),
+                _ => messages_view(app, ui),
             });
 
         // Publish the live dock height for layout-preset persistence
@@ -251,6 +231,7 @@ pub(crate) fn show_output_dock(app: &mut ViewportApp, ui: &mut egui::Ui) {
 }
 
 /// Tooltip for a dock tab button.
+#[cfg(test)]
 fn tab_hint(tab: BottomTab) -> &'static str {
     match tab {
         BottomTab::Problems => "Warnings and errors",
@@ -288,29 +269,26 @@ fn collapse_toggle(app: &mut ViewportApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Problems tab: warnings and errors, colour-coded.
-fn problems_view(app: &ViewportApp, ui: &mut egui::Ui) {
+/// Messages tab: one stream, filtered by level chips (U2 merge of
+/// the former Problems / Solver Log tabs).
+fn messages_view(app: &ViewportApp, ui: &mut egui::Ui) {
     let text = TextPalette::for_theme(app.dark_mode);
-    if problem_count(app) == 0 {
-        ui.label(egui::RichText::new(tr("(no problems)")).color(text.help));
-        return;
-    }
-    for msg in app.messages.iter().filter(|m| is_problem(m)) {
+    let keep = |m: &AppMessage| match app.message_filter {
+        1 => is_problem(m),
+        2 => m.level == MessageLevel::Warning,
+        3 => m.level == MessageLevel::Error,
+        4 => !is_problem(m),
+        _ => true,
+    };
+    let mut any = false;
+    for msg in app.messages.iter().filter(|m| keep(m)) {
+        any = true;
         let (color, prefix) = match msg.level {
             MessageLevel::Error => (text.error, "\u{2717} "),
-            _ => (text.stale, "\u{26a0} "),
+            MessageLevel::Warning => (text.stale, "\u{26a0} "),
+            _ => (text.label, ""),
         };
-        ui.label(egui::RichText::new(format!("{prefix}{}", msg.text)).color(color));
-    }
-}
-
-/// Solver Log tab: informational messages.
-fn solver_log_view(app: &ViewportApp, ui: &mut egui::Ui) {
-    let text = TextPalette::for_theme(app.dark_mode);
-    let mut any = false;
-    for msg in app.messages.iter().filter(|m| !is_problem(m)) {
-        any = true;
-        ui.label(egui::RichText::new(trs(&msg.text)).color(text.label));
+        ui.label(egui::RichText::new(format!("{prefix}{}", trs(&msg.text))).color(color));
     }
     if !any {
         ui.label(egui::RichText::new(tr("(no messages)")).color(text.help));
@@ -479,14 +457,7 @@ fn status_line(app: &mut ViewportApp, ui: &mut egui::Ui) {
             }
             ui.label(theme::body(format!("\u{26a0} {warnings}")).color(text.stale));
         }
-        if !medium {
-            ui.separator();
-            ui.label(theme::body(trf!(
-                "Module: {}",
-                "模块：{}",
-                apus::i18n::tr(WorkModule::label(app.module))
-            )));
-        }
+        // U2: module display removed (the Ribbon tab already shows it).
         if !compact {
             ui.separator();
             // M1: modeling / selection mode indicator (click toggles).

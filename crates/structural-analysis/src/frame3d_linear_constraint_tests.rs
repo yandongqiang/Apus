@@ -187,21 +187,20 @@ fn modal_model() -> (FrameModel3D, MassInput) {
 fn modal_participation_arbitrary_coefficient() {
     // u_s = 2 u_m, springs k, masses m each: K_red = 5k,
     // M_red = 5m, omega = sqrt(k/m) = 100 rad/s.
-    // Gamma_TX = phi^T C^T M r: C^T M r (master) = m + 2m = 3m,
-    // phi_m = 1/sqrt(5m) => Gamma = 3 sqrt(m/5), eff = 9m/5.
-    // total_mass keeps r_free^T M_r r_free = 5m (documented: the
-    // ground field does not satisfy the constraint, so the ratio
-    // 1.8m/5m need not be 100 %).
+    // Gamma_TX = phi^T M_r r_free: M_r = 5m, phi_m = 1/sqrt(5m)
+    // => Gamma = sqrt(5m), eff = 5m = total_mass (the single mode
+    // carries 100 %; the ground-motion load C^T M r = 3m is a
+    // different vector, used by time history, not participation).
     let (m, mass) = modal_model();
     let r = modal_analysis(&m, &mass, 1, EigenOptions::default()).unwrap();
     close(r.omega[0], 100.0, 1e-6, "omega = sqrt(k/m)");
     close(
         r.participation[0][0].abs(),
-        3.0 * (1000.0f64 / 5.0).sqrt(),
+        (5000.0f64).sqrt(),
         1e-6,
-        "Gamma_TX = 3 sqrt(m/5)",
+        "Gamma_TX = sqrt(5m)",
     );
-    close(r.effective_mass[0][0], 1800.0, 1e-3, "eff mass = 9m/5");
+    close(r.effective_mass[0][0], 5000.0, 1e-3, "eff mass = 5m");
     close(
         r.total_mass[0],
         5000.0,

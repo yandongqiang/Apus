@@ -330,6 +330,7 @@ fn sturm_check_counts_match() {
     // Simply supported beam: computed modes pass the check.
     let m = beam(&[20.0], 16, true);
     let mass = MassInput {
+        density_mass_factor: 1.0,
         member_line_mass: vec![3.0; m.n_members()],
         consistent: true,
         directions: [true; 3],
@@ -379,6 +380,7 @@ fn sturm_retry_recovers_missed_modes_on_three_span_girder() {
         }
     }
     let mass = MassInput {
+        density_mass_factor: 1.0,
         member_line_mass: vec![2500.0 * 6.5; m.n_members()],
         consistent: true,
         directions: [true; 3],

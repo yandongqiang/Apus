@@ -23,6 +23,7 @@ fn sdof() -> (FrameModel3D, MassInput, f64, f64) {
         model.fix_dof(1, dof, 0.0).unwrap();
     }
     let mass = MassInput {
+        density_mass_factor: 1.0,
         member_line_mass: vec![0.0],
         consistent: false,
         directions: [true; 3],
@@ -138,6 +139,7 @@ fn modal_matches_direct_ground_motion() {
     model.fix_node(0).unwrap();
     model.fix_node(1).unwrap();
     let mass = MassInput {
+        density_mass_factor: 1.0,
         member_line_mass: vec![50.0; 3],
         consistent: true,
         directions: [true; 3],

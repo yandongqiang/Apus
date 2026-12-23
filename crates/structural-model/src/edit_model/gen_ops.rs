@@ -161,6 +161,7 @@ impl EditModel {
                 thickness: t,
                 material: mat.map(|m| m.0),
                 kind,
+                edge_releases: [false; 4],
             });
             out.push(id);
         }

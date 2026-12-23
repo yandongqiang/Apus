@@ -1292,6 +1292,7 @@ impl Builder {
                 thickness,
                 material: material.map(|m| m.0),
                 kind: Default::default(),
+                edge_releases: [false; 4],
             });
             made += 1;
         }
@@ -1876,6 +1877,7 @@ END-ISO-10303-21;
             thickness: 0.25,
             material: None,
             kind: Default::default(),
+            edge_releases: [false; 4],
         });
         plates.next_id = 2;
         m.set_plates(plates).unwrap();

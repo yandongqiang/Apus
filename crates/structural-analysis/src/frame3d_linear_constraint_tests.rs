@@ -172,6 +172,7 @@ fn modal_model() -> (FrameModel3D, MassInput) {
     let mut m = spring_nodes(2);
     m.add_linear_constraint(lc(1, vec![(0, 0, 2.0)])).unwrap();
     let mass = MassInput {
+        density_mass_factor: 1.0,
         member_line_mass: vec![],
         consistent: false,
         directions: [true; 3],

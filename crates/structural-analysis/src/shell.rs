@@ -58,6 +58,28 @@
 //! - Fibre stresses `σ = N/t ± 6M/t²` (top `+`), von Mises
 //!   `√(σx² − σxσy + σy² + 3τxy²)` (plane stress at the faces).
 //!
+//! # Plate end (edge) releases — B3c, partial
+//!
+//! [`ShellElement3D::with_edge_releases`] hinges selected edges: the
+//! rotation about the edge tangent `θ_s = t_x·θx + t_y·θy` at the two
+//! corner nodes of a released edge is condensed out of the local
+//! stiffness by the generalised Schur complement
+//! `K' = K − K·A·(AᵀKA)⁻¹·AᵀK` (columns of `A` = the corner `θ_s`
+//! directions), thermal equivalent loads are projected the same way,
+//! and recovery reconstructs `u_int = u − Aδ` before evaluating
+//! resultants.  This is a **weak-form (nodal generalised-moment) edge
+//! hinge**, not a distributed hinge: only the two corner moments about
+//! the edge tangent vanish in the integral sense, the edge-normal
+//! moment `M_n` at mid-edge is generally non-zero on coarse meshes
+//! (it shrinks under refinement along the edge), and the adjacent
+//! edges sharing a corner are partly softened there.  Under the Thick
+//! (MITC) formulation `θ_s` also enters the assumed transverse-shear
+//! tying, so a release additionally softens the along-edge shear /
+//! torsion; the Thin (DKQ/DKT) formulation has no such coupling.
+//! Mass is not condensed (rotary inertia stays on the nodes), and
+//! only hinges are offered — no edge springs.  Pressure / self-weight
+//! loads are translational, so `Aᵀf = 0` and they are unchanged.
+//!
 //! # Loads and mass
 //!
 //! Uniform pressure / traction and self-weight are lumped with the
@@ -149,6 +171,10 @@ pub struct ShellElement3D {
     formulation: ShellFormulation,
     drilling_factor: f64,
     local_x_ref: Option<[f64; 3]>,
+    /// B3c plate end releases: edge `i` (nodes `i → (i+1) % n`) hinged
+    /// about its tangent at both corners.  Index 3 is unused (and must
+    /// be `false`) for triangles.
+    edge_releases: [bool; 4],
 }
 
 /// Geometry of a flat shell facet in its local frame.
@@ -895,6 +921,7 @@ impl ShellElement3D {
             formulation,
             drilling_factor: DEFAULT_DRILLING_FACTOR,
             local_x_ref: None,
+            edge_releases: [false; 4],
         })
     }
 
@@ -963,6 +990,36 @@ impl ShellElement3D {
         }
         self.local_x_ref = Some(dir);
         Ok(self)
+    }
+
+    /// Hinge the selected edges about their tangents (B3c *Plate End
+    /// Release*, partial — see the module docs for the weak-form
+    /// meaning and its error directions).  Edge `i` runs from node
+    /// `i` to node `(i + 1) % n` in element node order; index 3 must
+    /// be `false` for a triangle.
+    ///
+    /// # Errors
+    ///
+    /// [`FemError::InvalidInput`] when index 3 is set on a triangle.
+    pub fn with_edge_releases(mut self, releases: [bool; 4]) -> Result<Self, FemError> {
+        if self.n == 3 && releases[3] {
+            return Err(FemError::InvalidInput(
+                "triangle shell has no edge 4 (index 3) to release".into(),
+            ));
+        }
+        self.edge_releases = releases;
+        Ok(self)
+    }
+
+    /// Edge releases `[edge 1→2, 2→3, 3→4, 4→1]` (triangle: the
+    /// first three; index 3 always `false`).
+    pub fn edge_releases(&self) -> [bool; 4] {
+        self.edge_releases
+    }
+
+    /// `true` when any edge is released.
+    pub fn has_edge_releases(&self) -> bool {
+        self.edge_releases.iter().any(|&r| r)
     }
 
     /// Node indices (3 or 4).
@@ -1131,12 +1188,23 @@ impl ShellElement3D {
     }
 
     /// Element stiffness in the **local** frame (`6n × 6n`, DOF order
-    /// `6·i + [u, v, w, θx, θy, θz]`).
+    /// `6·i + [u, v, w, θx, θy, θz]`), with any plate end (edge)
+    /// releases condensed out (B3c, see the module docs).
     ///
     /// # Errors
     ///
-    /// Invalid geometry (non-positive Jacobian).
+    /// Invalid geometry (non-positive Jacobian), or a singular edge
+    /// release condensation.
     pub fn local_stiffness(&self, geom: &ShellGeometry) -> Result<Vec<Vec<f64>>, FemError> {
+        let k = self.local_stiffness_raw(geom)?;
+        match self.release_condensation(geom, &k)? {
+            None => Ok(k),
+            Some(c) => Ok(c.condense_matrix(&k)),
+        }
+    }
+
+    /// Uncondensed local stiffness (before edge releases).
+    fn local_stiffness_raw(&self, geom: &ShellGeometry) -> Result<Vec<Vec<f64>>, FemError> {
         let xy = &geom.local_xy;
         let n = self.n;
         let nd = 6 * n;
@@ -1176,6 +1244,66 @@ impl ShellElement3D {
             }
         }
         Ok(k)
+    }
+
+    /// Generalised condensation data for the released edges, or
+    /// `None` when nothing is released.  Columns of `a` are the
+    /// corner rotation-about-edge-tangent directions in local DOFs;
+    /// `ka = K·a`; `inv = (aᵀKa)⁻¹`.
+    fn release_condensation(
+        &self,
+        geom: &ShellGeometry,
+        k: &[Vec<f64>],
+    ) -> Result<Option<ReleaseCond>, FemError> {
+        if !self.has_edge_releases() {
+            return Ok(None);
+        }
+        let n = self.n;
+        let nd = 6 * n;
+        let xy = &geom.local_xy;
+        let mut a: Vec<Vec<f64>> = Vec::new();
+        for e in 0..n {
+            if !self.edge_releases[e] {
+                continue;
+            }
+            let (i, j) = (e, (e + 1) % n);
+            let t = [xy[j][0] - xy[i][0], xy[j][1] - xy[i][1]];
+            let l = (t[0] * t[0] + t[1] * t[1]).sqrt();
+            if !(l > 0.0) {
+                return Err(FemError::InvalidModel(format!(
+                    "shell edge {} has zero length, cannot release it",
+                    e + 1
+                )));
+            }
+            let t = [t[0] / l, t[1] / l];
+            for c in [i, j] {
+                let mut col = vec![0.0; nd];
+                col[6 * c + 3] = t[0];
+                col[6 * c + 4] = t[1];
+                a.push(col);
+            }
+        }
+        let m = a.len();
+        // ka = K·a (nd × m), ata = aᵀ·ka (m × m).
+        let mut ka = vec![vec![0.0; m]; nd];
+        for (j, col) in a.iter().enumerate() {
+            for r in 0..nd {
+                ka[r][j] = (0..nd).map(|c| k[r][c] * col[c]).sum();
+            }
+        }
+        let mut ata = vec![vec![0.0; m]; m];
+        for i in 0..m {
+            for j in 0..m {
+                ata[i][j] = (0..nd).map(|r| a[i][r] * ka[r][j]).sum();
+            }
+        }
+        let inv = invert_small(&ata).ok_or_else(|| {
+            FemError::InvalidModel(
+                "plate edge release condensation is singular (released corner rotations carry no bending stiffness)"
+                    .into(),
+            )
+        })?;
+        Ok(Some(ReleaseCond { a, ka, inv }))
     }
 
     /// Element stiffness in **global** axes (`6n × 6n`, DOF order
@@ -1257,6 +1385,34 @@ impl ShellElement3D {
             )));
         }
         let g = self.geometry(coords)?;
+        let mut fl = self.thermal_loads_local(&g, strain, curv)?;
+        if self.has_edge_releases() {
+            // B3c: project the equivalent load through the release
+            // condensation, f' = f − KA(AᵀKA)⁻¹Aᵀf.
+            let k = self.local_stiffness_raw(&g)?;
+            if let Some(c) = self.release_condensation(&g, &k)? {
+                fl = c.project_vec(&fl);
+            }
+        }
+        // Local -> global per 3-block: g = Rᵀ f (rows of R = local axes).
+        let nd = 6 * self.n;
+        let r = &g.axes;
+        let mut f = vec![0.0; nd];
+        for b in 0..2 * self.n {
+            for c in 0..3 {
+                f[3 * b + c] = (0..3).map(|a| r[a][c] * fl[3 * b + a]).sum();
+            }
+        }
+        Ok(f)
+    }
+
+    /// Uncondensed thermal equivalent load in the local frame.
+    fn thermal_loads_local(
+        &self,
+        g: &ShellGeometry,
+        strain: f64,
+        curv: f64,
+    ) -> Result<Vec<f64>, FemError> {
         let n = self.n;
         let nd = 6 * n;
         let dm = self.d_membrane();
@@ -1276,15 +1432,7 @@ impl ShellElement3D {
                 fl[a] += wt * (nm * (m[0][a] + m[1][a]) + mm * (kb[0][a] + kb[1][a]));
             }
         }
-        // Local -> global per 3-block: g = Rᵀ f (rows of R = local axes).
-        let r = &g.axes;
-        let mut f = vec![0.0; nd];
-        for b in 0..2 * n {
-            for c in 0..3 {
-                f[3 * b + c] = (0..3).map(|a| r[a][c] * fl[3 * b + a]).sum();
-            }
-        }
-        Ok(f)
+        Ok(fl)
     }
 
     fn traction_loads(&self, g: &ShellGeometry, q: [f64; 3]) -> Result<Vec<f64>, FemError> {
@@ -1404,6 +1552,31 @@ impl ShellElement3D {
         for b in 0..2 * n {
             for a in 0..3 {
                 ul[3 * b + a] = (0..3).map(|c| r[a][c] * u[3 * b + c]).sum();
+            }
+        }
+        if self.has_edge_releases() {
+            // B3c recovery reconstruction: u_int = u − Aδ with
+            // δ = (AᵀKA)⁻¹Aᵀ(Ku − f_thermal), so the released corner
+            // generalised moments vanish instead of being read off
+            // the nodal rotations.
+            let k = self.local_stiffness_raw(&g)?;
+            if let Some(c) = self.release_condensation(&g, &k)? {
+                let fth = if strain != 0.0 || curv != 0.0 {
+                    self.thermal_loads_local(&g, strain, curv)?
+                } else {
+                    vec![0.0; 6 * n]
+                };
+                let ku: Vec<f64> = k
+                    .iter()
+                    .map(|row| row.iter().zip(&ul).map(|(a, x)| a * x).sum())
+                    .collect();
+                let resid: Vec<f64> = ku.iter().zip(&fth).map(|(a, b)| a - b).collect();
+                let d = c.delta(&resid);
+                for (j, col) in c.a.iter().enumerate() {
+                    for r in 0..6 * n {
+                        ul[r] -= col[r] * d[j];
+                    }
+                }
             }
         }
         let xy = &g.local_xy;
@@ -1537,6 +1710,114 @@ fn linear_fit_gradient(pos: &[[f64; 2]], vals: &[f64]) -> [f64; 2] {
         return [0.0, 0.0];
     }
     [(syy * sxv - sxy * syv) / det, (sxx * syv - sxy * sxv) / det]
+}
+
+/// B3c edge-release generalised condensation (see module docs):
+/// `K' = K − ka·inv·aᵀK`, load projection `f' = f − ka·inv·aᵀf`,
+/// recovery `u_int = u − a·δ`, `δ = inv·aᵀ(Ku − f)`.
+struct ReleaseCond {
+    a: Vec<Vec<f64>>,
+    ka: Vec<Vec<f64>>,
+    inv: Vec<Vec<f64>>,
+}
+
+impl ReleaseCond {
+    fn condense_matrix(&self, k: &[Vec<f64>]) -> Vec<Vec<f64>> {
+        let nd = k.len();
+        let m = self.a.len();
+        // b = inv·aᵀK (m × nd)
+        let mut b = vec![vec![0.0; nd]; m];
+        for i in 0..m {
+            for c in 0..nd {
+                b[i][c] = (0..m)
+                    .map(|j| self.inv[i][j] * (0..nd).map(|r| self.a[j][r] * k[r][c]).sum::<f64>())
+                    .sum();
+            }
+        }
+        let mut out = k.to_vec();
+        for r in 0..nd {
+            for c in 0..nd {
+                out[r][c] -= (0..m).map(|j| self.ka[r][j] * b[j][c]).sum::<f64>();
+            }
+        }
+        // Symmetrise round-off (K' is symmetric in exact arithmetic).
+        for r in 0..nd {
+            for c in r + 1..nd {
+                let v = 0.5 * (out[r][c] + out[c][r]);
+                out[r][c] = v;
+                out[c][r] = v;
+            }
+        }
+        out
+    }
+
+    /// `f − ka·inv·aᵀf` (equivalent-load projection).
+    fn project_vec(&self, f: &[f64]) -> Vec<f64> {
+        let d = self.delta(f);
+        f.iter()
+            .enumerate()
+            .map(|(r, &v)| v - (0..self.a.len()).map(|j| self.ka[r][j] * d[j]).sum::<f64>())
+            .collect()
+    }
+
+    /// `δ = inv·aᵀ·v`.
+    fn delta(&self, v: &[f64]) -> Vec<f64> {
+        let m = self.a.len();
+        (0..m)
+            .map(|i| {
+                (0..m)
+                    .map(|j| {
+                        self.inv[i][j] * self.a[j].iter().zip(v).map(|(a, x)| a * x).sum::<f64>()
+                    })
+                    .sum()
+            })
+            .collect()
+    }
+}
+
+/// Inverse of a small dense matrix (Gauss–Jordan, partial pivoting);
+/// `None` when (numerically) singular.
+fn invert_small(m: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let n = m.len();
+    let scale = m.iter().flatten().fold(0.0f64, |s, v| s.max(v.abs()));
+    if !(scale > 0.0) {
+        return None;
+    }
+    let mut a: Vec<Vec<f64>> = m
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mut r = row.clone();
+            r.extend((0..n).map(|j| if i == j { 1.0 } else { 0.0 }));
+            r
+        })
+        .collect();
+    for col in 0..n {
+        let piv = (col..n).max_by(|&x, &y| {
+            a[x][col]
+                .abs()
+                .partial_cmp(&a[y][col].abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })?;
+        if a[piv][col].abs() <= 1e-12 * scale {
+            return None;
+        }
+        a.swap(col, piv);
+        let d = a[col][col];
+        for v in a[col].iter_mut() {
+            *v /= d;
+        }
+        for row in 0..n {
+            if row != col && a[row][col] != 0.0 {
+                let f = a[row][col];
+                for c in 0..2 * n {
+                    let p = a[col][c];
+                    a[row][c] -= f * p;
+                }
+            }
+        }
+    }
+    Some(a.into_iter().map(|r| r[n..].to_vec()).collect())
 }
 
 /// `Tᵀ K T` with `T = diag(R, R, …)` (rows of `R` = local axes).

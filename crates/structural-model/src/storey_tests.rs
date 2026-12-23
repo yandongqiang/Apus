@@ -151,6 +151,7 @@ fn hydrostatic_resultant_analytic() {
         thickness: 0.3,
         material: None,
         kind: Default::default(),
+        edge_releases: [false; 4],
     });
     m.set_plates(pd).unwrap();
     let mut load = PlaneLoad::new(1, 0);

@@ -174,6 +174,11 @@ fn detail_label(detail: CheckDetail) -> String {
         CheckDetail::UnsharedEnd(id) => {
             trf!("end node N{} not shared", "端节点 N{} 未共享", id)
         }
+        CheckDetail::ReleasedEdgeRotation(id) => trf!(
+            "node N{} rotation about a released plate edge has no stiffness",
+            "节点 N{} 绕已释放板边的转角无刚度",
+            id
+        ),
     }
 }
 

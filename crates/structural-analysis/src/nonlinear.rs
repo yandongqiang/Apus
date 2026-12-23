@@ -3992,6 +3992,7 @@ mod tests {
     }
     fn th_mass(m: f64) -> super::super::MassInput {
         super::super::MassInput {
+            density_mass_factor: 1.0,
             member_line_mass: Vec::new(),
             consistent: false,
             directions: [true; 3],

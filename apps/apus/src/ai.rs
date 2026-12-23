@@ -1903,6 +1903,18 @@ pub enum AiCommand {
     /// (rejected when the slave DOF is already constrained); with
     /// `id` replaces that constraint.  `delete: true` removes the
     /// constraint with `id`, or the one on the slave DOF.
+    /// B3c plate end (edge) release: hinge selected edges of the
+    /// given plates about their tangents.  `edges` is
+    /// `[edge1, edge2, edge3, edge4]` (edge i: node i → node i+1 in
+    /// element node order; triangles have edges 1–3), `true` =
+    /// released, `false` = rigid, null = keep.  Weak-form corner
+    /// hinge (partial): mid-edge normal moment need not vanish on
+    /// coarse meshes; no edge springs.
+    SetPlateRelease {
+        plates: Vec<u32>,
+        #[serde(default)]
+        edges: Option<[Option<bool>; 4]>,
+    },
     LinearConstraint {
         #[serde(default)]
         id: Option<u32>,
@@ -2441,6 +2453,7 @@ impl AiCommand {
             AiCommand::GeneralLink { .. } => "general_link",
             AiCommand::SetEndRelease { .. } => "set_end_release",
             AiCommand::LinearConstraint { .. } => "linear_constraint",
+            AiCommand::SetPlateRelease { .. } => "set_plate_release",
             AiCommand::NodalLoad { .. } => "nodal_load",
             AiCommand::ElementLoad { .. } => "element_load",
             AiCommand::DeleteElements { .. } => "delete_elements",
@@ -2563,6 +2576,7 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         ],
         "set_end_release" => &["op", "elements", "fixity", "stiffness_kn_m_rad"],
         "linear_constraint" => &["op", "id", "slave_node", "slave_dof", "terms", "delete"],
+        "set_plate_release" => &["op", "plates", "edges"],
         "nodal_load" => &["op", "node", "fx", "fy", "fz", "mx", "my", "mz"],
         "element_load" => &["op", "element", "qx", "qy", "qz"],
         "delete_elements" => &["op", "elements", "plates"],
@@ -3253,6 +3267,21 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                         ));
                     }
                 }
+            }
+            Ok(())
+        }
+        AiCommand::SetPlateRelease { plates, edges } => {
+            if plates.is_empty() {
+                return Err(tr("set_plate_release needs at least one plate").to_string());
+            }
+            check_id_list(plates.len())?;
+            let Some(edges) = edges else {
+                return Err(
+                    tr("set_plate_release needs edges [edge1,edge2,edge3,edge4]").to_string(),
+                );
+            };
+            if edges.iter().all(|e| e.is_none()) {
+                return Err(tr("set_plate_release edges are all null (nothing to set)").to_string());
             }
             Ok(())
         }
@@ -5181,6 +5210,36 @@ pub fn apply_batch_with_mesh(
                     "End release on {} element(s): {}",
                     "{} 个单元的杆端释放：{}",
                     ids.len(),
+                    desc.join(", ")
+                ));
+            }
+            AiCommand::SetPlateRelease { plates, edges } => {
+                let edges = edges.as_ref().expect("validated");
+                for pid in plates {
+                    let mut cur = m.plate_edge_releases(*pid).ok_or_else(|| {
+                        step(trf!(
+                            "set_plate_release: plate {pid} does not exist",
+                            "set_plate_release：板单元 {pid} 不存在"
+                        ))
+                    })?;
+                    for e in 0..4 {
+                        if let Some(on) = edges[e] {
+                            cur[e] = on;
+                        }
+                    }
+                    m.set_plate_edge_releases(*pid, cur)
+                        .map_err(|e| step(e.message()))?;
+                }
+                let desc: Vec<String> = (0..4)
+                    .filter_map(|e| {
+                        edges[e]
+                            .map(|on| format!("edge{}={}", e + 1, if on { "pin" } else { "rigid" }))
+                    })
+                    .collect();
+                lines.push(trf!(
+                    "Plate end release on {} plate(s): {}",
+                    "{} 个板单元的板端释放：{}",
+                    plates.len(),
                     desc.join(", ")
                 ));
             }
@@ -7838,6 +7897,31 @@ pub fn model_summary(model: &EditModel) -> String {
         }
     }
     {
+        // B3c plate edge releases (capped detail).
+        let released: Vec<_> = model
+            .plates()
+            .plates
+            .iter()
+            .filter(|p| p.has_edge_releases())
+            .collect();
+        if released.is_empty() {
+            out.push_str("plate edge releases: none\n");
+        } else {
+            out.push_str(&format!(
+                "plate edge releases ({} plate(s), weak-form corner hinge, partial):\n",
+                released.len()
+            ));
+            for p in released.iter().take(50) {
+                out.push_str(&format!(
+                    "  plate {} nodes {:?} released edges {}\n",
+                    p.id,
+                    p.nodes,
+                    p.edge_release_label()
+                ));
+            }
+        }
+    }
+    {
         let a = &model.loads().analysis;
         let nl = &model.loads().nonlinear;
         out.push_str(&format!(
@@ -8582,6 +8666,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - general_link {{name, node_i?, node_j?, sdx?, sdy?, sdz? (kN/m), srx?, sry?, srz? (kN·m/rad), dofs?: [ux,uy,uz,rx,ry,rz] booleans (rigid), ref_vec?: [x,y,z], kind?: \"general\" (default) | \"rigid\" | \"compression_only\" | \"tension_only\", delete?: true}} (named property: define or reuse by name, provided fields update the property so every assigned link follows; node pair assigns one link; delete with pair removes that pair, without pair deletes the property — rejected while used; Hook/Cable not offered)\n\
 - set_end_release {{elements: [ids/refs], fixity: [rx_i,ry_i,rz_i,rx_j,ry_j,rz_j] each \"rigid\"|\"pin\"|\"spring\"|null (null keeps), stiffness_kn_m_rad?: [6 values or nulls] (kN·m/rad, required where fixity is \"spring\")}} (rotational semi-rigid ends; translational/warping unsupported)\n\
 - linear_constraint {{slave_node, slave_dof: \"dx\"|\"dy\"|\"dz\"|\"rx\"|\"ry\"|\"rz\", terms: [{{node, dof, coeff}}], id?: existing constraint id to replace, delete?: true with id or slave_node+slave_dof}} (u[slave] = sum coeff*u[term], node local axes when set else global, no constant term; exact elimination, chains with rigid links resolve, cycles / doubly constrained slaves rejected; construction stages / nonlinear / pushover ignore them)\n\
+- set_plate_release {{plates: [plate ids], edges: [edge1,edge2,edge3,edge4] each true (released) | false (rigid) | null (keep); edge i runs node i to node i+1 in element node order, triangles have edges 1-3}} (weak-form corner hinge, partial: mid-edge normal moment need not vanish on coarse meshes; no edge springs; a released edge held by nothing else is a rotation mechanism)\n\
 - nodal_load {{node, fx?, fy?, fz?, mx?, my?, mz?}} (active load case, global axes; all zero clears)\n\
 - element_load {{element, qx?, qy?, qz?}} (uniform, local axes; all zero clears)\n\
 - delete_elements {{elements?: [ids/refs], plates?: [plate ids]}}\n\
@@ -9164,6 +9249,42 @@ mod tests {
             assert!(parse_batch_json(bad).is_err(), "{bad}");
         }
         assert!(system_prompt().contains("set_end_release"));
+    }
+
+    #[test]
+    fn b3c_set_plate_release_command() {
+        let model = fixture_model();
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"create_plate","nodes":[0,1,2,3]},
+                {"op":"set_plate_release","plates":[1],"edges":[true,null,false,true]},
+                {"op":"model_summary"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(batch.has_mutations(), "preview-confirm path");
+        let (m, outcome) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(outcome.lines.len(), 3);
+        assert_eq!(m.plate_edge_releases(1), Some([true, false, false, true]));
+        assert!(
+            model.plates().plates.is_empty(),
+            "dry-run: original untouched"
+        );
+        let summary = model_summary(&m);
+        assert!(
+            summary.contains("plate edge releases (1 plate(s)"),
+            "{summary}"
+        );
+        assert!(summary.contains("released edges 1,4"), "{summary}");
+        for bad in [
+            r#"{"commands":[{"op":"set_plate_release","plates":[],"edges":[true,null,null,null]}]}"#,
+            r#"{"commands":[{"op":"set_plate_release","plates":[1]}]}"#,
+            r#"{"commands":[{"op":"set_plate_release","plates":[1],"edges":[null,null,null,null]}]}"#,
+            r#"{"commands":[{"op":"set_plate_release","plates":[1],"edges":[true,null,null,null],"bogus":1}]}"#,
+        ] {
+            assert!(parse_batch_json(bad).is_err(), "{bad}");
+        }
+        assert!(system_prompt().contains("set_plate_release"));
     }
 
     #[test]

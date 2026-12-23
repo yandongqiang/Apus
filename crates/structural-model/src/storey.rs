@@ -2190,6 +2190,7 @@ pub fn copy_storey_with_height(
                 thickness: p.thickness,
                 material: p.material,
                 kind: p.kind,
+                edge_releases: p.edge_releases,
             });
         }
         model.set_plates(pd).map_err(|e| e.message())?;

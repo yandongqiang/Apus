@@ -1420,6 +1420,7 @@ mod tests {
                 thickness: apus::plate::DEFAULT_THICKNESS,
                 material: None,
                 kind: apus::plate::PlateKind::Thin,
+                edge_releases: [false; 4],
             });
         })
         .unwrap();

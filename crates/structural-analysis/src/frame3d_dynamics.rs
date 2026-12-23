@@ -139,7 +139,7 @@ fn mass_local(mbar: f64, l: f64, ip_a: f64, consistent: bool) -> [[f64; 12]; 12]
 // ---------------------------------------------------------------------------
 
 /// Mass definition for a modal analysis.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct MassInput {
     /// Distributed line mass per member (kg/m), indexed like the members;
     /// empty or shorter = no distributed mass for the remaining members.
@@ -151,6 +151,23 @@ pub struct MassInput {
     pub directions: [bool; 3],
     /// Nodal masses `(node, [mX, mY, mZ, IX, IY, IZ])` in global axes.
     pub nodal: Vec<(usize, [f64; 6])>,
+    /// B3c self-weight-to-mass factor for the density-based shell /
+    /// solid masses (member line masses arrive already scaled in
+    /// `member_line_mass`).  `1.0` = full density mass, `0.0` = no
+    /// shell / solid density mass.
+    pub density_mass_factor: f64,
+}
+
+impl Default for MassInput {
+    fn default() -> Self {
+        Self {
+            member_line_mass: Vec::new(),
+            consistent: false,
+            directions: [false; 3],
+            nodal: Vec::new(),
+            density_mass_factor: 1.0,
+        }
+    }
 }
 
 impl FrameModel3D {
@@ -196,8 +213,24 @@ impl FrameModel3D {
             let mg = self.rotate_pair_matrix(m.node_i, m.node_j, mg);
             self.scatter(&mut mm, m.node_i, m.node_j, &mg);
         }
-        self.assemble_shell_mass(&mut mm, mass.consistent, mass.directions)?;
-        self.assemble_solid_mass(&mut mm, mass.consistent, mass.directions)?;
+        if !mass.density_mass_factor.is_finite() || mass.density_mass_factor < 0.0 {
+            return Err(FemError::InvalidInput(format!(
+                "density mass factor must be finite and ≥ 0, got {}",
+                mass.density_mass_factor
+            )));
+        }
+        self.assemble_shell_mass(
+            &mut mm,
+            mass.consistent,
+            mass.directions,
+            mass.density_mass_factor,
+        )?;
+        self.assemble_solid_mass(
+            &mut mm,
+            mass.consistent,
+            mass.directions,
+            mass.density_mass_factor,
+        )?;
         for &(node, v) in &mass.nodal {
             self.check_node(node)?;
             if v.iter().any(|x| !x.is_finite() || *x < 0.0) {

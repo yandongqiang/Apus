@@ -322,6 +322,7 @@ fn warpage_metric_and_mass() {
     for consistent in [false, true] {
         let mm = m
             .mass_matrix(&MassInput {
+                density_mass_factor: 1.0,
                 consistent,
                 directions: [true; 3],
                 ..Default::default()
@@ -1139,6 +1140,7 @@ fn shell_only_modal_and_postprocessing() {
         }
     }
     let mass = MassInput {
+        density_mass_factor: 1.0,
         consistent: false,
         directions: [true; 3],
         ..Default::default()

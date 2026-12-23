@@ -81,6 +81,9 @@ impl EditModel {
             if !(p.thickness.is_finite() && p.thickness > 0.0) {
                 return bad(format!("plate {}: thickness must be positive", p.id));
             }
+            if p.nodes.len() == 3 && p.edge_releases[3] {
+                return bad(format!("plate {}: triangle has no edge 4 to release", p.id));
+            }
             if let Some(m) = p.material
                 && self.material(crate::properties::MaterialId(m)).is_none()
             {
@@ -117,9 +120,46 @@ impl EditModel {
             thickness: DEFAULT_THICKNESS,
             material: None,
             kind: PlateKind::Thin,
+            edge_releases: [false; 4],
         });
         self.set_plates(d)?;
         Ok(id)
+    }
+
+    /// B3c: set the edge releases of plate `id` (bulk dialog / AI).
+    /// Edge `i` runs from node `i` to node `(i + 1) % n`.
+    ///
+    /// # Errors
+    ///
+    /// [`EditError::InvalidOperation`] for a missing plate or edge
+    /// index 3 on a triangle.
+    pub fn set_plate_edge_releases(
+        &mut self,
+        id: u32,
+        releases: [bool; 4],
+    ) -> Result<(), EditError> {
+        let p = self
+            .plates
+            .plates
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| EditError::InvalidOperation(format!("plate {id} does not exist")))?;
+        if p.nodes.len() == 3 && releases[3] {
+            return Err(EditError::InvalidOperation(format!(
+                "plate {id}: triangle has no edge 4 to release"
+            )));
+        }
+        if p.edge_releases == releases {
+            return Ok(());
+        }
+        p.edge_releases = releases;
+        self.bump_revision();
+        Ok(())
+    }
+
+    /// Edge releases of plate `id`, if it exists.
+    pub fn plate_edge_releases(&self, id: u32) -> Option<[bool; 4]> {
+        self.plates.plate(id).map(|p| p.edge_releases)
     }
 
     /// Material values `(E, ν, ρ)` of a plate.
@@ -213,6 +253,9 @@ impl EditModel {
                 ShellElement3D::tri([idx[0], idx[1], idx[2]], p.thickness, e, nu, rho, f)
             }
             .map_err(build)?;
+            if p.has_edge_releases() {
+                el = el.with_edge_releases(p.edge_releases).map_err(build)?;
+            }
             if let Some(x) = self.plate_local_x(p) {
                 // Falls back to edge 1→2 when x is normal to the plate.
                 el = el.clone().with_local_x(x).unwrap_or(el);
@@ -410,5 +453,49 @@ mod tests {
         // Deleting a node removes its plates.
         m.delete_node_cascade(n[0]).unwrap();
         assert!(m.plates().plate(pid).is_none());
+    }
+
+    #[test]
+    fn plate_edge_releases_round_trip_and_fingerprint() {
+        // B3c: setter validation, solver conversion carries the
+        // releases, fingerprint changes, old JSON (no field) reads
+        // all-rigid.
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(1.0, 0.0, 0.0).unwrap();
+        let c = m.add_node(1.0, 1.0, 0.0).unwrap();
+        let d = m.add_node(0.0, 1.0, 0.0).unwrap();
+        let pid = m.add_plate(&[a, b, c, d]).unwrap();
+        let tri = m.add_plate(&[a, b, c]).unwrap();
+        assert!(
+            m.set_plate_edge_releases(tri, [false, false, false, true])
+                .is_err()
+        );
+        assert!(
+            m.set_plate_edge_releases(999, [true, false, false, false])
+                .is_err()
+        );
+        let fp0 = m.fingerprint();
+        m.set_plate_edge_releases(pid, [true, false, true, false])
+            .unwrap();
+        assert_eq!(m.plate_edge_releases(pid), Some([true, false, true, false]));
+        assert_ne!(m.fingerprint(), fp0);
+        let fm = m.to_frame_model().unwrap();
+        assert_eq!(
+            fm.shell(0).unwrap().edge_releases(),
+            [true, false, true, false]
+        );
+        assert_eq!(fm.shell(1).unwrap().edge_releases(), [false; 4]);
+        // Serde: released plate writes the field, rigid plate omits
+        // it, and a payload without the field loads all-rigid.
+        let json = serde_json::to_string(m.plates()).unwrap();
+        assert!(json.contains("edge_releases"), "{json}");
+        let back: crate::plate::PlateData = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.plates[0].edge_releases, [true, false, true, false]);
+        let old: crate::plate::EditPlate =
+            serde_json::from_str(r#"{"id":1,"nodes":[1,2,3,4],"thickness":0.2}"#).unwrap();
+        assert_eq!(old.edge_releases, [false; 4]);
+        assert_eq!(old.edge_release_label(), "-");
+        assert_eq!(back.plates[0].edge_release_label(), "1,3");
     }
 }

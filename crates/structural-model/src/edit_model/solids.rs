@@ -275,6 +275,7 @@ impl EditModel {
                 thickness,
                 material,
                 kind,
+                edge_releases: [false; 4],
             });
             out.push(id);
         };

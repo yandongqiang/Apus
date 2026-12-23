@@ -185,6 +185,8 @@ pub enum TableKind {
     BeamRelease,
     /// B3b linear constraints.
     LinearConstraint,
+    /// B3c plate end (edge) releases.
+    PlateRelease,
     /// B1a surface-spring definitions.
     SurfaceSpring,
     /// B1a soil-pressure results (generated face springs only).
@@ -292,7 +294,7 @@ pub enum TableKind {
 }
 
 impl TableKind {
-    pub const ALL: [TableKind; 100] = [
+    pub const ALL: [TableKind; 101] = [
         TableKind::Node,
         TableKind::Element,
         TableKind::Section,
@@ -312,6 +314,7 @@ impl TableKind {
         TableKind::GeneralLink,
         TableKind::BeamRelease,
         TableKind::LinearConstraint,
+        TableKind::PlateRelease,
         TableKind::EndOffset,
         TableKind::NodeAxes,
         TableKind::SurfaceSpring,
@@ -461,6 +464,7 @@ impl TableKind {
             TableKind::GeneralLink => "General Link Table",
             TableKind::BeamRelease => "Beam End Release Table",
             TableKind::LinearConstraint => "Linear Constraints Table",
+            TableKind::PlateRelease => "Plate End Release Table",
             TableKind::EndOffset => "Beam End Offsets Table",
             TableKind::NodeAxes => "Node Local Axis Table",
             TableKind::SurfaceSpring => "Surface Spring Supports Table",
@@ -567,6 +571,7 @@ impl TableKind {
             TableKind::GeneralLink => "general_link",
             TableKind::BeamRelease => "beam_release",
             TableKind::LinearConstraint => "linear_constraint",
+            TableKind::PlateRelease => "plate_release",
             TableKind::EndOffset => "end_offset",
             TableKind::NodeAxes => "node_axes",
             TableKind::SurfaceSpring => "surface_spring",
@@ -1130,6 +1135,7 @@ pub(crate) fn table_rows(model: &EditModel, kind: TableKind) -> (Vec<String>, Ve
         | TableKind::GeneralLink
         | TableKind::BeamRelease
         | TableKind::LinearConstraint
+        | TableKind::PlateRelease
         | TableKind::EndOffset
         | TableKind::NodeAxes
         | TableKind::SurfaceSpring

@@ -46,11 +46,13 @@ pub enum BoundaryTool {
     BeamEndRelease,
     /// B3b linear constraint `u_slave = Σ coeff·u_term` (node frames).
     LinearConstraint,
+    /// B3c plate end (edge) release on the selected plates.
+    PlateEndRelease,
 }
 
 impl BoundaryTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [BoundaryTool; 12] = [
+    pub const ALL: [BoundaryTool; 13] = [
         BoundaryTool::PointSpring,
         BoundaryTool::GeneralSpring,
         BoundaryTool::ElasticLink,
@@ -63,6 +65,7 @@ impl BoundaryTool {
         BoundaryTool::GeneralLink,
         BoundaryTool::BeamEndRelease,
         BoundaryTool::LinearConstraint,
+        BoundaryTool::PlateEndRelease,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -79,6 +82,7 @@ impl BoundaryTool {
             BoundaryTool::GeneralLink => "General Link",
             BoundaryTool::BeamEndRelease => "Beam End Release",
             BoundaryTool::LinearConstraint => "Linear Constraints",
+            BoundaryTool::PlateEndRelease => "Plate End Release",
         }
     }
 }
@@ -139,6 +143,8 @@ pub struct BoundaryDraft {
     pub lc_slave_node: u32,
     pub lc_slave_dof: usize,
     pub lc_terms: Vec<(u32, usize, f64)>,
+    /// B3c plate edge releases `[edge 1→2, 2→3, 3→4, 4→1]`.
+    pub pr_edges: [bool; 4],
 }
 
 impl BoundaryDraft {
@@ -181,6 +187,7 @@ impl BoundaryDraft {
             lc_slave_node: 0,
             lc_slave_dof: 2,
             lc_terms: vec![(0, 2, 1.0)],
+            pr_edges: [false; 4],
         }
     }
 }
@@ -292,6 +299,16 @@ impl ViewportApp {
                 if let Some(&second) = sel.get(1) {
                     d.lc_terms = vec![(second, d.lc_slave_dof, 1.0)];
                 }
+            }
+        }
+        if tool == BoundaryTool::PlateEndRelease {
+            if let Some(p) = self
+                .selected
+                .plates()
+                .first()
+                .and_then(|id| model.plates().plate(id.0))
+            {
+                d.pr_edges = p.edge_releases;
             }
         }
         if tool == BoundaryTool::BeamEndRelease {
@@ -542,6 +559,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 BoundaryTool::SoilSpring => trf!("{} selected pile element(s) — Apply assigns them to one m-method definition (chains may be several piles)", "已选 {} 个桩单元——应用将它们归入一个 m 法定义（可含多根桩链）", members.len()),
                 BoundaryTool::GeneralLink => trf!("{} selected node(s) — Apply pairs them in order (1–2, 3–4, …) with the property below", "已选 {} 个节点——应用按顺序两两配对（1–2、3–4……）赋予下方属性", nodes.len()),
                 BoundaryTool::LinearConstraint => trf!("{} linear constraint(s) defined — edit one or create a new equation below", "已定义 {} 个线性约束——在下方编辑或新建方程", lc_existing.len()),
+                BoundaryTool::PlateEndRelease => trf!("{} selected plate(s)", "已选 {} 个板单元", plates.len()),
                 _ => trf!("{} selected node(s)", "已选 {} 个节点", nodes.len()),
             };
             ui.label(theme::small(target).color(ui.visuals().weak_text_color()));
@@ -987,6 +1005,18 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     }
                     ui.label(theme::small(tr("Partial: translational / warping releases are not supported; the spring rotation itself is not displayed in results; MGT export writes spring DOFs as rigid with a warning (spring record uncalibrated).")));
                 }
+                BoundaryTool::PlateEndRelease => {
+                    ui.label(theme::small(tr("Hinge the selected edges about their tangents (edge i runs from node i to node i+1 in element node order; triangles have edges 1–3). Apply writes the same edges to every selected plate; Delete resets them to rigid.")));
+                    egui::Grid::new("p4_pr").num_columns(2).spacing([8.0, 3.0]).show(ui, |ui| {
+                        for e in 0..4 {
+                            ui.checkbox(&mut d.pr_edges[e], trf!("Edge {}", "边 {}", e + 1));
+                            ui.label(theme::small(trf!("nodes {} → {}", "节点 {} → {}", e + 1, (e + 1) % 4 + 1)));
+                            ui.end_row();
+                        }
+                    });
+                    ui.label(theme::small(tr("Partial (weak-form hinge): only the corner moments about the edge tangent vanish; the mid-edge normal moment is generally non-zero on coarse meshes and shrinks under refinement, adjacent edges are partly softened at shared corners, and the Thick (MITC) formulation also softens along-edge shear. No edge springs; mass is not condensed; MGT export writes rigid edges with a warning.")));
+                    ui.label(theme::small(tr("If nothing else (beam, wall, rotational support) holds the rotation about a released edge, that rotation is a mechanism and the solve is singular — the Model Checker flags such nodes.")));
+                }
                 BoundaryTool::LinearConstraint => {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Constraint"));
@@ -1138,6 +1168,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     BoundaryTool::ElasticLink | BoundaryTool::RigidLink | BoundaryTool::GeneralLink => nodes.len() >= 2,
                     // No plate selected still allows control-only Apply.
                     BoundaryTool::SurfaceSpring => true,
+                    BoundaryTool::PlateEndRelease => !plates.is_empty(),
                     BoundaryTool::LinearConstraint => {
                         d.lc_slave_node != 0 && !d.lc_terms.is_empty()
                     }
@@ -1158,6 +1189,28 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             });
         });
     app.results_view.soil_cloud = soil_cloud;
+    if (apply || remove) && d.tool == BoundaryTool::PlateEndRelease {
+        let edges = d.pr_edges;
+        let label = trf!(
+            "{} plate end release",
+            "{} 板端释放",
+            if apply { "Assign" } else { "Delete" }
+        );
+        app.commit_prop(label, move |m| {
+            for id in &plates {
+                let mut rel = if apply { edges } else { [false; 4] };
+                // Triangles have no edge 4: mask instead of erroring
+                // the whole bulk apply.
+                if m.plates().plate(id.0).is_some_and(|p| p.nodes.len() == 3) {
+                    rel[3] = false;
+                }
+                m.set_plate_edge_releases(id.0, rel)?;
+            }
+            Ok(())
+        });
+        app.p4.draft = (open && !close).then_some(d);
+        return;
+    }
     if (apply || remove) && d.tool == BoundaryTool::BeamEndRelease {
         if apply && d.er_ratio_mode && !(d.er_ratio.is_finite() && d.er_ratio > 0.0) {
             app.messages
@@ -1266,6 +1319,9 @@ pub(crate) fn apply_draft(
         // Beam end fixity lives on members, not BoundaryData; the
         // dialog applies it separately (see show_windows).
         BoundaryTool::BeamEndRelease => {}
+        // Plate edge releases live on plates, not BoundaryData; the
+        // dialog applies them separately (see show_windows).
+        BoundaryTool::PlateEndRelease => {}
         BoundaryTool::PointSpring => {
             b.point_springs.retain(|s| !nodes.contains(&s.node));
             if add {
@@ -1788,6 +1844,33 @@ pub(crate) fn boundary_rows(
                 })
                 .collect(),
         ),
+        T::PlateRelease => (
+            ["Plate", "Nodes", "Edge 1", "Edge 2", "Edge 3", "Edge 4"]
+                .map(s)
+                .to_vec(),
+            model
+                .plates()
+                .plates
+                .iter()
+                .filter(|p| p.has_edge_releases())
+                .map(|p| {
+                    let mut r = vec![
+                        p.id.to_string(),
+                        p.nodes
+                            .iter()
+                            .map(|n| n.to_string())
+                            .collect::<Vec<_>>()
+                            .join("-"),
+                    ];
+                    r.extend(
+                        p.edge_releases
+                            .iter()
+                            .map(|&on| s(if on { "Pin" } else { "-" })),
+                    );
+                    r
+                })
+                .collect(),
+        ),
         _ => (Vec::new(), Vec::new()),
     }
 }
@@ -1802,6 +1885,46 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
     let Ok(scenario) = std::env::var("NX_P4_DEMO") else {
         return;
     };
+    if scenario == "plate_end_release" {
+        // B3c screenshot: two plates sharing an edge, released on
+        // the right plate only + dialog + plate-release table.
+        use apus::edit_model::{EditModel, SupportSpec};
+        let mut m = EditModel::new();
+        let mut id = [[None; 3]; 2];
+        for j in 0..2 {
+            for i in 0..3 {
+                id[j][i] = Some(m.add_node(3.0 * i as f64, 3.0 * j as f64, 0.0).unwrap());
+            }
+        }
+        let n = |j: usize, i: usize| id[j][i].unwrap();
+        let _left = m.add_plate(&[n(0, 0), n(0, 1), n(1, 1), n(1, 0)]).unwrap();
+        let right = m.add_plate(&[n(0, 1), n(0, 2), n(1, 2), n(1, 1)]).unwrap();
+        m.set_plate_edge_releases(right, [false, false, false, true])
+            .unwrap();
+        for j in 0..2 {
+            for i in 0..3 {
+                let mut spec = SupportSpec::free();
+                spec.set_dof(structural_analysis::Dof3D::Uz, Some(0.0));
+                spec.set_dof(structural_analysis::Dof3D::Ux, Some(0.0));
+                spec.set_dof(structural_analysis::Dof3D::Uy, Some(0.0));
+                m.set_support(n(j, i), spec).unwrap();
+            }
+        }
+        app.project
+            .load_model("B3c plate end release demo".into(), m);
+        app.history.clear();
+        app.rebuild_scene();
+        app.run_solve();
+        app.bottom_dock_collapsed = false;
+        app.bottom_tab = BottomTab::Table;
+        app.table_kind = TableKind::PlateRelease;
+        app.selected.clear();
+        app.selected.add_plate(apus::selection::PlateId(right));
+        app.open_boundary_tool(BoundaryTool::PlateEndRelease);
+        app.camera.set_view(apus::camera::StandardView::Iso);
+        app.fit_view_tight(1.6);
+        return;
+    }
     if scenario == "linear_constraint" {
         // B3b screenshot: two columns whose top DZ are tied by a
         // linear constraint (u_right.DZ = u_left.DZ) + dialog open

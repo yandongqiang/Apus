@@ -378,7 +378,7 @@ pub fn command_location(cmd: Command) -> Option<(&'static str, &'static str, Sta
 /// U3a: the deep-link section banner is only shown when this is ≥ 2
 /// (several labels share one dialog) or the item carries an explicit
 /// `.section()` — a single-label command needs no banner.
-pub fn command_label_count(cmd: Command) -> usize {
+pub fn command_labels(cmd: Command) -> Vec<&'static str> {
     let mut labels: Vec<&'static str> = Vec::new();
     for tab in std::iter::once(&FILE_MENU).chain(TABS.iter()) {
         for (_, _, item) in tab.items() {
@@ -395,7 +395,418 @@ pub fn command_label_count(cmd: Command) -> usize {
             }
         }
     }
-    labels.len()
+    labels
+}
+
+pub fn command_label_count(cmd: Command) -> usize {
+    command_labels(cmd).len()
+}
+
+/// One U3b deep-link anchor registration: a Ribbon `label` for
+/// `command` scrolls to the dialog block carrying `key` (inserted at
+/// the semantic position in the dialog, not matched by title text).
+#[derive(Debug, Clone, Copy)]
+pub struct DeepLinkAnchor {
+    pub command: Command,
+    pub label: &'static str,
+    pub key: &'static str,
+}
+
+/// One head-command label that deliberately stays on the banner:
+/// the dialog has no corresponding section (result-table labels),
+/// so pretending to position would be a false success.
+#[derive(Debug, Clone, Copy)]
+pub struct DeepLinkPartial {
+    pub command: Command,
+    pub label: &'static str,
+    pub reason: &'static str,
+}
+
+/// U3b head commands: the eight ≥5-label commands plus the two
+/// 4-label complements (Nonlinear / Building Parameters).  Capture
+/// and Plate Results are deliberately not in the head — their
+/// labels have no distinguishable dialog sections.
+pub const DEEP_LINK_HEAD_COMMANDS: &[Command] = &[
+    C::AnalysisRound(An::TimeHistory),
+    C::AnalysisRound(An::Pushover),
+    C::AnalysisRound(An::Nonlinear),
+    C::Building(Bd::PlateWall),
+    C::Steel(Sd::MemberParams),
+    C::Concrete(Cd::MemberParams),
+    C::BridgeDesign(Bg::Stiffeners),
+    C::Building(Bd::Perform),
+    C::Composite(Cp::Sections),
+    C::Building(Bd::Parameters),
+];
+
+macro_rules! anchor {
+    ($cmd:expr, $label:literal, $key:literal) => {
+        DeepLinkAnchor {
+            command: $cmd,
+            label: $label,
+            key: $key,
+        }
+    };
+}
+
+/// Every anchored head label.  The registry test partitions each
+/// head command's labels into this table plus
+/// [`DEEP_LINK_PARTIALS`], so a newly added label cannot silently
+/// lose its deep link.
+pub const DEEP_LINK_ANCHORS: &[DeepLinkAnchor] = &[
+    // Time History (analysis.rs)
+    anchor!(
+        C::AnalysisRound(An::TimeHistory),
+        "Time History Load Cases",
+        "analysis.time_history.load_cases"
+    ),
+    anchor!(
+        C::AnalysisRound(An::TimeHistory),
+        "Time History Functions",
+        "analysis.time_history.functions"
+    ),
+    anchor!(
+        C::AnalysisRound(An::TimeHistory),
+        "Ground Acceleration",
+        "analysis.time_history.ground"
+    ),
+    anchor!(
+        C::AnalysisRound(An::TimeHistory),
+        "Time History Analysis",
+        "analysis.time_history.analysis"
+    ),
+    anchor!(
+        C::AnalysisRound(An::TimeHistory),
+        "Nonlinear Time History (F4)",
+        "analysis.time_history.nonlinear"
+    ),
+    anchor!(
+        C::AnalysisRound(An::TimeHistory),
+        "Displ./Velo./Accel.",
+        "analysis.time_history.output"
+    ),
+    anchor!(
+        C::AnalysisRound(An::TimeHistory),
+        "Time History Graph",
+        "analysis.time_history.graph"
+    ),
+    // Pushover (analysis.rs)
+    anchor!(
+        C::AnalysisRound(An::Pushover),
+        "Pushover Global Control",
+        "analysis.pushover.global"
+    ),
+    anchor!(
+        C::AnalysisRound(An::Pushover),
+        "Pushover Load Case",
+        "analysis.pushover.load_case"
+    ),
+    anchor!(
+        C::AnalysisRound(An::Pushover),
+        "Define Pushover Hinge Properties",
+        "analysis.pushover.hinge"
+    ),
+    anchor!(
+        C::AnalysisRound(An::Pushover),
+        "Perform Pushover Analysis(All)",
+        "analysis.pushover.perform"
+    ),
+    anchor!(
+        C::AnalysisRound(An::Pushover),
+        "Pushover Curve",
+        "analysis.pushover.curve"
+    ),
+    anchor!(
+        C::AnalysisRound(An::Pushover),
+        "Pushover Hinge Status Results",
+        "analysis.pushover.hinge_status"
+    ),
+    anchor!(
+        C::AnalysisRound(An::Pushover),
+        "Pushover Graph",
+        "analysis.pushover.graph"
+    ),
+    // Nonlinear (analysis.rs)
+    anchor!(
+        C::AnalysisRound(An::Nonlinear),
+        "Load Sequence for Nonlinear",
+        "analysis.nonlinear.load_sequence"
+    ),
+    anchor!(
+        C::AnalysisRound(An::Nonlinear),
+        "Nonlinear (Hinge/Gap/Arc-Length)",
+        "analysis.nonlinear.control"
+    ),
+    anchor!(
+        C::AnalysisRound(An::Nonlinear),
+        "Hinge Hysteresis (Bilinear/Clough/Takeda)",
+        "analysis.nonlinear.hysteresis"
+    ),
+    anchor!(
+        C::AnalysisRound(An::Nonlinear),
+        "Assign Pushover Hinge Properties",
+        "analysis.nonlinear.hinge_assignment"
+    ),
+    // Plate / wall RC assignment (building.rs)
+    anchor!(
+        C::Building(Bd::PlateWall),
+        "Meshed Design",
+        "building.plate_wall.plate"
+    ),
+    anchor!(
+        C::Building(Bd::PlateWall),
+        "Plate Beam Data for Design",
+        "building.plate_wall.plate_beam_data"
+    ),
+    anchor!(
+        C::Building(Bd::PlateWall),
+        "Rebar Input for Plate Beam",
+        "building.plate_wall.plate_rebar"
+    ),
+    anchor!(
+        C::Building(Bd::PlateWall),
+        "Plate Beam Data for Checking",
+        "building.plate_wall.plate_beam_checking"
+    ),
+    anchor!(
+        C::Building(Bd::PlateWall),
+        "Plate Column Data for Design",
+        "building.plate_wall.wall"
+    ),
+    anchor!(
+        C::Building(Bd::PlateWall),
+        "Rebar Input for Plate Column",
+        "building.plate_wall.wall_rebar"
+    ),
+    anchor!(
+        C::Building(Bd::PlateWall),
+        "Plate Column Data for Checking",
+        "building.plate_wall.wall_checking"
+    ),
+    anchor!(
+        C::Building(Bd::PlateWall),
+        "Plate/Wall RC Assignment",
+        "building.plate_wall.assignment"
+    ),
+    // Steel member parameters (steel.rs)
+    anchor!(
+        C::Steel(Sd::MemberParams),
+        "Unbraced Length (L,Lb)",
+        "steel.member.unbraced"
+    ),
+    anchor!(
+        C::Steel(Sd::MemberParams),
+        "Effective Length Factor (K)",
+        "steel.member.effective_length"
+    ),
+    anchor!(
+        C::Steel(Sd::MemberParams),
+        "Equivalent Moment correction Factor (Cm)",
+        "steel.member.equivalent_moment"
+    ),
+    anchor!(
+        C::Steel(Sd::MemberParams),
+        "Modify Member Type",
+        "steel.member.member_type"
+    ),
+    anchor!(
+        C::Steel(Sd::MemberParams),
+        "Bending Coefficient /Equivalent Moment Factor",
+        "steel.member.bending_coefficient"
+    ),
+    // Concrete member parameters (concrete.rs)
+    anchor!(
+        C::Concrete(Cd::MemberParams),
+        "Beam Section Data for Design",
+        "concrete.member.beam_design"
+    ),
+    anchor!(
+        C::Concrete(Cd::MemberParams),
+        "Column Section Data for Design",
+        "concrete.member.column_design"
+    ),
+    anchor!(
+        C::Concrete(Cd::MemberParams),
+        "Beam Section Data for Checking",
+        "concrete.member.beam_checking"
+    ),
+    anchor!(
+        C::Concrete(Cd::MemberParams),
+        "Column Section Data for Checking",
+        "concrete.member.column_checking"
+    ),
+    anchor!(
+        C::Concrete(Cd::MemberParams),
+        "Column General Section Data for Checking",
+        "concrete.member.column_general"
+    ),
+    // Bridge stiffeners (bridgedesign.rs)
+    anchor!(
+        C::BridgeDesign(Bg::Stiffeners),
+        "Transverse Stiffener of Section",
+        "bridge.stiffeners.transverse_section"
+    ),
+    anchor!(
+        C::BridgeDesign(Bg::Stiffeners),
+        "Longitudinal Stiffener",
+        "bridge.stiffeners.longitudinal"
+    ),
+    anchor!(
+        C::BridgeDesign(Bg::Stiffeners),
+        "Transverse Stiffener",
+        "bridge.stiffeners.transverse"
+    ),
+    anchor!(
+        C::BridgeDesign(Bg::Stiffeners),
+        "Transverse Stiffener of End Support",
+        "bridge.stiffeners.end_support"
+    ),
+    anchor!(
+        C::BridgeDesign(Bg::Stiffeners),
+        "Stiffener Assignment",
+        "bridge.stiffeners.assignment"
+    ),
+    // Building design execution / results (building.rs)
+    anchor!(
+        C::Building(Bd::Perform),
+        "SRC Code Check",
+        "building.perform.src_check"
+    ),
+    anchor!(
+        C::Building(Bd::Perform),
+        "SRC Optimal Design",
+        "building.perform.src_optimal"
+    ),
+    anchor!(
+        C::Building(Bd::Perform),
+        "SRC Design Result",
+        "building.perform.src_result"
+    ),
+    anchor!(
+        C::Building(Bd::Perform),
+        "Punching Shear Check",
+        "building.perform.punching"
+    ),
+    anchor!(
+        C::Building(Bd::Perform),
+        "Plate/Wall RC Result",
+        "building.perform.plate_result"
+    ),
+    // Composite sections (composite.rs)
+    anchor!(
+        C::Composite(Cp::Sections),
+        "Design Material",
+        "composite.sections.material"
+    ),
+    anchor!(
+        C::Composite(Cp::Sections),
+        "Longitudinal Reinforcement",
+        "composite.sections.longitudinal_rebar"
+    ),
+    anchor!(
+        C::Composite(Cp::Sections),
+        "Define Flange & Web",
+        "composite.sections.flange_web"
+    ),
+    anchor!(
+        C::Composite(Cp::Sections),
+        "Unbraced Length",
+        "composite.sections.unbraced"
+    ),
+    anchor!(
+        C::Composite(Cp::Sections),
+        "Lateral Torsional Buckling Data",
+        "composite.sections.ltb"
+    ),
+    // Building parameters (building.rs)
+    anchor!(
+        C::Building(Bd::Parameters),
+        "Definition of Frame",
+        "building.parameters.frame"
+    ),
+    anchor!(
+        C::Building(Bd::Parameters),
+        "Design Code",
+        "building.parameters.design_code"
+    ),
+    anchor!(
+        C::Building(Bd::Parameters),
+        "Modify SRC Material",
+        "building.parameters.src_material"
+    ),
+    anchor!(
+        C::Building(Bd::Parameters),
+        "Plate/Wall RC Parameters",
+        "building.parameters.plate"
+    ),
+];
+
+/// Head labels with no dialog section: banner stays, named here
+/// and in the partial list instead of faking a position.
+pub const DEEP_LINK_PARTIALS: &[DeepLinkPartial] = &[
+    DeepLinkPartial {
+        command: C::AnalysisRound(An::TimeHistory),
+        label: "Dynamic Nodal Loads Table",
+        reason: "result table; the dialog only exports CSV histories",
+    },
+    DeepLinkPartial {
+        command: C::AnalysisRound(An::TimeHistory),
+        label: "Time History Result Tables",
+        reason: "result tables; the dialog only exports CSV histories",
+    },
+    DeepLinkPartial {
+        command: C::AnalysisRound(An::Pushover),
+        label: "Pushover Hinge Result Tables",
+        reason: "result table; hinge sequence is in the CSV export",
+    },
+];
+
+/// Anchor key for one Ribbon label of `cmd`, if U3b anchored it.
+pub fn deep_link_anchor(cmd: Command, label: &str) -> Option<&'static str> {
+    DEEP_LINK_ANCHORS
+        .iter()
+        .find(|a| a.command == cmd && a.label == label)
+        .map(|a| a.key)
+}
+
+/// Whether one Ribbon label of `cmd` is an explicit banner partial.
+pub fn deep_link_is_partial(cmd: Command, label: &str) -> bool {
+    DEEP_LINK_PARTIALS
+        .iter()
+        .any(|p| p.command == cmd && p.label == label)
+}
+
+/// Resolve a Ribbon label to its command + deep-link section
+/// (debug screenshot hook; sub-entries resolve through
+/// [`SUB_COMMANDS`]).
+pub fn deep_link_item(label: &str) -> Option<(Command, &'static str)> {
+    for tab in std::iter::once(&FILE_MENU).chain(TABS.iter()) {
+        for (_, _, item) in tab.items() {
+            if item.shortcut {
+                continue;
+            }
+            if item.label == label
+                && let Some(cmd) = item.command
+            {
+                return Some((
+                    cmd,
+                    if item.section.is_empty() {
+                        item.label
+                    } else {
+                        item.section
+                    },
+                ));
+            }
+            for sub in item.sub {
+                if *sub == label
+                    && let Some(cmd) = sub_item(item, sub).command
+                {
+                    return Some((cmd, sub));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Counts of (done, partial, todo) items over the whole registry.
@@ -616,13 +1027,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 337 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 337);
+        // All 338 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 338);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/337");
+        println!("commands with a Ribbon location: {located}/338");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -646,6 +1057,70 @@ mod tests {
             counts.iter().filter(|&&n| n == 1).count() > counts.iter().filter(|&&n| n >= 2).count(),
             "single-label commands are the majority"
         );
+    }
+
+    /// U3b anti-missing registration: every label of every head
+    /// command is either anchored or an explicit banner partial
+    /// (never both, never neither), the anchor key is actually
+    /// inserted in a dialog source, and the multi-label census
+    /// matches the addendum (51 commands; 98 redundant distinct
+    /// labels — the addendum's 99 counted one duplicated label
+    /// occurrence).
+    #[test]
+    fn deep_link_head_labels_are_all_registered() {
+        let multi: Vec<usize> = Command::ALL
+            .iter()
+            .map(|&c| command_label_count(c))
+            .filter(|&n| n >= 2)
+            .collect();
+        assert_eq!(multi.len(), 51, "multi-label commands");
+        assert_eq!(
+            multi.iter().map(|n| n - 1).sum::<usize>(),
+            98,
+            "redundant labels"
+        );
+        let dialog_src = [
+            include_str!("analysis.rs"),
+            include_str!("building.rs"),
+            include_str!("steel.rs"),
+            include_str!("concrete.rs"),
+            include_str!("bridgedesign.rs"),
+            include_str!("composite.rs"),
+        ]
+        .join("\n");
+        let mut anchored = 0;
+        let mut partial = 0;
+        for &cmd in DEEP_LINK_HEAD_COMMANDS {
+            let labels = command_labels(cmd);
+            assert!(labels.len() >= 4, "{cmd:?} is a head command");
+            for label in labels {
+                let anchor = deep_link_anchor(cmd, label);
+                let is_partial = deep_link_is_partial(cmd, label);
+                assert!(
+                    anchor.is_some() ^ is_partial,
+                    "{cmd:?} label {label:?}: anchored={anchor:?} partial={is_partial}"
+                );
+                if let Some(key) = anchor {
+                    anchored += 1;
+                    assert!(
+                        dialog_src.contains(&format!("\"{key}\"")),
+                        "anchor key {key} not inserted in any head dialog"
+                    );
+                } else {
+                    partial += 1;
+                }
+            }
+        }
+        assert_eq!(anchored, DEEP_LINK_ANCHORS.len());
+        assert_eq!(partial, DEEP_LINK_PARTIALS.len());
+        // No registration points at a label the registry dropped.
+        for a in DEEP_LINK_ANCHORS {
+            assert!(command_labels(a.command).contains(&a.label), "{a:?}");
+        }
+        for p in DEEP_LINK_PARTIALS {
+            assert!(command_labels(p.command).contains(&p.label), "{p:?}");
+            assert!(!p.reason.is_empty());
+        }
     }
 
     #[test]
@@ -799,6 +1274,9 @@ mod tests {
         // B2b wires General Link (todo -> partial, named property
         // layer, four types); -> 133/268/156 (557), commands 337,
         // tables 93 -> 95.
+        // U3b adds the Structural Toolbox placeholder (partial,
+        // extra, yan 2026-12-23); -> 133/269/156 (558),
+        // commands 338.
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.

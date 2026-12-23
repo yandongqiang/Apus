@@ -740,22 +740,22 @@ pub(crate) fn status_marker(
 pub(crate) fn activate(app: &mut ViewportApp, ctx: &egui::Context, path: String, item: NxItem) {
     match (item.status, item.command) {
         (Status::Done | Status::Partial, Some(cmd)) => {
-            // U2 deep link, U3a noise fix: only remember a section
-            // hint when several labels share this dialog (or the item
-            // carries an explicit section); a single-label command
-            // must not raise a banner the user has to dismiss.
-            // Per-dialog scroll-to-section stays partial (U3b).
+            // Deep link (U2 banner, U3a noise fix, U3b true
+            // positioning): only remember a section hint when
+            // several labels share this dialog (or the item carries
+            // an explicit section); a single-label command must not
+            // raise a banner the user has to dismiss.  Head dialogs
+            // scroll to the labelled block and consume the hint;
+            // the rest keep the banner (see `ui::deep_link`).
             if !item.section.is_empty() || registry::command_label_count(cmd) >= 2 {
                 let section = if item.section.is_empty() {
                     item.label
                 } else {
                     item.section
                 };
-                ctx.data_mut(|d| {
-                    d.insert_temp(egui::Id::unique("nx_section_hint"), section.to_string())
-                });
+                super::super::deep_link::set_hint(ctx, cmd, item.label, section);
             } else {
-                ctx.data_mut(|d| d.remove::<String>(egui::Id::unique("nx_section_hint")));
+                super::super::deep_link::clear_hint(ctx);
             }
             app.execute_command(cmd, ctx)
         }

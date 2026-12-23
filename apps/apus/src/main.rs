@@ -266,6 +266,9 @@ struct ViewportApp {
     checker_ui: ui::nx::checker::CheckerUi,
     /// About dialog open (quick-wins round).  Ribbon + palette only.
     about_open: bool,
+    /// Structural toolbox dialog open (placeholder round, yan
+    /// 2026-12-23).  Ribbon + palette only.
+    toolbox_open: bool,
     /// Update check (release D3): banner + About controls, prompt only.
     update: ui::update::UpdateUi,
     /// Snap, point picking, zoom window, view history, named views and
@@ -481,7 +484,32 @@ impl eframe::App for ViewportApp {
         }
         ui::theme::apply_theme(ctx, self.dark_mode);
         ctx.set_zoom_factor(self.font_scale);
-        ui::dock::expire_section_hint(ctx);
+        ui::deep_link::expire(ctx);
+        // Debug screenshot hook (U3b): NX_DEEP_LINK=<Ribbon label>
+        // records that label's deep-link hint as if its Ribbon
+        // button had just been clicked.  Anchored labels wait ~2 s
+        // so a screenshot grabber catches the highlight; banner
+        // partials fire on the first pass (the banner binds only
+        // to a dialog opened by the click).
+        #[cfg(debug_assertions)]
+        if let Ok(label) = std::env::var("NX_DEEP_LINK") {
+            let id = egui::Id::unique("nx_deep_link_demo_done");
+            if ctx.data(|d| d.get_temp::<bool>(id)) != Some(true)
+                && let Some((cmd, section)) = ui::nx::registry::deep_link_item(&label)
+            {
+                let anchored = ui::nx::registry::deep_link_anchor(cmd, &label).is_some();
+                let now = ctx.input(|i| i.time);
+                let start_id = egui::Id::unique("nx_deep_link_demo_start");
+                let start: f64 = ctx.data(|d| d.get_temp(start_id)).unwrap_or(now);
+                ctx.data_mut(|d| d.insert_temp(start_id, start));
+                if !anchored || now >= start + 2.0 {
+                    ctx.data_mut(|d| d.insert_temp(id, true));
+                    ui::deep_link::set_hint(ctx, cmd, &label, section);
+                } else {
+                    ctx.request_repaint();
+                }
+            }
+        }
 
         // Keep the legacy single-entity projection in lock-step with the
         // authoritative multi-selection (see `ViewportApp::set_selection`).
@@ -648,6 +676,7 @@ impl eframe::App for ViewportApp {
         ui::nx::batch::show_windows(self, ctx);
         ui::nx::checker::show_windows(self, ctx);
         ui::nx::about::show_windows(self, ctx);
+        ui::nx::toolbox::show_windows(self, ctx);
         ui::nx::snapview::show_windows(self, ctx);
         ui::nx::results_view::show_windows(self, ctx);
         ui::nx::capture::show_windows(self, ctx);
@@ -1073,6 +1102,8 @@ fn main() -> eframe::Result {
             ui::nx::plate::apply_demo(&mut app);
             #[cfg(debug_assertions)]
             ui::nx::solid::apply_demo(&mut app);
+            #[cfg(debug_assertions)]
+            ui::nx::toolbox::apply_demo(&mut app);
             // Debug-only screenshot hooks for the Chinese UI round:
             // NX_TAB=<ribbon tab name> selects a tab after the demos ran;
             // NX_OPEN=moving_code opens the moving-load code dialog.

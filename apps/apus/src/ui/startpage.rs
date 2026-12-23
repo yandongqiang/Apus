@@ -221,20 +221,60 @@ fn header(app: &ViewportApp, ui: &mut egui::Ui) {
     let _ = app;
 }
 
-/// A full-width action row: Lucide icon + label (U1).
-fn action_row(ui: &mut egui::Ui, icon: &str, label: &str, hint: &str) -> bool {
-    let fg = ui.visuals().text_color();
-    let text = theme::body(label.to_string());
-    let button = match lucide::image(icon, fg, 16.0) {
-        Some(img) => egui::Button::image_and_text(img, text).frame(false),
-        None => egui::Button::new(text).frame(false),
-    };
-    let resp = ui.add(button);
-    let resp = if hint.is_empty() {
-        resp
-    } else {
-        resp.on_hover_text(hint)
-    };
+/// One start-page card (U3a): faint background, rounded corners,
+/// hover brightening, icon + title + one-line description.
+fn card(ui: &mut egui::Ui, w: f32, h: f32, icon: &str, title: &str, desc: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals().clone();
+        let fill = if resp.hovered() {
+            visuals.widgets.hovered.weak_bg_fill
+        } else {
+            visuals.faint_bg_color
+        };
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, 8.0, fill);
+        let fg = visuals.text_color();
+        let mut x = rect.left() + 10.0;
+        if let Some(img) = lucide::image(icon, fg, 18.0) {
+            let ir = egui::Rect::from_center_size(
+                egui::pos2(x + 9.0, rect.center().y),
+                egui::vec2(18.0, 18.0),
+            );
+            ui.put(ir, img);
+            x += 28.0;
+        }
+        let tw = (rect.right() - x - 8.0).max(10.0);
+        let title_g = painter.layout(
+            title.to_owned(),
+            egui::FontId::new(
+                theme::TEXT_BODY,
+                egui::FontFamily::Name(theme::BOLD_FAMILY.into()),
+            ),
+            fg,
+            tw,
+        );
+        if desc.is_empty() {
+            painter.galley(
+                egui::pos2(x, rect.center().y - title_g.size().y * 0.5),
+                title_g,
+                fg,
+            );
+        } else {
+            let weak = visuals.weak_text_color();
+            let desc_g = painter.layout(
+                desc.to_owned(),
+                egui::FontId::proportional(theme::TEXT_SMALL),
+                weak,
+                tw,
+            );
+            let total = title_g.size().y + 2.0 + desc_g.size().y;
+            let y = rect.center().y - total * 0.5;
+            let th = title_g.size().y;
+            painter.galley(egui::pos2(x, y), title_g, fg);
+            painter.galley(egui::pos2(x, y + th + 2.0), desc_g, weak);
+        }
+    }
     resp.clicked()
 }
 
@@ -245,58 +285,109 @@ fn section(ui: &mut egui::Ui, title: String) {
 }
 
 fn actions_column(app: &ViewportApp, ui: &mut egui::Ui, action: &mut Option<Action>) {
-    section(ui, trf!("New / Open", "新建 / 打开"));
-    if action_row(ui, "file-plus", &Command::New.label(), "") {
-        *action = Some(Action::Command(Command::New));
-    }
-    if action_row(ui, "folder-open", &Command::Open.label(), "") {
-        *action = Some(Action::Command(Command::Open));
-    }
-
-    section(ui, trf!("Sample models", "示例模型"));
-    // Two columns so every sample is visible without scrolling.
-    egui::Grid::new("start_presets")
-        .num_columns(2)
-        .spacing([12.0, 2.0])
+    egui::ScrollArea::vertical()
+        .id_salt("start_actions")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (i, &preset) in PresetModel::all().iter().enumerate() {
-                let cmd = Command::LoadPreset(preset);
-                if ui
-                    .add(egui::Button::new(theme::body(trs(preset.name()))).frame(false))
-                    .clicked()
-                {
-                    *action = Some(Action::Command(cmd));
-                }
-                if i % 2 == 1 {
+            // Leave room for the scroll bar so the second card column
+            // is never clipped (1200px screenshot check).
+            let w = ui.available_width() - 14.0;
+            let half = (w - 8.0) * 0.5;
+            section(ui, trf!("New / Open", "新建 / 打开"));
+            egui::Grid::new("start_new_open")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    if card(
+                        ui,
+                        half,
+                        54.0,
+                        "file-plus",
+                        &Command::New.label(),
+                        &trf!("Empty model", "空白模型"),
+                    ) {
+                        *action = Some(Action::Command(Command::New));
+                    }
+                    if card(
+                        ui,
+                        half,
+                        54.0,
+                        "folder-open",
+                        &Command::Open.label(),
+                        &trf!("Existing project", "已有项目"),
+                    ) {
+                        *action = Some(Action::Command(Command::Open));
+                    }
                     ui.end_row();
-                }
-            }
+                });
+
+            section(ui, trf!("Sample models", "示例模型"));
+            egui::Grid::new("start_presets")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    for (i, &preset) in PresetModel::all().iter().enumerate() {
+                        let cmd = Command::LoadPreset(preset);
+                        if card(ui, half, 30.0, "box", trs(preset.name()), "") {
+                            *action = Some(Action::Command(cmd));
+                        }
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+
+            section(ui, trf!("Wizards", "向导"));
+            egui::Grid::new("start_wizards")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    for (i, cmd) in [
+                        Command::Bridge(super::nx::bridge::BridgeTool::PscBox),
+                        Command::Bridge(super::nx::bridge::BridgeTool::SteelComposite),
+                        Command::General(super::nx::general::GenTool::Frame),
+                        Command::General(super::nx::general::GenTool::Truss),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if card(ui, half, 40.0, "wand-sparkles", &cmd.label(), "") {
+                            *action = Some(Action::Command(cmd));
+                        }
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+
+            section(ui, trf!("Help & AI", "帮助与 AI"));
+            egui::Grid::new("start_help")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    if card(
+                        ui,
+                        half,
+                        44.0,
+                        "sparkles",
+                        &Command::AiAssistant.label(),
+                        "",
+                    ) {
+                        *action = Some(Action::Command(Command::AiAssistant));
+                    }
+                    if card(
+                        ui,
+                        half,
+                        44.0,
+                        "book-open",
+                        &trf!("User manual (online)", "用户手册（在线）"),
+                        "",
+                    ) {
+                        *action = Some(Action::OpenManual);
+                    }
+                    ui.end_row();
+                });
         });
-
-    section(ui, trf!("Wizards", "向导"));
-    for cmd in [
-        Command::Bridge(super::nx::bridge::BridgeTool::PscBox),
-        Command::Bridge(super::nx::bridge::BridgeTool::SteelComposite),
-        Command::General(super::nx::general::GenTool::Frame),
-        Command::General(super::nx::general::GenTool::Truss),
-    ] {
-        if action_row(ui, "wand-sparkles", &cmd.label(), "") {
-            *action = Some(Action::Command(cmd));
-        }
-    }
-
-    section(ui, trf!("Help & AI", "帮助与 AI"));
-    if action_row(ui, "sparkles", &Command::AiAssistant.label(), "") {
-        *action = Some(Action::Command(Command::AiAssistant));
-    }
-    if action_row(
-        ui,
-        "book-open",
-        &trf!("User manual (online)", "用户手册（在线）"),
-        MANUAL_URL,
-    ) {
-        *action = Some(Action::OpenManual);
-    }
     let _ = app;
 }
 
@@ -340,35 +431,41 @@ fn recent_column(app: &ViewportApp, ui: &mut egui::Ui, action: &mut Option<Actio
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| path.clone());
-                ui.horizontal(|ui| {
-                    let mut text = egui::RichText::new(&name).size(theme::TEXT_BODY);
-                    if !exists {
-                        text = text.color(ui.visuals().weak_text_color()).strikethrough();
-                    }
-                    if ui
-                        .add(egui::Button::new(text).frame(false))
-                        .on_hover_text(path.as_str())
-                        .clicked()
-                    {
-                        *action = Some(Action::OpenRecent(path.clone()));
-                    }
-                    if !exists {
-                        ui.label(theme::small(trf!("missing", "不存在")).color(theme::ERROR_C));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // U3a: hover background on the whole recent-file row.
+                let row_frame = egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(4, 2))
+                    .corner_radius(4.0);
+                row_frame.show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let mut text = egui::RichText::new(&name).size(theme::TEXT_BODY);
+                        if !exists {
+                            text = text.color(ui.visuals().weak_text_color()).strikethrough();
+                        }
                         if ui
-                            .small_button(trf!("Remove", "移除"))
-                            .on_hover_text(trf!(
-                                "Remove from the recent list (the file itself is untouched)",
-                                "从最近列表移除（不删除文件本身）"
-                            ))
+                            .add(egui::Button::new(text).frame(false))
+                            .on_hover_text(path.as_str())
                             .clicked()
                         {
-                            *action = Some(Action::RemoveRecent(path.clone()));
+                            *action = Some(Action::OpenRecent(path.clone()));
                         }
+                        if !exists {
+                            ui.label(theme::small(trf!("missing", "不存在")).color(theme::ERROR_C));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button("\u{2715}")
+                                .on_hover_text(trf!(
+                                    "Remove from the recent list (the file itself is untouched)",
+                                    "从最近列表移除（不删除文件本身）"
+                                ))
+                                .clicked()
+                            {
+                                *action = Some(Action::RemoveRecent(path.clone()));
+                            }
+                        });
                     });
+                    ui.label(theme::small(path.clone()).color(ui.visuals().weak_text_color()));
                 });
-                ui.label(theme::small(path.clone()).color(ui.visuals().weak_text_color()));
             }
         });
 

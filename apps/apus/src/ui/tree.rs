@@ -1,10 +1,12 @@
 //! Left-hand **Project** panel (Zed-like).
 //!
-//! The panel header is "Project"; under it sits the "Project file" path
-//! section (open / save) and the **Model Explorer**, whose groups are
-//! `Nodes`, `Members`, `Supports` and `Loads`.  Clicking a leaf selects the
-//! corresponding entity through the authoritative
-//! [`SelectionSet`](apus::selection::SelectionSet).
+//! Under the Tree Menu tabs sits the "Project file" path section
+//! (open / save) and the **Model Explorer** summary (U3a, yan
+//! 2026-12-23): counts and categories only — node / element counts,
+//! material IDs, section types — never per-entity data.  Right-click
+//! a row (or double-click it) to open the corresponding centre table
+//! tab for the details; material / section rows also double-click
+//! into their edit dialog via the context menu's table route.
 //!
 //! The panel is collapsible; its width is preserved when reopened through the
 //! shared layout-preset mechanism (Phase P7-3 / 159-B).
@@ -12,14 +14,12 @@
 use egui;
 
 use apus::edit_model::EditModel;
-use apus::selection::{SelectionSet, SelectionState};
 
-use super::icons;
 use super::layout;
+use super::nx::panes::TableKind;
 use super::theme;
 use crate::ViewportApp;
 use apus::i18n::tr;
-use apus::trf;
 
 /// Draw the left Project panel.
 pub fn show_model_tree(app: &mut ViewportApp, root: &mut egui::Ui) {
@@ -32,10 +32,8 @@ pub fn show_model_tree(app: &mut ViewportApp, root: &mut egui::Ui) {
     // GUI optimisation round: the tree is an egui_dock tab now; its size
     // comes from the dock layout (`ui::dock`), not a side panel.
     (|ui: &mut egui::Ui| {
-        // Compact panel header: leading glyph + label + trailing Hide.
-        // U2: no in-panel Hide (dock tab \u{2715} + title-bar toggle).
-        theme::panel_header(ui, icons::panel_left, "Tree Menu", |_ui| {});
-        ui.separator();
+        // U3a: no in-panel "Tree Menu" title — the dock tab already
+        // says it (duplicate title layer removed).
         // MIDAS Civil NX Tree Menu tabs (Menu / Tables / Group / Works).
         super::nx::panes::tree_tabs(app, ui);
         ui.separator();
@@ -44,47 +42,29 @@ pub fn show_model_tree(app: &mut ViewportApp, root: &mut egui::Ui) {
             return;
         }
 
-        // File controls are drawn *above* the scrolling tree so they are
-        // always visible: the tree's ScrollArea fills the remaining panel
-        // height (egui `auto_shrink([false, false])`), which would otherwise
-        // push this section below the fold and make it unreachable.
+        // File controls are drawn *above* the scrolling summary so they
+        // are always visible.
         project_file_section(app, ui);
         ui.separator();
-        ui.label(theme::header(tr("Model Explorer")));
+        // Section head, not a second panel title (U3a §3).
+        theme::section_head(ui, "Model Explorer");
 
-        let selection = app.selected.clone();
-        let mut clicked: Option<SelectionState> = None;
-        let mut dropped: Option<(apus::edit_model::MemberId, super::nx::p3::PropDrag)> = None;
+        let mut open: Option<TableKind> = None;
         let mut edit_prop: Option<super::nx::p3::PropDrag> = None;
-
         if let Some(model) = app.project.model.as_ref() {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    clicked = render_tree(ui, model, &selection, &mut dropped);
-                    edit_prop = super::nx::p3::works_properties_branch(ui, model);
+                    summary(ui, model, &mut open, &mut edit_prop);
                 });
         } else {
             ui.label(tr("No model loaded"));
         }
-
-        if let Some((target, drag)) = dropped {
-            app.assign_dropped(target, drag);
+        if let Some(kind) = open {
+            app.open_table(kind);
         }
         if let Some(what) = edit_prop {
             app.edit_prop(what);
-        }
-        // Phase P6: modifier-aware tree clicks, matching the viewport
-        // (plain = replace, Shift = toggle, Ctrl/Cmd = add).
-        if let Some(sel) = clicked {
-            let mods = ctx.input(|i| i.modifiers);
-            if mods.shift {
-                app.select_toggle(sel);
-            } else if mods.command {
-                app.select_add(sel);
-            } else {
-                app.select_only(sel);
-            }
         }
 
         // Publish the live panel width for layout-preset persistence
@@ -98,223 +78,175 @@ pub fn show_model_tree(app: &mut ViewportApp, root: &mut egui::Ui) {
     })(root);
 }
 
-/// Render the Model Explorer groups, returning any newly requested selection.
-///
-/// Groups are `Nodes`, `Members`, `Supports` and `Loads` (Phase 159-B, B3).
-/// The former Materials / Sections / Results branches are gone: their content
-/// is available in the Inspector (Section / Results modules), the Outline mode
-/// and the bottom Results tab, so no capability is lost.
-fn render_tree(
-    ui: &mut egui::Ui,
-    model: &EditModel,
-    selection: &SelectionSet,
-    dropped: &mut Option<(apus::edit_model::MemberId, super::nx::p3::PropDrag)>,
-) -> Option<SelectionState> {
-    let mut clicked: Option<SelectionState> = None;
-
-    nodes_branch(ui, model, selection, &mut clicked);
-    members_branch(ui, model, selection, &mut clicked, dropped);
-    supports_branch(ui, model, selection, &mut clicked);
-    loads_branch(ui, model, selection, &mut clicked);
-
-    clicked
+/// One summary row: label left, count right, hover fill.  The caller
+/// attaches the right-click table menu / double-click handling.
+fn summary_row(ui: &mut egui::Ui, label: &str, value: &str, indent: f32) -> egui::Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if resp.hovered() {
+            painter.rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        }
+        let color = ui.visuals().text_color();
+        let g = painter.layout_no_wrap(
+            label.to_owned(),
+            egui::FontId::proportional(theme::TEXT_BODY),
+            color,
+        );
+        painter.galley(
+            egui::pos2(
+                rect.left() + 4.0 + indent,
+                rect.center().y - g.size().y * 0.5,
+            ),
+            g,
+            color,
+        );
+        if !value.is_empty() {
+            let weak = ui.visuals().weak_text_color();
+            let g = painter.layout_no_wrap(
+                value.to_owned(),
+                egui::FontId::monospace(theme::TEXT_MONO),
+                weak,
+            );
+            painter.galley(
+                egui::pos2(
+                    rect.right() - 4.0 - g.size().x,
+                    rect.center().y - g.size().y * 0.5,
+                ),
+                g,
+                weak,
+            );
+        }
+    }
+    resp.on_hover_text(tr("Right-click to open the table for details"))
 }
 
-fn nodes_branch(
-    ui: &mut egui::Ui,
-    model: &EditModel,
-    selection: &SelectionSet,
-    clicked: &mut Option<SelectionState>,
-) {
-    egui::CollapsingHeader::new(trf!("Nodes ({})", "节点 ({})", model.n_nodes()))
-        .default_open(true)
-        .show(ui, |ui| {
-            for node in model.nodes() {
-                let is_sel = selection.contains_node(node.id);
-                let sup_label = match model.support(node.id) {
-                    Some(spec) => format!(" [{}]", spec.label()),
-                    None => String::new(),
-                };
-                let load_label = match model.nodal_load(node.id) {
-                    Some(spec) if !spec.is_zero() => " [L]".to_string(),
-                    _ => String::new(),
-                };
-                let st = *model.settings();
-                let d = st.coord_to_display([node.x, node.y, node.z]);
-                let text = format!(
-                    "N{} ({}, {}, {}){}{}",
-                    node.id.0,
-                    crate::ui::nx::p2::fmt_num(d[0]),
-                    crate::ui::nx::p2::fmt_num(d[1]),
-                    crate::ui::nx::p2::fmt_num(d[2]),
-                    sup_label,
-                    load_label
-                );
-                if ui.selectable_label(is_sel, text).clicked() {
-                    *clicked = Some(SelectionState::Node(node.id));
-                }
-            }
-        });
+/// Attach the right-click "Open table" menu (+ double-click) to a row.
+fn table_row(resp: egui::Response, kind: TableKind, open: &mut Option<TableKind>) {
+    if resp.double_clicked() {
+        *open = Some(kind);
+    }
+    resp.context_menu(|ui| {
+        if ui.button(tr("Open table")).clicked() {
+            *open = Some(kind);
+            ui.close();
+        }
+    });
 }
 
-fn members_branch(
+/// Model Explorer summary (U3a): counts / categories only.  Detailed
+/// per-entity data lives in the centre table tabs (right-click a row).
+fn summary(
     ui: &mut egui::Ui,
     model: &EditModel,
-    selection: &SelectionSet,
-    clicked: &mut Option<SelectionState>,
-    dropped: &mut Option<(apus::edit_model::MemberId, super::nx::p3::PropDrag)>,
+    open: &mut Option<TableKind>,
+    edit_prop: &mut Option<super::nx::p3::PropDrag>,
 ) {
-    egui::CollapsingHeader::new(trf!("Members ({})", "构件 ({})", model.n_members()))
-        .default_open(true)
-        .show(ui, |ui| {
-            for member in model.members() {
-                let is_sel = selection.contains_member(member.id);
-                let load_label = match model.member_uniform_load(member.id) {
-                    Some(spec) if !spec.is_zero() => " [L]".to_string(),
-                    _ => String::new(),
-                };
-                let point_label = if model.has_member_point_loads(member.id) {
-                    " [P]".to_string()
-                } else {
-                    String::new()
-                };
-                // Pin marker for rotational end releases (MIDAS-style).
-                let release_label = match EditModel::release_label(member.releases) {
-                    Some("Pin i") => " [\u{25cb}i]".to_string(),
-                    Some("Pin j") => " [\u{25cb}j]".to_string(),
-                    Some(_) => " [\u{25cb}i+j]".to_string(),
-                    None => String::new(),
-                };
-                // P3: assigned section name (Civil NX shows it in the tree).
-                let sec_label = member
-                    .section_id
-                    .and_then(|id| model.section_prop(id))
-                    .map(|s| format!(" \u{00b7} {}", s.name))
-                    .unwrap_or_default();
-                let text = format!(
-                    "M{}: N{} \u{2192} N{}{}{}{}{}",
-                    member.id.0,
-                    member.node_i.0,
-                    member.node_j.0,
-                    load_label,
-                    point_label,
-                    release_label,
-                    sec_label
-                );
-                let resp = ui.selectable_label(is_sel, text);
-                if resp.clicked() {
-                    *clicked = Some(SelectionState::Member(member.id));
-                }
-                // Drop target for a material / section dragged from Works › Properties.
-                if let Some(p) = resp.dnd_release_payload::<super::nx::p3::PropDrag>() {
-                    *dropped = Some((member.id, *p));
-                }
+    let plates = model.plates().plates.len();
+    let solids = model.solids().solids.len();
+    let elements = model.n_members() + plates + solids;
+    table_row(
+        summary_row(ui, tr("Nodes"), &model.n_nodes().to_string(), 0.0),
+        TableKind::Node,
+        open,
+    );
+    table_row(
+        summary_row(ui, tr("Elements"), &elements.to_string(), 0.0),
+        TableKind::Element,
+        open,
+    );
+    if plates > 0 {
+        table_row(
+            summary_row(ui, tr("Plates"), &plates.to_string(), 14.0),
+            TableKind::Element,
+            open,
+        );
+    }
+    if solids > 0 {
+        table_row(
+            summary_row(ui, tr("Solids"), &solids.to_string(), 14.0),
+            TableKind::Element,
+            open,
+        );
+    }
+    table_row(
+        summary_row(ui, tr("Supports"), &model.supports().len().to_string(), 0.0),
+        TableKind::Support,
+        open,
+    );
+    table_row(
+        summary_row(ui, tr("Load cases"), &model.n_load_cases().to_string(), 0.0),
+        TableKind::LoadCase,
+        open,
+    );
+    // Materials: IDs + kinds only (yan: 材料编号）.
+    table_row(
+        summary_row(
+            ui,
+            tr("Materials"),
+            &model.materials().len().to_string(),
+            0.0,
+        ),
+        TableKind::MaterialLib,
+        open,
+    );
+    for m in model.materials() {
+        let n = model.members_with_material(m.id).len();
+        let label = format!(
+            "{} \u{00b7} {} \u{00b7} {}",
+            m.id.0,
+            m.name,
+            tr(m.kind.label())
+        );
+        let resp = summary_row(ui, &label, &n.to_string(), 14.0);
+        if resp.double_clicked() {
+            *edit_prop = Some(super::nx::p3::PropDrag::Material(m.id));
+        }
+        resp.context_menu(|ui| {
+            if ui.button(tr("Open table")).clicked() {
+                *open = Some(TableKind::MaterialLib);
+                ui.close();
             }
         });
-}
-
-fn supports_branch(
-    ui: &mut egui::Ui,
-    model: &EditModel,
-    selection: &SelectionSet,
-    clicked: &mut Option<SelectionState>,
-) {
-    let supported: Vec<_> = model
-        .nodes()
-        .iter()
-        .filter_map(|n| model.support(n.id).map(|s| (n.id, s.label())))
-        .collect();
-    egui::CollapsingHeader::new(trf!("Supports ({})", "支承 ({})", supported.len()))
-        .default_open(false)
-        .show(ui, |ui| {
-            for (id, label) in supported {
-                let is_sel = selection.contains_node(id);
-                if ui
-                    .selectable_label(is_sel, format!("N{}: {}", id.0, label))
-                    .clicked()
-                {
-                    *clicked = Some(SelectionState::Node(id));
-                }
+    }
+    // Sections: IDs + types only (yan: 截面种类）.
+    table_row(
+        summary_row(ui, tr("Sections"), &model.sections().len().to_string(), 0.0),
+        TableKind::SectionLib,
+        open,
+    );
+    for sec in model.sections() {
+        let n = model.members_with_section(sec.id).len();
+        let label = format!(
+            "{} \u{00b7} {} \u{00b7} {}",
+            sec.id.0,
+            sec.name,
+            tr(sec.shape.type_label())
+        );
+        let resp = summary_row(ui, &label, &n.to_string(), 14.0);
+        if resp.double_clicked() {
+            *edit_prop = Some(super::nx::p3::PropDrag::Section(sec.id));
+        }
+        resp.context_menu(|ui| {
+            if ui.button(tr("Open table")).clicked() {
+                *open = Some(TableKind::SectionLib);
+                ui.close();
             }
         });
-}
-
-fn loads_branch(
-    ui: &mut egui::Ui,
-    model: &EditModel,
-    selection: &SelectionSet,
-    clicked: &mut Option<SelectionState>,
-) {
-    let nodal: Vec<_> = model
-        .nodes()
-        .iter()
-        .filter_map(|n| {
-            model
-                .nodal_load(n.id)
-                .filter(|s| !s.is_zero())
-                .map(|s| (n.id, *s))
-        })
-        .collect();
-    let uniform: Vec<_> = model
-        .members()
-        .iter()
-        .filter_map(|m| {
-            model
-                .member_uniform_load(m.id)
-                .filter(|s| !s.is_zero())
-                .map(|s| (m.id, *s))
-        })
-        .collect();
-    let points: Vec<_> = model
-        .members()
-        .iter()
-        .filter_map(|m| {
-            let loads = model.member_point_loads_for(m.id);
-            if loads.is_empty() {
-                None
-            } else {
-                Some((m.id, loads))
-            }
-        })
-        .collect();
-    let total = nodal.len() + uniform.len() + points.iter().map(|(_, l)| l.len()).sum::<usize>();
-
-    egui::CollapsingHeader::new(trf!("Loads ({total})", "荷载（{total}）"))
-        .default_open(false)
-        .show(ui, |ui| {
-            for (id, spec) in &nodal {
-                let is_sel = selection.contains_node(*id);
-                let text = format!(
-                    "N{}: F=({:.3e}, {:.3e}, {:.3e}) M=({:.3e}, {:.3e}, {:.3e})",
-                    id.0, spec.fx, spec.fy, spec.fz, spec.mx, spec.my, spec.mz
-                );
-                if ui.selectable_label(is_sel, text).clicked() {
-                    *clicked = Some(SelectionState::Node(*id));
-                }
-            }
-            for (id, spec) in &uniform {
-                let is_sel = selection.contains_member(*id);
-                let text = format!(
-                    "M{}: q=({:.3e}, {:.3e}, {:.3e})",
-                    id.0, spec.qx, spec.qy, spec.qz
-                );
-                if ui.selectable_label(is_sel, text).clicked() {
-                    *clicked = Some(SelectionState::Member(*id));
-                }
-            }
-            for (id, loads) in &points {
-                let is_sel = selection.contains_member(*id);
-                for pl in loads {
-                    let text = format!(
-                        "M{}: P @ {:.2} = ({:.3e}, {:.3e}, {:.3e})",
-                        id.0, pl.xi, pl.fx, pl.fy, pl.fz
-                    );
-                    if ui.selectable_label(is_sel, text).clicked() {
-                        *clicked = Some(SelectionState::Member(*id));
-                    }
-                }
-            }
-        });
+    }
+    if !model.tapered_groups().is_empty() {
+        table_row(
+            summary_row(
+                ui,
+                tr("Tapered Groups"),
+                &model.tapered_groups().len().to_string(),
+                0.0,
+            ),
+            TableKind::Element,
+            open,
+        );
+    }
 }
 
 /// File path / open / save controls, pinned to the top of the browser so they

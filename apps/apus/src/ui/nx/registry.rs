@@ -373,6 +373,31 @@ pub fn command_location(cmd: Command) -> Option<(&'static str, &'static str, Sta
     None
 }
 
+/// Distinct Ribbon labels wired to `cmd` (File menu included, shortcuts
+/// excluded, drop-down sub-entries counted under their own label).
+/// U3a: the deep-link section banner is only shown when this is ≥ 2
+/// (several labels share one dialog) or the item carries an explicit
+/// `.section()` — a single-label command needs no banner.
+pub fn command_label_count(cmd: Command) -> usize {
+    let mut labels: Vec<&'static str> = Vec::new();
+    for tab in std::iter::once(&FILE_MENU).chain(TABS.iter()) {
+        for (_, _, item) in tab.items() {
+            if item.shortcut {
+                continue;
+            }
+            if item.command == Some(cmd) && !labels.contains(&item.label) {
+                labels.push(item.label);
+            }
+            for sub in item.sub {
+                if sub_item(item, sub).command == Some(cmd) && !labels.contains(sub) {
+                    labels.push(sub);
+                }
+            }
+        }
+    }
+    labels.len()
+}
+
 /// Counts of (done, partial, todo) items over the whole registry.
 pub fn status_counts() -> (usize, usize, usize) {
     let mut c = (0, 0, 0);
@@ -606,6 +631,21 @@ mod tests {
         let (tab, _panel, _status) =
             command_location(Command::RunAnalysis).expect("Run Analysis is on the Ribbon");
         assert_eq!(tab, "Analysis");
+    }
+
+    /// U3a banner-noise fix: some commands are shared by several
+    /// labels (banner warranted), most have exactly one (no banner).
+    #[test]
+    fn command_label_count_separates_multi_from_single_label() {
+        let counts: Vec<usize> = Command::ALL
+            .iter()
+            .map(|&c| command_label_count(c))
+            .collect();
+        assert!(counts.iter().any(|&n| n >= 2), "multi-label commands exist");
+        assert!(
+            counts.iter().filter(|&&n| n == 1).count() > counts.iter().filter(|&&n| n >= 2).count(),
+            "single-label commands are the majority"
+        );
     }
 
     #[test]

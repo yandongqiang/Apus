@@ -428,6 +428,48 @@ pub fn panel_header(
     );
 }
 
+/// Panel section head (U3a): bold, weak-coloured, one style for every
+/// panel section — dock tabs already carry the panel title, so sections
+/// must not repeat a full header layer.
+pub fn section_head(ui: &mut egui::Ui, label: &str) {
+    ui.label(bold(tr(label)).color(ui.visuals().weak_text_color()));
+}
+
+/// One grid form row (U3a convergence): `label | control | Reset |
+/// source`, ending the grid row.  Returns `true` when Reset was
+/// clicked (the caller restores its default).  Wizard/dialog row
+/// helpers that used to copy this layout now delegate here; only the
+/// control and its range stay local.
+pub fn grid_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    differs: bool,
+    source: Option<&str>,
+    control: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    ui.label(trs(label));
+    control(ui);
+    let reset = reset_button(ui, differs);
+    if let Some(source) = source {
+        ui.label(small(tr(source)));
+    }
+    ui.end_row();
+    reset
+}
+
+/// Icon-only chrome button (U3a): Lucide icon, explanation in the
+/// tooltip, optional short badge text (e.g. an active-filter count).
+/// Falls back to a text button when the icon is unknown.
+pub fn icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str, badge: &str) -> egui::Response {
+    let fg = ui.visuals().text_color();
+    let button = match super::lucide::image(icon, fg, ICON_SIZE) {
+        Some(img) if badge.is_empty() => egui::Button::image(img),
+        Some(img) => egui::Button::image_and_text(img, small(badge.to_string())),
+        None => egui::Button::new(small(tooltip.to_string())),
+    };
+    ui.add(button).on_hover_text(tooltip.to_string())
+}
+
 // ── Design language (GUI round G2) ──────────────────────────────────────
 //
 // One home for the components every dialog shares, so a design dialog, a

@@ -110,7 +110,7 @@ fn show_module_inspector(app: &mut ViewportApp, ui: &mut egui::Ui) {
 
 // ──── Analysis ————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————  /// MIDAS/Abaqus-style analysis job panel. /// /// Presents the solve action, the current [`AnalysisStatus`], a model /// summary, the one solver option the crate really honours (the linear /// backend), a post-solve results summary, and a warnings/errors list. /// /// Shared with the centre workspace's **Analysis** module /// (`ui::workspace::show_analysis_content`), which calls this same function —— /// the body is *mirrored*, never duplicated, so both surfaces read the one /// `Project`.
 pub(crate) fn show_analysis_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
-    ui.label(theme::header(tr("Analysis")));
+    theme::section_head(ui, "Analysis");
 
     // Snapshot the model-derived data up-front so the immutable borrow of
     // the model ends before any button mutates the project.
@@ -365,7 +365,7 @@ fn solver_hint(backend: SolverBackend) -> &'static str {
 // ──── Display ————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————  /// Result selector: which solved load case or load combination the Results /// module displays (the viewport, diagrams and result tables all follow it). /// /// Pure view state —— switching never marks the results stale, because the ///model they were solved from has not changed.
 pub(crate) fn show_result_selector(app: &mut ViewportApp, ui: &mut egui::Ui) {
     let text = TextPalette::for_theme(app.dark_mode);
-    ui.label(theme::header(tr("Displayed result")));
+    theme::section_head(ui, "Displayed result");
     if app.project.analysis_status() != AnalysisStatus::Current {
         ui.label(
             egui::RichText::new(tr("No current results \u{2014} run the analysis."))
@@ -1288,7 +1288,7 @@ fn show_load_cases(app: &mut ViewportApp, ui: &mut egui::Ui) {
 
     // ── Snapshot ──
     let Some(model) = app.project.model.as_ref() else {
-        ui.label(theme::header(tr("Load cases")));
+        theme::section_head(ui, "Load cases");
         ui.label(egui::RichText::new(tr("No model loaded.")).color(text.help));
         return;
     };
@@ -1354,7 +1354,7 @@ fn show_load_cases(app: &mut ViewportApp, ui: &mut egui::Ui) {
     });
 
     // ──── Active case ——————————————————————————————————————————————————————————————————————————————————————————————————————
-    ui.label(theme::header(tr("Load case")));
+    theme::section_head(ui, "Load case");
     for (id, name, sw, sw_factor, sw_dir) in &cases {
         ui.horizontal(|ui| {
             let selected = active == *id;
@@ -1440,7 +1440,7 @@ fn show_load_cases(app: &mut ViewportApp, ui: &mut egui::Ui) {
     ui.separator();
 
     // ──── Load combinations ——————————————————————————————————————————————————————————————————————————————————————————
-    ui.label(theme::header(tr("Load combinations")));
+    theme::section_head(ui, "Load combinations");
     if combos.is_empty() {
         ui.label(
             egui::RichText::new(tr("None \u{2014} combinations superpose load cases."))

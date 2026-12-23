@@ -252,7 +252,7 @@ pub struct ModelOpState {
     pub set_beta: bool,
     pub beta: f64,
     pub set_releases: bool,
-    pub releases: [bool; 6],
+    pub releases: [apus::edit_model::EndFixity; 6],
     pub section_from: Option<u32>,
     /// Translate / rotate copies also copy supports and loads (default off).
     pub copy_attrs: bool,
@@ -314,7 +314,7 @@ impl Default for ModelOpState {
             set_beta: false,
             beta: 0.0,
             set_releases: false,
-            releases: [false; 6],
+            releases: [apus::edit_model::EndFixity::Rigid; 6],
             section_from: None,
             copy_attrs: false,
             copy_props: true,
@@ -1955,15 +1955,8 @@ fn op_params(ui: &mut egui::Ui, st: &mut ModelOpState, lu: &str) {
             );
             ui.end_row();
             ui.checkbox(&mut st.set_releases, tr("End releases"));
-            ui.horizontal(|ui| {
-                ui.add_enabled_ui(st.set_releases, |ui| {
-                    for (k, name) in ["i-Rx", "i-Ry", "i-Rz"].iter().enumerate() {
-                        ui.checkbox(&mut st.releases[k], trs(*name));
-                    }
-                    for (k, name) in ["j-Rx", "j-Ry", "j-Rz"].iter().enumerate() {
-                        ui.checkbox(&mut st.releases[k + 3], trs(*name));
-                    }
-                });
+            ui.add_enabled_ui(st.set_releases, |ui| {
+                super::p4::fixity_editor(ui, &mut st.releases, "p2_er");
             });
             ui.end_row();
             let mut use_sec = st.section_from.is_some();

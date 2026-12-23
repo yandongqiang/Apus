@@ -34,7 +34,10 @@ fn cable_element_uses_ernst_modulus_and_released_moments() {
     let w = 8000.0 * G * 5.0e-3;
     let expect = ernst_modulus(1.95e11, w / 5.0e-3, 100.0, 1.0e6 / 5.0e-3);
     assert!((s.E() - expect).abs() < 1e-3, "{} vs {expect}", s.E());
-    assert!(fm.member(0).unwrap().releases().end_ry && fm.member(0).unwrap().releases().start_rz);
+    assert!(
+        fm.member(0).unwrap().releases().end_ry.is_pin()
+            && fm.member(0).unwrap().releases().start_rz.is_pin()
+    );
     assert!(
         m.cable_linear_modulus(m.member(e).unwrap(), m.cable().element(e.0).unwrap()) < 1.95e11
     );

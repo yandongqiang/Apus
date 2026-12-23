@@ -11,6 +11,44 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### 边界 B3a 半刚性杆端 Boundary B3a semi-rigid beam ends
+
+- **梁端约束释放 Beam End Release 半刚性**（yan 2026-12-23
+  锁定 B3 拆 B3a/B3b/B3c，L2 合并后接 B3a）：每杆端转动
+  自由度（rx/ry/rz × i/j）三态 **刚接 / 铰接 / 弹簧
+  Ks（N·m/rad）**，内部枚举表示（编译器强制每个消费方
+  明示铰/弹簧行为，防静默错误），静力凝聚推广
+  A=Krr+Ks（Ks→0 退化铰、Ks→∞ 退化刚接，手算基准：
+  悬臂墙端弹簧 δ=PL³/3EI+PL²/Ks、双端弹簧均布
+  M=(qL²/12)·Ks/(Ks+2EI/L)、单端弹簧、扭转弹簧、
+  屈曲/P-Δ/移动荷载/施工阶段徐变回归）。弹簧端弯矩
+  正常恢复（不掩零）；建筑框架 K 半刚性端按
+  ρ=Ks/(Ks+4EI/L) 缩放（partial，不按刚接——不安全）；
+  非线性/Pushover 弹簧端铰与弹簧串联并警告（partial），
+  纤维单元任一非刚接整杆跳过并警告；合理性检查仅铰接
+  抑制弯矩突变、弹簧不抑制。
+- **GUI**：边界 ▸ 梁端约束释放批量对话框（选择集，
+  绝对 k 或预设比值模式 k=比值×EI/L 逐单元换算，
+  rx 用 GJ/L；档位 0.5/2/10 **partial/二手**待规范页
+  复核，全部 GUI 可编辑带重置）+ 检查器三态编辑 +
+  批量修改/改单元参数三态；梁端释放表显示铰/弹簧 k。
+  命令 **344**（+1），注册表 **134/272/152（558）**
+  不变（Beam End Release 仍 partial，权重 4→2）。
+- **AI**：新增 `set_end_release`（elements + fixity
+  [rx_i..rz_j] rigid/pin/spring/null + stiffness_kn_m_rad
+  kN·m/rad），预览确认+一步撤销；model_summary 列铰/
+  半刚性弹簧自由度计数与明细。
+- **持久化 additive**：`release_springs` 新字段，旧文件
+  无损读（铰掩码不变）；**旧版程序读新文件会把弹簧读
+  成刚接、再保存即丢失**（additive 降级明示）。MGT：
+  弹簧值记录未校准（分量顺序/单位无实样），导入弹簧值
+  警告并降级为铰（I/J 两端都查），导出弹簧自由度写
+  刚接并计数警告，不静默。partial：平动/翘曲释放不
+  支持、弹簧转角不在结果显示、质量矩阵转动项未凝聚
+  （同铰现状）、DXF/表格/IFC 不携带半刚性、Windows/
+  GPU/IME 未测。
+
+
 ### 荷载 L2 组合固化+温度 Loads L2 combination solidification + temperatures
 
 - **由荷载组合生成荷载工况**（Create Load Cases Using Load

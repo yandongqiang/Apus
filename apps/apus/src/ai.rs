@@ -1874,6 +1874,18 @@ pub enum AiCommand {
         #[serde(default)]
         delete: Option<bool>,
     },
+    /// B3a beam end release / semi-rigid fixity: per rotational DOF
+    /// `[rx_i, ry_i, rz_i, rx_j, ry_j, rz_j]` set `"rigid"` /
+    /// `"pin"` / `"spring"` (null = keep); spring stiffness in
+    /// `stiffness_kn_m_rad` at the same index (kN·m/rad, required
+    /// for `"spring"`).  Translational/warping releases unsupported.
+    SetEndRelease {
+        elements: Vec<ElemRef>,
+        #[serde(default)]
+        fixity: Option<[Option<String>; 6]>,
+        #[serde(default)]
+        stiffness_kn_m_rad: Option<[Option<f64>; 6]>,
+    },
     /// Nodal load in the active load case (kN, kN·m, global axes).
     /// All-zero clears the load.
     NodalLoad {
@@ -2398,6 +2410,7 @@ impl AiCommand {
             AiCommand::SetSpring { .. } => "set_spring",
             AiCommand::ElasticLink { .. } => "elastic_link",
             AiCommand::GeneralLink { .. } => "general_link",
+            AiCommand::SetEndRelease { .. } => "set_end_release",
             AiCommand::NodalLoad { .. } => "nodal_load",
             AiCommand::ElementLoad { .. } => "element_load",
             AiCommand::DeleteElements { .. } => "delete_elements",
@@ -2518,6 +2531,7 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "op", "name", "node_i", "node_j", "sdx", "sdy", "sdz", "srx", "sry", "srz", "dofs",
             "ref_vec", "kind", "delete",
         ],
+        "set_end_release" => &["op", "elements", "fixity", "stiffness_kn_m_rad"],
         "nodal_load" => &["op", "node", "fx", "fy", "fz", "mx", "my", "mz"],
         "element_load" => &["op", "element", "qx", "qy", "qz"],
         "delete_elements" => &["op", "elements", "plates"],
@@ -3163,6 +3177,52 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 return Err(tr("general_link ref_vec must be finite and non-zero").to_string());
             }
             let _ = delete;
+            Ok(())
+        }
+        AiCommand::SetEndRelease {
+            elements,
+            fixity,
+            stiffness_kn_m_rad,
+        } => {
+            if elements.is_empty() {
+                return Err(tr("set_end_release needs at least one element").to_string());
+            }
+            let Some(fixity) = fixity else {
+                return Err(
+                    tr("set_end_release needs fixity [rx_i,ry_i,rz_i,rx_j,ry_j,rz_j]").to_string(),
+                );
+            };
+            if fixity.iter().all(|f| f.is_none()) {
+                return Err(tr("set_end_release fixity is all null (nothing to set)").to_string());
+            }
+            for (a, f) in fixity.iter().enumerate() {
+                match f.as_deref() {
+                    None | Some("rigid") | Some("pin") => {}
+                    Some("spring") => {
+                        let k = stiffness_kn_m_rad
+                            .as_ref()
+                            .and_then(|s| s[a])
+                            .ok_or_else(|| {
+                                trf!(
+                                    "set_end_release spring at index {a} needs stiffness_kn_m_rad[{a}] (kN·m/rad)",
+                                    "set_end_release 第 {a} 个弹簧需要 stiffness_kn_m_rad[{a}]（kN·m/rad）"
+                                )
+                            })?;
+                        if !(k.is_finite() && k > 0.0 && k <= MAX_LOAD) {
+                            return Err(trf!(
+                                "set_end_release stiffness_kn_m_rad[{a}] must be within (0, {MAX_LOAD}] kN·m/rad",
+                                "set_end_release stiffness_kn_m_rad[{a}] 必须在 (0, {MAX_LOAD}] kN·m/rad 内"
+                            ));
+                        }
+                    }
+                    Some(other) => {
+                        return Err(trf!(
+                            "unknown set_end_release fixity \"{other}\" (rigid/pin/spring)",
+                            "未知 set_end_release fixity“{other}”（rigid/pin/spring）"
+                        ));
+                    }
+                }
+            }
             Ok(())
         }
         AiCommand::NodalLoad {
@@ -4984,6 +5044,62 @@ pub fn apply_batch_with_mesh(
                         }
                     ));
                 }
+            }
+            AiCommand::SetEndRelease {
+                elements,
+                fixity,
+                stiffness_kn_m_rad,
+            } => {
+                use crate::edit_model::EndFixity;
+                let ids = resolve_elems(&m, &elem_refs, elements, &resolve_elem).map_err(step)?;
+                let fixity = fixity.as_ref().expect("validated");
+                for id in &ids {
+                    let mut cur = m.member_releases(*id).expect("resolved");
+                    for a in 0..6 {
+                        match fixity[a].as_deref() {
+                            None => {}
+                            Some("rigid") => cur[a] = EndFixity::Rigid,
+                            Some("pin") => cur[a] = EndFixity::Pin,
+                            Some("spring") => {
+                                let k = stiffness_kn_m_rad
+                                    .as_ref()
+                                    .and_then(|s| s[a])
+                                    .expect("validated");
+                                cur[a] = EndFixity::Spring(k * 1000.0);
+                            }
+                            Some(_) => unreachable!("validated"),
+                        }
+                    }
+                    m.set_member_releases(*id, cur)
+                        .map_err(|e| step(e.message()))?;
+                }
+                let desc: Vec<String> = (0..6)
+                    .filter_map(|a| {
+                        fixity[a].as_ref().map(|f| {
+                            if f == "spring" {
+                                format!(
+                                    "{}=spring({} kN·m/rad)",
+                                    ["rx_i", "ry_i", "rz_i", "rx_j", "ry_j", "rz_j"][a],
+                                    stiffness_kn_m_rad
+                                        .as_ref()
+                                        .and_then(|s| s[a])
+                                        .unwrap_or(0.0)
+                                )
+                            } else {
+                                format!(
+                                    "{}={f}",
+                                    ["rx_i", "ry_i", "rz_i", "rx_j", "ry_j", "rz_j"][a]
+                                )
+                            }
+                        })
+                    })
+                    .collect();
+                lines.push(trf!(
+                    "End release on {} element(s): {}",
+                    "{} 个单元的杆端释放：{}",
+                    ids.len(),
+                    desc.join(", ")
+                ));
             }
             AiCommand::NodalLoad {
                 node,
@@ -7491,6 +7607,35 @@ pub fn model_summary(model: &EditModel) -> String {
         }
     }
     {
+        // B3a end fixity counts + semi-rigid detail (capped).
+        let mut pin_dofs = 0usize;
+        let mut spring_dofs = 0usize;
+        let mut detail = String::new();
+        for m in model.members() {
+            for (a, f) in m.releases.iter().enumerate() {
+                match f {
+                    crate::edit_model::EndFixity::Pin => pin_dofs += 1,
+                    crate::edit_model::EndFixity::Spring(k) => {
+                        spring_dofs += 1;
+                        if spring_dofs <= 50 {
+                            detail.push_str(&format!(
+                                "  element {} {} spring {:.0} kN·m/rad\n",
+                                m.id.0,
+                                ["rx_i", "ry_i", "rz_i", "rx_j", "ry_j", "rz_j"][a],
+                                k / 1000.0
+                            ));
+                        }
+                    }
+                    crate::edit_model::EndFixity::Rigid => {}
+                }
+            }
+        }
+        out.push_str(&format!(
+            "end releases: {pin_dofs} pin DOF(s), {spring_dofs} semi-rigid spring DOF(s)\n"
+        ));
+        out.push_str(&detail);
+    }
+    {
         let a = &model.loads().analysis;
         let nl = &model.loads().nonlinear;
         out.push_str(&format!(
@@ -8233,6 +8378,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - set_spring {{node, sdx?, sdy?, sdz? (kN/m), srx?, sry?, srz? (kN·m/rad), kind?: \"linear\" (default) | \"compression_only\" | \"tension_only\", delete?: true}} (point spring at a node, node axes when set; replaces the node's point springs; one-sided iterated per component, q>0 = separation, compression-only = ground on the negative side)\n\
 - elastic_link {{node_i, node_j, sdx?, sdy?, sdz? (kN/m), srx?, sry?, srz? (kN·m/rad), ref_vec?: [x,y,z], kind?: \"linear\" (default) | \"compression_only\" | \"tension_only\", delete?: true (remove links between the nodes)}} (springs in link axes, x i→j at mid-length; one-sided iterated per component, δx>0 = elongation)\n\
 - general_link {{name, node_i?, node_j?, sdx?, sdy?, sdz? (kN/m), srx?, sry?, srz? (kN·m/rad), dofs?: [ux,uy,uz,rx,ry,rz] booleans (rigid), ref_vec?: [x,y,z], kind?: \"general\" (default) | \"rigid\" | \"compression_only\" | \"tension_only\", delete?: true}} (named property: define or reuse by name, provided fields update the property so every assigned link follows; node pair assigns one link; delete with pair removes that pair, without pair deletes the property — rejected while used; Hook/Cable not offered)\n\
+- set_end_release {{elements: [ids/refs], fixity: [rx_i,ry_i,rz_i,rx_j,ry_j,rz_j] each \"rigid\"|\"pin\"|\"spring\"|null (null keeps), stiffness_kn_m_rad?: [6 values or nulls] (kN·m/rad, required where fixity is \"spring\")}} (rotational semi-rigid ends; translational/warping unsupported)\n\
 - nodal_load {{node, fx?, fy?, fz?, mx?, my?, mz?}} (active load case, global axes; all zero clears)\n\
 - element_load {{element, qx?, qy?, qz?}} (uniform, local axes; all zero clears)\n\
 - delete_elements {{elements?: [ids/refs], plates?: [plate ids]}}\n\
@@ -8773,6 +8919,48 @@ mod tests {
             assert!(parse_batch_json(bad).is_err(), "{bad}");
         }
         assert!(system_prompt().contains("general_link"));
+    }
+
+    #[test]
+    fn b3a_set_end_release_command() {
+        use crate::edit_model::EndFixity;
+        let model = fixture_model();
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"set_end_release","elements":[0],"fixity":[null,"spring","pin",null,null,"rigid"],"stiffness_kn_m_rad":[null,20000,null,null,null,null]},
+                {"op":"model_summary"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(batch.has_mutations(), "preview-confirm path");
+        let (m, outcome) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(outcome.lines.len(), 2);
+        let rel = m.member_releases(crate::edit_model::MemberId(0)).unwrap();
+        assert_eq!(rel[1], EndFixity::Spring(2.0e7), "kN·m/rad → N·m/rad");
+        assert_eq!(rel[2], EndFixity::Pin);
+        assert_eq!(rel[5], EndFixity::Rigid);
+        assert!(
+            model
+                .member_releases(crate::edit_model::MemberId(0))
+                .unwrap()
+                .iter()
+                .all(|f| f.is_rigid()),
+            "dry-run: original untouched"
+        );
+        let summary = model_summary(&m);
+        assert!(summary.contains("1 semi-rigid spring DOF"), "{summary}");
+        assert!(summary.contains("element 0 ry_i spring 20000"), "{summary}");
+        for bad in [
+            r#"{"commands":[{"op":"set_end_release","elements":[0],"fixity":[null,"spring",null,null,null,null]}]}"#,
+            r#"{"commands":[{"op":"set_end_release","elements":[0],"fixity":[null,"hook",null,null,null,null]}]}"#,
+            r#"{"commands":[{"op":"set_end_release","elements":[],"fixity":["pin",null,null,null,null,null]}]}"#,
+            r#"{"commands":[{"op":"set_end_release","elements":[0],"fixity":[null,null,null,null,null,null]}]}"#,
+            r#"{"commands":[{"op":"set_end_release","elements":[0],"fixity":["spring",null,null,null,null,null],"stiffness_kn_m_rad":[-5,null,null,null,null,null]}]}"#,
+            r#"{"commands":[{"op":"set_end_release","elements":[0],"fixity":["pin",null,null,null,null,null],"bogus":1}]}"#,
+        ] {
+            assert!(parse_batch_json(bad).is_err(), "{bad}");
+        }
+        assert!(system_prompt().contains("set_end_release"));
     }
 
     #[test]

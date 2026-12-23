@@ -15,7 +15,7 @@ use apus::boundary::{
     NodeAxes, OffsetCoord, OneWayControl, PointSpring, RigidLink, SoilSpringDef, SpringKind,
     SurfaceSpringDef, SurfaceSpringDirection,
 };
-use apus::edit_model::EditModel;
+use apus::edit_model::{EditModel, EndFixity};
 use apus::units::Quantity;
 
 use super::super::theme;
@@ -42,11 +42,13 @@ pub enum BoundaryTool {
     SoilSpring,
     /// B2b general link (named property) on the selected node pairs.
     GeneralLink,
+    /// B3a beam end release / semi-rigid fixity on selected elements.
+    BeamEndRelease,
 }
 
 impl BoundaryTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [BoundaryTool; 10] = [
+    pub const ALL: [BoundaryTool; 11] = [
         BoundaryTool::PointSpring,
         BoundaryTool::GeneralSpring,
         BoundaryTool::ElasticLink,
@@ -57,6 +59,7 @@ impl BoundaryTool {
         BoundaryTool::SurfaceSpring,
         BoundaryTool::SoilSpring,
         BoundaryTool::GeneralLink,
+        BoundaryTool::BeamEndRelease,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -71,6 +74,7 @@ impl BoundaryTool {
             BoundaryTool::SurfaceSpring => "Surface Spring Supports",
             BoundaryTool::SoilSpring => "Soil Spring",
             BoundaryTool::GeneralLink => "General Link",
+            BoundaryTool::BeamEndRelease => "Beam End Release",
         }
     }
 }
@@ -118,6 +122,12 @@ pub struct BoundaryDraft {
     pub gl_name: String,
     pub gl_kind: GeneralLinkKind,
     pub gl_ref_text: String,
+    /// B3a beam end fixity draft `[rx_i..rz_j]` + preset mode:
+    /// `er_ratio_mode` computes spring k per element as
+    /// `er_ratio × EI/L` (rx: GJ/L) on Apply; else absolute k.
+    pub er_fixity: [EndFixity; 6],
+    pub er_ratio_mode: bool,
+    pub er_ratio: f64,
 }
 
 impl BoundaryDraft {
@@ -153,6 +163,9 @@ impl BoundaryDraft {
             gl_name: String::new(),
             gl_kind: GeneralLinkKind::General,
             gl_ref_text: "0, 0, 1".to_string(),
+            er_fixity: [EndFixity::Rigid; 6],
+            er_ratio_mode: false,
+            er_ratio: 2.0,
         }
     }
 }
@@ -242,6 +255,16 @@ impl ViewportApp {
                 d.k = apus::boundary::DEFAULT_GENERAL_LINK_K;
             }
         }
+        if tool == BoundaryTool::BeamEndRelease {
+            if let Some(m) = self
+                .selected
+                .members()
+                .first()
+                .and_then(|id| model.member(*id))
+            {
+                d.er_fixity = m.releases;
+            }
+        }
         self.p4.draft = Some(d);
     }
 }
@@ -256,6 +279,116 @@ fn k_unit(a: usize) -> &'static str {
 fn drag(ui: &mut egui::Ui, v: &mut f64) {
     let sp = (v.abs() * 0.01).max(1.0);
     ui.add(egui::DragValue::new(v).speed(sp).range(0.0..=f64::MAX));
+}
+
+/// B3a semi-rigid preset ratios Ks = ratio × EI/L (rx: GJ/L).
+/// Partial/secondary tiers pending standard-page verification
+/// (e.g. EC3 connection classification); selecting a tier only
+/// sets the ratio, every value stays GUI-editable.
+pub(crate) const ER_PRESET_RATIOS: [f64; 3] = [0.5, 2.0, 10.0];
+/// Default spring stiffness when switching a DOF to Spring (N·m/rad).
+pub(crate) const ER_DEFAULT_K: f64 = 1.0e6;
+
+pub(crate) fn fixity_label(f: EndFixity) -> &'static str {
+    match f {
+        EndFixity::Rigid => "Rigid",
+        EndFixity::Pin => "Pin",
+        EndFixity::Spring(_) => "Spring",
+    }
+}
+
+const ER_DOF: [&str; 6] = ["Rx-i", "Ry-i", "Rz-i", "Rx-j", "Ry-j", "Rz-j"];
+
+/// Three-state end-fixity editor (6 rows: label, Rigid/Pin/Spring
+/// combo, stiffness drag when Spring).  Returns true when a commit
+/// is due (combo change, or drag finished) so callers that commit
+/// immediately do not spam the undo stack while dragging.
+pub(crate) fn fixity_editor(ui: &mut egui::Ui, fixity: &mut [EndFixity; 6], salt: &str) -> bool {
+    let mut commit = false;
+    egui::Grid::new((salt, "fixity"))
+        .num_columns(3)
+        .spacing([8.0, 3.0])
+        .show(ui, |ui| {
+            for a in 0..6 {
+                ui.label(trs(ER_DOF[a]));
+                let cur = fixity[a];
+                egui::ComboBox::from_id_salt((salt, a))
+                    .selected_text(trs(fixity_label(cur)))
+                    .width(92.0)
+                    .show_ui(ui, |ui| {
+                        for cand in [
+                            EndFixity::Rigid,
+                            EndFixity::Pin,
+                            EndFixity::Spring(match cur {
+                                EndFixity::Spring(k) => k,
+                                _ => ER_DEFAULT_K,
+                            }),
+                        ] {
+                            if ui
+                                .selectable_label(
+                                    fixity_label(cur) == fixity_label(cand),
+                                    trs(fixity_label(cand)),
+                                )
+                                .clicked()
+                                && fixity_label(cur) != fixity_label(cand)
+                            {
+                                fixity[a] = cand;
+                                commit = true;
+                            }
+                        }
+                    });
+                if let EndFixity::Spring(k) = &mut fixity[a] {
+                    let sp = (k.abs() * 0.01).max(1.0);
+                    let resp = ui.add(
+                        egui::DragValue::new(k)
+                            .speed(sp)
+                            .range(1.0..=f64::MAX)
+                            .suffix(" N·m/rad"),
+                    );
+                    if resp.drag_stopped() || resp.lost_focus() {
+                        commit = true;
+                    }
+                } else {
+                    ui.label(theme::small(match fixity[a] {
+                        EndFixity::Pin => tr("no moment"),
+                        _ => tr("full moment"),
+                    }));
+                }
+                ui.end_row();
+            }
+        });
+    commit
+}
+
+/// Per-element fixity on Apply: in ratio mode each Spring DOF gets
+/// `ratio × base` from that element's own section/length
+/// (rx: GJ/L, ry: EIy/L, rz: EIz/L), stored as absolute k.
+pub(crate) fn er_apply_fixity(
+    model: &EditModel,
+    member: apus::edit_model::MemberId,
+    draft: [EndFixity; 6],
+    ratio_mode: bool,
+    ratio: f64,
+) -> [EndFixity; 6] {
+    if !ratio_mode {
+        return draft;
+    }
+    let Some(m) = model.member(member) else {
+        return draft;
+    };
+    let len = model.member_length(member).unwrap_or(0.0);
+    if len <= 0.0 {
+        return draft;
+    }
+    let base = [
+        m.section.G() * m.section.j() / len,
+        m.section.E() * m.section.iy() / len,
+        m.section.E() * m.section.iz() / len,
+    ];
+    std::array::from_fn(|a| match draft[a] {
+        EndFixity::Spring(_) => EndFixity::Spring((ratio * base[a % 3]).max(1.0)),
+        other => other,
+    })
 }
 
 /// B2a shared one-way iteration control section (point / general /
@@ -357,7 +490,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
         .open(&mut open)
         .show_scrolled(ctx, |ui| {
             let target = match d.tool {
-                BoundaryTool::EndOffset => trf!("{} selected element(s)", "已选 {} 个单元", members.len()),
+                BoundaryTool::EndOffset | BoundaryTool::BeamEndRelease => trf!("{} selected element(s)", "已选 {} 个单元", members.len()),
                 BoundaryTool::ElasticLink => trf!("{} selected node(s) — first = i, second = j", "已选 {} 个节点 — 第一个 = i，第二个 = j", nodes.len()),
                 BoundaryTool::RigidLink => trf!("{} selected node(s) — first = master, rest = slaves", "已选 {} 个节点 — 第一个 = 主节点，其余 = 从属节点", nodes.len()),
                 BoundaryTool::SurfaceSpring => trf!("{} selected plate(s) — Apply assigns them to one definition (no plate selected: iteration control only)", "已选 {} 个板单元——应用将它们归入一个定义（未选板时仅改迭代控制）", plates.len()),
@@ -777,6 +910,37 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     });
                     ui.label(theme::small(tr("Rigid end zones: the flexible part runs between the offset points.")));
                 }
+                BoundaryTool::BeamEndRelease => {
+                    ui.label(theme::small(tr("Rotational end fixity per DOF: Rigid / Pin (no moment) / Spring (semi-rigid, k in N·m/rad). Apply writes the same fixity to every selected element; Delete resets them to rigid.")));
+                    fixity_editor(ui, &mut d.er_fixity, "p4_er");
+                    ui.checkbox(
+                        &mut d.er_ratio_mode,
+                        tr("Preset ratio mode: spring k = ratio × EI/L per element (rx: GJ/L)"),
+                    );
+                    if d.er_ratio_mode {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(tr("Ratio (partial)"));
+                            for r in ER_PRESET_RATIOS {
+                                if ui
+                                    .selectable_label(d.er_ratio == r, format!("{r} × EI/L"))
+                                    .clicked()
+                                {
+                                    d.er_ratio = r;
+                                }
+                            }
+                            ui.add(
+                                egui::DragValue::new(&mut d.er_ratio)
+                                    .speed(0.1)
+                                    .range(0.001..=1.0e6),
+                            );
+                            if ui.button(tr("Reset to defaults")).clicked() {
+                                d.er_ratio = 2.0;
+                            }
+                        });
+                        ui.label(theme::small(tr("Preset tiers 0.5 / 2 / 10 are partial/secondary — re-check against the printed standard (e.g. EC3 connection classification). The ratio is converted per element from its own section and length and stored as absolute k; the stiffness fields above are then ignored.")));
+                    }
+                    ui.label(theme::small(tr("Partial: translational / warping releases are not supported; the spring rotation itself is not displayed in results; MGT export writes spring DOFs as rigid with a warning (spring record uncalibrated).")));
+                }
                 BoundaryTool::Settlement => {
                     egui::Grid::new("p4_disp").num_columns(3).show(ui, |ui| {
                         for a in 0..6 {
@@ -810,7 +974,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 let ok = match d.tool {
-                    BoundaryTool::EndOffset | BoundaryTool::SoilSpring => !members.is_empty(),
+                    BoundaryTool::EndOffset | BoundaryTool::SoilSpring | BoundaryTool::BeamEndRelease => !members.is_empty(),
                     BoundaryTool::ElasticLink | BoundaryTool::RigidLink | BoundaryTool::GeneralLink => nodes.len() >= 2,
                     // No plate selected still allows control-only Apply.
                     BoundaryTool::SurfaceSpring => true,
@@ -828,6 +992,33 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             });
         });
     app.results_view.soil_cloud = soil_cloud;
+    if (apply || remove) && d.tool == BoundaryTool::BeamEndRelease {
+        if apply && d.er_ratio_mode && !(d.er_ratio.is_finite() && d.er_ratio > 0.0) {
+            app.messages
+                .push(AppMessage::error(tr("Preset ratio must be finite and > 0")));
+            app.p4.draft = (open && !close).then_some(d);
+            return;
+        }
+        let (draft_fixity, ratio_mode, ratio) = (d.er_fixity, d.er_ratio_mode, d.er_ratio);
+        let label = trf!(
+            "{} beam end release",
+            "{} 梁端释放",
+            if apply { "Assign" } else { "Delete" }
+        );
+        app.commit_prop(label, move |m| {
+            for id in &members {
+                let f = if apply {
+                    er_apply_fixity(m, *id, draft_fixity, ratio_mode, ratio)
+                } else {
+                    [EndFixity::Rigid; 6]
+                };
+                m.set_member_releases(*id, f)?;
+            }
+            Ok(())
+        });
+        app.p4.draft = (open && !close).then_some(d);
+        return;
+    }
     if (apply || remove) && d.tool == BoundaryTool::Settlement {
         let dd = d.disp;
         let label = trf!(
@@ -906,6 +1097,9 @@ pub(crate) fn apply_draft(
     add: bool,
 ) {
     match d.tool {
+        // Beam end fixity lives on members, not BoundaryData; the
+        // dialog applies it separately (see show_windows).
+        BoundaryTool::BeamEndRelease => {}
         BoundaryTool::PointSpring => {
             b.point_springs.retain(|s| !nodes.contains(&s.node));
             if add {
@@ -1359,14 +1553,14 @@ pub(crate) fn boundary_rows(
             model
                 .members()
                 .iter()
-                .filter(|m| m.releases.iter().any(|r| *r))
+                .filter(|m| m.releases.iter().any(|r| !r.is_rigid()))
                 .map(|m| {
                     let mut r = vec![m.id.0.to_string()];
-                    r.extend(
-                        m.releases
-                            .iter()
-                            .map(|x| if *x { s("Pin") } else { s("-") }),
-                    );
+                    r.extend(m.releases.iter().map(|x| match x {
+                        EndFixity::Rigid => s("-"),
+                        EndFixity::Pin => s("Pin"),
+                        EndFixity::Spring(k) => fmt_num(*k),
+                    }));
                     r
                 })
                 .collect(),
@@ -1385,6 +1579,53 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
     let Ok(scenario) = std::env::var("NX_P4_DEMO") else {
         return;
     };
+    if scenario == "beam_end_release" {
+        // B3a screenshot: frame with semi-rigid beam ends + dialog.
+        use apus::edit_model::{EditModel, NodalLoadSpec, SupportSpec};
+        let mut m = EditModel::new();
+        let mut cols = Vec::new();
+        for x in [0.0, 6.0] {
+            let a = m.add_node(x, 0.0, 0.0).unwrap();
+            let b = m.add_node(x, 0.0, 3.5).unwrap();
+            m.add_member(a, b).unwrap();
+            m.set_support(a, SupportSpec::fixed()).unwrap();
+            cols.push(b);
+        }
+        let beam = m.add_member(cols[0], cols[1]).unwrap();
+        m.set_member_releases(
+            beam,
+            [
+                EndFixity::Rigid,
+                EndFixity::Spring(2.0e7),
+                EndFixity::Pin,
+                EndFixity::Rigid,
+                EndFixity::Spring(2.0e7),
+                EndFixity::Rigid,
+            ],
+        )
+        .unwrap();
+        m.set_nodal_load(
+            cols[0],
+            NodalLoadSpec {
+                fx: 20_000.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        app.project.load_model("B3a semi-rigid demo".into(), m);
+        app.history.clear();
+        app.rebuild_scene();
+        app.run_solve();
+        app.bottom_dock_collapsed = false;
+        app.bottom_tab = BottomTab::Table;
+        app.table_kind = TableKind::BeamRelease;
+        app.selected.clear();
+        app.selected.add_member(beam);
+        app.open_boundary_tool(BoundaryTool::BeamEndRelease);
+        app.camera.set_view(apus::camera::StandardView::Iso);
+        app.fit_view_tight(1.6);
+        return;
+    }
     if scenario == "general_link" {
         // B2b screenshot: two columns tied by comp.-only general
         // links (named property) + dialog open on the selection.

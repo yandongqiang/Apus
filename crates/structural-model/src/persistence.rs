@@ -1,7 +1,7 @@
 //! Versioned project persistence — save/load `.saproject` files.
 //!
 //! The file format is JSON with an explicit `format_version` field.
-//! Only version 1 is currently supported.
+//! Versions 1–5 are loadable; version 5 is written.
 //!
 //! # Transaction safety
 //!
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edit_model::{
     ComboTerm, DEFAULT_DENSITY, EditLoadCase, EditLoadCombination, EditMember, EditModel, EditNode,
-    LoadCaseId, MemberId, MemberPointLoad3D, MemberUniformLoad3D, NodalLoadSpec, NodeId,
+    EndFixity, LoadCaseId, MemberId, MemberPointLoad3D, MemberUniformLoad3D, NodalLoadSpec, NodeId,
     SupportSpec,
 };
 use crate::section_def::SectionDef;
@@ -104,15 +104,54 @@ pub struct MemberFileV4 {
     pub iy: f64,
     pub iz: f64,
     pub j: f64,
-    /// Rotational end releases `(rx_i, ry_i, rz_i, rx_j, ry_j, rz_j)`.
+    /// Rotational end pins `(rx_i, ry_i, rz_i, rx_j, ry_j, rz_j)`
+    /// (true = Pin).  Kept as the legacy bool mask so old files and
+    /// old program versions keep loading.
     #[serde(default)]
     pub releases: [bool; 6],
+    /// Semi-rigid end spring stiffnesses (N·m/rad), B3a additive:
+    /// `Some(k)` at a DOF means Spring(k) and overrides the pin mask
+    /// there.  Absent in old files (all `None`).  An old program
+    /// version reading a new file ignores this field and reads
+    /// springs as rigid — re-saving there loses them (documented
+    /// additive downgrade).
+    #[serde(default, skip_serializing_if = "release_springs_empty")]
+    pub release_springs: [Option<f64>; 6],
     /// Assigned material number (P3, additive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<u32>,
     /// Assigned section number (P3, additive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section_id: Option<u32>,
+}
+
+fn release_springs_empty(s: &[Option<f64>; 6]) -> bool {
+    s.iter().all(|v| v.is_none())
+}
+
+/// Split internal fixity into the DTO pin mask + spring stiffnesses.
+fn fixity_to_dto(f: [EndFixity; 6]) -> ([bool; 6], [Option<f64>; 6]) {
+    let mut pins = [false; 6];
+    let mut springs = [None; 6];
+    for (i, x) in f.into_iter().enumerate() {
+        match x {
+            EndFixity::Rigid => {}
+            EndFixity::Pin => pins[i] = true,
+            EndFixity::Spring(k) => springs[i] = Some(k),
+        }
+    }
+    (pins, springs)
+}
+
+/// Rebuild internal fixity; a spring value wins over the pin mask.
+/// Invalid spring values (non-finite / <= 0) degrade to Pin rather
+/// than failing the whole load.
+fn fixity_from_dto(pins: [bool; 6], springs: [Option<f64>; 6]) -> [EndFixity; 6] {
+    std::array::from_fn(|i| match springs[i] {
+        Some(k) if k.is_finite() && k > 0.0 => EndFixity::Spring(k),
+        Some(_) => EndFixity::Pin,
+        None => EndFixity::from_bool(pins[i]),
+    })
 }
 
 /// Model data within a project file (version 4).
@@ -442,7 +481,8 @@ fn model_to_dto_v4(model: &EditModel) -> ModelFileV4 {
             iy: m.section.iy(),
             iz: m.section.iz(),
             j: m.section.j(),
-            releases: m.releases,
+            releases: fixity_to_dto(m.releases).0,
+            release_springs: fixity_to_dto(m.releases).1,
             material: m.material.map(|x| x.0),
             section_id: m.section_id.map(|x| x.0),
         })
@@ -591,7 +631,7 @@ fn dto_to_model(dto: &ModelFileV1) -> Result<EditModel, PersistenceError> {
             section: FrameSection3D::new(m.e, m.g, m.area, m.iy, m.iz, m.j)
                 .expect("validated above"),
             density: DEFAULT_DENSITY,
-            releases: [false; 6],
+            releases: [EndFixity::Rigid; 6],
             material: None,
             section_id: None,
         })
@@ -693,7 +733,7 @@ fn dto_v2_to_model(dto: &ModelFileV2) -> Result<EditModel, PersistenceError> {
             section: FrameSection3D::new(m.e, m.g, m.area, m.iy, m.iz, m.j)
                 .expect("validated above"),
             density: DEFAULT_DENSITY,
-            releases: [false; 6],
+            releases: [EndFixity::Rigid; 6],
             material: None,
             section_id: None,
         })
@@ -832,7 +872,7 @@ fn dto_v3_to_model(dto: &ModelFileV3) -> Result<EditModel, PersistenceError> {
             section: FrameSection3D::new(m.e, m.g, m.area, m.iy, m.iz, m.j)
                 .expect("validated above"),
             density: DEFAULT_DENSITY,
-            releases: [false; 6],
+            releases: [EndFixity::Rigid; 6],
             material: None,
             section_id: None,
         })
@@ -1149,7 +1189,7 @@ fn dto_v4_to_model(dto: &ModelFileV4) -> Result<EditModel, PersistenceError> {
             section: FrameSection3D::new(m.e, m.g, m.area, m.iy, m.iz, m.j)
                 .expect("validated above"),
             density: density_of(MemberId(m.id)),
-            releases: m.releases,
+            releases: fixity_from_dto(m.releases, m.release_springs),
             material: m.material.map(crate::properties::MaterialId),
             section_id: m.section_id.map(crate::properties::SectionId),
         })
@@ -2315,8 +2355,18 @@ mod tests {
         let b = m.add_node(4.0, 0.0, 0.0).unwrap();
         let mem = m.add_member(a, b).unwrap();
         m.set_member_density(mem, 2700.0).unwrap();
-        m.set_member_releases(mem, [false, false, false, true, true, true])
-            .unwrap();
+        m.set_member_releases(
+            mem,
+            [
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Pin,
+                EndFixity::Pin,
+                EndFixity::Pin,
+            ],
+        )
+        .unwrap();
         m.set_member_uniform_load(mem, MemberUniformLoad3D::new(0.0, -1e3, 0.0))
             .unwrap();
         let ll = m.add_load_case("LL").unwrap();
@@ -2358,7 +2408,14 @@ mod tests {
         // Releases survive exactly.
         assert_eq!(
             back.member_releases(mem),
-            Some([false, false, false, true, true, true])
+            Some([
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Pin,
+                EndFixity::Pin,
+                EndFixity::Pin
+            ])
         );
         assert_eq!(
             back.combination(combo).unwrap().terms.len(),
@@ -2372,11 +2429,51 @@ mod tests {
     }
 
     #[test]
+    fn spring_fixity_round_trip_and_fingerprint() {
+        // B3a: release_springs additive field round-trips; changing
+        // k changes the fingerprint (pitfall 6); a file without the
+        // field (old program) still loads pins losslessly.
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(3.0, 0.0, 0.0).unwrap();
+        let mem = m.add_member(a, b).unwrap();
+        m.set_member_releases(
+            mem,
+            [
+                EndFixity::Spring(3.0e6),
+                EndFixity::Pin,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Spring(4.0e6),
+                EndFixity::Rigid,
+            ],
+        )
+        .unwrap();
+        let json = serialize_project(&m).unwrap();
+        assert!(json.contains("release_springs"), "{json}");
+        let back = deserialize_project(&json).unwrap();
+        assert_eq!(back.member_releases(mem), m.member_releases(mem));
+        assert_eq!(back.fingerprint(), m.fingerprint());
+        // Stiffness change dirties fingerprint + revision.
+        let (fp, rev) = (m.fingerprint(), m.revision());
+        let mut r = m.member_releases(mem).unwrap();
+        r[0] = EndFixity::Spring(3.5e6);
+        m.set_member_releases(mem, r).unwrap();
+        assert_ne!(m.fingerprint(), fp);
+        assert_eq!(m.revision(), rev + 1);
+        // Invalid spring rejected.
+        r[0] = EndFixity::Spring(-1.0);
+        assert!(m.set_member_releases(mem, r).is_err());
+        r[0] = EndFixity::Spring(f64::NAN);
+        assert!(m.set_member_releases(mem, r).is_err());
+    }
+
+    #[test]
     fn v3_files_load_with_default_releases_and_density() {
         let json = r#"{"format_version":3,"model":{"next_node_id":2,"next_member_id":1,"nodes":[{"id":0,"x":0.0,"y":0.0,"z":0.0},{"id":1,"x":3.0,"y":0.0,"z":0.0}],"members":[{"id":0,"node_i":0,"node_j":1,"ref_vec":[0.0,0.0,1.0],"e":200e9,"g":80e9,"area":1e-3,"iy":2e-6,"iz":1e-6,"j":3e-6}],"supports":[{"node_id":0,"dofs":[0.0,0.0,0.0,null,null,null]}],"nodal_loads":[{"node_id":1,"fx":0.0,"fy":-1000.0,"fz":0.0,"mx":0.0,"my":0.0,"mz":0.0}],"member_uniform_loads":[],"member_point_loads":[]}}"#;
         let m = deserialize_project(json).unwrap();
         let mem = MemberId(0);
-        assert_eq!(m.member_releases(mem), Some([false; 6]));
+        assert_eq!(m.member_releases(mem), Some([EndFixity::Rigid; 6]));
         assert_eq!(m.member_density(mem), Some(DEFAULT_DENSITY));
         assert_eq!(m.n_load_cases(), 1);
         assert_eq!(m.nodal_loads_in(LoadCaseId(0)).len(), 1);
@@ -2389,7 +2486,7 @@ mod tests {
     fn v4_member_without_release_field_defaults_to_rigid() {
         let json = r#"{"format_version":4,"model":{"next_node_id":2,"next_member_id":1,"next_case_id":1,"next_combination_id":0,"nodes":[{"id":0,"x":0.0,"y":0.0,"z":0.0},{"id":1,"x":3.0,"y":0.0,"z":0.0}],"members":[{"id":0,"node_i":0,"node_j":1,"ref_vec":[0.0,0.0,1.0],"e":200e9,"g":80e9,"area":1e-3,"iy":2e-6,"iz":1e-6,"j":3e-6}],"supports":[{"node_id":0,"dofs":[0.0,0.0,0.0,null,null,null]}],"load_cases":[{"id":0,"name":"DL"}],"combinations":[],"nodal_loads":[{"node_id":1,"fx":0.0,"fy":-1000.0,"fz":0.0,"mx":0.0,"my":0.0,"mz":0.0,"case":0}],"member_uniform_loads":[],"member_point_loads":[]}}"#;
         let m = deserialize_project(json).unwrap();
-        assert_eq!(m.member_releases(MemberId(0)), Some([false; 6]));
+        assert_eq!(m.member_releases(MemberId(0)), Some([EndFixity::Rigid; 6]));
         assert_eq!(m.member_density(MemberId(0)), Some(DEFAULT_DENSITY));
     }
 

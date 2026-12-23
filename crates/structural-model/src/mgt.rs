@@ -471,7 +471,7 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
 
     out.push_str("*ELEMENT    ; id, type, mat, pro, nodes..., beta\n");
     for m in model.members() {
-        let truss = m.releases.iter().all(|r| *r);
+        let truss = m.releases.iter().all(|r| r.is_pin());
         let (a, b) = (
             model
                 .node(m.node_i)
@@ -555,10 +555,24 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
     }
 
     // ── End releases (truss elements already imply full release).
+    // Semi-rigid springs have no calibrated real-format record yet
+    // (component order / units unverified), so they export as rigid
+    // at those DOFs with an explicit warning — never silently
+    // (B3a pitfall 7).
+    let spring_members = model
+        .members()
+        .iter()
+        .filter(|m| m.releases.iter().any(|r| r.is_spring()))
+        .count();
+    if spring_members > 0 {
+        warnings.push(format!(
+            "{spring_members} member(s) with semi-rigid end springs exported as rigid at the spring DOFs (spring values not written; MGT spring record uncalibrated, partial)"
+        ));
+    }
     let released: Vec<&EditMember> = model
         .members()
         .iter()
-        .filter(|m| m.releases.iter().any(|r| *r) && !m.releases.iter().all(|r| *r))
+        .filter(|m| m.releases.iter().any(|r| r.is_pin()) && !m.releases.iter().all(|r| r.is_pin()))
         .collect();
     if !released.is_empty() {
         out.push_str("*FRAME-RLS    ; elem, mask, group\n");
@@ -566,7 +580,7 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
             let mask: String = m
                 .releases
                 .iter()
-                .map(|r| if *r { '1' } else { '0' })
+                .map(|r| if r.is_pin() { '1' } else { '0' })
                 .collect();
             out.push_str(&format!("   {}, {mask}, \n", m.id.0 + 1));
         }
@@ -922,7 +936,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     let mut pressures: Vec<PlatePressure> = Vec::new();
     let mut warned: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Two-line *FRAME-RLS: (elem, FLAG_I) awaiting the FLAG_J line.
-    let mut pending_release: Option<(u32, String)> = None;
+    let mut pending_release: Option<(u32, String, bool)> = None;
     // Unsupported *SECTION type: swallow its continuation lines.
     let mut section_skip_rest = false;
     let mut current_case: Option<LoadCaseId> = None;
@@ -968,7 +982,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
             if kw != "LOADCOMB" {
                 pending_combo = None;
             }
-            if let Some((elem, flag_i)) = pending_release.take() {
+            if let Some((elem, flag_i, _)) = pending_release.take() {
                 report.warnings.push(format!(
                     "line {line_no}: *FRAME-RLS for element {elem} missing its FLAG_J line, J end read as unreleased"
                 ));
@@ -1368,11 +1382,27 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 }
             }
             "FRAME-RLS" => {
-                if let Some((elem, flag_i)) = pending_release.take() {
+                if let Some((elem, flag_i, bvalue)) = pending_release.take() {
                     // FLAG_J line: mask, values...
                     let flag_j = f.first().map(|s| s.trim().to_string()).unwrap_or_default();
                     if !is_mask(&flag_j) {
                         return Err(err("*FRAME-RLS (FLAG_J line)"));
+                    }
+                    // J-end spring values were previously unchecked
+                    // (B3a pitfall 7): same warn-and-degrade as I.
+                    if bvalue && (1..7).any(|i| fnum(&f, i).map(|v| v != 0.0).unwrap_or(false)) {
+                        warn_once(
+                            &mut report,
+                            &mut warned,
+                            "frame-rls-values",
+                            "end-release spring values ignored, read as fully released (partial)"
+                                .into(),
+                        );
+                        coverage_partial(
+                            &mut report.coverage,
+                            "FRAME-RLS",
+                            "release spring values ignored",
+                        );
                     }
                     let rel = release_flags(&flag_i, &flag_j, &mut report, &mut warned);
                     releases.insert(elem, rel);
@@ -1403,7 +1433,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                                 "release spring values ignored",
                             );
                         }
-                        pending_release = Some((elem as u32, f[2].trim().to_string()));
+                        pending_release = Some((elem as u32, f[2].trim().to_string(), f1 == "YES"));
                     } else {
                         // Export subset: elem, mask6, group.
                         let mask = f.get(1).cloned().unwrap_or_default();
@@ -1719,7 +1749,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
             _ => {} // unknown section: skipped, warned once below
         }
     }
-    if let Some((elem, flag_i)) = pending_release.take() {
+    if let Some((elem, flag_i, _)) = pending_release.take() {
         report.warnings.push(format!(
             "*FRAME-RLS for element {elem} missing its FLAG_J line, J end read as unreleased"
         ));
@@ -1825,9 +1855,13 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 let dir = [b.x - a.x, b.y - a.y, b.z - a.z];
                 let ref_vec = civil_nx_ref_vec(dir, e.beta).unwrap_or([0.0, 0.0, 1.0]);
                 let rel = if e.kind == "BEAM" {
-                    releases.get(&e.id).copied().unwrap_or([false; 6])
+                    releases
+                        .get(&e.id)
+                        .copied()
+                        .unwrap_or([false; 6])
+                        .map(crate::edit_model::EndFixity::from_bool)
                 } else {
-                    [true; 6]
+                    [crate::edit_model::EndFixity::Pin; 6]
                 };
                 members.push(EditMember {
                     id: MemberId(e.id),
@@ -2634,9 +2668,20 @@ mod tests {
             SupportSpec::custom([Some(0.0), Some(0.0), Some(0.0), None, None, None]),
         )
         .unwrap();
-        m.set_member_releases(beam, [false, true, true, false, false, false])
-            .unwrap();
-        m.set_member_releases(diag, [true; 6]).unwrap(); // -> TRUSS
+        m.set_member_releases(
+            beam,
+            [
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+            ],
+        )
+        .unwrap();
+        m.set_member_releases(diag, [crate::edit_model::EndFixity::Pin; 6])
+            .unwrap(); // -> TRUSS
         let ll = m.add_load_case("LL").unwrap();
         m.set_case_self_weight(LoadCaseId(0), true).unwrap();
         m.set_nodal_load(
@@ -2693,14 +2738,18 @@ mod tests {
         let truss = back
             .members()
             .iter()
-            .find(|x| x.releases.iter().all(|r| *r))
+            .find(|x| x.releases.iter().all(|r| r.is_pin()))
             .expect("truss member");
         assert_eq!(truss.node_i.0, n2.0 + 1);
-        assert!(
-            back.members()
-                .iter()
-                .any(|x| x.releases == [false, true, true, false, false, false])
-        );
+        assert!(back.members().iter().any(|x| x.releases
+            == [
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid
+            ]));
         // Loads: uniform qz and point fz at xi=0.25.
         assert!(
             back.member_uniform_loads_all()
@@ -2890,6 +2939,47 @@ mod tests {
     }
 
     #[test]
+    fn spring_export_warns_and_import_j_values_warn() {
+        // B3a pitfall 7: export degradation speaks; import checks
+        // J-end spring values too (previously unchecked).
+        use crate::edit_model::EndFixity;
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(4.0, 0.0, 0.0).unwrap();
+        let mem = m.add_member(a, b).unwrap();
+        let mut fix = [EndFixity::Rigid; 6];
+        fix[1] = EndFixity::Spring(2.0e7);
+        fix[2] = EndFixity::Pin;
+        m.set_member_releases(mem, fix).unwrap();
+        let (text, warnings) = export_mgt(&m);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("semi-rigid end springs exported as rigid")),
+            "{warnings:?}"
+        );
+        // Pin bit still exported; spring DOF mask 0 (rigid).
+        assert!(text.contains("010000") || text.contains("001000"), "{text}");
+        // Import: bVALUE YES with nonzero J-end values only.
+        let text = REAL_MCT.replace(
+            "   1, NO, 100011, 0, 0, 0, 0, 0, 0\n   000100, 0, 0, 0, 0, 0, 0,",
+            "   1, YES, 100011, 0, 0, 0, 0, 0, 0\n   000100, 0, 0, 0, 0, 12345, 0,",
+        );
+        assert_ne!(text, REAL_MCT);
+        let (back, report) = import_mgt(&text).unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("spring values ignored")),
+            "{:?}",
+            report.warnings
+        );
+        // Degraded to pins per FLAG masks.
+        assert!(back.members()[0].releases[1].is_pin());
+    }
+
+    #[test]
     fn real_civil_nx_mct_calibration() {
         let (m, report) = import_mgt(REAL_MCT).unwrap();
         assert_eq!(
@@ -2936,7 +3026,17 @@ mod tests {
         assert!(m.support(NodeId(1)).is_some() && m.support(NodeId(5)).is_some());
         assert!(m.support(NodeId(4)).is_some());
         // FRAME-RLS: My/Mz at I, Mx at J; translational Fx warned.
-        assert_eq!(beam1.releases, [false, true, true, true, false, false]);
+        assert_eq!(
+            beam1.releases,
+            [
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid
+            ]
+        );
         assert!(report.warnings.iter().any(|w| w.contains("translational")));
         // L1: self-weight factor -1.1 imported as factor 1.1 along -Z.
         assert!(m.load_cases()[0].self_weight);
@@ -3096,7 +3196,14 @@ mod tests {
         assert!(close(m.materials()[0].e, 2.06e11));
         assert_eq!(
             m.members()[0].releases,
-            [false, true, true, false, false, false]
+            [
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid
+            ]
         );
         assert!(m.support(NodeId(1)).is_some());
         assert!(m.load_cases()[0].self_weight);

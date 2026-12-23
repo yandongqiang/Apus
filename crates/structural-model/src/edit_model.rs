@@ -43,6 +43,10 @@ pub use ops::{
 use nx_i18n::trf;
 use structural_analysis::{Dof3D, EndReleases3D, FrameModel3D, FrameSection3D};
 
+/// Rotational end fixity (B3a): Rigid / Pin / Spring(k N·m/rad).
+/// Re-exported so the app layer needs no direct solver-crate import.
+pub use structural_analysis::EndFixity;
+
 /// Tolerance for detecting near-parallel reference vectors.
 ///
 /// Matches `frame3d::PARALLEL_TOL` — `sin(angle) < 1e-8` means the
@@ -201,11 +205,10 @@ pub struct EditMember {
     pub section: FrameSection3D,
     /// Mass density (kg/m³) used by the self-weight load case option.
     pub density: f64,
-    /// Rotational end releases: `(rx_i, ry_i, rz_i, rx_j, ry_j, rz_j)`.
-    ///
-    /// A released rotation transmits no moment at that end (a pin) — see
-    /// [`EndReleases3D`].  Default: fully rigid.
-    pub releases: [bool; 6],
+    /// Rotational end fixity: `(rx_i, ry_i, rz_i, rx_j, ry_j, rz_j)`,
+    /// each Rigid / Pin / Spring(k N·m/rad) — see [`EndReleases3D`].
+    /// Default: fully rigid.
+    pub releases: [EndFixity; 6],
     /// Assigned material (Civil NX P3).  When set, `E`, `G` and `density`
     /// follow the material; a direct section / density edit clears it.
     pub material: Option<MaterialId>,
@@ -1021,10 +1024,19 @@ impl EditModel {
         // ID allocation state
         self.next_node_id.hash(&mut hasher);
         self.next_member_id.hash(&mut hasher);
-        // Member end releases (pins) are engineering data.
+        // Member end fixity (pins / semi-rigid springs) is engineering
+        // data: discriminant + spring stiffness bits (B3a pitfall 6 —
+        // changing k must dirty the fingerprint / invalidate results).
         for m in &self.members {
             for r in &m.releases {
-                r.hash(&mut hasher);
+                match r {
+                    EndFixity::Rigid => 0u8.hash(&mut hasher),
+                    EndFixity::Pin => 1u8.hash(&mut hasher),
+                    EndFixity::Spring(k) => {
+                        2u8.hash(&mut hasher);
+                        k.to_bits().hash(&mut hasher);
+                    }
+                }
             }
         }
         // Display settings are saved with the project.
@@ -1225,7 +1237,7 @@ impl EditModel {
             ref_vec: civil_nx_ref_vec([dx, dy, dz], 0.0).expect("non-zero member"),
             section: default_section(),
             density: DEFAULT_DENSITY,
-            releases: [false; 6],
+            releases: [EndFixity::Rigid; 6],
             material: None,
             section_id: None,
         });
@@ -1791,23 +1803,33 @@ impl EditModel {
         Some(m.density * self.gravity() * m.section.area() * len)
     }
 
-    // ── Member end releases (pins) ────────────────────────────────────
+    // ── Member end fixity (pins / semi-rigid springs, B3a) ───────────
 
-    /// Set a member's rotational end releases.
+    /// Set a member's rotational end fixity.
     ///
-    /// `releases` is `(rx_i, ry_i, rz_i, rx_j, ry_j, rz_j)`: a released
-    /// rotation transmits no moment at that end, i.e. the member is pinned
-    /// there (applied by static condensation in the solver).  Default for a
-    /// new member is fully rigid.
+    /// `releases` is `(rx_i, ry_i, rz_i, rx_j, ry_j, rz_j)`, each
+    /// Rigid / Pin / Spring(k N·m/rad), applied by static condensation
+    /// in the solver.  Default for a new member is fully rigid.
     ///
     /// # Errors
     ///
-    /// [`EditError::MemberNotFound`] if the member does not exist.
+    /// [`EditError::MemberNotFound`] if the member does not exist;
+    /// [`EditError::InvalidSection`] for a non-finite or non-positive
+    /// spring stiffness.
     pub fn set_member_releases(
         &mut self,
         id: MemberId,
-        releases: [bool; 6],
+        releases: [EndFixity; 6],
     ) -> Result<(), EditError> {
+        for f in releases {
+            if let EndFixity::Spring(k) = f {
+                if !k.is_finite() || k <= 0.0 {
+                    return Err(EditError::InvalidSection(format!(
+                        "end spring stiffness must be finite and > 0 N·m/rad, got {k}"
+                    )));
+                }
+            }
+        }
         let m = self
             .members
             .iter_mut()
@@ -1821,13 +1843,15 @@ impl EditModel {
         Ok(())
     }
 
-    /// A member's rotational end releases, or `None` if it does not exist.
-    pub fn member_releases(&self, id: MemberId) -> Option<[bool; 6]> {
+    /// A member's rotational end fixity, or `None` if it does not exist.
+    pub fn member_releases(&self, id: MemberId) -> Option<[EndFixity; 6]> {
         self.member(id).map(|m| m.releases)
     }
 
-    /// Toggle one rotational release at one end (`end`: `false` = i,
+    /// Toggle one rotational pin at one end (`end`: `false` = i,
     /// `true` = j; `axis`: `0` = rx, `1` = ry, `2` = rz).
+    /// `on = true` sets Pin, `on = false` sets Rigid (a spring there
+    /// is replaced).
     ///
     /// # Errors
     ///
@@ -1849,29 +1873,46 @@ impl EditModel {
             .member_releases(id)
             .ok_or(EditError::MemberNotFound(id))?;
         let idx = if end { 3 + axis } else { axis };
-        if r[idx] == on {
+        let want = EndFixity::from_bool(on);
+        if r[idx] == want {
             return Ok(());
         }
-        r[idx] = on;
+        r[idx] = want;
         self.set_member_releases(id, r)
     }
 
-    /// Short description of a member's releases, e.g. `"Rigid"` /
-    /// `"Pin i"` / `"Pin i+j"` — for the tree and inspector labels.
-    pub fn release_label(releases: [bool; 6]) -> Option<&'static str> {
-        let pi = releases[0] || releases[1] || releases[2];
-        let pj = releases[3] || releases[4] || releases[5];
-        match (pi, pj) {
-            (false, false) => None,
-            (true, false) => Some("Pin i"),
-            (false, true) => Some("Pin j"),
-            (true, true) => Some("Pin i+j"),
+    /// Short description of a member's end fixity, e.g. `"Pin i"` /
+    /// `"Semi-rigid i+j"` — for the tree and inspector labels.
+    /// `None` when fully rigid.
+    pub fn release_label(releases: [EndFixity; 6]) -> Option<&'static str> {
+        fn kind(end: &[EndFixity]) -> u8 {
+            let pin = end.iter().any(|f| f.is_pin());
+            let spring = end.iter().any(|f| f.is_spring());
+            match (pin, spring) {
+                (false, false) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
+                (true, true) => 3,
+            }
+        }
+        match (kind(&releases[0..3]), kind(&releases[3..6])) {
+            (0, 0) => None,
+            (1, 0) => Some("Pin i"),
+            (0, 1) => Some("Pin j"),
+            (1, 1) => Some("Pin i+j"),
+            (2, 0) => Some("Semi-rigid i"),
+            (0, 2) => Some("Semi-rigid j"),
+            (2, 2) => Some("Semi-rigid i+j"),
+            (3, 0) => Some("Pin+spring i"),
+            (0, 3) => Some("Pin+spring j"),
+            _ => Some("Pin/spring ends"),
         }
     }
 
-    /// Solver-facing release flag set for a member.
+    /// Solver-facing fixity set for a member.
     pub fn member_releases_solver(&self, id: MemberId) -> Option<EndReleases3D> {
-        self.member_releases(id).map(EndReleases3D::from_array)
+        self.member_releases(id)
+            .map(EndReleases3D::from_fixity_array)
     }
 
     // ── Load combinations ──────────────────────────────────────────────
@@ -2491,7 +2532,7 @@ impl EditModel {
                 .add_member(ni, nj, section, member.ref_vec)
                 .map_err(|e| EditError::FrameModelBuild(format!("{e}")))?;
             model
-                .set_member_releases(idx, EndReleases3D::from_array(releases))
+                .set_member_releases(idx, EndReleases3D::from_fixity_array(releases))
                 .map_err(|e| EditError::FrameModelBuild(format!("{e}")))?;
             if let Some(taper) = self.member_taper(member)? {
                 model
@@ -4330,8 +4371,8 @@ mod tests {
         let a = m.add_node(0.0, 0.0, 0.0).unwrap();
         let b = m.add_node(3.0, 0.0, 0.0).unwrap();
         let mem = m.add_member(a, b).unwrap();
-        assert_eq!(m.member_releases(mem), Some([false; 6]));
-        assert_eq!(EditModel::release_label([false; 6]), None);
+        assert_eq!(m.member_releases(mem), Some([EndFixity::Rigid; 6]));
+        assert_eq!(EditModel::release_label([EndFixity::Rigid; 6]), None);
     }
 
     #[test]
@@ -4341,19 +4382,42 @@ mod tests {
         let b = m.add_node(3.0, 0.0, 0.0).unwrap();
         let mem = m.add_member(a, b).unwrap();
 
-        m.set_member_releases(mem, [false, false, true, false, false, false])
-            .unwrap();
+        m.set_member_releases(
+            mem,
+            [
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Pin,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+            ],
+        )
+        .unwrap();
         assert_eq!(
             m.member_releases(mem),
-            Some([false, false, true, false, false, false])
+            Some([
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Pin,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Rigid
+            ])
         );
         assert_eq!(
-            EditModel::release_label([false, false, true, false, false, false]),
+            EditModel::release_label([
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Pin,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Rigid
+            ]),
             Some("Pin i")
         );
 
-        m.set_member_releases(mem, [true, true, true, true, true, true])
-            .unwrap();
+        m.set_member_releases(mem, [EndFixity::Pin; 6]).unwrap();
         assert_eq!(
             EditModel::release_label(m.member_releases(mem).unwrap()),
             Some("Pin i+j")
@@ -4361,12 +4425,12 @@ mod tests {
 
         // Unknown member.
         assert!(matches!(
-            m.set_member_releases(MemberId(42), [true; 6]),
+            m.set_member_releases(MemberId(42), [EndFixity::Pin; 6]),
             Err(EditError::MemberNotFound(_))
         ));
         // No-op writes leave the revision alone.
         let rev = m.revision();
-        m.set_member_releases(mem, [true; 6]).unwrap();
+        m.set_member_releases(mem, [EndFixity::Pin; 6]).unwrap();
         assert_eq!(m.revision(), rev);
     }
 
@@ -4380,19 +4444,40 @@ mod tests {
         m.set_member_release(mem, false, 2, true).unwrap();
         assert_eq!(
             m.member_releases(mem),
-            Some([false, false, true, false, false, false])
+            Some([
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Pin,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Rigid
+            ])
         );
         m.set_member_release(mem, true, 0, true).unwrap();
         assert_eq!(
             m.member_releases(mem),
-            Some([false, false, true, true, false, false])
+            Some([
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Pin,
+                EndFixity::Pin,
+                EndFixity::Rigid,
+                EndFixity::Rigid
+            ])
         );
 
         // Out-of-range axis.
         assert!(m.set_member_release(mem, false, 3, true).is_err());
         assert_eq!(
             m.member_releases(mem),
-            Some([false, false, true, true, false, false])
+            Some([
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Pin,
+                EndFixity::Pin,
+                EndFixity::Rigid,
+                EndFixity::Rigid
+            ])
         );
     }
 
@@ -4402,13 +4487,26 @@ mod tests {
         let a = m.add_node(0.0, 0.0, 0.0).unwrap();
         let b = m.add_node(4.0, 0.0, 0.0).unwrap();
         m.add_member(a, b).unwrap();
-        m.set_member_releases(MemberId(0), [false, false, false, false, false, true])
-            .unwrap();
+        m.set_member_releases(
+            MemberId(0),
+            [
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Pin,
+            ],
+        )
+        .unwrap();
 
         let fm = m.to_frame_model().unwrap();
         let releases = fm.member_releases(0).unwrap();
-        assert!(releases.end_rz, "the release must reach FrameModel3D");
-        assert!(!releases.start_rz);
+        assert!(
+            releases.end_rz.is_pin(),
+            "the release must reach FrameModel3D"
+        );
+        assert!(releases.start_rz.is_rigid());
         assert_eq!(fm.member_releases(1), None);
     }
 
@@ -4438,8 +4536,18 @@ mod tests {
         // Pin the beam at the joint B (all three rotations released); the
         // sibling column restrains the joint's rotation, and C stays a
         // roller (translations only, rotations free through the rigid end).
-        m.set_member_releases(beam, [true, true, true, false, false, false])
-            .unwrap();
+        m.set_member_releases(
+            beam,
+            [
+                EndFixity::Pin,
+                EndFixity::Pin,
+                EndFixity::Pin,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+            ],
+        )
+        .unwrap();
         m.set_support(a, SupportSpec::fixed()).unwrap();
         // Roller + twist restraint at C: releasing the beam's torsion at B
         // decouples the member from the joint twist, so C must carry it.

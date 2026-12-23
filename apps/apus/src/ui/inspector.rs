@@ -11,7 +11,7 @@ use crate::ViewportApp;
 use apus::app_state::{ActiveResult, AnalysisStatus, ModelSummary, ResultsSummary, SolverBackend};
 use apus::display::ResultViewMode;
 use apus::edit_model::{
-    ComboTerm, EditModel, LoadCaseId, MemberPointLoad3D, NodalLoadSpec, SupportSpec,
+    ComboTerm, EditModel, EndFixity, LoadCaseId, MemberPointLoad3D, NodalLoadSpec, SupportSpec,
 };
 use apus::i18n::tr;
 use apus::i18n::trs;
@@ -953,8 +953,8 @@ fn show_node_geometry(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit_m
 }
 
 /// 	rue when every rotational DOF of a member is released (a pin at both ///ends: no moment, no bending stiffness anywhere).
-fn all_released(releases: &[bool; 6]) -> bool {
-    releases.iter().all(|&r| r)
+fn all_released(releases: &[EndFixity; 6]) -> bool {
+    releases.iter().all(|r| r.is_pin())
 }
 fn show_member_geometry(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit_model::MemberId) {
     ui.strong(trf!("Member M{}", "构件 M{}", id.0));
@@ -1040,35 +1040,17 @@ fn show_member_geometry(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit
             .model
             .as_ref()
             .and_then(|m| m.member_releases(id))
-            .unwrap_or([false; 6]);
+            .unwrap_or([EndFixity::Rigid; 6]);
         let mut releases = current;
-        let mut changed = false;
-        egui::Grid::new("member_release_grid")
-            .num_columns(3)
-            .spacing([10.0, 3.0])
-            .show(ui, |ui| {
-                ui.strong("");
-                ui.strong(tr("Rx"));
-                ui.strong(tr("Ry"));
-                ui.strong(tr("Rz"));
-                ui.end_row();
-                for (label, base) in [("End i", 0usize), ("End j", 3usize)] {
-                    ui.strong(trs(label));
-                    for k in 0..3 {
-                        if ui.checkbox(&mut releases[base + k], "").changed() {
-                            changed = true;
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
+        // B3a three-state editor: Rigid / Pin / Spring(k N·m/rad).
+        let changed = super::nx::p4::fixity_editor(ui, &mut releases, "inspector_er");
         let label = EditModel::release_label(releases);
         ui.label(trs(match label {
             None => theme::small(tr("Rigid connection at both ends."))
                 .color(TextPalette::for_theme(app.dark_mode).help),
             Some(l) => theme::small(trf!(
-                "{l} \u{2014} no moment transferred at the released end(s).",
-                "{l} — 释放端不传递弯矩。"
+                "{l} \u{2014} pin ends transfer no moment; spring ends transfer moment through the spring.",
+                "{l} — 铰接端不传递弯矩；弹簧端通过弹簧传递弯矩。"
             )),
         }));
         if all_released(&releases) {
@@ -1079,7 +1061,7 @@ fn show_member_geometry(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit
                 .color(TextPalette::for_theme(app.dark_mode).stale),
             );
         }
-        if changed && let Some(model) = app.project.model.as_ref() {
+        if changed && releases != current && let Some(model) = app.project.model.as_ref() {
             let mut candidate = model.clone();
             match candidate.set_member_releases(id, releases) {
                 Ok(()) => {
@@ -2204,7 +2186,14 @@ mod tests {
         let fingerprint = app.project.model.as_ref().unwrap().fingerprint();
 
         //Apply a release the way the panel does (clone + commit + undo).
-        let releases = [false, false, false, true, true, true];
+        let releases = [
+            EndFixity::Rigid,
+            EndFixity::Rigid,
+            EndFixity::Rigid,
+            EndFixity::Pin,
+            EndFixity::Pin,
+            EndFixity::Pin,
+        ];
         {
             let model = app.project.model.as_ref().unwrap();
             let mut candidate = model.clone();
@@ -2222,7 +2211,7 @@ mod tests {
         app.do_undo();
         assert_eq!(
             app.project.model.as_ref().unwrap().member_releases(mid),
-            Some([false; 6])
+            Some([EndFixity::Rigid; 6])
         );
     }
 }

@@ -85,7 +85,7 @@ fn release_vocabulary_and_mask() {
 
     let both = EndReleases3D::both_pins();
     assert!(!both.is_empty());
-    let a = both.array();
+    let a = both.pin_array();
     assert!(a.iter().all(|&x| x));
     assert_eq!(EndReleases3D::from_array(a), both);
 
@@ -244,7 +244,7 @@ fn rigid_simply_supported_beam_matches_closed_form() {
     // The released counterpart of the same model is a mechanism (nothing
     // restrains the freed joint rotations) — assert that the solver says so
     // instead of returning a plausible-looking answer.
-    let mut released = x_beam(L, both_pins().array());
+    let mut released = x_beam(L, both_pins().pin_array());
     released.fix_dof(0, Dof3D::Ux, 0.0).unwrap();
     released.fix_dof(0, Dof3D::Uy, 0.0).unwrap();
     released.fix_dof(0, Dof3D::Uz, 0.0).unwrap();
@@ -477,7 +477,7 @@ fn torsion_release_blocks_torsion_flow_into_the_sibling() {
 
 #[test]
 fn model_setter_round_trips_and_validates() {
-    let mut m = x_beam(4.0, both_pins().array());
+    let mut m = x_beam(4.0, both_pins().pin_array());
     assert_eq!(m.member_releases(0).unwrap(), both_pins());
 
     let none = structural_analysis::EndReleases3D::none();
@@ -497,7 +497,7 @@ fn solver_sees_the_releases_through_the_model() {
     // released member (no torsion flow) is asserted analytically in
     // `torsion_release_blocks_torsion_flow_into_the_sibling`; here we only
     // assert the accessor chain used by the GUI surface.
-    let m = x_beam(6.0, both_pins().array());
+    let m = x_beam(6.0, both_pins().pin_array());
     let solver = FrameSolver3D::from_model(&m).unwrap();
     assert_eq!(solver.model().member_releases(0).unwrap(), both_pins());
 }

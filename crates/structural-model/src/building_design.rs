@@ -37,7 +37,7 @@ use structural_analysis::FrameAnalysisResult3D;
 
 use crate::app_state::AnalysisResult;
 use crate::concrete_design::{self, MemberDesignParam};
-use crate::edit_model::{EditMember, EditModel, MemberId, NodeId};
+use crate::edit_model::{EditMember, EditModel, EndFixity, MemberId, NodeId};
 use crate::plate::EditPlate;
 
 // ── Coefficient mirrors (serde) ──────────────────────────────────────────
@@ -568,11 +568,14 @@ fn i_about(model: &EditModel, o: &EditMember, n: [f64; 3]) -> f64 {
 ///
 /// At each end, members within 30° of this member's axis count as
 /// column continuation (Σi_column), the rest as beams (Σi_beam,
-/// projected on the bending plane; near-end released beams are
-/// skipped, far-end released beams use the pinned factor).  A
+/// projected on the bending plane; near-end pinned beams are
+/// skipped, far-end pinned beams use the pinned factor).  A
 /// support restraining rotation about the plane normal makes that
-/// end fixed; this member's own end release makes it pinned
-/// (α = 0).  Partial: see `design_codes::frame_length`.
+/// end fixed; this member's own end pin makes it pinned (α = 0).
+/// Semi-rigid (spring) ends scale the contribution / α by
+/// ρ = Ks/(Ks+4EI/L) (B3a pitfall 5: never read as rigid — that
+/// would be unsafe; ρ scaling is labelled partial).  Partial: see
+/// `design_codes::frame_length`.
 pub fn frame_k(model: &EditModel, member: MemberId, braced: bool) -> Option<FrameKMember> {
     let data = &model.loads().building;
     let coef = data.coeff_frame.to_crate();
@@ -608,10 +611,13 @@ pub fn frame_k(model: &EditModel, member: MemberId, braced: bool) -> Option<Fram
                     // Column continuation.
                     sum_col[end] += i_o;
                 } else {
-                    // Beam: near/far end releases about the dominant
-                    // bending axis.
+                    // Beam: near/far end fixity about the dominant
+                    // bending axis.  Pin near = no restraint; spring
+                    // near scales by ρ = Ks/(Ks+4EI/L); far pin uses
+                    // the pinned factor, far spring interpolates
+                    // between pinned and rigid factors by ρ.
                     let near_i = o.node_i == node;
-                    let rel = |at_i: bool| -> bool {
+                    let fix = |at_i: bool| -> EndFixity {
                         let base = if at_i { 0 } else { 3 };
                         // ry = base+1, rz = base+2.
                         if dot(normal, o_axes[1]).abs() >= dot(normal, o_axes[2]).abs() {
@@ -620,19 +626,39 @@ pub fn frame_k(model: &EditModel, member: MemberId, braced: bool) -> Option<Fram
                             o.releases[base + 2]
                         }
                     };
-                    if rel(near_i) {
+                    let rho = |f: EndFixity| -> f64 {
+                        match f {
+                            EndFixity::Spring(k) if k > 0.0 && i_o > 0.0 => k / (k + 4.0 * i_o),
+                            _ => 1.0,
+                        }
+                    };
+                    if fix(near_i).is_pin() {
                         continue;
                     }
-                    let mut i_beam = i_o;
-                    if rel(!near_i) {
-                        let main = if braced {
-                            coef.beam_factor_braced
-                        } else {
-                            coef.beam_factor_unbraced
-                        };
-                        if main > 0.0 {
-                            i_beam *= coef.beam_factor_pinned / main;
+                    let mut i_beam = i_o * rho(fix(near_i));
+                    match fix(!near_i) {
+                        EndFixity::Pin => {
+                            let main = if braced {
+                                coef.beam_factor_braced
+                            } else {
+                                coef.beam_factor_unbraced
+                            };
+                            if main > 0.0 {
+                                i_beam *= coef.beam_factor_pinned / main;
+                            }
                         }
+                        EndFixity::Spring(_) => {
+                            let main = if braced {
+                                coef.beam_factor_braced
+                            } else {
+                                coef.beam_factor_unbraced
+                            };
+                            if main > 0.0 {
+                                let pinned_ratio = coef.beam_factor_pinned / main;
+                                i_beam *= pinned_ratio + (1.0 - pinned_ratio) * rho(fix(!near_i));
+                            }
+                        }
+                        EndFixity::Rigid => {}
                     }
                     sum_beam[end] += i_beam;
                 }
@@ -649,16 +675,20 @@ pub fn frame_k(model: &EditModel, member: MemberId, braced: bool) -> Option<Fram
             braced,
             &coef,
         );
-        // This member's own end release → pinned end (α = 0),
-        // overriding beams/support at that end.
+        // This member's own end pin → pinned end (α = 0),
+        // overriding beams/support at that end; own spring scales
+        // α by ρ = Ks/(Ks+4EI/L) (partial, B3a pitfall 5).
         let mut aa = r.alpha_a;
         let mut ab = r.alpha_b;
-        if m.releases[release_idx[0]] {
-            aa = 0.0;
-        }
-        if m.releases[release_idx[1]] {
-            ab = 0.0;
-        }
+        let own = |f: EndFixity, alpha: f64| -> f64 {
+            match f {
+                EndFixity::Pin => 0.0,
+                EndFixity::Spring(k) if k > 0.0 && i_this > 0.0 => alpha * k / (k + 4.0 * i_this),
+                _ => alpha,
+            }
+        };
+        aa = own(m.releases[release_idx[0]], aa);
+        ab = own(m.releases[release_idx[1]], ab);
         if aa != r.alpha_a || ab != r.alpha_b {
             let (k, capped) = frame_length::k_from_alpha(aa, ab, braced, &coef);
             r.k = k;

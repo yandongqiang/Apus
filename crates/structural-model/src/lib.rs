@@ -109,8 +109,8 @@ pub use app_state::{AppMessage, MessageLevel, Project};
 pub const DEFLECTION_CHORD_NOTE: &str = "> **Deflection caliber / 挠度口径**: deflection is the element-chord relative value （单元弦线相对值）. A span modelled as several collinear elements therefore **underestimates** the full-span deflection （分段建模会低估整跨挠度） — a known bias. The full-span curvature redo is deferred （整跨曲率重做后置）.\n\n";
 pub use edit_history::EditHistory;
 pub use edit_model::{
-    EditError, EditMember, EditModel, EditNode, MemberId, MemberPointLoad3D, MemberUniformLoad3D,
-    NodalLoadSpec, NodeId, SupportSpec,
+    EditError, EditMember, EditModel, EditNode, EndFixity, MemberId, MemberPointLoad3D,
+    MemberUniformLoad3D, NodalLoadSpec, NodeId, SupportSpec,
 };
 pub use section_def::{
     GeometryProperties, MaterialPreset, SectionDef, SectionKind, SectionMaterial, SectionParams,

@@ -918,8 +918,8 @@ fn apply_element_row(
     };
     let kind = row.get("type").unwrap_or("beam").to_ascii_lowercase();
     let releases = match kind.as_str() {
-        "beam" | "column" | "梁" | "柱" => [false; 6],
-        "truss" | "桁架" => [true; 6],
+        "beam" | "column" | "梁" | "柱" => [crate::edit_model::EndFixity::Rigid; 6],
+        "truss" | "桁架" => [crate::edit_model::EndFixity::Pin; 6],
         other => {
             return Err(format!(
                 "unknown element type \"{other}\" (beam/column/truss)"
@@ -960,7 +960,7 @@ fn apply_element_row(
         // the local axes defined (same rule as the DXF layer mapping).
         let _ = model.set_member_ref_vec(member_id, [1.0, 0.0, 0.0]);
     }
-    if releases != [false; 6] {
+    if releases != [crate::edit_model::EndFixity::Rigid; 6] {
         model
             .set_member_releases(member_id, releases)
             .map_err(|e| e.message())?;

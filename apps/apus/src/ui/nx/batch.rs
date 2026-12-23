@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 use crate::ViewportApp;
 use crate::ui::dock::DockableWindow;
 use apus::app_state::AppMessage;
-use apus::edit_model::{EditModel, SupportSpec};
+use apus::edit_model::{EditModel, EndFixity, SupportSpec};
 use apus::i18n::{tr, trs};
 use apus::plate::{DEFAULT_THICKNESS, PlateKind};
 use apus::properties::{MaterialId, SectionId};
@@ -65,7 +65,7 @@ pub struct BatchDraft {
     pub material: Option<MaterialId>,
     pub section: Option<SectionId>,
     pub beta: Option<f64>,
-    pub releases: [Option<bool>; 6],
+    pub releases: [Option<EndFixity>; 6],
     pub override_tapered: bool,
     /// SI offset along the axes of the active coordinate system.
     pub offset: Option<[f64; 3]>,
@@ -379,24 +379,58 @@ fn fields(
                     );
                     ui.end_row();
 
-                    for (end, off) in [("Releases i", 0usize), ("Releases j", 3usize)] {
-                        let changed = d.releases[off..off + 3].iter().any(|r| r.is_some());
-                        changed_label(ui, end, changed);
+                    // B3a: per-DOF three-state fixity; untouched DOFs
+                    // keep each member's own value (common/multiple
+                    // shown as a hint).
+                    for idx in 0..6 {
+                        let end = if idx < 3 { "Releases i" } else { "Releases j" };
+                        let label = format!("{end} {}", REL_NAMES[idx % 3]);
+                        changed_label(ui, &label, d.releases[idx].is_some());
                         ui.horizontal(|ui| {
-                            for (k, name) in REL_NAMES.iter().enumerate() {
-                                let idx = off + k;
-                                let common = s.member_releases[idx];
-                                let mut on = d.releases[idx].unwrap_or(common.same().unwrap_or(false));
-                                let indeterminate = d.releases[idx].is_none() && common.is_multiple();
-                                let resp = ui.add(egui::Checkbox::new(&mut on, *name).indeterminate(indeterminate));
-                                if resp.clicked() {
-                                    d.releases[idx] = Some(if indeterminate { true } else { on });
-                                }
+                            let common = s.member_releases[idx];
+                            let mut on = d.releases[idx].is_some();
+                            if ui.checkbox(&mut on, tr("set")).changed() {
+                                d.releases[idx] = on.then(|| {
+                                    common.same().unwrap_or(EndFixity::Rigid)
+                                });
                             }
-                            if changed && keep_btn(ui) {
-                                for r in &mut d.releases[off..off + 3] {
-                                    *r = None;
+                            if let Some(f) = &mut d.releases[idx] {
+                                let cur = *f;
+                                egui::ComboBox::from_id_salt(("batch_er", idx))
+                                    .selected_text(trs(super::p4::fixity_label(cur)))
+                                    .width(92.0)
+                                    .show_ui(ui, |ui| {
+                                        for cand in [
+                                            EndFixity::Rigid,
+                                            EndFixity::Pin,
+                                            EndFixity::Spring(match cur {
+                                                EndFixity::Spring(k) => k,
+                                                _ => super::p4::ER_DEFAULT_K,
+                                            }),
+                                        ] {
+                                            if ui
+                                                .selectable_label(
+                                                    super::p4::fixity_label(cur)
+                                                        == super::p4::fixity_label(cand),
+                                                    trs(super::p4::fixity_label(cand)),
+                                                )
+                                                .clicked()
+                                            {
+                                                *f = cand;
+                                            }
+                                        }
+                                    });
+                                if let EndFixity::Spring(k) = f {
+                                    let sp = (k.abs() * 0.01).max(1.0);
+                                    ui.add(
+                                        egui::DragValue::new(k)
+                                            .speed(sp)
+                                            .range(1.0..=f64::MAX)
+                                            .suffix(" N·m/rad"),
+                                    );
                                 }
+                            } else if common.is_multiple() {
+                                ui.label(theme::small(tr("(multiple)")));
                             }
                         });
                         ui.end_row();
@@ -1050,7 +1084,14 @@ fn demo_model() -> Option<EditModel> {
     )
     .ok()?;
     // Pinned (Rz) beam ends on the first-floor X beams → releases differ.
-    let pin = [false, false, true, false, false, true];
+    let pin = [
+        EndFixity::Rigid,
+        EndFixity::Rigid,
+        EndFixity::Pin,
+        EndFixity::Rigid,
+        EndFixity::Rigid,
+        EndFixity::Pin,
+    ];
     m.change_member_params(
         &bx[..9],
         &ElementParamChange {
@@ -1171,7 +1212,7 @@ pub fn apply_demo(app: &mut ViewportApp) {
             ..Default::default()
         };
         dl.draft.beta = Some(0.0);
-        dl.draft.releases[5] = Some(true);
+        dl.draft.releases[5] = Some(EndFixity::Pin);
         if v == "after" {
             let sel = matched_of(&app.selected);
             let t = bt::filter_targets(
@@ -1323,14 +1364,14 @@ mod tests {
         };
         let d = BatchDraft {
             beta: Some(45.0),
-            releases: [None, None, Some(true), None, None, None],
+            releases: [None, None, Some(EndFixity::Pin), None, None, None],
             support: SupportPick::Fixed,
             ..Default::default()
         };
         app.apply_batch_edit(&t, &d).unwrap();
         let m = app.project.model.as_ref().unwrap();
         assert_ne!(m.fingerprint(), fp);
-        assert!(m.members().iter().all(|e| e.releases[2]));
+        assert!(m.members().iter().all(|e| e.releases[2].is_pin()));
         assert_eq!(m.supports().len(), 10);
         app.do_undo();
         let m = app.project.model.as_ref().unwrap();
@@ -1402,7 +1443,7 @@ mod tests {
         let t_cached = t0.elapsed();
         let d = BatchDraft {
             beta: Some(30.0),
-            releases: [None, None, Some(true), None, None, None],
+            releases: [None, None, Some(EndFixity::Pin), None, None, None],
             offset: Some([0.0, 0.0, 0.1]),
             ..Default::default()
         };

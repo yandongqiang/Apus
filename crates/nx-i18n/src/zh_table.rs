@@ -3,6 +3,66 @@
 
 pub(super) static ZH: &[(&str, &str)] = &[
     (
+        "rotational rigid/pin/semi-rigid spring ends (B3a, bulk dialog + inspector + AI); translational/warping releases unsupported, spring rotation not displayed, MGT spring values warn-and-degrade (partial)",
+        "转动刚接/铰接/半刚性弹簧杆端（B3a，批量对话框+检查器+AI）；平动/翘曲释放不支持，弹簧转角不显示，MGT 弹簧值警告降级（partial）",
+    ),
+    ("Releases i Rx", "i 端释放 Rx"),
+    ("Releases i Ry", "i 端释放 Ry"),
+    ("Releases i Rz", "i 端释放 Rz"),
+    ("Releases j Rx", "j 端释放 Rx"),
+    ("Releases j Ry", "j 端释放 Ry"),
+    ("Releases j Rz", "j 端释放 Rz"),
+    ("Semi-rigid i", "半刚性 i"),
+    ("Semi-rigid j", "半刚性 j"),
+    ("Semi-rigid i+j", "半刚性 i+j"),
+    ("Pin+spring i", "铰+弹簧 i"),
+    ("Pin+spring j", "铰+弹簧 j"),
+    ("Pin/spring ends", "铰/弹簧端"),
+    ("Spring", "弹簧"),
+    ("no moment", "不传弯矩"),
+    ("full moment", "全弯矩"),
+    ("set", "设定"),
+    ("(multiple)", "（多个值）"),
+    ("Rx-i", "Rx-i"),
+    ("Ry-i", "Ry-i"),
+    ("Rz-i", "Rz-i"),
+    ("Rx-j", "Rx-j"),
+    ("Ry-j", "Ry-j"),
+    ("Rz-j", "Rz-j"),
+    (
+        "Rotational end fixity per DOF: Rigid / Pin (no moment) / Spring (semi-rigid, k in N·m/rad). Apply writes the same fixity to every selected element; Delete resets them to rigid.",
+        "每自由度转动杆端约束：刚接 / 铰接（不传弯矩）/ 弹簧（半刚性，k 单位 N·m/rad）。应用将同一约束写入每个已选单元；删除将其重置为刚接。",
+    ),
+    (
+        "Preset ratio mode: spring k = ratio × EI/L per element (rx: GJ/L)",
+        "预设比值模式：弹簧 k = 比值 × EI/L（逐单元，rx 用 GJ/L）",
+    ),
+    ("Ratio (partial)", "比值（partial）"),
+    (
+        "Preset tiers 0.5 / 2 / 10 are partial/secondary — re-check against the printed standard (e.g. EC3 connection classification). The ratio is converted per element from its own section and length and stored as absolute k; the stiffness fields above are then ignored.",
+        "预设档位 0.5 / 2 / 10 为 partial/二手值——请对照规范原文复核（如 EC3 连接分类）。比值按每个单元自身截面与长度换算并以绝对 k 存储；此时上方刚度框被忽略。",
+    ),
+    (
+        "Partial: translational / warping releases are not supported; the spring rotation itself is not displayed in results; MGT export writes spring DOFs as rigid with a warning (spring record uncalibrated).",
+        "Partial：不支持平动/翘曲释放；弹簧转角本身不在结果中显示；MGT 导出将弹簧自由度写为刚接并警告（弹簧记录未校准）。",
+    ),
+    (
+        "Preset ratio must be finite and > 0",
+        "预设比值必须有限且 > 0",
+    ),
+    (
+        "set_end_release needs at least one element",
+        "set_end_release 需要至少一个单元",
+    ),
+    (
+        "set_end_release needs fixity [rx_i,ry_i,rz_i,rx_j,ry_j,rz_j]",
+        "set_end_release 需要 fixity [rx_i,ry_i,rz_i,rx_j,ry_j,rz_j]",
+    ),
+    (
+        "set_end_release fixity is all null (nothing to set)",
+        "set_end_release fixity 全为 null（无可设定项）",
+    ),
+    (
         "combo_to_case needs combination_id or name",
         "combo_to_case 需要 combination_id 或 name",
     ),

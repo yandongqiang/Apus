@@ -379,54 +379,102 @@ pub struct FrameElement3D {
     offsets: [[f64; 3]; 2],
 }
 
-/// Rotational end releases for a 3-D frame element.
+/// Rotational end fixity for one rotational DOF of a 3-D frame element
+/// (B3a semi-rigid end releases).
 ///
-/// A released rotation transmits **no moment** at that end — a pin — exactly
-/// like the 2-D beam's [`EndRelease`](crate::beam_fem::EndRelease).  Only the
-/// six *rotational* element DOFs can be released (`rx, ry, rz` at each end);
-/// the translations always transfer force.
+/// * `Rigid` — the member end rotation equals the node rotation.
+/// * `Pin` — no moment is transmitted (full release).
+/// * `Spring(k)` — a rotational spring of stiffness `k` (N·m/rad, SI)
+///   between the member end and the node; the transmitted moment is
+///   `k·(θ_member − θ_node)`.  `k` must be finite and `> 0` at the model
+///   layer; the solver treats a non-positive / non-finite value as a pin
+///   rather than producing non-finite stiffness entries.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum EndFixity {
+    #[default]
+    Rigid,
+    Pin,
+    Spring(f64),
+}
+
+impl EndFixity {
+    pub const fn is_rigid(self) -> bool {
+        matches!(self, EndFixity::Rigid)
+    }
+    pub const fn is_pin(self) -> bool {
+        matches!(self, EndFixity::Pin)
+    }
+    pub const fn is_spring(self) -> bool {
+        matches!(self, EndFixity::Spring(_))
+    }
+    /// Spring stiffness (N·m/rad); 0 for Rigid/Pin and for invalid values.
+    pub fn spring_stiffness(self) -> f64 {
+        match self {
+            EndFixity::Spring(k) if k.is_finite() && k > 0.0 => k,
+            _ => 0.0,
+        }
+    }
+    /// Whether this DOF enters the internal (condensed) set: Pin and
+    /// Spring both do; Rigid stays a node DOF.
+    pub const fn is_internal(self) -> bool {
+        !self.is_rigid()
+    }
+    pub const fn from_bool(released: bool) -> Self {
+        if released {
+            EndFixity::Pin
+        } else {
+            EndFixity::Rigid
+        }
+    }
+}
+
+/// Rotational end releases / semi-rigid fixity for a 3-D frame element.
 ///
-/// Releases are applied by **static condensation** of the element local
-/// stiffness matrix (see [`FrameElement3D::stiffness_with_releases`]): the
-/// released local DOFs are condensed out *before* the transformation to
-/// global coordinates, so the global system keeps every node DOF (a hinge
-/// end's rotation stays elastic and is shared with the other members at
-/// that node).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Only the six *rotational* element DOFs carry fixity (`rx, ry, rz` at
+/// each end); translations always transfer force.  Pin and Spring DOFs
+/// are applied by **static condensation** of the element local stiffness
+/// (see [`FrameElement3D::stiffness_with_releases`]) before the
+/// transformation to global coordinates, so the global system keeps
+/// every node DOF.  With internal set `r`, spring diagonal `Ks` (0 at
+/// pins) and `A = K_rr + Ks`, the condensed matrix is
+/// `K_cc − K_cr·A⁻¹·K_rc` / `K_cr·A⁻¹·Ks` / `Ks − Ks·A⁻¹·Ks`, which
+/// degenerates to the pin condensation at `Ks = 0` and to the rigid
+/// stiffness as `Ks → ∞`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct EndReleases3D {
-    /// Release rotation about local x (torsion) at `node_i`.
-    pub start_rx: bool,
-    /// Release rotation about local y at `node_i`.
-    pub start_ry: bool,
-    /// Release rotation about local z at `node_i`.
-    pub start_rz: bool,
-    /// Release rotation about local x (torsion) at `node_j`.
-    pub end_rx: bool,
-    /// Release rotation about local y at `node_j`.
-    pub end_ry: bool,
-    /// Release rotation about local z at `node_j`.
-    pub end_rz: bool,
+    /// Fixity of rotation about local x (torsion) at `node_i`.
+    pub start_rx: EndFixity,
+    /// Fixity of rotation about local y at `node_i`.
+    pub start_ry: EndFixity,
+    /// Fixity of rotation about local z at `node_i`.
+    pub start_rz: EndFixity,
+    /// Fixity of rotation about local x (torsion) at `node_j`.
+    pub end_rx: EndFixity,
+    /// Fixity of rotation about local y at `node_j`.
+    pub end_ry: EndFixity,
+    /// Fixity of rotation about local z at `node_j`.
+    pub end_rz: EndFixity,
 }
 
 impl EndReleases3D {
     /// No release — fully rigid member-end connections (default).
     pub const fn none() -> Self {
         Self {
-            start_rx: false,
-            start_ry: false,
-            start_rz: false,
-            end_rx: false,
-            end_ry: false,
-            end_rz: false,
+            start_rx: EndFixity::Rigid,
+            start_ry: EndFixity::Rigid,
+            start_rz: EndFixity::Rigid,
+            end_rx: EndFixity::Rigid,
+            end_ry: EndFixity::Rigid,
+            end_rz: EndFixity::Rigid,
         }
     }
 
     /// Pin `node_i`: release all three rotations at the start end.
     pub const fn start_pin() -> Self {
         Self {
-            start_rx: true,
-            start_ry: true,
-            start_rz: true,
+            start_rx: EndFixity::Pin,
+            start_ry: EndFixity::Pin,
+            start_rz: EndFixity::Pin,
             ..Self::none()
         }
     }
@@ -434,9 +482,9 @@ impl EndReleases3D {
     /// Pin `node_j`: release all three rotations at the end end.
     pub const fn end_pin() -> Self {
         Self {
-            end_rx: true,
-            end_ry: true,
-            end_rz: true,
+            end_rx: EndFixity::Pin,
+            end_ry: EndFixity::Pin,
+            end_rz: EndFixity::Pin,
             ..Self::none()
         }
     }
@@ -444,27 +492,62 @@ impl EndReleases3D {
     /// Pinned–pinned: release all three rotations at both ends.
     pub const fn both_pins() -> Self {
         Self {
-            start_rx: true,
-            start_ry: true,
-            start_rz: true,
-            end_rx: true,
-            end_ry: true,
-            end_rz: true,
+            start_rx: EndFixity::Pin,
+            start_ry: EndFixity::Pin,
+            start_rz: EndFixity::Pin,
+            end_rx: EndFixity::Pin,
+            end_ry: EndFixity::Pin,
+            end_rz: EndFixity::Pin,
         }
     }
 
-    /// Whether no DOF is released (the default, rigid connection).
+    /// Whether every DOF is rigid (the default).  This is the *only*
+    /// "empty" semantics: a Spring is never empty (B3a pitfall 3 — the
+    /// buckling geometric-stiffness shortcut must not treat a
+    /// semi-rigid end as rigid).
     pub const fn is_empty(self) -> bool {
-        !(self.start_rx
-            || self.start_ry
-            || self.start_rz
-            || self.end_rx
-            || self.end_ry
-            || self.end_rz)
+        self.is_rigid()
     }
 
-    /// The six rotations as `[rx_i, ry_i, rz_i, rx_j, ry_j, rz_j]`.
-    pub const fn array(self) -> [bool; 6] {
+    pub const fn is_rigid(self) -> bool {
+        self.start_rx.is_rigid()
+            && self.start_ry.is_rigid()
+            && self.start_rz.is_rigid()
+            && self.end_rx.is_rigid()
+            && self.end_ry.is_rigid()
+            && self.end_rz.is_rigid()
+    }
+
+    pub const fn has_pin(self) -> bool {
+        self.start_rx.is_pin()
+            || self.start_ry.is_pin()
+            || self.start_rz.is_pin()
+            || self.end_rx.is_pin()
+            || self.end_ry.is_pin()
+            || self.end_rz.is_pin()
+    }
+
+    pub const fn has_spring(self) -> bool {
+        self.start_rx.is_spring()
+            || self.start_ry.is_spring()
+            || self.start_rz.is_spring()
+            || self.end_rx.is_spring()
+            || self.end_ry.is_spring()
+            || self.end_rz.is_spring()
+    }
+
+    /// All six DOFs pinned (truss-like).  A tiny spring is *not* a pin.
+    pub const fn all_pinned(self) -> bool {
+        self.start_rx.is_pin()
+            && self.start_ry.is_pin()
+            && self.start_rz.is_pin()
+            && self.end_rx.is_pin()
+            && self.end_ry.is_pin()
+            && self.end_rz.is_pin()
+    }
+
+    /// The six fixities as `[rx_i, ry_i, rz_i, rx_j, ry_j, rz_j]`.
+    pub const fn array(self) -> [EndFixity; 6] {
         [
             self.start_rx,
             self.start_ry,
@@ -475,8 +558,22 @@ impl EndReleases3D {
         ]
     }
 
-    /// Rebuild from the `[rx_i, ry_i, rz_i, rx_j, ry_j, rz_j]` array form.
-    pub const fn from_array(a: [bool; 6]) -> Self {
+    /// Pin mask `[rx_i, ry_i, rz_i, rx_j, ry_j, rz_j]` (true = Pin only;
+    /// Spring is false — callers that used the old bool array to mean
+    /// "released" must decide explicitly).
+    pub const fn pin_array(self) -> [bool; 6] {
+        [
+            self.start_rx.is_pin(),
+            self.start_ry.is_pin(),
+            self.start_rz.is_pin(),
+            self.end_rx.is_pin(),
+            self.end_ry.is_pin(),
+            self.end_rz.is_pin(),
+        ]
+    }
+
+    /// Rebuild from the fixity array form.
+    pub const fn from_fixity_array(a: [EndFixity; 6]) -> Self {
         Self {
             start_rx: a[0],
             start_ry: a[1],
@@ -487,13 +584,39 @@ impl EndReleases3D {
         }
     }
 
-    /// Local DOF indices (of the 12-DOF element ordering) that are released:
-    /// the six rotations `3, 4, 5, 9, 10, 11`.
-    fn released_dofs(self) -> Vec<usize> {
+    /// Rebuild from the legacy bool array (`true` = Pin).
+    pub const fn from_array(a: [bool; 6]) -> Self {
+        Self::from_fixity_array([
+            EndFixity::from_bool(a[0]),
+            EndFixity::from_bool(a[1]),
+            EndFixity::from_bool(a[2]),
+            EndFixity::from_bool(a[3]),
+            EndFixity::from_bool(a[4]),
+            EndFixity::from_bool(a[5]),
+        ])
+    }
+
+    /// Local DOF indices (12-DOF ordering) in the internal set
+    /// (Pin + Spring): subset of `3, 4, 5, 9, 10, 11`, with the spring
+    /// stiffness at each (0 for pins).
+    fn internal_dofs(self) -> Vec<(usize, f64)> {
         let mut r = Vec::new();
-        let a = self.array();
-        for (k, &on) in a.iter().enumerate() {
-            if on {
+        for (k, f) in self.array().into_iter().enumerate() {
+            if f.is_internal() {
+                r.push((
+                    if k < 3 { 3 + k } else { 9 + (k - 3) },
+                    f.spring_stiffness(),
+                ));
+            }
+        }
+        r
+    }
+
+    /// Local DOF indices that are pins (moment exactly zero).
+    fn pinned_dofs(self) -> Vec<usize> {
+        let mut r = Vec::new();
+        for (k, f) in self.array().into_iter().enumerate() {
+            if f.is_pin() {
                 r.push(if k < 3 { 3 + k } else { 9 + (k - 3) });
             }
         }
@@ -501,8 +624,6 @@ impl EndReleases3D {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Element
 // ---------------------------------------------------------------------------
 
 impl FrameElement3D {
@@ -810,58 +931,128 @@ impl FrameElement3D {
         Ok(k)
     }
 
-    // ── End releases (static condensation) ─────────────────────────────
+    // ── End releases / semi-rigid fixity (static condensation) ──────
 
-    /// Static-condense the released local DOFs out of a 12×12 matrix.
+    /// Inverse of `A = K_rr + diag(Ks)` over the internal DOFs, or
+    /// `None` when every DOF is rigid.
+    fn internal_inverse(&self, k: &[[f64; 12]; 12]) -> Option<(Vec<(usize, f64)>, Vec<Vec<f64>>)> {
+        let internal = self.releases.internal_dofs();
+        if internal.is_empty() {
+            return None;
+        }
+        let n = internal.len();
+        let mut a = vec![vec![0.0; n]; n];
+        for (i, &(di, ks)) in internal.iter().enumerate() {
+            for (j, &(dj, _)) in internal.iter().enumerate() {
+                a[i][j] = k[di][dj];
+            }
+            a[i][i] += ks;
+        }
+        // A released-rotation block of a 3-D frame element is positive
+        // definite for any physically valid section (EI > 0, GJ > 0)
+        // and Ks >= 0 only helps, so failure means a degenerate
+        // section; zeros surface as non-finite / singular downstream.
+        let inv = invert_dense(&a).unwrap_or_else(|| vec![vec![0.0; n]; n]);
+        Some((internal, inv))
+    }
+
+    /// Static-condense the internal (Pin/Spring) local DOFs out of a
+    /// 12×12 matrix, keeping the node rotations as external DOFs.
     ///
-    /// With `K` partitioned into retained (c) and released (r) blocks
-    ///
-    /// ```text
-    /// K = [ K_cc  K_cr ]
-    ///     [ K_rc  K_rr ]
-    /// ```
-    ///
-    /// the returned matrix is `K_cc − K_cr·K_rr⁻¹·K_rc` in the retained
-    /// block and **zero** in the released rows/columns, so the assembly step
-    /// (which skips zero entries) naturally drops them.  Returns `k`
-    /// unchanged when nothing is released.
+    /// With retained `c`, internal `r`, spring diagonal `Ks` (0 at
+    /// pins) and `A = K_rr + Ks`:
+    /// `K_cc' = K_cc − K_cr·A⁻¹·K_rc`, `K_cr' = K_cr·A⁻¹·Ks`,
+    /// `K_rr' = Ks − Ks·A⁻¹·Ks`.  At `Ks = 0` this is the classic pin
+    /// condensation (released rows/columns zero); as `Ks → ∞` it tends
+    /// to the rigid matrix.  Returns `k` unchanged when all rigid.
+    /// The same formula condenses `K + K_G` jointly (springs carry no
+    /// geometric stiffness), which the buckling difference
+    /// `cond(K+K_G) − cond(K)` relies on.
     pub(crate) fn condense_matrix(&self, k: [[f64; 12]; 12]) -> [[f64; 12]; 12] {
-        let released = self.releases.released_dofs();
-        if released.is_empty() {
+        let Some((internal, a_inv)) = self.internal_inverse(&k) else {
             return k;
+        };
+        let n = internal.len();
+        let mut is_internal = [false; 12];
+        for &(d, _) in &internal {
+            is_internal[d] = true;
         }
-        let mut is_released = [false; 12];
-        for &r in &released {
-            is_released[r] = true;
-        }
-        let retained: Vec<usize> = (0..12).filter(|&i| !is_released[i]).collect();
-        let n_r = released.len();
-
-        let mut k_rr = vec![vec![0.0; n_r]; n_r];
-        for (ri, &a) in released.iter().enumerate() {
-            for (rj, &b) in released.iter().enumerate() {
-                k_rr[ri][rj] = k[a][b];
+        // B = A⁻¹·K_rc  (n × 12) and C = A⁻¹·Ks (n × n, column-scaled).
+        let mut b = vec![[0.0f64; 12]; n];
+        for i in 0..n {
+            for col in 0..12 {
+                let mut sum = 0.0;
+                for j in 0..n {
+                    sum += a_inv[i][j] * k[internal[j].0][col];
+                }
+                b[i][col] = sum;
             }
         }
-        let k_rr_inv = invert_dense(&k_rr).unwrap_or_else(|| {
-            // A released-rotation block of a 3-D frame element is positive
-            // definite for any physically valid section (EI > 0, GJ > 0), so
-            // reaching here means a degenerate section; the caller surfaces
-            // the resulting non-finite entries as an input error.
-            vec![vec![0.0; n_r]; n_r]
-        });
-
-        // correction = K_cr · K_rr⁻¹ · K_rc
         let mut result = [[0.0f64; 12]; 12];
-        for &a in &retained {
-            for &b in &retained {
-                let mut sum = 0.0;
-                for r1 in 0..n_r {
-                    for r2 in 0..n_r {
-                        sum += k[a][released[r1]] * k_rr_inv[r1][r2] * k[released[r2]][b];
+        for row in 0..12 {
+            for col in 0..12 {
+                if !is_internal[row] && !is_internal[col] {
+                    // K_cc − K_cr·B_c
+                    let mut sum = 0.0;
+                    for j in 0..n {
+                        sum += k[row][internal[j].0] * b[j][col];
                     }
+                    result[row][col] = k[row][col] - sum;
+                } else if !is_internal[row] {
+                    // K_cr·A⁻¹·Ks : only the spring column survives.
+                    let (dcol, ks) = internal
+                        .iter()
+                        .find(|&&(d, _)| d == col)
+                        .copied()
+                        .unwrap_or((col, 0.0));
+                    let _ = dcol;
+                    let mut sum = 0.0;
+                    for i in 0..n {
+                        for j in 0..n {
+                            if internal[j].0 == col {
+                                sum += k[row][internal[i].0] * a_inv[i][j] * ks;
+                            }
+                        }
+                    }
+                    result[row][col] = sum;
+                } else if !is_internal[col] {
+                    // Symmetric of K_cr'.
+                    let ks = internal
+                        .iter()
+                        .find(|&&(d, _)| d == row)
+                        .map(|&(_, ks)| ks)
+                        .unwrap_or(0.0);
+                    let mut sum = 0.0;
+                    for i in 0..n {
+                        for j in 0..n {
+                            if internal[i].0 == row {
+                                sum += ks * a_inv[i][j] * k[internal[j].0][col];
+                            }
+                        }
+                    }
+                    result[row][col] = sum;
+                } else {
+                    // Ks − Ks·A⁻¹·Ks
+                    let ks_row = internal
+                        .iter()
+                        .find(|&&(d, _)| d == row)
+                        .map(|&(_, ks)| ks)
+                        .unwrap_or(0.0);
+                    let ks_col = internal
+                        .iter()
+                        .find(|&&(d, _)| d == col)
+                        .map(|&(_, ks)| ks)
+                        .unwrap_or(0.0);
+                    let mut sum = 0.0;
+                    for i in 0..n {
+                        for j in 0..n {
+                            if internal[i].0 == row && internal[j].0 == col {
+                                sum += ks_row * a_inv[i][j] * ks_col;
+                            }
+                        }
+                    }
+                    result[row][col] = (if row == col { ks_row } else { 0.0 }) - sum;
                 }
-                result[a][b] = k[a][b] - sum;
             }
         }
         result
@@ -869,58 +1060,59 @@ impl FrameElement3D {
 
     /// Static-condense a 12-element local equivalent-load vector.
     ///
-    /// Returns `f_c − K_cr·K_rr⁻¹·f_r` in the retained positions and zero in
-    /// the released positions.  `k_local` is the **un-condensed** local
-    /// stiffness (needed for `K_cr` / `K_rr`); `f` is the consistent load
-    /// vector from [`FrameMemberLoad::equivalent_nodal_loads_local`].
+    /// `f_c' = f_c − K_cr·A⁻¹·f_r`, `f_r' = Ks·A⁻¹·f_r` with
+    /// `A = K_rr + Ks`.  At `Ks = 0` the released entries vanish (pin);
+    /// a spring end keeps its share `Ks·A⁻¹·f_r` so end-force recovery
+    /// `K_eff·u − f'` yields the spring moment.  `k_local` is the
+    /// **un-condensed** local stiffness.
     pub fn condense_equivalent_loads(&self, f: [f64; 12], k_local: &[[f64; 12]; 12]) -> [f64; 12] {
-        let released = self.releases.released_dofs();
-        if released.is_empty() {
+        let Some((internal, a_inv)) = self.internal_inverse(k_local) else {
             return f;
-        }
-        let mut is_released = [false; 12];
-        for &r in &released {
-            is_released[r] = true;
-        }
-        let retained: Vec<usize> = (0..12).filter(|&i| !is_released[i]).collect();
-        let n_r = released.len();
-
-        let mut k_rr = vec![vec![0.0; n_r]; n_r];
-        for (ri, &a) in released.iter().enumerate() {
-            for (rj, &b) in released.iter().enumerate() {
-                k_rr[ri][rj] = k_local[a][b];
-            }
-        }
-        let k_rr_inv = invert_dense(&k_rr).unwrap_or_else(|| vec![vec![0.0; n_r]; n_r]);
-
-        // x = K_rr⁻¹ · f_r
-        let mut x = vec![0.0; n_r];
-        for (i, xi) in x.iter_mut().enumerate() {
+        };
+        let n = internal.len();
+        // x = A⁻¹ · f_r
+        let mut x = vec![0.0; n];
+        for i in 0..n {
             let mut sum = 0.0;
-            for (r, &rel) in released.iter().enumerate() {
-                sum += k_rr_inv[i][r] * f[rel];
+            for j in 0..n {
+                sum += a_inv[i][j] * f[internal[j].0];
             }
-            *xi = sum;
+            x[i] = sum;
         }
-
+        let mut is_internal = [false; 12];
+        for &(d, _) in &internal {
+            is_internal[d] = true;
+        }
         let mut out = [0.0f64; 12];
-        for &a in &retained {
-            let mut correction = 0.0;
-            for (r, &rel) in released.iter().enumerate() {
-                correction += k_local[a][rel] * x[r];
+        for a in 0..12 {
+            if is_internal[a] {
+                let (idx, ks) = internal
+                    .iter()
+                    .enumerate()
+                    .find(|&(_, &(d, _))| d == a)
+                    .map(|(i, &(_, ks))| (i, ks))
+                    .unwrap_or((0, 0.0));
+                out[a] = ks * x[idx];
+            } else {
+                let mut correction = 0.0;
+                for (j, &(d, _)) in internal.iter().enumerate() {
+                    correction += k_local[a][d] * x[j];
+                }
+                out[a] = f[a] - correction;
             }
-            out[a] = f[a] - correction;
         }
         out
     }
 
-    /// Zero the released entries of a local end-force vector.
+    /// Zero the **pin** entries of a local end-force vector.
     ///
-    /// A hinge transmits no moment, so the element's end force at a released
-    /// rotational DOF is exactly zero; the retained ends carry the hinge's
-    /// effect through the condensed response.
+    /// A hinge transmits no moment, so its end force is exactly zero.
+    /// A spring end transmits the spring moment, which the condensed
+    /// recovery already produces — it must **not** be masked (B3a
+    /// pitfall 1: masking non-rigid ends would silently zero every
+    /// semi-rigid design moment).
     pub fn mask_released_end_forces(&self, mut f: [f64; 12]) -> [f64; 12] {
-        for dof in self.releases.released_dofs() {
+        for dof in self.releases.pinned_dofs() {
             f[dof] = 0.0;
         }
         f

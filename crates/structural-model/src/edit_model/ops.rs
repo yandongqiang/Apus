@@ -84,7 +84,7 @@ pub struct ElementParamChange {
     /// element's own axis (applied after `reverse`, overrides `ref_vec`).
     pub beta: Option<f64>,
     pub density: Option<f64>,
-    pub releases: Option<[bool; 6]>,
+    pub releases: Option<[super::EndFixity; 6]>,
     /// Copy the section of this element onto the others.
     pub section_from: Option<MemberId>,
 }
@@ -828,7 +828,7 @@ impl EditModel {
             let m = self.members.iter_mut().find(|m| m.id == id).unwrap();
             m.node_j = ends[1];
             if n > 1 {
-                m.releases[3..6].fill(false);
+                m.releases[3..6].fill(super::EndFixity::Rigid);
             }
         }
         for k in 1..n {
@@ -836,10 +836,10 @@ impl EditModel {
             let m = self.members.iter_mut().find(|m| m.id == nid).unwrap();
             for r in 0..3 {
                 if k == n - 1 {
-                    m.releases[r] = false; // i-end releases only on the first piece
+                    m.releases[r] = super::EndFixity::Rigid; // i-end fixity only on the first piece
                 } else {
-                    m.releases[r] = false;
-                    m.releases[r + 3] = false;
+                    m.releases[r] = super::EndFixity::Rigid;
+                    m.releases[r + 3] = super::EndFixity::Rigid;
                 }
             }
             ids.push(nid);
@@ -1933,7 +1933,7 @@ impl EditModel {
                                 ref_vec: rv,
                                 section: super::default_section(),
                                 density: super::DEFAULT_DENSITY,
-                                releases: [false; 6],
+                                releases: [super::EndFixity::Rigid; 6],
                                 material: None,
                                 section_id: None,
                             });
@@ -2585,8 +2585,18 @@ mod tests {
     #[test]
     fn divide_member_keeps_id_releases_and_loads() {
         let (mut m, _, _, e) = line();
-        m.set_member_releases(e, [true, false, false, false, false, true])
-            .unwrap();
+        m.set_member_releases(
+            e,
+            [
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Pin,
+            ],
+        )
+        .unwrap();
         m.set_member_uniform_load(e, MemberUniformLoad3D::new(0.0, -5.0, 0.0))
             .unwrap();
         m.add_member_point_load(e, MemberPointLoad3D::new(0.75, 0.0, -10.0, 0.0))
@@ -2597,11 +2607,25 @@ mod tests {
         assert_eq!(m.members().len(), 2);
         assert_eq!(
             m.member_releases(pieces[0]).unwrap(),
-            [true, false, false, false, false, false]
+            [
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid
+            ]
         );
         assert_eq!(
             m.member_releases(pieces[1]).unwrap(),
-            [false, false, false, false, false, true]
+            [
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Pin
+            ]
         );
         assert_eq!(m.member_uniform_loads_all().len(), 2);
         let pl = m
@@ -2612,6 +2636,38 @@ mod tests {
         assert!((pl.1.xi - 0.5).abs() < 1e-12);
         let mid = m.member(e).unwrap().node_j;
         assert!(near(p(&m, mid), [2.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn spring_fixity_transport_divide_reverse_merge() {
+        // B3a pitfall 8: stiffness values ride along split (outer
+        // ends only), reverse (i/j swap) and merge (outer ends).
+        use crate::edit_model::EndFixity::{Pin, Rigid, Spring};
+        let (mut m, _, _, e) = line();
+        m.set_member_releases(e, [Spring(3.0e6), Pin, Rigid, Rigid, Spring(4.0e6), Pin])
+            .unwrap();
+        let pieces = m.divide_members(&[e], 2).unwrap();
+        assert_eq!(
+            m.member_releases(pieces[0]).unwrap(),
+            [Spring(3.0e6), Pin, Rigid, Rigid, Rigid, Rigid]
+        );
+        assert_eq!(
+            m.member_releases(pieces[1]).unwrap(),
+            [Rigid, Rigid, Rigid, Rigid, Spring(4.0e6), Pin]
+        );
+        // Reverse the second piece: ends swap with values.
+        m.change_member_params(
+            &[pieces[1]],
+            &ElementParamChange {
+                reverse: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            m.member_releases(pieces[1]).unwrap(),
+            [Rigid, Spring(4.0e6), Pin, Rigid, Rigid, Rigid]
+        );
     }
 
     #[test]
@@ -2764,8 +2820,18 @@ mod tests {
     #[test]
     fn reverse_and_change_params() {
         let (mut m, a, b, e) = line();
-        m.set_member_releases(e, [true, false, false, false, false, false])
-            .unwrap();
+        m.set_member_releases(
+            e,
+            [
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+            ],
+        )
+        .unwrap();
         m.add_member_point_load(e, MemberPointLoad3D::new(0.25, 1.0, 2.0, 3.0))
             .unwrap();
         m.change_member_params(
@@ -2779,7 +2845,17 @@ mod tests {
         .unwrap();
         let mm = m.member(e).unwrap();
         assert_eq!((mm.node_i, mm.node_j), (b, a));
-        assert_eq!(mm.releases, [false, false, false, true, false, false]);
+        assert_eq!(
+            mm.releases,
+            [
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid
+            ]
+        );
         assert_eq!(mm.density, 2500.0);
         let pl = m.member_point_loads.iter().find(|x| x.0 == e).unwrap().1;
         assert_eq!((pl.xi, pl.fx, pl.fy, pl.fz), (0.75, -1.0, 2.0, -3.0));

@@ -451,15 +451,18 @@ pub fn adjacency_jumps(
                     continue;
                 }
                 // Rotational releases at the two ends (rx,ry,rz).
+                // Only a pin legitimises a moment jump; a spring end
+                // still transmits moment, so it must not suppress the
+                // check (B3a pitfall 9).
                 let rel_a = [
-                    mem_a.releases[3 * ea],
-                    mem_a.releases[3 * ea + 1],
-                    mem_a.releases[3 * ea + 2],
+                    mem_a.releases[3 * ea].is_pin(),
+                    mem_a.releases[3 * ea + 1].is_pin(),
+                    mem_a.releases[3 * ea + 2].is_pin(),
                 ];
                 let rel_b = [
-                    mem_b.releases[3 * eb],
-                    mem_b.releases[3 * eb + 1],
-                    mem_b.releases[3 * eb + 2],
+                    mem_b.releases[3 * eb].is_pin(),
+                    mem_b.releases[3 * eb + 1].is_pin(),
+                    mem_b.releases[3 * eb + 2].is_pin(),
                 ];
                 for c in 0..6 {
                     if s.suppress_releases
@@ -648,9 +651,53 @@ mod tests {
         // Release ry at member 1 I end.
         let mid = model.members()[1].id;
         model
-            .set_member_releases(mid, [false, true, false, false, false, false])
+            .set_member_releases(
+                mid,
+                [
+                    crate::edit_model::EndFixity::Rigid,
+                    crate::edit_model::EndFixity::Pin,
+                    crate::edit_model::EndFixity::Rigid,
+                    crate::edit_model::EndFixity::Rigid,
+                    crate::edit_model::EndFixity::Rigid,
+                    crate::edit_model::EndFixity::Rigid,
+                ],
+            )
             .unwrap();
         assert!(adjacency_jumps(&model, &r, &SanitySettings::default()).is_empty());
+    }
+
+    #[test]
+    fn jump_not_suppressed_at_spring() {
+        // B3a pitfall 9: a spring end still transmits moment, so a
+        // moment jump there must NOT be suppressed (only Pin does).
+        let mut model = chain(2);
+        let mut f0 = [0.0; 12];
+        f0[6 + 4] = 100.0;
+        let mut f1 = [0.0; 12];
+        f1[4] = 10_000.0;
+        let mut r = result_with(vec![0.0; 18], vec![0.0; 18], vec![f0, f1]);
+        r.node_coords = vec![(0.0, 0.0, 0.0), (5.0, 0.0, 0.0), (10.0, 0.0, 0.0)];
+        r.member_nodes = vec![(0, 1), (1, 2)];
+        r.member_ref_vecs = vec![[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]];
+        let mid = model.members()[1].id;
+        model
+            .set_member_releases(
+                mid,
+                [
+                    crate::edit_model::EndFixity::Rigid,
+                    crate::edit_model::EndFixity::Spring(1.0e7),
+                    crate::edit_model::EndFixity::Rigid,
+                    crate::edit_model::EndFixity::Rigid,
+                    crate::edit_model::EndFixity::Rigid,
+                    crate::edit_model::EndFixity::Rigid,
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            adjacency_jumps(&model, &r, &SanitySettings::default()).len(),
+            1,
+            "spring end must not suppress the jump check"
+        );
     }
 
     #[test]

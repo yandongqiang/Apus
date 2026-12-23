@@ -863,15 +863,28 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
             .warnings
             .push("pushover ignores node local axes (partial)".into());
     }
+    if model.members.iter().any(|m| {
+        m.releases().array()[1..3]
+            .iter()
+            .chain(&m.releases().array()[4..6])
+            .any(|f| f.is_spring())
+    }) {
+        result.warnings.push(
+            "pushover hinges at semi-rigid (spring) ends act in series with the end spring; yield moment applies to the spring moment (partial)"
+                .into(),
+        );
+    }
     let n_dof = model.n_dof();
-    // Hinges at every member end / bending axis not already released.
+    // Hinges at every member end / bending axis not pinned.  A spring
+    // end still gets a hinge (series, warned above); only a pin
+    // carries no hinge moment.
     let mut hinges: Vec<Hinge> = Vec::new();
     let mut hinge_aug: Vec<[Option<usize>; 4]> = vec![[None; 4]; model.n_members()];
     for (mi, m) in model.members.iter().enumerate() {
         let pi = model.nodes[m.node_i].coords();
         let pj = model.nodes[m.node_j].coords();
         let axes = m.local_axes(pi, pj)?;
-        let rel = m.releases().array();
+        let rel = m.releases().pin_array();
         for end in 0..2 {
             for axis in 1..=2usize {
                 if rel[end * 3 + axis] {

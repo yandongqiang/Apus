@@ -2415,6 +2415,130 @@ pub enum AiCommand {
         top_n: Option<usize>,
     },
     ModelSummary {},
+    /// Create a section definition (T1): hand shape in mm, or a
+    /// library designation (`family` + `designation`).  The new id
+    /// is reported in the preview line / model summary.
+    CreateSection {
+        name: String,
+        /// `i` / `box` / `channel` / `angle` / `tee` / `pipe` /
+        /// `rect` / `circle` / `db`.
+        shape: String,
+        #[serde(default)]
+        h_mm: Option<f64>,
+        #[serde(default)]
+        b_mm: Option<f64>,
+        #[serde(default)]
+        tw_mm: Option<f64>,
+        #[serde(default)]
+        tf_mm: Option<f64>,
+        #[serde(default)]
+        d_mm: Option<f64>,
+        #[serde(default)]
+        t_mm: Option<f64>,
+        /// Library family label key: `gb_h` / `gb_i` / `gb_channel` /
+        /// `gb_angle` / `en_i` / `uk_i` / `en_channel` / `angle`.
+        #[serde(default)]
+        family: Option<String>,
+        #[serde(default)]
+        designation: Option<String>,
+    },
+    /// Create a material definition (T1): from the material database
+    /// (`standard` + `grade`) or user values (`e_gpa` …).
+    CreateMaterial {
+        name: String,
+        #[serde(default)]
+        standard: Option<String>,
+        #[serde(default)]
+        grade: Option<String>,
+        #[serde(default)]
+        e_gpa: Option<f64>,
+        #[serde(default)]
+        nu: Option<f64>,
+        #[serde(default)]
+        density_kg_m3: Option<f64>,
+        #[serde(default)]
+        alpha_per_k: Option<f64>,
+        #[serde(default)]
+        strength_mpa: Option<f64>,
+    },
+    /// Structural toolbox check (T1, auto-run query): standalone
+    /// steel GB 50017 / RC GB 50010 section check in mm / kN / kN·m,
+    /// independent of the model.  Omitted fields take the toolbox
+    /// dialog defaults; the answer is the clause-referenced report.
+    ToolboxCheck {
+        /// `steel` or `rc`.
+        system: String,
+        #[serde(default)]
+        shape: Option<String>,
+        #[serde(default)]
+        h_mm: Option<f64>,
+        #[serde(default)]
+        b_mm: Option<f64>,
+        #[serde(default)]
+        tw_mm: Option<f64>,
+        #[serde(default)]
+        tf_mm: Option<f64>,
+        #[serde(default)]
+        bf_top_mm: Option<f64>,
+        #[serde(default)]
+        hf_top_mm: Option<f64>,
+        #[serde(default)]
+        bf_bot_mm: Option<f64>,
+        #[serde(default)]
+        hf_bot_mm: Option<f64>,
+        #[serde(default)]
+        a_mm2: Option<f64>,
+        #[serde(default)]
+        ix_mm4: Option<f64>,
+        #[serde(default)]
+        iy_mm4: Option<f64>,
+        #[serde(default)]
+        wx_mm3: Option<f64>,
+        #[serde(default)]
+        wy_mm3: Option<f64>,
+        #[serde(default)]
+        grade: Option<String>,
+        #[serde(default)]
+        concrete: Option<String>,
+        #[serde(default)]
+        rebar: Option<String>,
+        #[serde(default)]
+        as_bot_mm2: Option<f64>,
+        #[serde(default)]
+        as_top_mm2: Option<f64>,
+        #[serde(default)]
+        av_s: Option<f64>,
+        #[serde(default)]
+        cover_mm: Option<f64>,
+        #[serde(default)]
+        bar_dia_mm: Option<f64>,
+        #[serde(default)]
+        l0x_mm: Option<f64>,
+        #[serde(default)]
+        l0y_mm: Option<f64>,
+        #[serde(default)]
+        l1_mm: Option<f64>,
+        #[serde(default)]
+        length_mm: Option<f64>,
+        #[serde(default)]
+        n_kn: Option<f64>,
+        #[serde(default)]
+        mx_knm: Option<f64>,
+        #[serde(default)]
+        my_knm: Option<f64>,
+        #[serde(default)]
+        m_knm: Option<f64>,
+        #[serde(default)]
+        v_kn: Option<f64>,
+        #[serde(default)]
+        nq_kn: Option<f64>,
+        #[serde(default)]
+        mq_knm: Option<f64>,
+        #[serde(default)]
+        mk_knm: Option<f64>,
+        #[serde(default)]
+        defl_den: Option<f64>,
+    },
     /// Result sanity summary (PP4b, auto-run, read-only): equilibrium
     /// balance + magnitude outliers + adjacency jumps of the current
     /// result.  No paths / external data are accepted.
@@ -2435,6 +2559,7 @@ impl AiCommand {
                 | AiCommand::RunDesign { .. }
                 | AiCommand::QueryDesign { .. }
                 | AiCommand::QuerySanity { .. }
+                | AiCommand::ToolboxCheck { .. }
         )
     }
     pub fn op_name(&self) -> &'static str {
@@ -2488,6 +2613,9 @@ impl AiCommand {
             AiCommand::QueryResults { .. } => "query_results",
             AiCommand::ModelSummary {} => "model_summary",
             AiCommand::QuerySanity { .. } => "query_sanity",
+            AiCommand::CreateSection { .. } => "create_section",
+            AiCommand::CreateMaterial { .. } => "create_material",
+            AiCommand::ToolboxCheck { .. } => "toolbox_check",
         }
     }
 }
@@ -2746,6 +2874,69 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         "query_results" => &["op", "kind", "ids", "top_n"],
         "model_summary" => &["op"],
         "query_sanity" => &["op", "top_n"],
+        "create_section" => &[
+            "op",
+            "name",
+            "shape",
+            "h_mm",
+            "b_mm",
+            "tw_mm",
+            "tf_mm",
+            "d_mm",
+            "t_mm",
+            "family",
+            "designation",
+        ],
+        "create_material" => &[
+            "op",
+            "name",
+            "standard",
+            "grade",
+            "e_gpa",
+            "nu",
+            "density_kg_m3",
+            "alpha_per_k",
+            "strength_mpa",
+        ],
+        "toolbox_check" => &[
+            "op",
+            "system",
+            "shape",
+            "h_mm",
+            "b_mm",
+            "tw_mm",
+            "tf_mm",
+            "bf_top_mm",
+            "hf_top_mm",
+            "bf_bot_mm",
+            "hf_bot_mm",
+            "a_mm2",
+            "ix_mm4",
+            "iy_mm4",
+            "wx_mm3",
+            "wy_mm3",
+            "grade",
+            "concrete",
+            "rebar",
+            "as_bot_mm2",
+            "as_top_mm2",
+            "av_s",
+            "cover_mm",
+            "bar_dia_mm",
+            "l0x_mm",
+            "l0y_mm",
+            "l1_mm",
+            "length_mm",
+            "n_kn",
+            "mx_knm",
+            "my_knm",
+            "m_knm",
+            "v_kn",
+            "nq_kn",
+            "mq_knm",
+            "mk_knm",
+            "defl_den",
+        ],
         _ => return None,
     })
 }
@@ -3762,6 +3953,53 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 "未知 run_analysis 类型“{other}”（static/nonlinear）"
             )),
         },
+        AiCommand::CreateSection { name, shape, .. } => {
+            check_group_name(name)?;
+            match shape.as_str() {
+                "i" | "box" | "channel" | "angle" | "tee" | "pipe" | "rect" | "circle" | "db" => {
+                    Ok(())
+                }
+                other => Err(trf!(
+                    "unknown create_section shape \"{other}\" (i/box/channel/angle/tee/pipe/rect/circle/db)",
+                    "未知 create_section shape“{other}”（i/box/channel/angle/tee/pipe/rect/circle/db）"
+                )),
+            }
+        }
+        AiCommand::CreateMaterial { name, .. } => check_group_name(name),
+        AiCommand::ToolboxCheck { system, shape, .. } => {
+            match system.as_str() {
+                "steel" | "rc" => {}
+                other => {
+                    return Err(trf!(
+                        "unknown toolbox_check system \"{other}\" (steel/rc)",
+                        "未知 toolbox_check system“{other}”（steel/rc）"
+                    ));
+                }
+            }
+            if let Some(sh) = shape {
+                let ok = match system.as_str() {
+                    "steel" => matches!(
+                        sh.as_str(),
+                        "i" | "box"
+                            | "channel"
+                            | "angle"
+                            | "tee"
+                            | "pipe"
+                            | "rect"
+                            | "circle"
+                            | "other"
+                    ),
+                    _ => matches!(sh.as_str(), "rect" | "tee" | "i" | "circular"),
+                };
+                if !ok {
+                    return Err(trf!(
+                        "unknown toolbox_check shape \"{sh}\" for system {system}",
+                        "toolbox_check shape“{sh}”不适用于 system {system}"
+                    ));
+                }
+            }
+            Ok(())
+        }
         AiCommand::ModelSummary {} => Ok(()),
     }
 }
@@ -6086,6 +6324,21 @@ pub fn apply_batch_with_mesh(
                     tr("Run analysis").to_string()
                 });
             }
+            AiCommand::CreateSection { .. } => {
+                let line = apply_create_section(&mut m, cmd).map_err(step)?;
+                lines.push(line);
+            }
+            AiCommand::CreateMaterial { .. } => {
+                let line = apply_create_material(&mut m, cmd).map_err(step)?;
+                lines.push(line);
+            }
+            AiCommand::ToolboxCheck { .. } => {
+                // Validate now so a bad check rejects the batch at
+                // preview time instead of failing as a query.
+                toolbox_report(cmd).map_err(step)?;
+                queries.push(cmd.clone());
+                lines.push(tr("Query: structural toolbox check").to_string());
+            }
             AiCommand::QuerySanity { .. } => {
                 queries.push(cmd.clone());
                 lines.push(tr("Query: result sanity checks").to_string());
@@ -8062,6 +8315,325 @@ pub fn model_summary(model: &EditModel) -> String {
 /// added the kind key so `query_design` can filter by check).
 pub type DesignRatioRow = (String, String, u32, f64);
 
+/// `create_section` (T1): hand shape (mm → m) or library designation.
+/// Duplicate names are rejected so later references stay unambiguous.
+fn apply_create_section(m: &mut EditModel, cmd: &AiCommand) -> Result<String, String> {
+    use structural_model::properties::{DbFamily, SectionShape, UserShape};
+    let AiCommand::CreateSection {
+        name,
+        shape,
+        h_mm,
+        b_mm,
+        tw_mm,
+        tf_mm,
+        d_mm,
+        t_mm,
+        family,
+        designation,
+    } = cmd
+    else {
+        return Err(tr("not a create_section command").to_string());
+    };
+    if m.sections().iter().any(|s| &s.name == name) {
+        return Err(trf!(
+            "section name \"{name}\" already exists",
+            "截面名“{name}”已存在"
+        ));
+    }
+    let req = |v: &Option<f64>, field: &str| -> Result<f64, String> {
+        match v {
+            Some(x) if x.is_finite() && *x > 0.0 && *x <= 1.0e5 => Ok(*x / 1e3),
+            _ => Err(trf!(
+                "create_section {field} must be within (0, 100000] mm",
+                "create_section {field} 必须在 (0, 100000] mm 内"
+            )),
+        }
+    };
+    let sec_shape = match shape.as_str() {
+        "i" => SectionShape::User(UserShape::I {
+            h: req(h_mm, "h_mm")?,
+            b: req(b_mm, "b_mm")?,
+            tw: req(tw_mm, "tw_mm")?,
+            tf: req(tf_mm, "tf_mm")?,
+        }),
+        "box" => SectionShape::User(UserShape::Box {
+            b: req(b_mm, "b_mm")?,
+            h: req(h_mm, "h_mm")?,
+            tw: req(tw_mm, "tw_mm")?,
+            tf: req(tf_mm, "tf_mm")?,
+        }),
+        "channel" => SectionShape::User(UserShape::Channel {
+            h: req(h_mm, "h_mm")?,
+            b: req(b_mm, "b_mm")?,
+            tw: req(tw_mm, "tw_mm")?,
+            tf: req(tf_mm, "tf_mm")?,
+        }),
+        "tee" => SectionShape::User(UserShape::Tee {
+            h: req(h_mm, "h_mm")?,
+            b: req(b_mm, "b_mm")?,
+            tw: req(tw_mm, "tw_mm")?,
+            tf: req(tf_mm, "tf_mm")?,
+        }),
+        "angle" => SectionShape::User(UserShape::Angle {
+            h: req(h_mm, "h_mm")?,
+            b: req(b_mm, "b_mm")?,
+            t: req(t_mm, "t_mm")?,
+        }),
+        "pipe" => SectionShape::User(UserShape::Pipe {
+            d: req(d_mm, "d_mm")?,
+            t: req(t_mm, "t_mm")?,
+        }),
+        "rect" => SectionShape::User(UserShape::SolidRect {
+            b: req(b_mm, "b_mm")?,
+            h: req(h_mm, "h_mm")?,
+        }),
+        "circle" => SectionShape::User(UserShape::SolidCircle {
+            d: req(d_mm, "d_mm")?,
+        }),
+        "db" => {
+            let fam = match family.as_deref() {
+                Some("gb_h") => DbFamily::GbH,
+                Some("gb_i") => DbFamily::GbI,
+                Some("gb_channel") => DbFamily::GbChannel,
+                Some("gb_angle") => DbFamily::GbAngle,
+                Some("en_i") => DbFamily::EnI,
+                Some("uk_i") => DbFamily::UkI,
+                Some("en_channel") => DbFamily::EnChannel,
+                Some("angle") => DbFamily::Angle,
+                _ => {
+                    return Err(tr(
+                        "create_section db needs family gb_h/gb_i/gb_channel/gb_angle/en_i/uk_i/en_channel/angle",
+                    )
+                    .to_string());
+                }
+            };
+            let des = designation
+                .clone()
+                .filter(|d| !d.trim().is_empty())
+                .ok_or_else(|| tr("create_section db needs a designation").to_string())?;
+            SectionShape::Db {
+                family: fam,
+                designation: des,
+            }
+        }
+        _ => return Err(tr("unknown create_section shape").to_string()),
+    };
+    let id = m
+        .add_section(name, sec_shape)
+        .map_err(|e| e.message().to_string())?;
+    Ok(trf!(
+        "Create section {} \"{name}\" ({shape})",
+        "创建截面 {}“{name}”（{shape}）",
+        id.0
+    ))
+}
+
+/// `create_material` (T1): database row (`standard` + `grade`) or
+/// user elastic values.  Duplicate names are rejected.
+fn apply_create_material(m: &mut EditModel, cmd: &AiCommand) -> Result<String, String> {
+    use structural_model::properties::{MaterialId, MaterialProp, material_db_lookup};
+    let AiCommand::CreateMaterial {
+        name,
+        standard,
+        grade,
+        e_gpa,
+        nu,
+        density_kg_m3,
+        alpha_per_k,
+        strength_mpa,
+    } = cmd
+    else {
+        return Err(tr("not a create_material command").to_string());
+    };
+    if m.materials().iter().any(|x| &x.name == name) {
+        return Err(trf!(
+            "material name \"{name}\" already exists",
+            "材料名“{name}”已存在"
+        ));
+    }
+    let mut mat = if let Some(e) = e_gpa {
+        if !(e.is_finite() && *e > 0.0 && *e <= 1.0e4) {
+            return Err(tr("create_material e_gpa must be within (0, 10000]").to_string());
+        }
+        let nu_v = nu.unwrap_or(0.3);
+        let density = density_kg_m3.unwrap_or(7850.0);
+        if !(density.is_finite() && density > 0.0) {
+            return Err(tr("create_material density_kg_m3 must be > 0").to_string());
+        }
+        MaterialProp::user(MaterialId(0), name, e * 1e9, nu_v, density)
+    } else {
+        let (Some(std_name), Some(gr)) = (standard, grade) else {
+            return Err(tr(
+                "create_material needs standard+grade (database) or e_gpa (user material)",
+            )
+            .to_string());
+        };
+        let row = material_db_lookup(std_name, gr).ok_or_else(|| {
+            trf!(
+                "material database has no \"{gr}\" in \"{std_name}\"",
+                "材料库中无“{std_name}”的“{gr}”"
+            )
+        })?;
+        let mut mat = MaterialProp::from_db(MaterialId(0), row);
+        mat.name = name.clone();
+        mat
+    };
+    if let Some(a) = alpha_per_k {
+        if !a.is_finite() {
+            return Err(tr("create_material alpha_per_k must be finite").to_string());
+        }
+        mat.alpha = *a;
+    }
+    if let Some(f) = strength_mpa {
+        if !(f.is_finite() && *f >= 0.0) {
+            return Err(tr("create_material strength_mpa must be >= 0").to_string());
+        }
+        mat.strength = f * 1e6;
+    }
+    let id = m.add_material(mat).map_err(|e| e.message().to_string())?;
+    Ok(trf!(
+        "Create material {} \"{name}\"",
+        "创建材料 {}“{name}”",
+        id.0
+    ))
+}
+
+/// `toolbox_check` (T1): assemble the toolbox input (dialog defaults
+/// for omitted fields) and return the Markdown report.
+fn toolbox_report(cmd: &AiCommand) -> Result<String, String> {
+    use design_codes::toolbox::{RcInput, SteelInput, check_rc, check_steel};
+    let AiCommand::ToolboxCheck {
+        system,
+        shape,
+        h_mm,
+        b_mm,
+        tw_mm,
+        tf_mm,
+        bf_top_mm,
+        hf_top_mm,
+        bf_bot_mm,
+        hf_bot_mm,
+        a_mm2,
+        ix_mm4,
+        iy_mm4,
+        wx_mm3,
+        wy_mm3,
+        grade,
+        concrete,
+        rebar,
+        as_bot_mm2,
+        as_top_mm2,
+        av_s,
+        cover_mm,
+        bar_dia_mm,
+        l0x_mm,
+        l0y_mm,
+        l1_mm,
+        length_mm,
+        n_kn,
+        mx_knm,
+        my_knm,
+        m_knm,
+        v_kn,
+        nq_kn,
+        mq_knm,
+        mk_knm,
+        defl_den,
+    } = cmd
+    else {
+        return Err(tr("not a toolbox_check command").to_string());
+    };
+    let set = |dst: &mut f64, v: &Option<f64>| {
+        if let Some(x) = v {
+            *dst = *x;
+        }
+    };
+    let result = if system == "steel" {
+        use design_codes::gb50017::ShapeKind as K;
+        let mut inp = SteelInput::default();
+        if let Some(sh) = shape {
+            inp.kind = match sh.as_str() {
+                "i" => K::I,
+                "box" => K::Box,
+                "channel" => K::Channel,
+                "angle" => K::Angle,
+                "tee" => K::Tee,
+                "pipe" => K::Pipe,
+                "rect" => K::SolidRect,
+                "circle" => K::SolidCircle,
+                _ => K::Other,
+            };
+            if matches!(inp.kind, K::Pipe | K::SolidCircle) {
+                if let Some(d) = h_mm.or(*b_mm) {
+                    inp.dims.h = d;
+                    inp.dims.b = d;
+                }
+            }
+        }
+        set(&mut inp.dims.h, h_mm);
+        set(&mut inp.dims.b, b_mm);
+        set(&mut inp.dims.tw, tw_mm);
+        set(&mut inp.dims.tf, tf_mm);
+        set(&mut inp.a, a_mm2);
+        set(&mut inp.ix, ix_mm4);
+        set(&mut inp.iy, iy_mm4);
+        set(&mut inp.wx, wx_mm3);
+        set(&mut inp.wy, wy_mm3);
+        if let Some(g) = grade {
+            inp.grade = g.clone();
+        }
+        set(&mut inp.l0x, l0x_mm);
+        set(&mut inp.l0y, l0y_mm);
+        set(&mut inp.l1, l1_mm);
+        set(&mut inp.n_kn, n_kn);
+        set(&mut inp.mx_knm, mx_knm);
+        set(&mut inp.my_knm, my_knm);
+        set(&mut inp.v_kn, v_kn);
+        set(&mut inp.defl_den, defl_den);
+        check_steel(&inp)?
+    } else {
+        use design_codes::gb50010::ShapeKind as K;
+        let mut inp = RcInput::default();
+        if let Some(sh) = shape {
+            inp.kind = match sh.as_str() {
+                "tee" => K::Tee,
+                "i" => K::I,
+                "circular" => K::Circular,
+                _ => K::Rect,
+            };
+        }
+        set(&mut inp.h, h_mm);
+        set(&mut inp.b, b_mm);
+        set(&mut inp.bf_top, bf_top_mm);
+        set(&mut inp.hf_top, hf_top_mm);
+        set(&mut inp.bf_bot, bf_bot_mm);
+        set(&mut inp.hf_bot, hf_bot_mm);
+        if let Some(g) = concrete {
+            inp.concrete = g.clone();
+        }
+        if let Some(g) = rebar {
+            inp.rebar = g.clone();
+        }
+        set(&mut inp.as_bot, as_bot_mm2);
+        set(&mut inp.as_top, as_top_mm2);
+        set(&mut inp.av_s, av_s);
+        set(&mut inp.cover, cover_mm);
+        set(&mut inp.bar_dia, bar_dia_mm);
+        set(&mut inp.l0x, l0x_mm);
+        set(&mut inp.l0y, l0y_mm);
+        set(&mut inp.length, length_mm);
+        set(&mut inp.n_kn, n_kn);
+        set(&mut inp.m_knm, m_knm);
+        set(&mut inp.v_kn, v_kn);
+        set(&mut inp.nq_kn, nq_kn);
+        set(&mut inp.mq_knm, mq_knm);
+        set(&mut inp.mk_knm, mk_knm);
+        set(&mut inp.defl_den, defl_den);
+        check_rc(&inp)?
+    };
+    Ok(result.report_markdown())
+}
+
 /// Execute one query command against the current result (if any).
 /// Returns a plain-text table for the chat / log.  `result` must be
 /// the *current* analysis result (the caller passes `None` when it is
@@ -8119,6 +8691,7 @@ pub fn run_query(
                 .to_string(),
             }
         }
+        AiCommand::ToolboxCheck { .. } => toolbox_report(cmd).unwrap_or_else(|e| e),
         _ => tr("Not a query command.").to_string(),
     }
 }
@@ -8696,6 +9269,9 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - set_design {{kind: \"steel\"|\"concrete\"|\"steel_intl\"|\"timber\"|\"seismic\"|\"composite\"|\"building\"|\"bridge\"|\"connections\"|\"psc\", combos_uls?: [combination ids], combos_sls?: [ids] (steel/steel_intl/timber), combos_quasi?: [ids] (concrete/building), coefficients?: {{key: value}} (keys as in the GUI coefficient grid, e.g. steel gamma_x_i), reset_coefficients?}}\n\
 - run_design {{kind}} (starts that design check), query_design {{kind?, ids?, top_n?}} (ratios, NG marked)\n\
 - create_template {{template: \"frame\"|\"continuous_bridge\"|\"truss\"|\"bent\", origin?: [x,y,z], replace?, section_id?, material_id?, x_bays_m?: [..], storeys_m?: [..], y_bays_m?: [..], spans_m?: [..], pier_height_m?, divisions_per_span?, span_m?, height_m?, panels?, truss_kind?: \"pratt\"|\"howe\"|\"warren\"|\"k\", spacing_m?, frames?, base?: \"fixed\"|\"pinned\"|\"free\"}} (only fields of the template; frame/truss/bent/bridge defaults apply when omitted)\n\
+- create_section {{name, shape: \"i\"|\"box\"|\"channel\"|\"angle\"|\"tee\"|\"pipe\"|\"rect\"|\"circle\"|\"db\", h_mm?, b_mm?, tw_mm?, tf_mm?, d_mm?, t_mm?, family?: \"gb_h\"|\"gb_i\"|\"gb_channel\"|\"gb_angle\"|\"en_i\"|\"uk_i\"|\"en_channel\"|\"angle\", designation?}} (new section definition, dimensions mm; db = library designation; duplicate names rejected; the new id appears in the preview line and model summary)\n\
+- create_material {{name, standard? + grade? (material database, e.g. standard \"GB 50017-2017\" grade \"Q355\", \"GB 50010-2010\" grade \"C30\") or e_gpa? + nu? + density_kg_m3? (user material), alpha_per_k?, strength_mpa?}} (duplicate names rejected)\n\
+- toolbox_check {{system: \"steel\"|\"rc\", shape?, h_mm?, b_mm?, tw_mm?, tf_mm?, bf_top_mm?, hf_top_mm?, bf_bot_mm?, hf_bot_mm?, a_mm2?, ix_mm4?, iy_mm4?, wx_mm3?, wy_mm3?, grade? (steel, e.g. \"Q355\"), concrete? (e.g. \"C30\"), rebar? (e.g. \"HRB400\"), as_bot_mm2?, as_top_mm2?, av_s?, cover_mm?, bar_dia_mm?, l0x_mm?, l0y_mm?, l1_mm?, length_mm?, n_kn? (tension +), mx_knm?, my_knm?, m_knm? (RC sagging +), v_kn?, nq_kn?, mq_knm?, mk_knm?, defl_den?}} (standalone section check, mm/kN/kN·m, independent of the model, auto-run query; omitted fields take toolbox defaults; torsion/punching/local bearing not implemented yet — never present them as checked)\n\
 - model_summary {{}}\n\
 - query_sanity {{top_n?}} (equilibrium balance + magnitude outliers + adjacency jumps of current result, read-only)\n\
 \n\
@@ -10459,6 +11035,87 @@ mod tests {
     }
 
     /// Every literal passed to `tr` here has a Chinese entry.
+
+    #[test]
+    fn t1_toolbox_and_create_definitions() {
+        let model = fixture_model();
+        // Create section (hand + library) and material (db + user),
+        // then assign the new section in the same batch by its id
+        // from the summary of a first apply.
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"create_section","name":"H300","shape":"i","h_mm":300,"b_mm":200,"tw_mm":8,"tf_mm":12},
+                {"op":"create_material","name":"Q355-mat","standard":"GB 50017-2017","grade":"Q355"},
+                {"op":"create_material","name":"UserMat","e_gpa":200,"nu":0.3,"density_kg_m3":7850},
+                {"op":"model_summary"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(batch.has_mutations(), "preview-confirm path");
+        let (m, outcome) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(outcome.lines.len(), 4);
+        assert_eq!(m.sections().len(), 2, "fixture Value + H300");
+        assert_eq!(m.materials().len(), 3, "fixture Steel + 2 new");
+        assert_eq!(model.sections().len(), 1, "dry-run: original untouched");
+        let summary = model_summary(&m);
+        assert!(
+            summary.contains("H300") && summary.contains("Q355-mat"),
+            "{summary}"
+        );
+        // Duplicate names and bad shapes are rejected atomically.
+        for bad in [
+            r#"{"commands":[{"op":"create_section","name":"H300","shape":"rect","b_mm":100,"h_mm":100}]}"#,
+            r#"{"commands":[{"op":"create_section","name":"X","shape":"i","h_mm":300}]}"#,
+            r#"{"commands":[{"op":"create_section","name":"X","shape":"db","family":"gb_h","designation":"NOPE"}]}"#,
+            r#"{"commands":[{"op":"create_material","name":"Y","standard":"GB 50017-2017","grade":"Q999"}]}"#,
+            r#"{"commands":[{"op":"create_material","name":"Y"}]}"#,
+            r#"{"commands":[{"op":"toolbox_check","system":"timber"}]}"#,
+            r#"{"commands":[{"op":"toolbox_check","system":"steel","grade":"Q999"}]}"#,
+            r#"{"commands":[{"op":"toolbox_check","system":"rc","shape":"pipe"}]}"#,
+        ] {
+            // Rejected either at parse (shape validation) or apply.
+            if let Ok(b) = parse_batch_json(bad) {
+                assert!(apply_batch(&m, &b).is_err(), "{bad}");
+            }
+        }
+        // Library section by designation (first GB H designation).
+        let des = structural_model::properties::DbFamily::GbH.designations()[0];
+        let batch = parse_batch_json(&format!(
+            r#"{{"commands":[{{"op":"create_section","name":"LibH","shape":"db","family":"gb_h","designation":"{des}"}}]}}"#
+        ))
+        .unwrap();
+        let (m2, _) = apply_batch(&m, &batch).unwrap();
+        assert_eq!(m2.sections().len(), 3);
+        // Toolbox check is a query: no mutation, report via run_query.
+        let batch = parse_batch_json(
+            r#"{"commands":[{"op":"toolbox_check","system":"steel","n_kn":-500,"mx_knm":100,"v_kn":150}]}"#,
+        )
+        .unwrap();
+        assert!(!batch.has_mutations(), "query auto-runs");
+        let (_m3, outcome) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(outcome.queries.len(), 1);
+        assert!(!outcome.changed);
+        let report = run_query(&model, None, &[], &outcome.queries[0]);
+        assert!(report.contains("GB 50017"), "{report}");
+        assert!(report.contains("Stability"), "{report}");
+        let batch = parse_batch_json(
+            r#"{"commands":[{"op":"toolbox_check","system":"rc","m_knm":200,"v_kn":150,"mq_knm":120}]}"#,
+        )
+        .unwrap();
+        let (_m4, outcome) = apply_batch(&model, &batch).unwrap();
+        let report = run_query(&model, None, &[], &outcome.queries[0]);
+        assert!(
+            report.contains("GB 50010") && report.contains("Crack width"),
+            "{report}"
+        );
+        let p = system_prompt();
+        assert!(
+            p.contains("toolbox_check")
+                && p.contains("create_section")
+                && p.contains("create_material")
+        );
+    }
+
     #[test]
     fn zh_coverage() {
         let src = include_str!("ai.rs");

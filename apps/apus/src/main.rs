@@ -266,9 +266,9 @@ struct ViewportApp {
     checker_ui: ui::nx::checker::CheckerUi,
     /// About dialog open (quick-wins round).  Ribbon + palette only.
     about_open: bool,
-    /// Structural toolbox dialog open (placeholder round, yan
-    /// 2026-12-23).  Ribbon + palette only.
-    toolbox_open: bool,
+    /// Structural toolbox dialog (yan 2026-12-23; T1 first batch).
+    /// Ribbon + palette only.
+    toolbox: ui::nx::toolbox::ToolboxState,
     /// Update check (release D3): banner + About controls, prompt only.
     update: ui::update::UpdateUi,
     /// Snap, point picking, zoom window, view history, named views and
@@ -1082,6 +1082,8 @@ fn main() -> eframe::Result {
             ui::nx::capture::apply_demo(&mut app);
             #[cfg(debug_assertions)]
             ui::nx::report::apply_demo(&mut app);
+            #[cfg(debug_assertions)]
+            ui::nx::toolbox::apply_demo(&mut app);
             #[cfg(debug_assertions)]
             ui::viewport::apply_gui3_demo(&mut app);
             #[cfg(debug_assertions)]

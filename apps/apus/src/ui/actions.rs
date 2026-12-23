@@ -170,7 +170,7 @@ impl ViewportApp {
             batch: Default::default(),
             checker_ui: Default::default(),
             about_open: false,
-            toolbox_open: false,
+            toolbox: Default::default(),
             update: super::update::UpdateUi::new(settings.update.clone()),
             snapview: Default::default(),
             results_view: Default::default(),

@@ -21,6 +21,7 @@
 //! | [`src_design`] | SRC （型钢混凝土） JGJ 138 style member checks (fibre N–M, shear superposition, axial ratio; all coefficients partial) |
 //! | [`plate_rc`] | Plate/shell/wall RC: Wood–Armer design moments, required As, crack width, punching (GB 50010 §6.5 style), wall strip; all coefficients partial |
 //! | [`bridge_design`] | Bridge deepening: steel fatigue S–N/Miner, stiffeners & local stability, JTG 3362 style crack width + deck crack, bearing/joint helpers (all coefficients partial) |
+//! | [`toolbox`] | Structural toolbox T1: standalone steel/RC section checks (8 rows) over the GB 50017 / GB 50010 member checks |
 //! | [`frame_length`] | Frame column effective-length K from joint stiffness ratios ψ (GB 50010 §6.2.20 style, stability functions) |
 //!
 //! Every code value carries a default (the code value) and a verification
@@ -46,3 +47,4 @@ pub mod stage_section;
 pub mod steel_member;
 pub mod timber;
 pub mod time_dependent;
+pub mod toolbox;

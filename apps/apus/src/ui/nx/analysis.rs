@@ -826,6 +826,15 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             let lw = theme::form_label_width(ui);
             match d.tool {
                 AnalysisTool::TimeHistory => {
+                    theme::section_anchor(
+                        ui,
+                        "Time History Analysis",
+                        &[
+                            "analysis.time_history.load_cases",
+                            "analysis.time_history.analysis",
+                            "analysis.time_history.nonlinear",
+                        ],
+                    );
                     ui.label(theme::small(tr(
                         "Newmark-β direct integration (Rayleigh damping anchored at modes 1–2), modal superposition, or nonlinear direct integration (F4: hinge hysteresis / fibre elements / gap links / isolation-damping devices from the Nonlinear settings, gravity preload, adaptive sub-stepping). Ground acceleration from the built-in synthetic record or an imported CSV/txt file (1 column accel, or time+accel). Frame members only, small-displacement stiffness (partial).",
                     )));
@@ -835,6 +844,14 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         ui.radio_value(&mut s.method, 1, tr("Modal superposition"));
                         ui.radio_value(&mut s.method, 2, tr("Nonlinear direct (F4)"));
                     });
+                    theme::section_anchor(
+                        ui,
+                        "Ground Acceleration",
+                        &[
+                            "analysis.time_history.functions",
+                            "analysis.time_history.ground",
+                        ],
+                    );
                     ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Direction"));
                         for (v, l) in [(0u8, "X"), (1, "Y"), (2, "Z")] {
@@ -856,7 +873,17 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     theme::num_range_row(ui, lw, "Newmark β", &mut s.beta, 0.01..=1.0);
                     theme::num_range_row(ui, lw, "Damping ratio ζ", &mut s.zeta, 0.0..=0.5);
                     theme::int_range_row(ui, lw, "Modes (modal)", &mut s.n_modes, 1..=200);
+                    theme::section_anchor(
+                        ui,
+                        "Displ./Velo./Accel.",
+                        &["analysis.time_history.output"],
+                    );
                     theme::int_range_row(ui, lw, "Output node (0 = top)", &mut s.out_node, 0..=1_000_000);
+                    theme::section_anchor(
+                        ui,
+                        "Time History Graph",
+                        &["analysis.time_history.graph"],
+                    );
                     if let Some(AnalysisRoundOutput::NonlinearTimeHistory {
                         output: out,
                         node,
@@ -1115,6 +1142,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     }
                 }
                 AnalysisTool::Pushover => {
+                    theme::section_anchor(
+                        ui,
+                        "Pushover Global Control",
+                        &["analysis.pushover.global"],
+                    );
                     ui.label(theme::small(tr(
                         "Displacement-controlled lumped-hinge pushover: bilinear hinge backbone (θy, My) → (θu, Mu) at every member end, gravity preload, mass×height or uniform pattern, capacity curve + ATC-40 style performance point. Backbone defaults are partial (no verified FEMA 356 table); frame members only.",
                     )));
@@ -1126,6 +1158,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         ui.radio_value(&mut s.pattern, 0, tr("Mass × height"));
                         ui.radio_value(&mut s.pattern, 1, tr("Uniform"));
                     });
+                    theme::section_anchor(
+                        ui,
+                        "Pushover Load Case",
+                        &["analysis.pushover.load_case"],
+                    );
                     theme::form_row(ui, lw, tr("Gravity case"), |ui| {
                         egui::ComboBox::from_id_salt("push_gravity")
                             .selected_text(
@@ -1144,6 +1181,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     });
                     theme::num_range_row(ui, lw, "Target displacement (m)", &mut s.target_disp, 0.001..=10.0);
                     theme::int_range_row(ui, lw, "Steps", &mut s.steps, 1..=1000);
+                    theme::section_anchor(
+                        ui,
+                        "Define Pushover Hinge Properties",
+                        &["analysis.pushover.hinge"],
+                    );
                     theme::num_range_row(ui, lw, "Yield moment My (kN·m)", &mut s.yield_moment_knm, 0.1..=1.0e7);
                     theme::num_range_row(ui, lw, "Ultimate moment Mu (kN·m, 0 = 1.1My)", &mut s.ultimate_moment_knm, 0.0..=1.0e7);
                     theme::num_range_row(ui, lw, "θy (rad)", &mut s.theta_y, 0.0001..=0.2);
@@ -1153,8 +1195,22 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         &mut s.use_fibre,
                         tr("Fibre elements (section from Fibre Section dialog)"),
                     );
+                    theme::section_anchor(
+                        ui,
+                        "Perform Pushover Analysis(All)",
+                        &["analysis.pushover.perform"],
+                    );
                     theme::num_range_row(ui, lw, "Demand Ca (partial)", &mut s.demand_ca, 0.0..=2.0);
                     theme::num_range_row(ui, lw, "Demand Cv (partial)", &mut s.demand_cv, 0.0..=2.0);
+                    theme::section_anchor(
+                        ui,
+                        "Pushover Curve",
+                        &[
+                            "analysis.pushover.curve",
+                            "analysis.pushover.graph",
+                            "analysis.pushover.hinge_status",
+                        ],
+                    );
                     if let Some(AnalysisRoundOutput::Pushover {
                         result,
                         capacity,
@@ -1187,6 +1243,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     }
                 }
                 AnalysisTool::Nonlinear => {
+                    theme::section_anchor(
+                        ui,
+                        "Nonlinear (Hinge/Gap/Arc-Length)",
+                        &["analysis.nonlinear.control"],
+                    );
                     ui.label(theme::small(tr(
                         "Material/contact nonlinear frame analysis: concentrated plastic hinges with a softening backbone, compression-/tension-only gap links with simplified friction, load / displacement / cylindrical arc-length control, optional construction-stage carry-over. The pattern is a whole load case scaled by λ (member loads lumped to equivalent nodal loads); the gravity case acts in full. Frame members only, small-displacement stiffness; hinge hysteresis (bilinear/Clough/Takeda) and fibre elements below — defaults are partial, every value editable.",
                     )));
@@ -1267,6 +1328,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     theme::num_range_row(ui, lw, "θy (rad)", &mut s.theta_y, 0.0001..=0.2);
                     theme::num_range_row(ui, lw, "θu (rad)", &mut s.theta_u, 0.0001..=0.5);
                     theme::num_range_row(ui, lw, "Residual ratio (1 = plateau)", &mut s.residual_ratio, 0.0..=1.0);
+                    theme::section_anchor(
+                        ui,
+                        "Assign Pushover Hinge Properties",
+                        &["analysis.nonlinear.hinge_assignment"],
+                    );
                     ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Hinge assignment"));
                         ui.radio_value(&mut s.hinge_mode, 0, tr("All member ends"));
@@ -1354,7 +1420,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         s.gaps.push(GapDef::default());
                     }
                     ui.separator();
-                    ui.label(theme::small(tr("Hinge hysteresis (partial)")));
+                    theme::section_anchor(
+                        ui,
+                        "Hinge Hysteresis (Bilinear/Clough/Takeda)",
+                        &["analysis.nonlinear.hysteresis"],
+                    );
                     ui.horizontal_wrapped(|ui| {
                         ui.radio_value(&mut s.hysteresis.model, 0, tr("Backbone (no hysteresis)"));
                         ui.radio_value(&mut s.hysteresis.model, 1, tr("Bilinear kinematic"));
@@ -1397,6 +1467,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         "Section definition, M-φ / P-M preview and material parameters: Fibre Section (M-φ / P-M) dialog. Hinges on fibre members are dropped.",
                     )));
                     ui.separator();
+                    theme::section_anchor(
+                        ui,
+                        "Load Sequence for Nonlinear",
+                        &["analysis.nonlinear.load_sequence"],
+                    );
                     ui.checkbox(
                         &mut s.stage_mode,
                         tr("Construction-stage carry-over (stage cases in order)"),

@@ -668,6 +668,14 @@ fn member_ui(ui: &mut egui::Ui, d: &mut ConcreteDraft, model: &EditModel, sel: &
             }
         });
     };
+    theme::section_anchor(
+        ui,
+        "Column Section Data for Design",
+        &[
+            "concrete.member.column_design",
+            "concrete.member.column_checking",
+        ],
+    );
     num_row(ui, "Kx (in-plane)", &mut p.kx, d.data.default_kx, "");
     num_row(ui, "Ky (out-of-plane)", &mut p.ky, d.data.default_ky, "");
     theme::form_row(ui, lw, tr("Effective-length source"), |ui| {
@@ -699,6 +707,11 @@ fn member_ui(ui: &mut egui::Ui, d: &mut ConcreteDraft, model: &EditModel, sel: &
         &mut p.l0y,
         0.0,
         "effective length, weak axis",
+    );
+    theme::section_anchor(
+        ui,
+        "Column General Section Data for Checking",
+        &["concrete.member.column_general"],
     );
     theme::form_row(ui, lw, tr("Section type"), |ui| {
         egui::ComboBox::from_id_salt("concrete_seckind")
@@ -739,6 +752,14 @@ fn member_ui(ui: &mut egui::Ui, d: &mut ConcreteDraft, model: &EditModel, sel: &
         &mut p.sec_hf,
         0.0,
         "compression flange thickness",
+    );
+    theme::section_anchor(
+        ui,
+        "Beam Section Data for Design",
+        &[
+            "concrete.member.beam_design",
+            "concrete.member.beam_checking",
+        ],
     );
     num_row(
         ui,

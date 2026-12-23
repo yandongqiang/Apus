@@ -627,6 +627,14 @@ fn stiffener_ui(ui: &mut egui::Ui, d: &mut BridgeDesignDraft, model: &EditModel,
         &mut d.stiffener.web_thickness,
         0.5,
     );
+    theme::section_anchor(
+        ui,
+        "Transverse Stiffener",
+        &[
+            "bridge.stiffeners.transverse_section",
+            "bridge.stiffeners.transverse",
+        ],
+    );
     theme::num_row(
         ui,
         lw,
@@ -651,6 +659,11 @@ fn stiffener_ui(ui: &mut egui::Ui, d: &mut BridgeDesignDraft, model: &EditModel,
     theme::form_row(ui, lw, tr("Double-sided stiffeners"), |ui| {
         ui.checkbox(&mut d.stiffener.double_sided, tr("Double-sided"));
     });
+    theme::section_anchor(
+        ui,
+        "Longitudinal Stiffener",
+        &["bridge.stiffeners.longitudinal"],
+    );
     theme::num_row(
         ui,
         lw,
@@ -673,6 +686,11 @@ fn stiffener_ui(ui: &mut egui::Ui, d: &mut BridgeDesignDraft, model: &EditModel,
         0.5,
     );
     theme::num_row(ui, lw, "Steel fy (MPa)", &mut d.stiffener.fy, 5.0);
+    theme::section_anchor(
+        ui,
+        "Transverse Stiffener of End Support",
+        &["bridge.stiffeners.end_support"],
+    );
     theme::num_row(
         ui,
         lw,
@@ -690,6 +708,11 @@ fn stiffener_ui(ui: &mut egui::Ui, d: &mut BridgeDesignDraft, model: &EditModel,
     theme::form_row(ui, lw, tr("Exclude from check"), |ui| {
         ui.checkbox(&mut d.stiffener.exclude, tr("Exclude"));
     });
+    theme::section_anchor(
+        ui,
+        "Stiffener Assignment",
+        &["bridge.stiffeners.assignment"],
+    );
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(

@@ -332,6 +332,11 @@ fn sections_ui(ui: &mut egui::Ui, d: &mut CompositeDraft) {
     theme::form_row(ui, lw, tr("Name"), |ui| {
         ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(160.0));
     });
+    theme::section_anchor(
+        ui,
+        "Define Flange & Web",
+        &["composite.sections.flange_web"],
+    );
     theme::num_row(
         ui,
         lw,
@@ -374,6 +379,7 @@ fn sections_ui(ui: &mut egui::Ui, d: &mut CompositeDraft) {
     );
     theme::num_row(ui, lw, "Deck thickness (mm)", &mut s.deck_thickness, 1.0);
     theme::num_row(ui, lw, "Haunch height (mm)", &mut s.haunch_height, 1.0);
+    theme::section_anchor(ui, "Design Material", &["composite.sections.material"]);
     theme::num_row(ui, lw, "Steel E (MPa)", &mut s.es, 100.0);
     theme::num_row(ui, lw, "Steel fy (MPa)", &mut s.fy, 1.0);
     theme::num_row(ui, lw, "Concrete E (MPa)", &mut s.ec, 100.0);
@@ -389,6 +395,11 @@ fn sections_ui(ui: &mut egui::Ui, d: &mut CompositeDraft) {
         "Deck width per girder (mm)",
         &mut s.deck_width,
         10.0,
+    );
+    theme::section_anchor(
+        ui,
+        "Unbraced Length",
+        &["composite.sections.unbraced", "composite.sections.ltb"],
     );
     theme::num_row(
         ui,
@@ -408,6 +419,11 @@ fn sections_ui(ui: &mut egui::Ui, d: &mut CompositeDraft) {
         "Stud spacing (mm, default)",
         &mut s.stud_spacing,
         5.0,
+    );
+    theme::section_anchor(
+        ui,
+        "Longitudinal Reinforcement",
+        &["composite.sections.longitudinal_rebar"],
     );
     theme::num_row(
         ui,

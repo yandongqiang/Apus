@@ -456,6 +456,10 @@ struct DialogHost {
     /// Dialogs that called `dockable` on the previous / current pass.
     seen_prev: Vec<(Id, String)>,
     seen_now: Vec<(Id, String)>,
+    /// Pass each currently-open dialog first appeared (U3b deep
+    /// link: a banner binds only to a dialog opened by the click,
+    /// never to one that was already open).
+    first_seen: Vec<(Id, u64)>,
     /// Where each docked dialog drew itself this pass (`Some(rect)` for the
     /// selected one, `None` when parked) — the pane compares this with the
     /// rect / selection it settles on and discards the pass on a mismatch,
@@ -476,6 +480,8 @@ impl DialogHost {
         let frame = ctx.cumulative_pass_nr();
         if h.frame != frame {
             h.seen_prev = std::mem::take(&mut h.seen_now);
+            h.first_seen
+                .retain(|(id, _)| h.seen_prev.iter().any(|(i, _)| i == id));
             h.placed.clear();
             h.frame = frame;
         }
@@ -563,21 +569,6 @@ fn scroll_budget(screen_h: f32, avail_h: f32, footer: bool) -> f32 {
     h.max(60.0)
 }
 
-/// Clear a stale deep-link section hint once no dialog has drawn it
-/// for a pass (dialog closed), so it cannot reappear on an unrelated
-/// dialog opened later.  Called at the start of each app pass,
-/// before the Ribbon can set a fresh hint.
-pub fn expire_section_hint(ctx: &egui::Context) {
-    let frame = ctx.cumulative_pass_nr();
-    let shown: Option<u64> = ctx.data(|d| d.get_temp(egui::Id::unique("nx_section_hint_frame")));
-    if shown.is_some_and(|s| frame > s + 1) {
-        ctx.data_mut(|d| {
-            d.remove::<String>(egui::Id::unique("nx_section_hint"));
-            d.remove::<u64>(egui::Id::unique("nx_section_hint_frame"));
-        });
-    }
-}
-
 impl DockableWindow for egui::Window<'_> {
     fn show_scrolled_footer<R>(
         self,
@@ -607,40 +598,10 @@ impl DockableWindow for egui::Window<'_> {
             if locked {
                 super::jobs::lock_banner(ui);
             }
-            // U2 deep-link banner: the Ribbon label that opened this
-            // dialog targeted a section of it (multi-label commands
-            // sharing one dialog).  Shown in the first dialog drawn
-            // each frame; dismissible.
-            {
-                let frame = ctx.cumulative_pass_nr();
-                let shown: Option<u64> =
-                    ctx.data(|d| d.get_temp(egui::Id::unique("nx_section_hint_frame")));
-                let hint: Option<String> =
-                    ctx.data(|d| d.get_temp(egui::Id::unique("nx_section_hint")));
-                if let Some(hint) = hint
-                    && shown != Some(frame)
-                {
-                    ctx.data_mut(|d| {
-                        d.insert_temp(egui::Id::unique("nx_section_hint_frame"), frame)
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            super::theme::small(apus::trf!(
-                                "Section: {}",
-                                "定位分节：{}",
-                                apus::i18n::trs(&hint)
-                            ))
-                            .color(super::theme::accent(ui.visuals().dark_mode)),
-                        );
-                        if ui.small_button("\u{2715}").clicked() {
-                            ctx.data_mut(|d| {
-                                d.remove::<String>(egui::Id::unique("nx_section_hint"))
-                            });
-                        }
-                    });
-                    ui.separator();
-                }
-            }
+            // Deep-link banner (U2/U3b): shown only when this
+            // dialog is the one the Ribbon click opened and no
+            // anchor consumed the hint; see `ui::deep_link`.
+            super::deep_link::banner(ui);
             let max_h = scroll_budget(screen_h, ui.available_height(), footer.is_some());
             // Docked: the pane fixes the width, so content wider than the
             // pane scrolls horizontally instead of being clipped.  Floating
@@ -684,6 +645,17 @@ impl DockableWindow for egui::Window<'_> {
             host.seen_now.push((id, title.to_string()));
         }
         let frame = host.frame;
+        if !host.seen_prev.iter().any(|(i, _)| *i == id) {
+            host.first_seen.retain(|(i, _)| *i != id);
+            host.first_seen.push((id, frame));
+        }
+        let first_seen = host
+            .first_seen
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, f)| *f)
+            .unwrap_or(frame);
+        super::deep_link::note_dialog(ctx, id, first_seen);
         let docked = host.docked;
         let active = host
             .active

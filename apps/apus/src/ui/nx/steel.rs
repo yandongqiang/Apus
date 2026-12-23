@@ -510,8 +510,14 @@ fn member_ui(ui: &mut egui::Ui, d: &mut SteelDraft, model: &EditModel, sel: &[u3
             }
         });
     };
+    theme::section_anchor(
+        ui,
+        "Effective Length Factor (K)",
+        &["steel.member.effective_length"],
+    );
     num_row(ui, "Kx (in-plane)", &mut p.kx, d.data.default_kx, "");
     num_row(ui, "Ky (out-of-plane)", &mut p.ky, d.data.default_ky, "");
+    theme::section_anchor(ui, "Unbraced Length (L,Lb)", &["steel.member.unbraced"]);
     num_row(
         ui,
         "l0x (m, 0 = Kx·L)",
@@ -571,7 +577,17 @@ fn member_ui(ui: &mut egui::Ui, d: &mut SteelDraft, model: &EditModel, sel: &[u3
                 }
             });
     });
+    theme::section_anchor(
+        ui,
+        "Bending Coefficient /Equivalent Moment Factor",
+        &["steel.member.bending_coefficient"],
+    );
     num_row(ui, "βb (0 = default)", &mut p.beta_b, 0.0, "Table C.0.1");
+    theme::section_anchor(
+        ui,
+        "Equivalent Moment correction Factor (Cm)",
+        &["steel.member.equivalent_moment"],
+    );
     num_row(
         ui,
         "βmx/βtx (0 = auto)",
@@ -586,6 +602,7 @@ fn member_ui(ui: &mut egui::Ui, d: &mut SteelDraft, model: &EditModel, sel: &[u3
         1.0,
         "holes at the critical section",
     );
+    theme::section_anchor(ui, "Modify Member Type", &["steel.member.member_type"]);
     theme::form_row(ui, lw, tr("Member type"), |ui| {
         ui.radio_value(&mut p.member_type, 0, tr("Main member"));
         ui.radio_value(&mut p.member_type, 1, tr("Other / support"));

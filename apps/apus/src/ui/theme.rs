@@ -435,6 +435,15 @@ pub fn section_head(ui: &mut egui::Ui, label: &str) {
     ui.label(bold(tr(label)).color(ui.visuals().weak_text_color()));
 }
 
+/// Dialog section heading + U3b deep-link anchor: when the Ribbon
+/// label that opened this dialog targets one of `keys`, scroll to
+/// this heading once, consume the hint and highlight briefly
+/// (see [`super::deep_link`]).  `generic_label` is the heading
+/// shown when no deep link targets this block.
+pub fn section_anchor(ui: &mut egui::Ui, generic_label: &str, keys: &[&str]) {
+    super::deep_link::section_anchor(ui, generic_label, keys);
+}
+
 /// One grid form row (U3a convergence): `label | control | Reset |
 /// source`, ending the grid row.  Returns `true` when Reset was
 /// clicked (the caller restores its default).  Wizard/dialog row

@@ -13124,4 +13124,38 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "U2: general / view / render / snap / units / AI / updates in one dialog; existing settings commands deep-link to their section",
         "U2：常规/视图/渲染/捕捉/单位/AI/更新合并为一个对话框；既有设置命令深链到对应分区",
     ),
+    ("Structural Toolbox", "结构工具箱"),
+    ("Bending", "受弯"),
+    ("Combined axial force and bending", "压弯"),
+    ("Local bearing", "局部受压"),
+    ("Stability", "稳定"),
+    ("Calculate", "计算"),
+    ("steel / RC section, strength", "钢/钢筋混凝土截面，强度"),
+    (
+        "steel / RC section, flexural strength",
+        "钢/钢筋混凝土截面，受弯承载力",
+    ),
+    (
+        "steel / RC section, shear strength",
+        "钢/钢筋混凝土截面，受剪承载力",
+    ),
+    ("combined torsion check", "扭剪/弯扭组合验算"),
+    ("N-M interaction", "N-M 相关曲线"),
+    ("slab / foundation punching", "板/基础冲切"),
+    ("local compression under bearing", "支座下局部受压"),
+    ("member buckling / overall stability", "构件屈曲/整体稳定"),
+    ("RC serviceability", "钢筋混凝土正常使用"),
+    ("member serviceability", "构件正常使用"),
+    (
+        "Standalone section checks, independent of the current model. Placeholder: no check is implemented yet — the list below is the planned scope, to be filled in check by check. Nothing here calculates.",
+        "独立于当前模型的截面验算。占位：尚无任何验算实现——下表为规划范围，后续逐项补充。此处不进行任何计算。",
+    ),
+    (
+        "Planned: pick a section (library or hand-entered), enter actions, get a clause-referenced check report; every code-derived coefficient GUI-editable with its verification status, as elsewhere in Apus.",
+        "规划：选择截面（截面库或手动输入）、输入内力、输出带条文引用的验算报告；所有规范系数均可在 GUI 修改并标注核实状态，与 Apus 其他模块一致。",
+    ),
+    (
+        "extra (not a Civil NX command): standalone section-check toolbox placeholder (yan 2026-12-23) — axial tension/compression, bending, shear, torsion, combined N-M, punching, local bearing, stability, crack width, deflection listed with disabled buttons; no check formula implemented yet, planned check-by-check with GUI-editable coefficients and clause-referenced reports",
+        "额外（非 Civil NX 命令）：独立截面验算工具箱占位（yan 2026-12-23）——拉/压/弯/剪/扭/压弯/冲切/局压/稳定/裂缝/挠度列出、按钮禁用；尚无验算公式，后续逐项补充（系数 GUI 可改、条文引用报告）",
+    ),
 ];

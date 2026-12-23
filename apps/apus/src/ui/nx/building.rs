@@ -416,6 +416,7 @@ fn concrete_combo(ui: &mut egui::Ui, lw: f32, label: &str, cur: &mut String, all
 }
 
 fn parameters_ui(ui: &mut egui::Ui, d: &mut BuildingDraft, model: &EditModel) {
+    theme::section_anchor(ui, "Design Code", &["building.parameters.design_code"]);
     ui.label(theme::small(tr("Building design defaults: SRC members (JGJ 138 style), plate/wall RC and punching (GB 50010 style) and frame effective-length K. Every coefficient is partial (secondary sources) and editable in Building Design Coefficients; re-check against the printed standards. Biaxial SRC, joint core, shape local buckling and bond/studs are not modelled.")));
     let lw = theme::form_label_width(ui);
     rebar_combo(ui, lw, "Default rebar grade", &mut d.data.rebar, false);
@@ -425,6 +426,11 @@ fn parameters_ui(ui: &mut egui::Ui, d: &mut BuildingDraft, model: &EditModel) {
         "Default stirrup grade",
         &mut d.data.stirrup_grade,
         false,
+    );
+    theme::section_anchor(
+        ui,
+        "Modify SRC Material",
+        &["building.parameters.src_material"],
     );
     steel_combo(
         ui,
@@ -441,6 +447,11 @@ fn parameters_ui(ui: &mut egui::Ui, d: &mut BuildingDraft, model: &EditModel) {
         false,
     );
     theme::num_row(ui, lw, "Default cover (mm)", &mut d.data.cover, 1.0);
+    theme::section_anchor(
+        ui,
+        "Plate/Wall RC Parameters",
+        &["building.parameters.plate"],
+    );
     theme::num_row(
         ui,
         lw,
@@ -490,6 +501,7 @@ fn parameters_ui(ui: &mut egui::Ui, d: &mut BuildingDraft, model: &EditModel) {
         ui.checkbox(&mut d.data.design_mode, tr("Design required rebar"));
         ui.checkbox(&mut d.data.symmetric, tr("Symmetric reinforcement"));
     });
+    theme::section_anchor(ui, "Definition of Frame", &["building.parameters.frame"]);
     theme::form_row(ui, lw, tr("Frame type (for K)"), |ui| {
         ui.radio_value(&mut d.data.frame_braced, true, tr("Braced (no sway)"));
         ui.radio_value(&mut d.data.frame_braced, false, tr("Unbraced (sway)"));
@@ -829,7 +841,16 @@ fn plate_wall_ui(
     if model.plates().plates.is_empty() {
         ui.label(theme::small(tr("No plates in the model.")));
     } else {
-        ui.strong(tr("Plate RC"));
+        theme::section_anchor(
+            ui,
+            "Plate RC",
+            &[
+                "building.plate_wall.plate",
+                "building.plate_wall.plate_beam_data",
+                "building.plate_wall.plate_beam_checking",
+                "building.plate_wall.assignment",
+            ],
+        );
         theme::form_row(ui, lw, tr("Plate"), |ui| {
             egui::ComboBox::from_id_salt("plate_rc_plate")
                 .selected_text(trs(d.plate.to_string()))
@@ -889,6 +910,11 @@ fn plate_wall_ui(
             &mut d.plate_param.bar_dia,
             1.0,
         );
+        theme::section_anchor(
+            ui,
+            "Rebar Input for Plate Beam",
+            &["building.plate_wall.plate_rebar"],
+        );
         theme::num_row(
             ui,
             lw,
@@ -939,7 +965,14 @@ fn plate_wall_ui(
         });
         sync_plate(d);
         ui.separator();
-        ui.strong(tr("Wall strip (this plate)"));
+        theme::section_anchor(
+            ui,
+            "Wall strip (this plate)",
+            &[
+                "building.plate_wall.wall",
+                "building.plate_wall.wall_checking",
+            ],
+        );
         let has_wall = d.data.walls.iter().any(|w| w.plate == d.plate);
         ui.horizontal_wrapped(|ui| {
             if !has_wall && ui.button(tr("Add wall strip")).clicked() {
@@ -958,6 +991,11 @@ fn plate_wall_ui(
             "Effective length l0 (m, 0 = 3.0)",
             &mut d.wall.l0_m,
             0.1,
+        );
+        theme::section_anchor(
+            ui,
+            "Rebar Input for Plate Column",
+            &["building.plate_wall.wall_rebar"],
         );
         theme::num_row(
             ui,
@@ -1102,6 +1140,7 @@ fn perform_ui(
     show_map: &mut bool,
 ) {
     use super::panes::TableKind;
+    theme::section_anchor(ui, "SRC Code Check", &["building.perform.src_check"]);
     ui.label(theme::small(tr("SRC checks per assigned member (flexure / eccentric compression N-M, axial stability, shear, axial ratio, detailing), plate Wood-Armer flexure + crack width + minimum reinforcement, wall strip axial-flexure and punching shear. Set parameters, assignments and combinations first; the check runs in the background with editing locked.")));
     ui.horizontal_wrapped(|ui| {
         if ui.button(tr("Building Code Check")).clicked() {
@@ -1156,7 +1195,14 @@ fn perform_ui(
                 r.n_skipped
             ));
             if !r.src_members.is_empty() {
-                ui.strong(tr("SRC members"));
+                theme::section_anchor(
+                    ui,
+                    "SRC members",
+                    &[
+                        "building.perform.src_optimal",
+                        "building.perform.src_result",
+                    ],
+                );
                 egui::ScrollArea::vertical()
                     .id_salt("building_src")
                     .max_height(220.0)
@@ -1194,7 +1240,7 @@ fn perform_ui(
                     });
             }
             if !r.plates.is_empty() {
-                ui.strong(tr("Plates / walls"));
+                theme::section_anchor(ui, "Plates / walls", &["building.perform.plate_result"]);
                 egui::ScrollArea::vertical()
                     .id_salt("building_plates")
                     .max_height(220.0)
@@ -1229,7 +1275,7 @@ fn perform_ui(
                     });
             }
             if !r.punching.is_empty() {
-                ui.strong(tr("Punching"));
+                theme::section_anchor(ui, "Punching", &["building.perform.punching"]);
                 egui::Grid::new("building_punch_grid")
                     .num_columns(6)
                     .striped(true)

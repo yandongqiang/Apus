@@ -19,6 +19,7 @@ pub mod ai;
 pub mod brand;
 pub mod commands;
 pub mod coord;
+pub mod deep_link;
 pub mod diagnostics;
 pub mod diagrams;
 pub mod dialogs;

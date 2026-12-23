@@ -2,6 +2,46 @@
 // Review data: docs/i18n/zh/*.jsonl; regenerate instead of editing by hand.
 
 pub(super) static ZH: &[(&str, &str)] = &[
+    ("Linear Constraints Table", "线性约束表格"),
+    ("New constraint", "新建约束"),
+    ("Slave node", "从节点"),
+    ("Coeff.", "系数"),
+    ("Remove term", "删除项"),
+    ("Slave DOF", "从自由度"),
+    ("Equation (node frames)", "方程（节点坐标系）"),
+    (
+        "linear_constraint delete needs id, or slave_node + slave_dof",
+        "linear_constraint 删除需要 id，或 slave_node + slave_dof",
+    ),
+    (
+        "linear_constraint needs slave_node and slave_dof",
+        "linear_constraint 需要 slave_node 和 slave_dof",
+    ),
+    (
+        "linear_constraint needs terms",
+        "linear_constraint 需要 terms",
+    ),
+    (
+        "linear_constraint needs at least one term",
+        "linear_constraint 至少需要一项",
+    ),
+    ("no such linear constraint", "无此线性约束"),
+    (
+        "Exact elimination (no penalty stiffness), merged with rigid links: chains across both kinds resolve, cycles and doubly constrained slave DOFs are rejected. Coefficients are in node local axes (global when the node has none); no constant term. Apply replaces the selected constraint, or creates a new one; Delete removes it (new: constraints whose slave is selected).",
+        "精确消元（无罚刚度），与刚性连接合并求解：跨两种约束的链可解析，环与从自由度重复约束被拒绝。系数在节点局部坐标系（无局部坐标时为整体坐标系）；无常数项。应用替换所选约束或新建；删除移除它（新建状态：删除从节点被选中的约束）。",
+    ),
+    (
+        "Partial: construction stages / nonlinear / pushover ignore linear constraints (warned); MGT export does not carry them (counted warning); Define Constraint Label Direction is not implemented. Deleting the slave or a term node deletes the whole constraint.",
+        "partial：施工阶段/非线性/Pushover 忽略线性约束（有警告）；MGT 导出不携带（计数警告）；Define Constraint Label Direction 未实现。删除从节点或项节点将删除整个约束。",
+    ),
+    (
+        "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T C^T M r and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT export does not carry them (counted warning), Define Constraint Label Direction not implemented",
+        "B3b 子集：u_从 = Σ 系数·u_项，无常数项，系数在节点局部坐标系（无则整体），精确消元与刚性连接合并（混合链可解析，环/从自由度重复约束拒绝），变长项对话框+表格+AI linear_constraint；振型参与 φᵀCᵀMr 与时程从节点输出精确；partial：施工阶段/非线性/Pushover 忽略（警告），MGT 导出不携带（计数警告），Define Constraint Label Direction 未实现",
+    ),
+    (
+        "supports, point / general / surface / soil spring, elastic / rigid / general link (properties + assignments), end release, linear constraint, end offset tables (read-only)",
+        "支座、点/一般/面/土弹簧、弹性/刚性/一般连接（属性+赋予）、杆端释放、线性约束、端部偏移表格（只读）",
+    ),
     (
         "rotational rigid/pin/semi-rigid spring ends (B3a, bulk dialog + inspector + AI); translational/warping releases unsupported, spring rotation not displayed, MGT spring values warn-and-degrade (partial)",
         "转动刚接/铰接/半刚性弹簧杆端（B3a，批量对话框+检查器+AI）；平动/翘曲释放不支持，弹簧转角不显示，MGT 弹簧值警告降级（partial）",

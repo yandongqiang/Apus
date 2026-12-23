@@ -259,6 +259,13 @@ pub fn check_model(model: &EditModel, options: ModelCheckOptions) -> ModelCheckR
         nodes.extend_from_slice(&r.slaves);
         connect(&nodes, (4, i as u32), &mut touching, &mut adjacency);
     }
+    // B3b linear constraints connect slave and term nodes too (a
+    // node held only by a constraint is not isolated).
+    for c in &model.boundary().linear_constraints {
+        let mut nodes = vec![c.slave_node];
+        nodes.extend(c.terms.iter().map(|t| t.node));
+        connect(&nodes, (5, c.id), &mut touching, &mut adjacency);
+    }
 
     // 1. Isolated nodes.
     for n in model.nodes() {
@@ -711,6 +718,34 @@ mod tests {
         let m = crate::model::PresetModel::Portal.build_edit();
         let r = check_model(&m, ModelCheckOptions::default());
         assert_eq!(r.total(), 0, "{r:?}");
+    }
+
+    #[test]
+    fn node_held_only_by_linear_constraint_is_not_isolated() {
+        use crate::boundary::{LinearConstraint, LinearConstraintTerm};
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(4.0, 0.0, 0.0).unwrap();
+        let c = m.add_node(0.0, 0.0, 3.0).unwrap();
+        m.add_member(a, c).unwrap();
+        m.set_support(a, SupportSpec::fixed()).unwrap();
+        // b has no element; only the constraint connects it.
+        m.edit_boundary(|d| {
+            let id = d.alloc_linear_constraint_id();
+            d.linear_constraints.push(LinearConstraint {
+                id,
+                slave_node: b.0,
+                slave_dof: 2,
+                terms: vec![LinearConstraintTerm {
+                    node: c.0,
+                    dof: 2,
+                    coeff: 1.0,
+                }],
+            });
+        })
+        .unwrap();
+        let r = check_model(&m, ModelCheckOptions::default());
+        assert!(r.isolated_nodes.is_empty(), "{:?}", r.isolated_nodes);
     }
 
     #[test]

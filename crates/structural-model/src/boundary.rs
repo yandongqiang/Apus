@@ -310,6 +310,81 @@ pub struct RigidLink {
     pub dofs: [bool; 6],
 }
 
+/// DOF names `[DX, DY, DZ, RX, RY, RZ]` (node frames).
+pub const DOF_NAMES: [&str; 6] = ["DX", "DY", "DZ", "RX", "RY", "RZ"];
+
+/// One term `coeff · u[node, dof]` of a [`LinearConstraint`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LinearConstraintTerm {
+    pub node: u32,
+    /// `0..6` = `[DX, DY, DZ, RX, RY, RZ]` in the node's own frame
+    /// (node local axes when set, else global).
+    pub dof: usize,
+    pub coeff: f64,
+}
+
+/// Civil NX *Linear Constraints* (B3b subset): one slave DOF as a
+/// linear combination of other DOFs, `u[slave] = Σ coeff·u[term]`,
+/// **no constant term**, coefficients in node local axes (global
+/// when the node has none) — the solver kernel's native convention,
+/// shared with supports / springs.  Enforced exactly by
+/// elimination together with rigid links (chains across both kinds
+/// resolve; cycles and doubly constrained slaves are rejected).
+/// Partial: construction stages / nonlinear / pushover ignore
+/// linear constraints (warned); MGT export does not carry them
+/// (counted warning); *Define Constraint Label Direction* is not
+/// implemented.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinearConstraint {
+    pub id: u32,
+    pub slave_node: u32,
+    /// `0..6`, node frame (see [`LinearConstraintTerm::dof`]).
+    pub slave_dof: usize,
+    pub terms: Vec<LinearConstraintTerm>,
+}
+
+impl LinearConstraint {
+    /// Human-readable equation, e.g. `u12.DZ = 2×u10.DZ − 0.5×u11.RY`
+    /// (node frames).  Used by the table, dialog preview and AI.
+    pub fn equation(&self) -> String {
+        fn num(v: f64) -> String {
+            if v == v.trunc() && v.abs() < 1.0e15 {
+                format!("{}", v as i64)
+            } else {
+                format!("{v:.6}")
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
+                    .to_string()
+            }
+        }
+        let mut out = format!(
+            "u{}.{} =",
+            self.slave_node,
+            DOF_NAMES.get(self.slave_dof).copied().unwrap_or("?")
+        );
+        for (i, t) in self.terms.iter().enumerate() {
+            let sign = if t.coeff < 0.0 { "−" } else { "+" };
+            let mag = num(t.coeff.abs());
+            let term = format!(
+                "{}×u{}.{}",
+                mag,
+                t.node,
+                DOF_NAMES.get(t.dof).copied().unwrap_or("?")
+            );
+            if i == 0 {
+                if t.coeff < 0.0 {
+                    out.push_str(&format!(" −{term}"));
+                } else {
+                    out.push_str(&format!(" {term}"));
+                }
+            } else {
+                out.push_str(&format!(" {sign} {term}"));
+            }
+        }
+        out
+    }
+}
+
 /// Coordinate system of a beam end offset (Civil NX *Beam End Offsets*).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OffsetCoord {
@@ -677,6 +752,12 @@ pub struct BoundaryData {
     /// Next general-link assignment number (never reused).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub next_general_link_id: u32,
+    /// B3b linear constraints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linear_constraints: Vec<LinearConstraint>,
+    /// Next linear-constraint number (never reused).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub next_linear_constraint_id: u32,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -732,6 +813,28 @@ impl BoundaryData {
             .retain(|d| d.node_i != n && d.node_j != n);
         self.general_links
             .retain(|l| l.node_i != n && l.node_j != n);
+        // B3b: deleting the slave or any term node deletes the
+        // whole constraint — dropping a term would silently change
+        // the equation.
+        self.linear_constraints
+            .retain(|c| c.slave_node != n && c.terms.iter().all(|t| t.node != n));
+    }
+
+    /// Allocate a linear-constraint number (never reused).
+    pub fn alloc_linear_constraint_id(&mut self) -> u32 {
+        let id = self
+            .next_linear_constraint_id
+            .max(
+                self.linear_constraints
+                    .iter()
+                    .map(|c| c.id)
+                    .max()
+                    .unwrap_or(0)
+                    + 1,
+            )
+            .max(1);
+        self.next_linear_constraint_id = id + 1;
+        id
     }
 
     /// Allocate a general-link property number (never reused).
@@ -1186,6 +1289,166 @@ impl BoundaryData {
                 ));
             }
         }
+        // B3b linear constraints: ids unique, slave/term references
+        // exist, DOFs in range, coefficients finite non-zero, no
+        // repeated term, slave not its own term, slave DOF not
+        // already constrained (another linear constraint, a rigid
+        // link or a Rigid general link), and no dependency cycle
+        // through any mix of the three.
+        {
+            // Slave DOFs taken by rigid rows (block sparsity:
+            // translation slave ← master translations + rotations,
+            // rotation slave ← master rotations).
+            let mut rigid_slaves: std::collections::HashSet<(u32, usize)> =
+                std::collections::HashSet::new();
+            let mut graph: std::collections::HashMap<(u32, usize), Vec<(u32, usize)>> =
+                std::collections::HashMap::new();
+            let mut rigid_row = |master: u32, slave: u32, dofs: [bool; 6]| {
+                for d in 0..6 {
+                    if dofs[d] {
+                        rigid_slaves.insert((slave, d));
+                        let deps: Vec<(u32, usize)> = if d < 3 {
+                            (0..6).map(|c| (master, c)).collect()
+                        } else {
+                            (3..6).map(|c| (master, c)).collect()
+                        };
+                        graph.entry((slave, d)).or_default().extend(deps);
+                    }
+                }
+            };
+            for r in &self.rigid_links {
+                for &slave in &r.slaves {
+                    rigid_row(r.master, slave, r.dofs);
+                }
+            }
+            for l in &self.general_links {
+                if let Some(p) = self.general_link_property(l.property_id)
+                    && p.kind == GeneralLinkKind::Rigid
+                {
+                    rigid_row(l.node_i, l.node_j, p.dofs);
+                }
+            }
+            let mut lc_ids = std::collections::HashSet::new();
+            let mut lc_slaves: std::collections::HashSet<(u32, usize)> =
+                std::collections::HashSet::new();
+            for c in &self.linear_constraints {
+                if c.id == 0 || !lc_ids.insert(c.id) {
+                    return Err(trf!(
+                        "duplicate or zero linear constraint number {}",
+                        "线性约束编号 {} 重复或为零",
+                        c.id
+                    ));
+                }
+                if self.next_linear_constraint_id != 0 && c.id >= self.next_linear_constraint_id {
+                    return Err(trf!(
+                        "linear constraint {}: number not below the next free number",
+                        "线性约束 {}：编号不小于下一个可用编号",
+                        c.id
+                    ));
+                }
+                node(c.slave_node)?;
+                if c.slave_dof >= 6 {
+                    return Err(trf!(
+                        "linear constraint {}: slave DOF {} out of range (0..6)",
+                        "线性约束 {}：从属自由度 {} 超出范围（0..6）",
+                        c.id,
+                        c.slave_dof
+                    ));
+                }
+                if c.terms.is_empty() {
+                    return Err(trf!(
+                        "linear constraint {} has no terms",
+                        "线性约束 {} 没有项",
+                        c.id
+                    ));
+                }
+                if !lc_slaves.insert((c.slave_node, c.slave_dof))
+                    || rigid_slaves.contains(&(c.slave_node, c.slave_dof))
+                {
+                    return Err(trf!(
+                        "linear constraint {}: node {} {} is already constrained (rigid link / linear constraint)",
+                        "线性约束 {}：节点 {} {} 已被约束（刚性连接/线性约束）",
+                        c.id,
+                        c.slave_node,
+                        DOF_NAMES[c.slave_dof]
+                    ));
+                }
+                let mut seen: std::collections::HashSet<(u32, usize)> =
+                    std::collections::HashSet::new();
+                for t in &c.terms {
+                    node(t.node)?;
+                    if t.dof >= 6 {
+                        return Err(trf!(
+                            "linear constraint {}: term DOF {} out of range (0..6)",
+                            "线性约束 {}：项自由度 {} 超出范围（0..6）",
+                            c.id,
+                            t.dof
+                        ));
+                    }
+                    if !t.coeff.is_finite() || t.coeff == 0.0 {
+                        return Err(trf!(
+                            "linear constraint {}: coefficients must be finite and non-zero",
+                            "线性约束 {}：系数必须为有限非零值",
+                            c.id
+                        ));
+                    }
+                    if t.node == c.slave_node && t.dof == c.slave_dof {
+                        return Err(trf!(
+                            "linear constraint {}: slave DOF cannot be its own term",
+                            "线性约束 {}：从属自由度不能是自身的项",
+                            c.id
+                        ));
+                    }
+                    if !seen.insert((t.node, t.dof)) {
+                        return Err(trf!(
+                            "linear constraint {}: repeated term node {} {}",
+                            "线性约束 {}：重复的项 节点 {} {}",
+                            c.id,
+                            t.node,
+                            DOF_NAMES[t.dof]
+                        ));
+                    }
+                }
+                graph.insert(
+                    (c.slave_node, c.slave_dof),
+                    c.terms.iter().map(|t| (t.node, t.dof)).collect(),
+                );
+            }
+            // Cycle check over the merged dependency graph.
+            fn visit(
+                g: (u32, usize),
+                graph: &std::collections::HashMap<(u32, usize), Vec<(u32, usize)>>,
+                state: &mut std::collections::HashMap<(u32, usize), u8>,
+            ) -> Result<(), (u32, usize)> {
+                match state.get(&g).copied().unwrap_or(0) {
+                    2 => return Ok(()),
+                    1 => return Err(g),
+                    _ => {}
+                }
+                state.insert(g, 1);
+                if let Some(deps) = graph.get(&g) {
+                    for &d in deps {
+                        if graph.contains_key(&d) {
+                            visit(d, graph, state)?;
+                        }
+                    }
+                }
+                state.insert(g, 2);
+                Ok(())
+            }
+            let mut state: std::collections::HashMap<(u32, usize), u8> =
+                std::collections::HashMap::new();
+            for &g in graph.keys() {
+                if let Err((n, d)) = visit(g, &graph, &mut state) {
+                    return Err(trf!(
+                        "constraints form a cycle through node {} {} (rigid link / linear constraint)",
+                        "约束形成环（经节点 {} {}，刚性连接/线性约束）",
+                        n,
+                        DOF_NAMES[d]
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -1257,5 +1520,147 @@ mod tests {
         assert_eq!(d.rigid_links[0].slaves, vec![3]);
         assert!(d.validate(&[2, 3], &[], &[]).is_ok());
         assert!(BoundaryData::default().is_empty());
+    }
+
+    fn lc(id: u32, slave: u32, dof: usize, terms: Vec<(u32, usize, f64)>) -> LinearConstraint {
+        LinearConstraint {
+            id,
+            slave_node: slave,
+            slave_dof: dof,
+            terms: terms
+                .into_iter()
+                .map(|(node, dof, coeff)| LinearConstraintTerm { node, dof, coeff })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn linear_constraint_validation_guards() {
+        let nodes = [1, 2, 3];
+        let ok = BoundaryData {
+            linear_constraints: vec![lc(1, 2, 2, vec![(1, 2, 2.0), (3, 4, -0.5)])],
+            next_linear_constraint_id: 2,
+            ..Default::default()
+        };
+        assert!(ok.validate(&nodes, &[], &[]).is_ok());
+        assert_eq!(
+            ok.linear_constraints[0].equation(),
+            "u2.DZ = 2×u1.DZ − 0.5×u3.RY"
+        );
+        let bad: Vec<BoundaryData> = vec![
+            // zero coefficient
+            BoundaryData {
+                linear_constraints: vec![lc(1, 2, 2, vec![(1, 2, 0.0)])],
+                next_linear_constraint_id: 2,
+                ..Default::default()
+            },
+            // no terms
+            BoundaryData {
+                linear_constraints: vec![lc(1, 2, 2, vec![])],
+                next_linear_constraint_id: 2,
+                ..Default::default()
+            },
+            // slave is its own term
+            BoundaryData {
+                linear_constraints: vec![lc(1, 2, 2, vec![(2, 2, 1.0)])],
+                next_linear_constraint_id: 2,
+                ..Default::default()
+            },
+            // repeated term
+            BoundaryData {
+                linear_constraints: vec![lc(1, 2, 2, vec![(1, 2, 1.0), (1, 2, 3.0)])],
+                next_linear_constraint_id: 2,
+                ..Default::default()
+            },
+            // missing term node
+            BoundaryData {
+                linear_constraints: vec![lc(1, 2, 2, vec![(9, 2, 1.0)])],
+                next_linear_constraint_id: 2,
+                ..Default::default()
+            },
+            // duplicate slave across two constraints
+            BoundaryData {
+                linear_constraints: vec![
+                    lc(1, 2, 2, vec![(1, 2, 1.0)]),
+                    lc(2, 2, 2, vec![(3, 2, 1.0)]),
+                ],
+                next_linear_constraint_id: 3,
+                ..Default::default()
+            },
+            // slave already rigid-link slave in that DOF
+            BoundaryData {
+                rigid_links: vec![RigidLink {
+                    master: 1,
+                    slaves: vec![2],
+                    dofs: [false, false, true, false, false, false],
+                }],
+                linear_constraints: vec![lc(1, 2, 2, vec![(3, 2, 1.0)])],
+                next_linear_constraint_id: 2,
+                ..Default::default()
+            },
+            // cycle through two constraints
+            BoundaryData {
+                linear_constraints: vec![
+                    lc(1, 1, 2, vec![(2, 2, 1.0)]),
+                    lc(2, 2, 2, vec![(1, 2, 1.0)]),
+                ],
+                next_linear_constraint_id: 3,
+                ..Default::default()
+            },
+            // duplicate id
+            BoundaryData {
+                linear_constraints: vec![
+                    lc(1, 2, 2, vec![(1, 2, 1.0)]),
+                    lc(1, 3, 2, vec![(1, 2, 1.0)]),
+                ],
+                next_linear_constraint_id: 2,
+                ..Default::default()
+            },
+        ];
+        for (i, d) in bad.iter().enumerate() {
+            assert!(
+                d.validate(&nodes, &[], &[]).is_err(),
+                "bad case {i} accepted"
+            );
+        }
+        // Chain through a rigid slave is fine (term is rigid slave).
+        let chain = BoundaryData {
+            rigid_links: vec![RigidLink {
+                master: 1,
+                slaves: vec![2],
+                dofs: [true; 6],
+            }],
+            linear_constraints: vec![lc(1, 3, 2, vec![(2, 2, 3.0)])],
+            next_linear_constraint_id: 2,
+            ..Default::default()
+        };
+        assert!(chain.validate(&nodes, &[], &[]).is_ok());
+    }
+
+    #[test]
+    fn linear_constraint_remove_node_and_old_json() {
+        let mut d = BoundaryData {
+            linear_constraints: vec![
+                lc(1, 2, 2, vec![(1, 2, 2.0)]),
+                lc(2, 3, 2, vec![(1, 2, 1.0)]),
+            ],
+            next_linear_constraint_id: 3,
+            ..Default::default()
+        };
+        // Deleting a term node deletes the whole constraint (the
+        // equation must not silently lose a term).
+        d.remove_node(1);
+        assert!(d.linear_constraints.is_empty());
+        // Old project JSON without the fields loads empty.
+        let mut old: BoundaryData = serde_json::from_str("{}").unwrap();
+        assert!(old.linear_constraints.is_empty());
+        assert_eq!(old.alloc_linear_constraint_id(), 1);
+        // Round-trip keeps ids and the allocator.
+        let mut d2 = BoundaryData::default();
+        let id = d2.alloc_linear_constraint_id();
+        d2.linear_constraints.push(lc(id, 2, 0, vec![(1, 0, -1.5)]));
+        let back: BoundaryData =
+            serde_json::from_str(&serde_json::to_string(&d2).unwrap()).unwrap();
+        assert_eq!(back, d2);
     }
 }

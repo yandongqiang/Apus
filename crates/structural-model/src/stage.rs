@@ -307,6 +307,9 @@ pub struct StageResults {
     /// Per member (model order): `(global time of first activation, concrete
     /// age at activation)` in days — `None` if never activated.
     pub birth: Vec<Option<(f64, f64)>>,
+    /// Partial-scope warnings (e.g. B3b linear constraints are
+    /// ignored inside construction stages).
+    pub warnings: Vec<String>,
 }
 
 /// Names of the CS cases (index = `DynSource::Cs` id).
@@ -847,6 +850,15 @@ impl EditModel {
             tendon_losses,
             active,
             birth,
+            warnings: if self.boundary().linear_constraints.is_empty() {
+                Vec::new()
+            } else {
+                vec![trf!(
+                    "{} linear constraint(s) ignored in construction stages (partial: stages activate boundary groups only)",
+                    "施工阶段忽略 {} 个线性约束（partial：阶段仅激活边界组）",
+                    self.boundary().linear_constraints.len()
+                )]
+            },
         }))
     }
 }
@@ -1026,6 +1038,33 @@ mod tests {
         assert!(p.analysis_result().is_some());
         p.set_active_dynamic(ActiveResult::CsCase, 5);
         assert!(p.analysis_result().is_some());
+    }
+
+    #[test]
+    fn linear_constraints_ignored_in_stages_with_warning() {
+        use crate::boundary::{LinearConstraint, LinearConstraintTerm};
+        let mut m = p8_demo_bridge();
+        let (a, b) = (m.nodes()[0].id.0, m.nodes()[1].id.0);
+        m.edit_boundary(|d| {
+            let id = d.alloc_linear_constraint_id();
+            d.linear_constraints.push(LinearConstraint {
+                id,
+                slave_node: b,
+                slave_dof: 2,
+                terms: vec![LinearConstraintTerm {
+                    node: a,
+                    dof: 2,
+                    coeff: 1.0,
+                }],
+            });
+        })
+        .unwrap();
+        let st = m.run_stages().unwrap().unwrap();
+        assert!(
+            st.warnings.iter().any(|w| w.contains("linear constraint")),
+            "{:?}",
+            st.warnings
+        );
     }
 
     #[test]

@@ -53,6 +53,28 @@ impl EditModel {
         for r in &mut b.rigid_links {
             r.dofs = perm6(r.dofs);
         }
+        // B3b linear constraints: coefficients live in node frames.
+        // A framed node's local axes rotate with the model, so its
+        // components are unchanged; an unframed node's global
+        // component maps (comp, σ) with u'_comp' = σ·u_comp, hence
+        // coeff' = coeff · σ_slave · σ_term.
+        for c in &mut b.linear_constraints {
+            let (sd, ss) = if framed.contains(&c.slave_node) {
+                (c.slave_dof, 1.0)
+            } else {
+                rot_comp(c.slave_dof)
+            };
+            c.slave_dof = sd;
+            for t in &mut c.terms {
+                let (td, ts) = if framed.contains(&t.node) {
+                    (t.dof, 1.0)
+                } else {
+                    rot_comp(t.dof)
+                };
+                t.dof = td;
+                t.coeff *= ss * ts;
+            }
+        }
         for o in &mut b.end_offsets {
             if o.coord == crate::boundary::OffsetCoord::Global {
                 o.i = rot(o.i);
@@ -160,5 +182,58 @@ impl EditModel {
         u.x_axis = rot(u.x_axis);
         u.y_axis = rot(u.y_axis);
         self.bump_revision();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::boundary::{LinearConstraint, LinearConstraintTerm, NodeAxes};
+    use crate::edit_model::EditModel;
+
+    #[test]
+    fn linear_constraint_components_rotate_with_signs() {
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(1.0, 0.0, 0.0).unwrap();
+        let c = m.add_node(2.0, 0.0, 0.0).unwrap();
+        m.edit_boundary(|d| {
+            // Unframed: u_b.DZ = 2 u_a.DY -> DY' = -DZ, DZ' = DY,
+            // so -u_b.DY = 2 u_a.DZ, i.e. coeff -2 on (DY, DZ).
+            let id = d.alloc_linear_constraint_id();
+            d.linear_constraints.push(LinearConstraint {
+                id,
+                slave_node: b.0,
+                slave_dof: 2,
+                terms: vec![LinearConstraintTerm {
+                    node: a.0,
+                    dof: 1,
+                    coeff: 2.0,
+                }],
+            });
+            // Framed slave: local components unchanged; the
+            // unframed term still maps with its sign.
+            d.node_axes.push(NodeAxes {
+                node: c.0,
+                angles_deg: [0.0, 0.0, 30.0],
+            });
+            let id = d.alloc_linear_constraint_id();
+            d.linear_constraints.push(LinearConstraint {
+                id,
+                slave_node: c.0,
+                slave_dof: 2,
+                terms: vec![LinearConstraintTerm {
+                    node: a.0,
+                    dof: 2,
+                    coeff: 3.0,
+                }],
+            });
+        })
+        .unwrap();
+        m.rotate_y_up_to_z_up();
+        let lcs = &m.boundary().linear_constraints;
+        assert_eq!((lcs[0].slave_dof, lcs[0].terms[0].dof), (1, 2));
+        assert_eq!(lcs[0].terms[0].coeff, -2.0);
+        assert_eq!((lcs[1].slave_dof, lcs[1].terms[0].dof), (2, 1));
+        assert_eq!(lcs[1].terms[0].coeff, -3.0);
     }
 }

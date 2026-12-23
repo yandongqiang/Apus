@@ -677,6 +677,24 @@ impl EditModel {
             }
         }
         self.nodal_loads = loads;
+        // B3b linear constraints follow the merge; one that becomes
+        // self-referential / duplicated by the merge is dropped
+        // rather than leaving an invalid equation behind.
+        for c in &mut self.boundary.linear_constraints {
+            c.slave_node = r(NodeId(c.slave_node)).0;
+            for t in &mut c.terms {
+                t.node = r(NodeId(t.node)).0;
+            }
+        }
+        let mut seen_slaves: BTreeSet<(u32, usize)> = BTreeSet::new();
+        self.boundary.linear_constraints.retain(|c| {
+            let mut seen_terms: BTreeSet<(u32, usize)> = BTreeSet::new();
+            seen_slaves.insert((c.slave_node, c.slave_dof))
+                && c.terms.iter().all(|t| {
+                    (t.node, t.dof) != (c.slave_node, c.slave_dof)
+                        && seen_terms.insert((t.node, t.dof))
+                })
+        });
         self.nodes.retain(|n| !remap.contains_key(&n.id));
     }
 
@@ -1241,6 +1259,13 @@ impl EditModel {
         }
         for l in &mut self.nodal_loads {
             l.0 = r(l.0);
+        }
+        // B3b linear constraints follow node renumbering.
+        for c in &mut self.boundary.linear_constraints {
+            c.slave_node = r(NodeId(c.slave_node)).0;
+            for t in &mut c.terms {
+                t.node = r(NodeId(t.node)).0;
+            }
         }
         self.nodes.sort_by_key(|n| n.id.0);
         self.next_node_id = self.nodes.iter().map(|n| n.id.0 + 1).max().unwrap_or(0);

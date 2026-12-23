@@ -1027,8 +1027,8 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 344 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 344);
+        // All 345 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 345);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
@@ -1284,6 +1284,9 @@ mod tests {
         // deepens Element Beam Loads (moment loads) + load /
         // temperature table notes; -> 134/272/152 (558),
         // commands 343, tables 95 -> 99.
+        // B3a wires Beam End Release dialog (commands 344).
+        // B3b wires Linear Constraints (todo -> partial subset);
+        // -> 134/273/151 (558), commands 345, tables 99 -> 100.
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.

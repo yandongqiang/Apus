@@ -523,6 +523,15 @@ pub(crate) fn show_result_selector(app: &mut ViewportApp, ui: &mut egui::Ui) {
             ui.checkbox(&mut app.display.animate_modes, tr("Animate mode shape"));
         }
     }
+    // B3b: construction-stage warnings (e.g. linear constraints
+    // ignored in stages) surface next to the result list.
+    if let Some(a) = &app.project.analysis
+        && let Some(st) = &a.stages
+    {
+        for w in &st.warnings {
+            ui.label(egui::RichText::new(w).color(text.help).small());
+        }
+    }
     if let Some(label) = app.project.active_result_label() {
         ui.label(
             egui::RichText::new(trf!("Showing {label}", "显示 {label}"))

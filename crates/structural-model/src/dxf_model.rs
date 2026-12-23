@@ -104,7 +104,7 @@ pub fn export_dxf(model: &EditModel, options: DxfOptions, displacements: Option<
         pair(out, 31, &num(b[2]));
     };
     for m in model.members() {
-        let layer = if m.releases.iter().all(|r| *r) {
+        let layer = if m.releases.iter().all(|r| r.is_pin()) {
             "TRUSS"
         } else {
             "BEAMS"
@@ -1211,9 +1211,9 @@ pub fn import_dxf_with(
             section,
             density,
             releases: if kind == LayerKind::Truss {
-                [true; 6]
+                [crate::edit_model::EndFixity::Pin; 6]
             } else {
-                [false; 6]
+                [crate::edit_model::EndFixity::Rigid; 6]
             },
             material,
             section_id,
@@ -1767,7 +1767,7 @@ mod tests {
         let truss = model
             .members()
             .iter()
-            .find(|m| m.releases.iter().all(|r| *r))
+            .find(|m| m.releases.iter().all(|r| r.is_pin()))
             .expect("brace is a truss member");
         assert_eq!(truss.section_id, None);
         assert!(

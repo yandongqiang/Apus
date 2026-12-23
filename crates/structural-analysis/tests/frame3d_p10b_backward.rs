@@ -23,12 +23,12 @@ fn cable() -> FrameSection3D {
 }
 fn truss() -> EndReleases3D {
     EndReleases3D {
-        start_rx: true,
-        start_ry: true,
-        start_rz: true,
-        end_rx: false,
-        end_ry: true,
-        end_rz: true,
+        start_rx: structural_analysis::EndFixity::Pin,
+        start_ry: structural_analysis::EndFixity::Pin,
+        start_rz: structural_analysis::EndFixity::Pin,
+        end_rx: structural_analysis::EndFixity::Rigid,
+        end_ry: structural_analysis::EndFixity::Pin,
+        end_rz: structural_analysis::EndFixity::Pin,
     }
 }
 

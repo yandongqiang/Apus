@@ -1209,6 +1209,17 @@ fn assemble_solver(
     require_pattern: bool,
     warnings: &mut Vec<String>,
 ) -> Result<Assembled, FemError> {
+    if opts.hinges.iter().any(|h| {
+        model
+            .members
+            .get(h.member)
+            .is_some_and(|m| m.releases().array()[h.end * 3 + h.axis].is_spring())
+    }) {
+        warnings.push(
+            "hinge at a semi-rigid (spring) end acts in series with the end spring; yield moment applies to the spring moment (partial)"
+                .into(),
+        );
+    }
     let n_dof = model.n_dof();
     // ---- assemble elastic augmented stiffness (as pushover) ----------
     // Augmented DOFs: hinge springs, then fibre internal nodes
@@ -1672,7 +1683,7 @@ pub fn nonlinear_frame(
                 h.member, h.end, h.axis
             )));
         }
-        let rel = model.members[h.member].releases().array();
+        let rel = model.members[h.member].releases().pin_array();
         if rel[h.end * 3 + h.axis] {
             return Err(FemError::InvalidInput(format!(
                 "hinge {idx}: member {} end {} axis {} is already released (pin) — a hinge spring there carries no moment",
@@ -1726,8 +1737,8 @@ pub fn nonlinear_frame(
                 f.member
             )));
         }
-        let rel = model.members[f.member].releases().array();
-        if rel.iter().any(|&r| r) {
+        let rel = model.members[f.member].releases();
+        if !rel.is_rigid() {
             return Err(FemError::InvalidInput(format!(
                 "fibre {idx}: member {} has end releases — fibre element with releases not supported (partial)",
                 f.member

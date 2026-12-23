@@ -773,7 +773,7 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
                 .collect()
         };
         for mi in wanted {
-            if model.members()[mi].releases.iter().any(|r| *r)
+            if model.members()[mi].releases.iter().any(|r| !r.is_rigid())
                 || fibres
                     .iter()
                     .any(|f: &structural_analysis::FibreAssignment| f.member == mi)

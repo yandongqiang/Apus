@@ -251,7 +251,7 @@ impl FrameModel3D {
             let (pi, pj) =
                 m.flexible_ends(self.nodes[m.node_i].coords(), self.nodes[m.node_j].coords());
             let l = m.length(pi, pj);
-            let local = if m.releases() == super::EndReleases3D::none() {
+            let local = if m.releases().is_rigid() {
                 m.geometric_stiffness_local(n, l)
             } else {
                 let k = m.local_stiffness(pi, pj)?;

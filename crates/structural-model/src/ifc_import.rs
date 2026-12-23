@@ -1489,7 +1489,7 @@ fn build(step: &StepFile, options: &IfcImportOptions) -> (EditModel, IfcPreview)
                 ref_vec,
                 section,
                 density,
-                releases: [false; 6],
+                releases: [crate::edit_model::EndFixity::Rigid; 6],
                 material,
                 section_id,
             });

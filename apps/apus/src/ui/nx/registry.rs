@@ -1027,13 +1027,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 343 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 343);
+        // All 344 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 344);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/343");
+        println!("commands with a Ribbon location: {located}/344");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"

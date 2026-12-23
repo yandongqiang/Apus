@@ -1258,7 +1258,18 @@ impl StagedModel {
                     self.base.nodes[el.node_i].coords(),
                     self.base.nodes[el.node_j].coords(),
                 );
-                let q = el.equivalent_loads_local(l, len);
+                let mut q = el.equivalent_loads_local(l, len);
+                // B3a pitfall 10: the creep-history correction must use
+                // the same condensed equivalent loads as the solve
+                // (pins and semi-rigid springs alike), not the raw
+                // fixed-end vector.
+                if !el.releases().is_rigid() {
+                    let pi = self.base.nodes[el.node_i].coords();
+                    let pj = self.base.nodes[el.node_j].coords();
+                    if let Ok(k_local) = el.local_stiffness(pi, pj) {
+                        q = el.condense_equivalent_loads(q, &k_local);
+                    }
+                }
                 for c in 0..12 {
                     corr[i][c] += q[c];
                 }

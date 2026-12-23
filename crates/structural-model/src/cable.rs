@@ -737,11 +737,24 @@ impl EditModel {
     pub(crate) fn cable_frame_section(
         &self,
         m: &EditMember,
-    ) -> Option<(structural_analysis::FrameSection3D, [bool; 6])> {
+    ) -> Option<(
+        structural_analysis::FrameSection3D,
+        [crate::edit_model::EndFixity; 6],
+    )> {
         let def = self.cable().element(m.id.0)?;
         let mut s = m.section;
         s.set_E(self.cable_linear_modulus(m, def)).ok()?;
-        Some((s, [false, true, true, true, true, true]))
+        Some((
+            s,
+            [
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Pin,
+            ],
+        ))
     }
 
     /// Nodes whose every element is a cable and that have no support:
@@ -1619,8 +1632,28 @@ pub fn suspension_wizard(p: &SuspensionInput) -> Result<EditModel, EditError> {
     // Unsuspended side spans: simply supported girders (vertical-bending
     // hinge at the towers), so their hogging does not unload the hangers.
     if p.side_span > 0.0 {
-        m.set_member_releases(deck_el[di0 - 1], [false, false, false, false, true, false])?;
-        m.set_member_releases(deck_el[di1], [false, true, false, false, false, false])?;
+        m.set_member_releases(
+            deck_el[di0 - 1],
+            [
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Rigid,
+            ],
+        )?;
+        m.set_member_releases(
+            deck_el[di1],
+            [
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+            ],
+        )?;
     }
     // Towers.
     let mut tops = Vec::new();

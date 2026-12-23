@@ -1008,7 +1008,17 @@ pub fn place(
     for gm in &g.members {
         let id = m.add_member(ids[gm.i], ids[gm.j])?;
         if gm.pin_i || gm.pin_j {
-            m.set_member_releases(id, [false, gm.pin_i, gm.pin_i, false, gm.pin_j, gm.pin_j])?;
+            m.set_member_releases(
+                id,
+                [
+                    crate::edit_model::EndFixity::Rigid,
+                    crate::edit_model::EndFixity::from_bool(gm.pin_i),
+                    crate::edit_model::EndFixity::from_bool(gm.pin_i),
+                    crate::edit_model::EndFixity::Rigid,
+                    crate::edit_model::EndFixity::from_bool(gm.pin_j),
+                    crate::edit_model::EndFixity::from_bool(gm.pin_j),
+                ],
+            )?;
         }
         members.push((id, gm.group));
     }
@@ -1460,7 +1470,14 @@ mod tests {
         for (k, gm) in g.members.iter().enumerate() {
             let rel = m.member(rep.members[k]).unwrap().releases;
             assert_eq!(
-                rel == [false, true, true, false, true, true],
+                rel == [
+                    crate::edit_model::EndFixity::Rigid,
+                    crate::edit_model::EndFixity::Pin,
+                    crate::edit_model::EndFixity::Pin,
+                    crate::edit_model::EndFixity::Rigid,
+                    crate::edit_model::EndFixity::Pin,
+                    crate::edit_model::EndFixity::Pin
+                ],
                 gm.group >= TRUSS_VERTICAL
             );
         }

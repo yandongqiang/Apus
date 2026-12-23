@@ -341,3 +341,49 @@ fn plate_demo_run() {
         );
     }
 }
+
+#[test]
+fn frame_k_spring_ends_scale_alpha_not_rigid() {
+    // B3a pitfall 5: semi-rigid ends must not read as rigid in
+    // frame K.  Column + top beam; own-end spring scales alpha by
+    // rho, neighbour-beam spring scales its contribution.
+    use crate::edit_model::EndFixity;
+    let build = |col_fix: EndFixity, beam_fix: EndFixity| {
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(0.0, 0.0, 3.0).unwrap();
+        let c = m.add_node(5.0, 0.0, 3.0).unwrap();
+        let col = m.add_member(a, b).unwrap();
+        let beam = m.add_member(b, c).unwrap();
+        m.set_support(a, SupportSpec::fixed()).unwrap();
+        let mut f = [EndFixity::Rigid; 6];
+        f[4] = col_fix; // column j-end ry (strong plane)
+        f[5] = col_fix;
+        m.set_member_releases(col, f).unwrap();
+        let mut g = [EndFixity::Rigid; 6];
+        g[1] = beam_fix;
+        g[2] = beam_fix;
+        m.set_member_releases(beam, g).unwrap();
+        frame_k(&m, col, true).unwrap()
+    };
+    let rigid = build(EndFixity::Rigid, EndFixity::Rigid);
+    let spring_own = build(EndFixity::Spring(1.0e6), EndFixity::Rigid);
+    let pin_own = build(EndFixity::Pin, EndFixity::Rigid);
+    assert!(pin_own.alpha_x[1] == 0.0);
+    assert!(
+        spring_own.alpha_x[1] > 0.0 && spring_own.alpha_x[1] < rigid.alpha_x[1],
+        "own spring alpha {} vs rigid {}",
+        spring_own.alpha_x[1],
+        rigid.alpha_x[1]
+    );
+    assert!(spring_own.kx > rigid.kx, "softer end -> larger K");
+    let spring_beam = build(EndFixity::Rigid, EndFixity::Spring(1.0e6));
+    let pin_beam = build(EndFixity::Rigid, EndFixity::Pin);
+    assert!(
+        spring_beam.alpha_x[1] < rigid.alpha_x[1] && spring_beam.alpha_x[1] > pin_beam.alpha_x[1],
+        "beam spring alpha {} rigid {} pin {}",
+        spring_beam.alpha_x[1],
+        rigid.alpha_x[1],
+        pin_beam.alpha_x[1]
+    );
+}

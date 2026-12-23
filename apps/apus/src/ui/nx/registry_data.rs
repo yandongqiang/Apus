@@ -560,7 +560,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Release / Offset",
                         &[
-                            part("Beam End Release", C::SwitchModule(M::Model), 4, "rotational releases (pins) only, no partial fixity"),
+                            part("Beam End Release", C::Boundary(Bt::BeamEndRelease), 2, "rotational rigid/pin/semi-rigid spring ends (B3a, bulk dialog + inspector + AI); translational/warping releases unsupported, spring rotation not displayed, MGT spring values warn-and-degrade (partial)"),
                             done("Beam End Offsets", C::Boundary(Bt::EndOffset)).note("element-axis lengths or global vectors (rigid end zones)"),
                             todo("Plate End Release", 9),
                         ],

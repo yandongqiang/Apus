@@ -596,7 +596,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
         for (mi, m) in model.members().iter().enumerate() {
             for end in 0..2 {
                 for axis in 1..=2 {
-                    if m.releases[end * 3 + axis] {
+                    if m.releases[end * 3 + axis].is_pin() {
                         skipped += 1;
                         continue;
                     }
@@ -641,7 +641,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
                 ));
                 continue;
             }
-            if model.members()[mi].releases[end * 3 + axis] {
+            if model.members()[mi].releases[end * 3 + axis].is_pin() {
                 warnings.push(trf!(
                     "hinge assignment: member {} end {} axis {} is released (pin) — skipped",
                     "铰指定：单元 {} 端 {} 轴 {} 已释放（铰接）——已跳过",
@@ -723,7 +723,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
             if fibres.iter().any(|f: &FibreAssignment| f.member == mi) {
                 continue;
             }
-            if model.members()[mi].releases.iter().any(|r| *r) {
+            if model.members()[mi].releases.iter().any(|r| !r.is_rigid()) {
                 skipped_release += 1;
                 continue;
             }

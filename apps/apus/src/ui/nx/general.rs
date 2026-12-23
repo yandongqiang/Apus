@@ -491,16 +491,15 @@ impl ViewportApp {
 }
 
 fn len_row(ui: &mut egui::Ui, label: &str, v: &mut f64, def: f64, units: UnitSystem) {
-    ui.label(trs(label));
-    ui.add(
-        unit_drag(v, units, Quantity::Length)
-            .speed(0.05 * units.factor(Quantity::Length))
-            .range(1e-6..=1e6),
-    );
-    if theme::reset_button(ui, *v != def) {
+    if theme::grid_row(ui, label, *v != def, None, |ui| {
+        ui.add(
+            unit_drag(v, units, Quantity::Length)
+                .speed(0.05 * units.factor(Quantity::Length))
+                .range(1e-6..=1e6),
+        );
+    }) {
         *v = def;
     }
-    ui.end_row();
 }
 
 fn int_row(
@@ -510,12 +509,11 @@ fn int_row(
     def: u32,
     range: std::ops::RangeInclusive<u32>,
 ) {
-    ui.label(trs(label));
-    ui.add(egui::DragValue::new(v).range(range));
-    if theme::reset_button(ui, *v != def) {
+    if theme::grid_row(ui, label, *v != def, None, |ui| {
+        ui.add(egui::DragValue::new(v).range(range));
+    }) {
         *v = def;
     }
-    ui.end_row();
 }
 
 fn list_row(ui: &mut egui::Ui, label: &str, text: &mut String, def: &str, units: UnitSystem) {
@@ -571,12 +569,11 @@ fn kind_row(
 }
 
 fn check_row(ui: &mut egui::Ui, label: &str, v: &mut bool, def: bool) {
-    ui.label(trs(label));
-    ui.checkbox(v, "");
-    if theme::reset_button(ui, *v != def) {
+    if theme::grid_row(ui, label, *v != def, None, |ui| {
+        ui.checkbox(v, "");
+    }) {
         *v = def;
     }
-    ui.end_row();
 }
 
 fn inputs_ui(ui: &mut egui::Ui, d: &mut GenDraft, units: UnitSystem) {

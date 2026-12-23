@@ -366,6 +366,13 @@ fn row(ui: &mut egui::Ui, app: &mut ViewportApp, index: usize, cmd: Command) -> 
         app.nav.toggle_favorite(&cmd.id());
         app.persist_settings();
     }
+    // U3a row icon: match on the English label (the localised label
+    // would never match lucide::for_label's English keywords in ZH).
+    if let Some(name) = super::lucide::for_label(&cmd.label_en())
+        && let Some(img) = super::lucide::image(name, label_color, 14.0)
+    {
+        child.add(img);
+    }
     let mut text = cmd.label();
     if !enabled {
         text.push_str(&trf!("  (unavailable)", "（不可用）"));

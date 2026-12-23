@@ -2257,8 +2257,16 @@ pub fn editable_table(
         |ui, r, c| {
             let (id, cells) = row_at(view[r]);
             if c == n_cols - 1 {
+                let del_btn = match crate::ui::lucide::image(
+                    "trash-2",
+                    ui.visuals().text_color(),
+                    theme::ICON_SIZE,
+                ) {
+                    Some(img) => egui::Button::image(img).small(),
+                    None => egui::Button::new(tr("Del")).small(),
+                };
                 if ui
-                    .add_enabled(!locked, egui::Button::new(tr("Del")).small())
+                    .add_enabled(!locked, del_btn)
                     .on_hover_text(tr("Delete row"))
                     .on_disabled_hover_text(tr(crate::ui::jobs::LOCK_REASON))
                     .clicked()

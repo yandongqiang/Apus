@@ -802,7 +802,16 @@ pub fn table_view(app: &mut ViewportApp, ui: &mut egui::Ui) {
                                 _ => theme::accent(app.dark_mode),
                             });
                         }
-                        let resp = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+                        // U3a: numeric cells right-aligned (mono digits
+                        // line up); text cells stay left.
+                        let resp = if value.is_some() {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+                            })
+                            .inner
+                        } else {
+                            ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+                        };
                         if resp.clicked() {
                             row_click =
                                 Some((orig, ui.input(|i| i.modifiers.ctrl || i.modifiers.command)));

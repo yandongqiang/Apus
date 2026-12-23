@@ -1810,6 +1810,50 @@ pub fn show_panel(app: &mut ViewportApp, ui: &mut egui::Ui) {
         .show(ui, |ui| show_panel_body(app, ui));
 }
 
+/// One chat bubble (U3a, render only): user right-aligned on an
+/// accent-tinted fill, assistant left on faint background, system /
+/// result centred small text.  Flow (preview/confirm/undo, context
+/// preview, key storage) is untouched.
+fn chat_bubble(ui: &mut egui::Ui, role: &str, text: &str) {
+    let max_w = (ui.available_width() * 0.85).max(80.0);
+    match role {
+        "user" => {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                egui::Frame::new()
+                    .fill(theme::accent_alpha(ui.visuals().dark_mode, 46))
+                    .corner_radius(10.0)
+                    .inner_margin(egui::Margin::symmetric(9, 6))
+                    .show(ui, |ui| {
+                        ui.set_max_width(max_w);
+                        ui.label(theme::small(tr("You")).color(ui.visuals().weak_text_color()));
+                        ui.label(theme::body(text.to_string()));
+                    });
+            });
+        }
+        "assistant" => {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                egui::Frame::new()
+                    .fill(ui.visuals().faint_bg_color)
+                    .corner_radius(10.0)
+                    .inner_margin(egui::Margin::symmetric(9, 6))
+                    .show(ui, |ui| {
+                        ui.set_max_width(max_w);
+                        ui.label(theme::small(tr("AI")).color(ui.visuals().weak_text_color()));
+                        ui.label(theme::body(text.to_string()));
+                    });
+            });
+        }
+        _ => {
+            ui.vertical_centered(|ui| {
+                ui.set_max_width(max_w);
+                ui.label(theme::small(tr("Result")).color(ui.visuals().weak_text_color()));
+                ui.label(theme::small(text.to_string()));
+            });
+        }
+    }
+    ui.add_space(6.0);
+}
+
 fn show_panel_body(app: &mut ViewportApp, ui: &mut egui::Ui) {
     // Long chat / preview lines must wrap inside the (narrow) pane.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
@@ -1830,13 +1874,13 @@ fn show_panel_body(app: &mut ViewportApp, ui: &mut egui::Ui) {
         app.open_preferences(crate::ui::preferences::PrefSection::Ai);
     }
     // Context toggle + exact preview of what will be sent.
-    ui.horizontal_wrapped(|ui| {
-        ui.checkbox(
-            &mut app.ai.include_context,
-            tr("Send model summary as context"),
-        );
-        ui.checkbox(&mut app.ai.show_context, tr("Preview context"));
-    });
+    // U3a: one checkbox per row — side-by-side clipped at the
+    // narrow right-panel width (1200px screenshot check).
+    ui.checkbox(
+        &mut app.ai.include_context,
+        tr("Send model summary as context"),
+    );
+    ui.checkbox(&mut app.ai.show_context, tr("Preview context"));
     if app.ai.show_context {
         let preview = ai::user_message(
             app.project.model.as_ref(),
@@ -1912,14 +1956,7 @@ fn show_panel_body(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 )));
             }
             for entry in &app.ai.history {
-                let who = match entry.role {
-                    "user" => tr("You"),
-                    "assistant" => tr("AI"),
-                    _ => tr("Result"),
-                };
-                ui.label(theme::small(who));
-                ui.label(theme::body(entry.text.clone()));
-                ui.add_space(4.0);
+                chat_bubble(ui, entry.role, &entry.text);
             }
             if app.ai.busy() {
                 ui.horizontal(|ui| {
@@ -1927,8 +1964,8 @@ fn show_panel_body(app: &mut ViewportApp, ui: &mut egui::Ui) {
                     ui.label(tr("Waiting for the provider…"));
                 });
                 if !app.ai.streaming_text.is_empty() {
-                    ui.label(theme::small(tr("AI")));
-                    ui.label(theme::body(app.ai.streaming_text.clone()));
+                    let streaming = app.ai.streaming_text.clone();
+                    chat_bubble(ui, "assistant", &streaming);
                 }
             }
         });
@@ -1942,25 +1979,38 @@ fn show_panel_body(app: &mut ViewportApp, ui: &mut egui::Ui) {
             plan.title.clone()
         )));
         for (i, step) in plan.steps.iter().enumerate() {
-            let mark = match step.status {
-                AiStepStatus::Pending => "○",
-                AiStepStatus::AwaitingConfirm => "◐",
-                AiStepStatus::Done => "●",
-                AiStepStatus::Skipped => "↷",
-                AiStepStatus::Failed => "✗",
-                AiStepStatus::RolledBack => "R",
+            // U3a plan-step card row: status colour dot + title.
+            let dot = match step.status {
+                AiStepStatus::Pending => ui.visuals().weak_text_color(),
+                AiStepStatus::AwaitingConfirm => theme::partial_color(ui.visuals().dark_mode),
+                AiStepStatus::Done => theme::verified_color(ui.visuals().dark_mode),
+                AiStepStatus::Skipped => ui.visuals().weak_text_color(),
+                AiStepStatus::Failed => theme::ERROR_C,
+                AiStepStatus::RolledBack => theme::partial_color(ui.visuals().dark_mode),
             };
             let title = if step.title.trim().is_empty() {
                 trf!("Step {}", "第 {} 步", i + 1)
             } else {
                 step.title.clone()
             };
-            ui.label(theme::body(format!(
-                "{mark} {}. {title} ({} {})",
-                i + 1,
-                step.commands.len(),
-                tr("commands")
-            )));
+            egui::Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                        ui.painter().circle_filled(rect.center(), 4.0, dot);
+                        ui.label(theme::body(format!(
+                            "{}. {title} ({} {})",
+                            i + 1,
+                            step.commands.len(),
+                            tr("commands")
+                        )));
+                    });
+                });
+            ui.add_space(3.0);
         }
         if !plan.revision_log.is_empty() {
             ui.label(theme::small(tr("Plan revision log")));
@@ -2056,18 +2106,41 @@ fn show_panel_body(app: &mut ViewportApp, ui: &mut egui::Ui) {
     // Pending preview-confirm.
     if let Some(pending) = &app.ai.pending {
         ui.separator();
-        ui.label(theme::header(tr("Proposed changes (not applied yet)")));
-        for line in &pending.lines {
-            ui.label(theme::body(format!("• {line}")));
+        // U3a proposal card (render only; confirm/discard flow and
+        // one-step undo unchanged, no Enter-to-confirm).
+        let lines = pending.lines.clone();
+        let mut confirm = false;
+        let mut discard = false;
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.label(theme::header(tr("Proposed changes (not applied yet)")));
+                for line in &lines {
+                    ui.label(theme::body(format!("\u{2022} {line}")));
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let dark = ui.visuals().dark_mode;
+                    let confirm_btn = egui::Button::new(
+                        egui::RichText::new(tr("Confirm and apply")).color(theme::on_accent(dark)),
+                    )
+                    .fill(theme::accent(dark));
+                    if ui.add(confirm_btn).clicked() {
+                        confirm = true;
+                    }
+                    if ui.button(tr("Discard")).clicked() {
+                        discard = true;
+                    }
+                });
+            });
+        if confirm {
+            app.ai_confirm_pending();
         }
-        ui.horizontal(|ui| {
-            if ui.button(tr("Confirm and apply")).clicked() {
-                app.ai_confirm_pending();
-            }
-            if ui.button(tr("Discard")).clicked() {
-                app.ai_discard_pending();
-            }
-        });
+        if discard {
+            app.ai_discard_pending();
+        }
     }
     ui.separator();
     // Screenshot attachment (round 3): thumbnail preview +

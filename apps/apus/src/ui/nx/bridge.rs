@@ -215,32 +215,28 @@ fn build_preview(
 // ── Row helpers (label | value | reset | source) ─────────────────────────
 
 fn len_row(ui: &mut egui::Ui, label: &str, v: &mut f64, def: f64, units: UnitSystem) {
-    ui.label(trs(label));
-    ui.add(
-        unit_drag(v, units, Quantity::Length)
-            .speed(0.05 * units.factor(Quantity::Length))
-            .range(-1e5..=1e5),
-    );
-    if theme::reset_button(ui, *v != def) {
+    if theme::grid_row(ui, label, *v != def, Some("wizard default"), |ui| {
+        ui.add(
+            unit_drag(v, units, Quantity::Length)
+                .speed(0.05 * units.factor(Quantity::Length))
+                .range(-1e5..=1e5),
+        );
+    }) {
         *v = def;
     }
-    ui.label(theme::small(tr("wizard default")));
-    ui.end_row();
 }
 
 fn num_row(ui: &mut egui::Ui, label: &str, v: &mut f64, def: f64, speed: f64, suffix: &str) {
-    ui.label(trs(label));
-    ui.add(
-        egui::DragValue::new(v)
-            .speed(speed)
-            .range(-1e9..=1e9)
-            .suffix(suffix),
-    );
-    if theme::reset_button(ui, *v != def) {
+    if theme::grid_row(ui, label, *v != def, Some("wizard default"), |ui| {
+        ui.add(
+            egui::DragValue::new(v)
+                .speed(speed)
+                .range(-1e9..=1e9)
+                .suffix(suffix),
+        );
+    }) {
         *v = def;
     }
-    ui.label(theme::small(tr("wizard default")));
-    ui.end_row();
 }
 
 fn int_row(
@@ -250,23 +246,19 @@ fn int_row(
     def: u32,
     range: std::ops::RangeInclusive<u32>,
 ) {
-    ui.label(trs(label));
-    ui.add(egui::DragValue::new(v).range(range));
-    if theme::reset_button(ui, *v != def) {
+    if theme::grid_row(ui, label, *v != def, Some("wizard default"), |ui| {
+        ui.add(egui::DragValue::new(v).range(range));
+    }) {
         *v = def;
     }
-    ui.label(theme::small(tr("wizard default")));
-    ui.end_row();
 }
 
 fn check_row(ui: &mut egui::Ui, label: &str, v: &mut bool, def: bool) {
-    ui.label(trs(label));
-    ui.checkbox(v, "");
-    if theme::reset_button(ui, *v != def) {
+    if theme::grid_row(ui, label, *v != def, Some("wizard default"), |ui| {
+        ui.checkbox(v, "");
+    }) {
         *v = def;
     }
-    ui.label(theme::small(tr("wizard default")));
-    ui.end_row();
 }
 
 fn spans_row(ui: &mut egui::Ui, text: &mut String, def_spans: &[f64], units: UnitSystem) {

@@ -82,12 +82,18 @@ pub fn show_ribbon(app: &mut ViewportApp, root: &mut egui::Ui) {
                     file_button(app, ui);
                     // 首页 (start page) — chrome button, not a registry
                     // command, so the 301-command registry is unchanged.
-                    let home = egui::RichText::new(trf!("Start", "首页")).size(theme::TEXT_BODY);
-                    if ui
-                        .add(
-                            egui::Button::selectable(app.start_open, home)
-                                .min_size(egui::vec2(0.0, TAB_H)),
-                        )
+                    let home = if app.start_open {
+                        theme::bold(trf!("Start", "首页"))
+                    } else {
+                        egui::RichText::new(trf!("Start", "首页")).size(theme::TEXT_BODY)
+                    };
+                    let home_resp = ui.add(
+                        egui::Button::new(home)
+                            .frame(false)
+                            .min_size(egui::vec2(0.0, TAB_H)),
+                    );
+                    tab_underline(ui, &home_resp, app.start_open);
+                    if home_resp
                         .on_hover_text(trf!(
                             "Start page: recent files, samples, wizards",
                             "开始页：最近文件、示例模型、向导"
@@ -118,10 +124,15 @@ pub fn show_ribbon(app: &mut ViewportApp, root: &mut egui::Ui) {
                             if last_stage.is_some() {
                                 ui.separator();
                             }
-                            ui.label(
-                                theme::small(trs(stage.label()))
-                                    .color(ui.visuals().weak_text_color()),
-                            );
+                            // U3a: skip the stage label when it just
+                            // repeats the group's first tab name
+                            // （荷载 荷载 / 分析 分析 / 设计 设计 / 结果 结果）.
+                            if trs(stage.label()) != trs(tab.name) {
+                                ui.label(
+                                    theme::small(trs(stage.label()))
+                                        .color(ui.visuals().weak_text_color()),
+                                );
+                            }
                             last_stage = Some(stage);
                         }
                         let selected = app.nx_tab == i;
@@ -130,13 +141,13 @@ pub fn show_ribbon(app: &mut ViewportApp, root: &mut egui::Ui) {
                         } else {
                             egui::RichText::new(trs(tab.name)).size(theme::TEXT_BODY)
                         };
-                        if ui
-                            .add(
-                                egui::Button::selectable(selected, text)
-                                    .min_size(egui::vec2(0.0, TAB_H)),
-                            )
-                            .clicked()
-                        {
+                        let tab_resp = ui.add(
+                            egui::Button::new(text)
+                                .frame(false)
+                                .min_size(egui::vec2(0.0, TAB_H)),
+                        );
+                        tab_underline(ui, &tab_resp, selected);
+                        if tab_resp.clicked() {
                             if app.nx_tab != i {
                                 app.nx_mode = 0;
                             }
@@ -474,6 +485,22 @@ fn mode_counts(m: &registry::NxMode) -> (usize, usize, usize) {
     c
 }
 
+/// U3a selected-tab marker: brand-orange underline under a frameless
+/// tab button (replaces the blue selectable block; the File button
+/// keeps its accent fill).
+fn tab_underline(ui: &egui::Ui, resp: &egui::Response, selected: bool) {
+    if selected && ui.is_rect_visible(resp.rect) {
+        let y = resp.rect.bottom() - 1.0;
+        ui.painter().line_segment(
+            [
+                egui::pos2(resp.rect.left() + 2.0, y),
+                egui::pos2(resp.rect.right() - 2.0, y),
+            ],
+            egui::Stroke::new(2.0_f32, theme::brand_orange(ui.visuals().dark_mode)),
+        );
+    }
+}
+
 /// The application button (Civil NX's File / application menu).
 fn file_button(app: &mut ViewportApp, ui: &mut egui::Ui) {
     let accent = theme::accent(app.dark_mode);
@@ -528,7 +555,8 @@ fn panel_group(app: &mut ViewportApp, ui: &mut egui::Ui, tab: &str, p: &NxPanel)
     });
 }
 
-/// Panel caption centred under a block of `width` (without claiming the
+/// Panel caption left-aligned under a block of `width` (U3a: centred
+/// captions floated on narrow panels) (without claiming the
 /// whole row, which would push the next panels off-screen).
 fn caption_under(ui: &mut egui::Ui, caption: &str, width: f32) {
     let text = egui::RichText::new(trs(caption))
@@ -536,7 +564,7 @@ fn caption_under(ui: &mut egui::Ui, caption: &str, width: f32) {
         .color(ui.visuals().weak_text_color());
     ui.allocate_ui_with_layout(
         egui::vec2(width, CAPTION_SIZE + 4.0),
-        egui::Layout::top_down(egui::Align::Center),
+        egui::Layout::top_down(egui::Align::Min),
         |ui| {
             ui.set_max_width(width);
             ui.add(egui::Label::new(text).truncate());
@@ -712,17 +740,23 @@ pub(crate) fn status_marker(
 pub(crate) fn activate(app: &mut ViewportApp, ctx: &egui::Context, path: String, item: NxItem) {
     match (item.status, item.command) {
         (Status::Done | Status::Partial, Some(cmd)) => {
-            // U2 deep link: remember which section of the shared
-            // dialog this label targets; the dialog host shows it
-            // as a banner (per-dialog scroll-to-section is partial).
-            let section = if item.section.is_empty() {
-                item.label
+            // U2 deep link, U3a noise fix: only remember a section
+            // hint when several labels share this dialog (or the item
+            // carries an explicit section); a single-label command
+            // must not raise a banner the user has to dismiss.
+            // Per-dialog scroll-to-section stays partial (U3b).
+            if !item.section.is_empty() || registry::command_label_count(cmd) >= 2 {
+                let section = if item.section.is_empty() {
+                    item.label
+                } else {
+                    item.section
+                };
+                ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::unique("nx_section_hint"), section.to_string())
+                });
             } else {
-                item.section
-            };
-            ctx.data_mut(|d| {
-                d.insert_temp(egui::Id::unique("nx_section_hint"), section.to_string())
-            });
+                ctx.data_mut(|d| d.remove::<String>(egui::Id::unique("nx_section_hint")));
+            }
             app.execute_command(cmd, ctx)
         }
         (Status::Partial, None) => {

@@ -80,6 +80,13 @@ pub fn show_ex(
     tb.header(row_h, |mut h| {
         for (c, t) in header.iter().enumerate() {
             h.col(|ui| {
+                // U3a: header background so the pinned header reads as
+                // a band above the striped body.
+                ui.painter().rect_filled(
+                    ui.max_rect(),
+                    0.0,
+                    ui.visuals().widgets.noninteractive.bg_fill,
+                );
                 let mark = sort_marks.get(c).copied().flatten();
                 let label = match mark {
                     Some((prio, false)) => format!("{} \u{25b2}{prio}", trs(t.as_str())),

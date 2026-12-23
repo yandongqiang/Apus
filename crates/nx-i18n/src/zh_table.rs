@@ -4143,6 +4143,10 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Right", "右视"),
     ("Right drag: pan", "右键拖动：平移"),
     ("Right panel (Ctrl+I)", "右侧面板（Ctrl+I）"),
+    (
+        "Right-click to open the table for details",
+        "右键打开表格查看详细数据",
+    ),
     ("Right-click: context menu", "右键单击：右键菜单"),
     ("Rigid Link", "刚性连接"),
     ("Rigid Link Table", "刚性连接表格"),
@@ -4734,6 +4738,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Tables", "表格"),
     ("Tag", "标签"),
     ("Tapered", "变截面"),
+    ("Tapered Groups", "变截面组"),
     ("Tapered Groups ({})", "变截面组（{}）"),
     ("Tapered Section Group", "变截面组"),
     ("Tapered Section Group 'TG1'", "变截面组 'TG1'"),

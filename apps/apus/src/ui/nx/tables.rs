@@ -150,16 +150,21 @@ pub fn toolbar(
         } else {
             tr("Filter…").to_string()
         };
-        if ui.button(filter_label).clicked() {
+        let filter_badge = if active > 0 {
+            active.to_string()
+        } else {
+            String::new()
+        };
+        if theme::icon_button(ui, "filter", &filter_label, &filter_badge).clicked() {
             app.table_ui.filter_open = true;
         }
-        if active > 0 && ui.button(tr("Clear filters")).clicked() {
+        if active > 0 && theme::icon_button(ui, "x", tr("Clear filters"), "").clicked() {
             prefs.clear_filters();
         }
-        if !prefs.sort.is_empty() && ui.button(tr("Clear sort")).clicked() {
+        if !prefs.sort.is_empty() && theme::icon_button(ui, "x", tr("Clear sort"), "").clicked() {
             prefs.sort.clear();
         }
-        if ui.button(tr("Columns…")).clicked() {
+        if theme::icon_button(ui, "list", tr("Columns…"), "").clicked() {
             app.table_ui.columns_open = true;
         }
         let group_label = if prefs.group_by.is_some() {
@@ -167,7 +172,14 @@ pub fn toolbar(
         } else {
             tr("Group…").to_string()
         };
-        if ui.button(group_label).clicked() {
+        if theme::icon_button(
+            ui,
+            "group",
+            &group_label,
+            if prefs.group_by.is_some() { "●" } else { "" },
+        )
+        .clicked()
+        {
             app.table_ui.group_open = true;
         }
         let cond_label = if prefs.cond_rules.is_empty() {
@@ -175,10 +187,15 @@ pub fn toolbar(
         } else {
             trf!("Format… ({})", "格式…（{}）", prefs.cond_rules.len())
         };
-        if ui.button(cond_label).clicked() {
+        let cond_badge = if prefs.cond_rules.is_empty() {
+            String::new()
+        } else {
+            prefs.cond_rules.len().to_string()
+        };
+        if theme::icon_button(ui, "palette", &cond_label, &cond_badge).clicked() {
             app.table_ui.cond_open = true;
         }
-        if ui.button(tr("Export…")).clicked() {
+        if theme::icon_button(ui, "download", tr("Export…"), "").clicked() {
             let ext = "csv";
             app.table_ui.export = Some(ExportDraft {
                 scope: if selected.is_empty() {
@@ -196,15 +213,21 @@ pub fn toolbar(
                 error: None,
             });
         }
+        let copy_label = trf!(
+            "Copy selected rows (TSV, {})",
+            "复制所选行（TSV，{} 行）",
+            selected.len()
+        );
+        let copy_btn =
+            match crate::ui::lucide::image("copy", ui.visuals().text_color(), theme::ICON_SIZE) {
+                Some(img) => {
+                    egui::Button::image_and_text(img, theme::small(selected.len().to_string()))
+                }
+                None => egui::Button::new(theme::small(copy_label.clone())),
+            };
         let copy = ui
-            .add_enabled(
-                !selected.is_empty(),
-                egui::Button::new(trf!(
-                    "Copy selected rows (TSV, {})",
-                    "复制所选行（TSV，{} 行）",
-                    selected.len()
-                )),
-            )
+            .add_enabled(!selected.is_empty(), copy_btn)
+            .on_hover_text(copy_label)
             .on_hover_text(tr(
                 "Copy the selected rows with the header row, tab-separated, for pasting into Excel",
             ))
@@ -228,7 +251,8 @@ pub fn toolbar(
                 selected.len()
             )));
         }
-        if !selected.is_empty() && ui.button(tr("Clear selection")).clicked() {
+        if !selected.is_empty() && theme::icon_button(ui, "x", tr("Clear selection"), "").clicked()
+        {
             app.table_ui.selected.remove(kind.key());
         }
         ui.label(

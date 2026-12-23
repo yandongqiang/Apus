@@ -238,6 +238,27 @@ impl EditModel {
                 })
                 .map_err(build)?;
         }
+        // B2b general links (spring types): expand right after the
+        // manual elastic links (the one-way registry's link-index
+        // invariant), before seismic devices.  General → Linear,
+        // Comp./Tens.-only → the B2a one-way iteration.
+        for l in &b.general_links {
+            let Some(p) = b.general_link_property(l.property_id) else {
+                continue; // validate() rejects this; never silently invent
+            };
+            let Some(kind) = p.kind.spring_kind() else {
+                continue; // Rigid expands in the rigid segment below
+            };
+            model
+                .add_link(Link3D::Elastic {
+                    node_i: idx(l.node_i)?,
+                    node_j: idx(l.node_j)?,
+                    k: p.k,
+                    ref_vec: l.ref_vec,
+                    only: kind.to_solver(),
+                })
+                .map_err(build)?;
+        }
         for d in &b.seismic_devices {
             // F3: equivalent-linear stiffness at the design
             // displacement (partial: bilinear backbone is in the
@@ -262,6 +283,23 @@ impl EditModel {
                     })
                     .map_err(build)?;
             }
+        }
+        // B2b general links (Rigid type): exact master–slave
+        // constraint, i = master, j = slave, property DOF mask.
+        for l in &b.general_links {
+            let Some(p) = b.general_link_property(l.property_id) else {
+                continue;
+            };
+            if p.kind.spring_kind().is_some() {
+                continue;
+            }
+            model
+                .add_link(Link3D::Rigid {
+                    master: idx(l.node_i)?,
+                    slave: idx(l.node_j)?,
+                    dofs: p.dofs,
+                })
+                .map_err(build)?;
         }
         for o in &b.end_offsets {
             let Some(mi) = self.members.iter().position(|m| m.id.0 == o.member) else {

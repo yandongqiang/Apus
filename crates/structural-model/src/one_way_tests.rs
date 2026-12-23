@@ -745,3 +745,307 @@ fn old_file_switch_off_is_respected() {
     let an = compute_analysis(&back, SolverBackend::default()).unwrap();
     assert!(an.one_way.switch_off && an.one_way.cases.is_empty());
 }
+
+// ── B2b general links (named property layer) ─────────────────────────
+
+use crate::boundary::{GeneralLink, GeneralLinkKind, GeneralLinkProperty};
+
+fn gl_property(id: u32, name: &str, kind: GeneralLinkKind, k: [f64; 6]) -> GeneralLinkProperty {
+    GeneralLinkProperty {
+        id,
+        name: name.to_string(),
+        kind,
+        k,
+        dofs: [true; 6],
+    }
+}
+
+/// Anchor a (fixed) — free node b (Ux only), parallel linear point
+/// spring SDx = K at b, and ONE one-way object between a and b:
+/// either a Comp.-only general link (property "GL1") or the
+/// equivalent Comp.-only elastic link.  No other one-way object
+/// exists, so the iteration can only start if the general link is
+/// registered (B2b addendum guard).
+fn comp_only_link_model(general: bool, fx: f64) -> (EditModel, NodeId, NodeId) {
+    let (mut m, a, b) = anchor_and_node([true, false, false, false, false, false]);
+    m.edit_boundary(|bd| {
+        bd.point_springs.push(ps(b, sdx(K), SpringKind::Linear));
+        if general {
+            bd.general_link_properties.push(gl_property(
+                1,
+                "GL1",
+                GeneralLinkKind::CompressionOnly,
+                sdx(K),
+            ));
+            bd.next_general_link_property_id = 2;
+            bd.general_links.push(GeneralLink {
+                id: 1,
+                node_i: a.0,
+                node_j: b.0,
+                property_id: 1,
+                ref_vec: [0.0, 0.0, 1.0],
+            });
+            bd.next_general_link_id = 2;
+        } else {
+            bd.elastic_links.push(ElasticLink {
+                id: 1,
+                node_i: a.0,
+                node_j: b.0,
+                k: sdx(K),
+                ref_vec: [0.0, 0.0, 1.0],
+                kind: SpringKind::CompressionOnly,
+            });
+        }
+    })
+    .unwrap();
+    load(
+        &mut m,
+        b,
+        NodalLoadSpec {
+            fx,
+            ..Default::default()
+        },
+    );
+    (m, a, b)
+}
+
+#[test]
+fn b2b_only_comp_only_general_link_iterates_like_elastic() {
+    // Tension +100 kN: δ > 0, the comp.-only link releases, only
+    // the parallel linear spring holds b: u = 100 kN / 1e7 = 10 mm.
+    let (m, _a, b) = comp_only_link_model(true, 1.0e5);
+    assert!(m.has_one_way_flags());
+    let an = compute_analysis(&m, SolverBackend::default()).unwrap();
+    assert!(
+        an.one_way.iterated,
+        "iteration must start: {:?}",
+        an.one_way
+    );
+    let released = an.one_way.released_of(an.cases[0].case.0).unwrap();
+    assert_eq!(released.len(), 1, "{released:?}");
+    assert_eq!(released[0].source, OneWaySource::GeneralLink);
+    assert_eq!(released[0].name, "GL1");
+    assert!(
+        released[0].location().contains("GL1"),
+        "{}",
+        released[0].location()
+    );
+    let u_gl = u(&an, 1, 0);
+    println!("B2b bench comp-only GL tension u = {:.6} m", u_gl);
+    assert!(rel(u_gl, 0.010) < 1e-3, "u={u_gl}");
+    // Equivalent elastic link: bit-identical displacement.
+    let (m2, _a2, _b2) = comp_only_link_model(false, 1.0e5);
+    let an2 = compute_analysis(&m2, SolverBackend::default()).unwrap();
+    assert_eq!(u_gl, u(&an2, 1, 0), "general == elastic, bit-identical");
+    let _ = b;
+    // Compression −100 kN: link active, two springs: u = −5 mm.
+    let (m3, _a3, _b3) = comp_only_link_model(true, -1.0e5);
+    let an3 = compute_analysis(&m3, SolverBackend::default()).unwrap();
+    let u3 = u(&an3, 1, 0);
+    println!("B2b bench comp-only GL compression u = {:.6} m", u3);
+    assert!(rel(u3, -0.005) < 1e-3, "u={u3}");
+    assert!(
+        an3.one_way
+            .released_of(an3.cases[0].case.0)
+            .is_none_or(|r| r.is_empty())
+    );
+    // Switch off: warning must name the general link class.
+    let (mut m4, _a4, _b4) = comp_only_link_model(true, 1.0e5);
+    m4.edit_boundary(|bd| bd.one_way_control.enabled = false)
+        .unwrap();
+    let an4 = compute_analysis(&m4, SolverBackend::default()).unwrap();
+    assert!(an4.one_way.switch_off);
+    assert!(
+        an4.one_way
+            .messages()
+            .iter()
+            .any(|(_, t)| t.contains("General link") || t.contains("一般连接")),
+        "{:?}",
+        an4.one_way.messages()
+    );
+}
+
+#[test]
+fn b2b_property_edit_changes_every_assignment() {
+    // Two free nodes, each held only by a general link of the same
+    // property (SDx = K); F = 100 kN each: u = 10 mm.  Doubling
+    // the property stiffness halves both displacements at once.
+    let mut m = EditModel::new();
+    let mut free = Vec::new();
+    let mut anchors = Vec::new();
+    for y in [0.0, 2.0] {
+        let a = m.add_node(0.0, y, 0.0).unwrap();
+        m.set_support(a, SupportSpec::fixed()).unwrap();
+        anchors.push(a);
+        let b = m.add_node(1.0, y, 0.0).unwrap();
+        let e = m.add_member(a, b).unwrap();
+        m.set_member_section(e, 2.0e11, 8.0e10, 1e-12, 1e-14, 1e-14, 1e-14)
+            .unwrap();
+        m.set_support(
+            b,
+            SupportSpec::custom([None, Some(0.0), Some(0.0), Some(0.0), Some(0.0), Some(0.0)]),
+        )
+        .unwrap();
+        load(
+            &mut m,
+            b,
+            NodalLoadSpec {
+                fx: 1.0e5,
+                ..Default::default()
+            },
+        );
+        free.push(b);
+    }
+    m.edit_boundary(|bd| {
+        bd.general_link_properties
+            .push(gl_property(1, "GL", GeneralLinkKind::General, sdx(K)));
+        bd.next_general_link_property_id = 2;
+        for (n, (&a, &b)) in anchors.iter().zip(&free).enumerate() {
+            bd.general_links.push(GeneralLink {
+                id: n as u32 + 1,
+                node_i: a.0,
+                node_j: b.0,
+                property_id: 1,
+                ref_vec: [0.0, 0.0, 1.0],
+            });
+        }
+        bd.next_general_link_id = 3;
+    })
+    .unwrap();
+    let an = compute_analysis(&m, SolverBackend::default()).unwrap();
+    let (u1, u2) = (u(&an, 1, 0), u(&an, 3, 0));
+    println!("B2b bench property k=K u = {u1:.6} / {u2:.6} m");
+    assert!(rel(u1, 0.010) < 1e-3 && rel(u2, 0.010) < 1e-3);
+    m.edit_boundary(|bd| bd.general_link_properties[0].k[0] = 2.0 * K)
+        .unwrap();
+    let an = compute_analysis(&m, SolverBackend::default()).unwrap();
+    let (u1, u2) = (u(&an, 1, 0), u(&an, 3, 0));
+    println!("B2b bench property k=2K u = {u1:.6} / {u2:.6} m");
+    assert!(rel(u1, 0.005) < 1e-3 && rel(u2, 0.005) < 1e-3);
+}
+
+#[test]
+fn b2b_rigid_general_link_exact_slave_motion() {
+    // Cantilever a–b (3 m), slave c 1 m above b, rigid general
+    // link master b → slave c, Fz = −10 kN at c.  Exact rigid-body
+    // kinematics: u_c = u_b + θ_b × r, r = (0,0,1):
+    // ux_c = ux_b + θy_b·1, uz_c = uz_b.
+    let mut m = EditModel::new();
+    let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+    let b = m.add_node(3.0, 0.0, 0.0).unwrap();
+    let c = m.add_node(3.0, 0.0, 1.0).unwrap();
+    let e = m.add_member(a, b).unwrap();
+    m.set_member_section(e, 2.0e11, 8.0e10, 0.01, 1e-4, 1e-4, 1e-4)
+        .unwrap();
+    let e2 = m.add_member(b, c).unwrap();
+    m.set_member_section(e2, 2.0e11, 8.0e10, 1e-12, 1e-14, 1e-14, 1e-14)
+        .unwrap();
+    m.set_support(a, SupportSpec::fixed()).unwrap();
+    m.edit_boundary(|bd| {
+        bd.general_link_properties
+            .push(gl_property(1, "RIG", GeneralLinkKind::Rigid, [0.0; 6]));
+        bd.next_general_link_property_id = 2;
+        bd.general_links.push(GeneralLink {
+            id: 1,
+            node_i: b.0,
+            node_j: c.0,
+            property_id: 1,
+            ref_vec: [0.0, 0.0, 1.0],
+        });
+        bd.next_general_link_id = 2;
+    })
+    .unwrap();
+    load(
+        &mut m,
+        c,
+        NodalLoadSpec {
+            fz: -1.0e4,
+            ..Default::default()
+        },
+    );
+    let an = compute_analysis(&m, SolverBackend::default()).unwrap();
+    let d = &an.cases[0].result.displacements;
+    let (uxb, uzb, thyb) = (d[6], d[8], d[10]);
+    let (uxc, uzc) = (d[12], d[14]);
+    println!(
+        "B2b bench rigid GL: b ux={uxb:.6} uz={uzb:.6} θy={thyb:.6}; c ux={uxc:.6} uz={uzc:.6}"
+    );
+    assert!(uzb < 0.0 && thyb != 0.0);
+    assert!((uzc - uzb).abs() < 1e-12, "uz slave == master");
+    assert!(
+        (uxc - (uxb + thyb)).abs() < 1e-9,
+        "ux_c = ux_b + θy_b·1: {uxc} vs {}",
+        uxb + thyb
+    );
+}
+
+#[test]
+fn b2b_registry_index_alignment_with_elastic_first() {
+    // A linear elastic link assembled before a comp.-only general
+    // link: the registry target must be link index 1 and reconcile
+    // against the solver model (addendum §1.2).
+    let (mut m, a, b) = comp_only_link_model(true, 1.0e5);
+    m.edit_boundary(|bd| {
+        bd.elastic_links.push(ElasticLink {
+            id: 7,
+            node_i: a.0,
+            node_j: b.0,
+            k: sdx(1.0), // negligible, linear
+            ref_vec: [0.0, 0.0, 1.0],
+            kind: SpringKind::Linear,
+        });
+    })
+    .unwrap();
+    let soil = m.soil_spring_expansion().unwrap();
+    let registry = m.one_way_registry(&soil).unwrap();
+    assert_eq!(registry.len(), 1);
+    assert_eq!(registry[0].source, OneWaySource::GeneralLink);
+    assert_eq!(registry[0].target, OneWayTarget::Link(1));
+    let fm = m.to_frame_model().unwrap();
+    reconcile(&registry, &fm, &std::collections::HashSet::new()).unwrap();
+    let an = compute_analysis(&m, SolverBackend::default()).unwrap();
+    assert!(an.one_way.iterated);
+    assert!(rel(u(&an, 1, 0), 0.010) < 1e-3);
+}
+
+#[test]
+fn b2b_validation_guards_and_old_files() {
+    // Old project JSON without the general-link fields loads.
+    let b: BoundaryData = serde_json::from_str("{}").unwrap();
+    assert!(b.general_links.is_empty() && b.general_link_properties.is_empty());
+    // Duplicate name / referenced delete / cascade.
+    let (mut m, _a, bnode) = comp_only_link_model(true, 0.0);
+    let dup = m.edit_boundary(|bd| {
+        bd.general_link_properties
+            .push(gl_property(2, "GL1", GeneralLinkKind::General, sdx(K)));
+        bd.next_general_link_property_id = 3;
+    });
+    assert!(dup.is_err(), "duplicate name hard-rejected");
+    let mut bd = m.boundary().clone();
+    let err = bd.remove_general_link_property(1).unwrap_err();
+    assert!(err.contains('1'), "{err}");
+    assert_eq!(bd.general_link_properties.len(), 1, "not deleted");
+    // Deleting node b cascades the assignment; property deletable.
+    m.delete_node_cascade(bnode).unwrap();
+    assert!(m.boundary().general_links.is_empty());
+    let mut bd = m.boundary().clone();
+    bd.remove_general_link_property(1).unwrap();
+    assert!(bd.general_link_properties.is_empty());
+    // Rigid with no DOF / dangling property rejected.
+    let mut bd = BoundaryData::default();
+    let mut p = gl_property(1, "R", GeneralLinkKind::Rigid, [0.0; 6]);
+    p.dofs = [false; 6];
+    bd.general_link_properties.push(p);
+    bd.next_general_link_property_id = 2;
+    assert!(bd.validate(&[1, 2], &[], &[]).is_err());
+    let mut bd = BoundaryData::default();
+    bd.general_links.push(GeneralLink {
+        id: 1,
+        node_i: 1,
+        node_j: 2,
+        property_id: 9,
+        ref_vec: [0.0, 0.0, 1.0],
+    });
+    bd.next_general_link_id = 2;
+    assert!(bd.validate(&[1, 2], &[], &[]).is_err());
+}

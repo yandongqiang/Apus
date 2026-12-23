@@ -591,13 +591,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 336 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 336);
+        // All 337 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 337);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/336");
+        println!("commands with a Ribbon location: {located}/337");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -756,6 +756,9 @@ mod tests {
         // and wires Preferences (todo -> done); commands stay 336
         // (-classic-shell toggle, +Preferences).
         // -> 133/267/157 (557), commands 336.
+        // B2b wires General Link (todo -> partial, named property
+        // layer, four types); -> 133/268/156 (557), commands 337,
+        // tables 93 -> 95.
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.

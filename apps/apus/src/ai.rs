@@ -1836,6 +1836,44 @@ pub enum AiCommand {
         #[serde(default)]
         delete: Option<bool>,
     },
+    /// B2b general link (Civil NX *General Link*, named property
+    /// layer): define or reuse the property `name` and optionally
+    /// assign it between `node_i` / `node_j`.  kind `general`
+    /// (default), `rigid` (exact master–slave, `dofs` mask),
+    /// `compression_only` or `tension_only` (iterated per component
+    /// on δ, δx > 0 = elongation); Hook / Cable are not offered.
+    /// Provided stiffness fields (kN/m, kN·m/rad) update the
+    /// property — every assigned link follows.  `delete: true`
+    /// with a node pair removes that pair's assignments of the
+    /// property; without a pair it deletes the property (rejected
+    /// while links still use it).
+    GeneralLink {
+        name: String,
+        #[serde(default)]
+        node_i: Option<NodeRef>,
+        #[serde(default)]
+        node_j: Option<NodeRef>,
+        #[serde(default)]
+        sdx: Option<f64>,
+        #[serde(default)]
+        sdy: Option<f64>,
+        #[serde(default)]
+        sdz: Option<f64>,
+        #[serde(default)]
+        srx: Option<f64>,
+        #[serde(default)]
+        sry: Option<f64>,
+        #[serde(default)]
+        srz: Option<f64>,
+        #[serde(default)]
+        dofs: Option<[bool; 6]>,
+        #[serde(default)]
+        ref_vec: Option<[f64; 3]>,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
     /// Nodal load in the active load case (kN, kN·m, global axes).
     /// All-zero clears the load.
     NodalLoad {
@@ -2334,6 +2372,7 @@ impl AiCommand {
             AiCommand::SoilSpring { .. } => "soil_spring",
             AiCommand::SetSpring { .. } => "set_spring",
             AiCommand::ElasticLink { .. } => "elastic_link",
+            AiCommand::GeneralLink { .. } => "general_link",
             AiCommand::NodalLoad { .. } => "nodal_load",
             AiCommand::ElementLoad { .. } => "element_load",
             AiCommand::DeleteElements { .. } => "delete_elements",
@@ -2447,6 +2486,10 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         "elastic_link" => &[
             "op", "node_i", "node_j", "sdx", "sdy", "sdz", "srx", "sry", "srz", "ref_vec", "kind",
             "delete",
+        ],
+        "general_link" => &[
+            "op", "name", "node_i", "node_j", "sdx", "sdy", "sdz", "srx", "sry", "srz", "dofs",
+            "ref_vec", "kind", "delete",
         ],
         "nodal_load" => &["op", "node", "fx", "fy", "fz", "mx", "my", "mz"],
         "element_load" => &["op", "element", "qx", "qy", "qz"],
@@ -3035,6 +3078,62 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                     "未知 {op} kind“{k}”（linear/compression_only/tension_only）"
                 ));
             }
+            Ok(())
+        }
+        AiCommand::GeneralLink {
+            name,
+            node_i,
+            node_j,
+            sdx,
+            sdy,
+            sdz,
+            srx,
+            sry,
+            srz,
+            dofs,
+            ref_vec,
+            kind,
+            delete,
+        } => {
+            if name.trim().is_empty() {
+                return Err(tr("general_link needs a property name").to_string());
+            }
+            if node_i.is_some() != node_j.is_some() {
+                return Err(tr("general_link needs both node_i and node_j, or neither").to_string());
+            }
+            for (v, n) in [sdx, sdy, sdz, srx, sry, srz]
+                .into_iter()
+                .zip(["sdx", "sdy", "sdz", "srx", "sry", "srz"])
+            {
+                if let Some(v) = v
+                    && !(v.is_finite() && *v >= 0.0 && *v <= MAX_LOAD)
+                {
+                    return Err(trf!(
+                        "general_link {n} must be within [0, {MAX_LOAD}] (kN/m or kN·m/rad)",
+                        "general_link {n} 必须在 [0, {MAX_LOAD}] 内（kN/m 或 kN·m/rad）"
+                    ));
+                }
+            }
+            if let Some(k) = kind
+                && !matches!(
+                    k.as_str(),
+                    "general" | "rigid" | "compression_only" | "tension_only"
+                )
+            {
+                return Err(trf!(
+                    "unknown general_link kind \"{k}\" (general/rigid/compression_only/tension_only; Hook/Cable not offered)",
+                    "未知 general_link kind“{k}”（general/rigid/compression_only/tension_only；不提供 Hook/Cable）"
+                ));
+            }
+            if kind.as_deref() == Some("rigid") && dofs.is_some_and(|d| !d.iter().any(|x| *x)) {
+                return Err(tr("general_link rigid type couples no DOF").to_string());
+            }
+            if let Some(r) = ref_vec
+                && (r.iter().any(|v| !v.is_finite()) || r.iter().all(|v| *v == 0.0))
+            {
+                return Err(tr("general_link ref_vec must be finite and non-zero").to_string());
+            }
+            let _ = delete;
             Ok(())
         }
         AiCommand::NodalLoad {
@@ -4650,6 +4749,180 @@ pub fn apply_batch_with_mesh(
                         sry.unwrap_or(0.0),
                         srz.unwrap_or(0.0),
                         tr(kind.label())
+                    ));
+                }
+            }
+            AiCommand::GeneralLink {
+                name,
+                node_i,
+                node_j,
+                sdx,
+                sdy,
+                sdz,
+                srx,
+                sry,
+                srz,
+                dofs,
+                ref_vec,
+                kind,
+                delete,
+            } => {
+                use crate::boundary::{GeneralLink, GeneralLinkKind, GeneralLinkProperty};
+                let pair = match (node_i, node_j) {
+                    (Some(i), Some(j)) => Some((
+                        resolve_node(&m, &node_refs, i).map_err(step)?,
+                        resolve_node(&m, &node_refs, j).map_err(step)?,
+                    )),
+                    _ => None,
+                };
+                if let Some((i, j)) = pair
+                    && i == j
+                {
+                    return Err(step(
+                        tr("general_link needs two different nodes").to_string(),
+                    ));
+                }
+                let name = name.trim().to_string();
+                if *delete == Some(true) {
+                    match pair {
+                        Some((i, j)) => {
+                            m.edit_boundary(|b| {
+                                let pid = b.general_link_property_named(&name).map(|p| p.id);
+                                b.general_links.retain(|l| {
+                                    !(Some(l.property_id) == pid
+                                        && ((l.node_i == i.0 && l.node_j == j.0)
+                                            || (l.node_i == j.0 && l.node_j == i.0)))
+                                });
+                            })
+                            .map_err(|e| step(e.message()))?;
+                            lines.push(trf!(
+                                "Remove general link '{}' between nodes {} and {}",
+                                "移除节点 {} 与 {} 之间的一般连接“{}”",
+                                name,
+                                i.0,
+                                j.0
+                            ));
+                        }
+                        None => {
+                            let mut b = m.boundary().clone();
+                            let pid = b
+                                .general_link_property_named(&name)
+                                .map(|p| p.id)
+                                .ok_or_else(|| {
+                                    step(trf!(
+                                        "general link property '{}' does not exist",
+                                        "一般连接属性“{}”不存在",
+                                        name
+                                    ))
+                                })?;
+                            b.remove_general_link_property(pid).map_err(step)?;
+                            m.set_boundary(b).map_err(|e| step(e.message()))?;
+                            lines.push(trf!(
+                                "Delete general link property '{}'",
+                                "删除一般连接属性“{}”",
+                                name
+                            ));
+                        }
+                    }
+                } else {
+                    let kind = match kind.as_deref() {
+                        Some("rigid") => Some(GeneralLinkKind::Rigid),
+                        Some("compression_only") => Some(GeneralLinkKind::CompressionOnly),
+                        Some("tension_only") => Some(GeneralLinkKind::TensionOnly),
+                        Some(_) => Some(GeneralLinkKind::General),
+                        None => None,
+                    };
+                    let ks = [sdx, sdy, sdz, srx, sry, srz];
+                    let mut pid = 0;
+                    let mut created = false;
+                    let mut link_id = 0;
+                    m.edit_boundary(|b| {
+                        match b
+                            .general_link_properties
+                            .iter_mut()
+                            .find(|p| p.name.trim() == name)
+                        {
+                            Some(p) => {
+                                pid = p.id;
+                                if let Some(k) = kind {
+                                    p.kind = k;
+                                }
+                                for (a, v) in ks.iter().enumerate() {
+                                    if let Some(v) = v {
+                                        p.k[a] = v * 1000.0;
+                                    }
+                                }
+                                if let Some(d) = dofs {
+                                    p.dofs = *d;
+                                }
+                            }
+                            None => {
+                                created = true;
+                                pid = b.alloc_general_link_property_id();
+                                let mut p = GeneralLinkProperty {
+                                    id: pid,
+                                    name: name.clone(),
+                                    ..Default::default()
+                                };
+                                if let Some(k) = kind {
+                                    p.kind = k;
+                                }
+                                for (a, v) in ks.iter().enumerate() {
+                                    if let Some(v) = v {
+                                        p.k[a] = v * 1000.0;
+                                    }
+                                }
+                                if let Some(d) = dofs {
+                                    p.dofs = *d;
+                                }
+                                b.general_link_properties.push(p);
+                            }
+                        }
+                        if let Some((i, j)) = pair {
+                            b.general_links
+                                .retain(|l| !(l.node_i == i.0 && l.node_j == j.0));
+                            link_id = b.alloc_general_link_id();
+                            b.general_links.push(GeneralLink {
+                                id: link_id,
+                                node_i: i.0,
+                                node_j: j.0,
+                                property_id: pid,
+                                ref_vec: ref_vec.unwrap_or([0.0, 0.0, 1.0]),
+                            });
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    let prop = m
+                        .boundary()
+                        .general_link_property(pid)
+                        .expect("just written");
+                    lines.push(trf!(
+                        "General link property {} '{}' ({}, SDx={:.0} SDy={:.0} SDz={:.0} kN/m, SRx={:.0} SRy={:.0} SRz={:.0} kN·m/rad){}{}",
+                        "一般连接属性 {}“{}”({}，SDx={:.0} SDy={:.0} SDz={:.0} kN/m，SRx={:.0} SRy={:.0} SRz={:.0} kN·m/rad){}{}",
+                        pid,
+                        name,
+                        tr(prop.kind.label()),
+                        prop.k[0] / 1000.0,
+                        prop.k[1] / 1000.0,
+                        prop.k[2] / 1000.0,
+                        prop.k[3] / 1000.0,
+                        prop.k[4] / 1000.0,
+                        prop.k[5] / 1000.0,
+                        if created {
+                            trf!(" — created", "——新建")
+                        } else {
+                            trf!(" — updated (every assigned link follows)", "——已更新（所有赋予的连接同步）")
+                        },
+                        match pair {
+                            Some((i, j)) => trf!(
+                                "; link {} assigned between nodes {} and {}",
+                                "；连接 {} 已赋给节点 {}–{}",
+                                link_id,
+                                i.0,
+                                j.0
+                            ),
+                            None => String::new(),
+                        }
                     ));
                 }
             }
@@ -6892,6 +7165,33 @@ pub fn model_summary(model: &EditModel) -> String {
                 ));
             }
         }
+        if b.general_link_properties.is_empty() {
+            out.push_str("general links: none defined\n");
+        } else {
+            out.push_str("general link properties / assignments:\n");
+            for p in b.general_link_properties.iter().take(50) {
+                out.push_str(&format!(
+                    "  property {} '{}': kind={:?} SD=[{:.0}, {:.0}, {:.0}] kN/m SR=[{:.0}, {:.0}, {:.0}] kN·m/rad dofs={:?} links={}\n",
+                    p.id,
+                    p.name,
+                    p.kind,
+                    p.k[0] / 1000.0,
+                    p.k[1] / 1000.0,
+                    p.k[2] / 1000.0,
+                    p.k[3] / 1000.0,
+                    p.k[4] / 1000.0,
+                    p.k[5] / 1000.0,
+                    p.dofs,
+                    b.general_link_refs(p.id)
+                ));
+            }
+            for l in b.general_links.iter().take(50) {
+                out.push_str(&format!(
+                    "  general link {}: nodes {}-{} property {}\n",
+                    l.id, l.node_i, l.node_j, l.property_id
+                ));
+            }
+        }
     }
     {
         let a = &model.loads().analysis;
@@ -7635,6 +7935,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - soil_spring {{elements: [pile element ids], m_kn_m4 (m coefficient kN/m⁴, e.g. 10000; kh = m*z below ground), name?, b0_x_m?, b0_y_m? (calculated widths, default 1), b0_factor?, ground_z_m? (default chain top), kind?: \"linear\" (default, bidirectional) | \"compression_only\" | \"tension_only\" (one-sided iterated per component), delete?: true (remove from elements)}} (one definition per element, several pile chains allowed; an already-assigned element is rejected — delete first; vertical tip/shaft springs are manual)\n\
 - set_spring {{node, sdx?, sdy?, sdz? (kN/m), srx?, sry?, srz? (kN·m/rad), kind?: \"linear\" (default) | \"compression_only\" | \"tension_only\", delete?: true}} (point spring at a node, node axes when set; replaces the node's point springs; one-sided iterated per component, q>0 = separation, compression-only = ground on the negative side)\n\
 - elastic_link {{node_i, node_j, sdx?, sdy?, sdz? (kN/m), srx?, sry?, srz? (kN·m/rad), ref_vec?: [x,y,z], kind?: \"linear\" (default) | \"compression_only\" | \"tension_only\", delete?: true (remove links between the nodes)}} (springs in link axes, x i→j at mid-length; one-sided iterated per component, δx>0 = elongation)\n\
+- general_link {{name, node_i?, node_j?, sdx?, sdy?, sdz? (kN/m), srx?, sry?, srz? (kN·m/rad), dofs?: [ux,uy,uz,rx,ry,rz] booleans (rigid), ref_vec?: [x,y,z], kind?: \"general\" (default) | \"rigid\" | \"compression_only\" | \"tension_only\", delete?: true}} (named property: define or reuse by name, provided fields update the property so every assigned link follows; node pair assigns one link; delete with pair removes that pair, without pair deletes the property — rejected while used; Hook/Cable not offered)\n\
 - nodal_load {{node, fx?, fy?, fz?, mx?, my?, mz?}} (active load case, global axes; all zero clears)\n\
 - element_load {{element, qx?, qy?, qz?}} (uniform, local axes; all zero clears)\n\
 - delete_elements {{elements?: [ids/refs], plates?: [plate ids]}}\n\
@@ -8096,6 +8397,83 @@ mod tests {
         }
         let p = system_prompt();
         assert!(p.contains("set_spring") && p.contains("elastic_link"));
+    }
+
+    #[test]
+    fn b2b_general_link_command() {
+        use crate::boundary::GeneralLinkKind;
+        let model = fixture_model();
+        // Define + assign, then reuse by name with a stiffness update.
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"general_link","name":"GL1","node_i":1,"node_j":2,"sdx":5000,"kind":"compression_only"},
+                {"op":"general_link","name":"GL1","sdx":10000},
+                {"op":"model_summary"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(batch.has_mutations(), "preview-confirm path");
+        let (m, outcome) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(outcome.lines.len(), 3);
+        let b = m.boundary();
+        assert_eq!(b.general_link_properties.len(), 1);
+        assert_eq!(
+            b.general_link_properties[0].kind,
+            GeneralLinkKind::CompressionOnly
+        );
+        assert_eq!(
+            b.general_link_properties[0].k[0], 1.0e7,
+            "update applied, kN/m → N/m"
+        );
+        assert_eq!(b.general_links.len(), 1);
+        assert_eq!(
+            b.general_links[0].property_id,
+            b.general_link_properties[0].id
+        );
+        assert!(
+            model.boundary().general_links.is_empty(),
+            "dry-run: original untouched"
+        );
+        let summary = model_summary(&m);
+        assert!(summary.contains("general link properties"), "{summary}");
+        assert!(summary.contains("GL1"), "{summary}");
+        // Deleting the property while used is rejected (whole batch).
+        let batch =
+            parse_batch_json(r#"{"commands":[{"op":"general_link","name":"GL1","delete":true}]}"#)
+                .unwrap();
+        assert!(apply_batch(&m, &batch).is_err());
+        // Delete the pair, then the property.
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"general_link","name":"GL1","node_i":2,"node_j":1,"delete":true},
+                {"op":"general_link","name":"GL1","delete":true}
+            ]}"#,
+        )
+        .unwrap();
+        let (m2, _) = apply_batch(&m, &batch).unwrap();
+        assert!(m2.boundary().general_links.is_empty());
+        assert!(m2.boundary().general_link_properties.is_empty());
+        // Rigid type + bad shapes.
+        let batch = parse_batch_json(
+            r#"{"commands":[{"op":"general_link","name":"R1","node_i":1,"node_j":2,"kind":"rigid","dofs":[true,true,true,false,false,false]}]}"#,
+        )
+        .unwrap();
+        let (m3, _) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(
+            m3.boundary().general_link_properties[0].kind,
+            GeneralLinkKind::Rigid
+        );
+        for bad in [
+            r#"{"commands":[{"op":"general_link","name":"","node_i":1,"node_j":2}]}"#,
+            r#"{"commands":[{"op":"general_link","name":"X","node_i":1}]}"#,
+            r#"{"commands":[{"op":"general_link","name":"X","kind":"hook"}]}"#,
+            r#"{"commands":[{"op":"general_link","name":"X","kind":"cable"}]}"#,
+            r#"{"commands":[{"op":"general_link","name":"X","sdx":-1}]}"#,
+            r#"{"commands":[{"op":"general_link","name":"X","bogus":1}]}"#,
+        ] {
+            assert!(parse_batch_json(bad).is_err(), "{bad}");
+        }
+        assert!(system_prompt().contains("general_link"));
     }
 
     #[test]

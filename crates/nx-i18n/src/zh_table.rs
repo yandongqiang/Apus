@@ -2,6 +2,100 @@
 // Review data: docs/i18n/zh/*.jsonl; regenerate instead of editing by hand.
 
 pub(super) static ZH: &[(&str, &str)] = &[
+    // U4b context Inspector.
+    ("(custom values)", "（自定义值）"),
+    (
+        "All edges rigid (no plate-end release).",
+        "全部边刚接（无板端释放）。",
+    ),
+    ("Beam End Offsets…", "梁端偏心…"),
+    ("Box Mesh…", "长方体网格…"),
+    (
+        "Custom values (E / G / A / Iy / Iz / J)",
+        "自定义值（E / G / A / Iy / Iz / J）",
+    ),
+    ("Description", "描述"),
+    ("Display Option…", "显示选项…"),
+    ("Eccentricity (end offsets)", "偏心（端部偏移）"),
+    ("Element labels", "单元标签"),
+    ("Face Pressure…", "面压力…"),
+    ("File: (not saved yet)", "文件：（尚未保存）"),
+    ("Free Mesh…", "自由网格…"),
+    (
+        "Global axes (no local axis definition).",
+        "整体坐标轴（未定义局部轴）。",
+    ),
+    ("Mesh Quality…", "网格质量…"),
+    (
+        "No end offset (centroidal connection).",
+        "无端部偏移（形心连接）。",
+    ),
+    ("Node Local Axis…", "节点局部坐标轴…"),
+    ("Plate End Release…", "板端释放…"),
+    ("Plate contour", "板云图"),
+    ("Plate display", "板显示"),
+    ("Plate free edges", "板自由边"),
+    ("Project name", "项目名称"),
+    ("Section builder", "截面构建"),
+    ("Show plates", "显示板单元"),
+    ("Show solids", "显示实体单元"),
+    ("Solid contour", "实体云图"),
+    ("Solid display", "实体显示"),
+    ("Solid free faces", "实体自由面"),
+    ("Staged edits not applied yet.", "暂存修改尚未应用。"),
+    ("Unsaved changes.", "有未保存的修改。"),
+    (
+        "Unsaved project information changes.",
+        "项目信息有未保存的修改。",
+    ),
+    (
+        "Select a node, member, plate or solid to edit its properties here.",
+        "选择节点、构件、板单元或实体单元，在此处编辑其属性。",
+    ),
+    (
+        "Define materials / sections in the Section builder or the Properties dialogs, then assign them here.",
+        "先在截面构建或属性对话框中定义材料 / 截面，再在此处赋予。",
+    ),
+    (
+        "Numeric values are staged and applied with Apply Changes below. Applying custom values detaches the section / material library links above.",
+        "数值先暂存，点击下方“应用修改”生效。应用自定义值会解除上方截面 / 材料库关联。",
+    ),
+    (
+        "⚠ This member changed elsewhere (table / AI / undo) while you were editing. Apply is blocked — Reset reloads the current values; your staged edits are kept until then.",
+        "⚠ 编辑期间该构件已在别处被修改（表格 / AI / 撤销）。应用已被阻止——点击“重置”重新载入当前值；在此之前暂存修改会保留。",
+    ),
+    (
+        "⚠ This plate changed elsewhere (table / AI / undo) while you were editing. Apply is blocked — Revert reloads the current values.",
+        "⚠ 编辑期间该板单元已在别处被修改（表格 / AI / 撤销）。应用已被阻止——点击“还原”重新载入当前值。",
+    ),
+    (
+        "Member changed elsewhere while editing — reload the Inspector values before applying (your staged edits were not applied).",
+        "编辑期间构件已在别处被修改——请先重新载入检查器数值再应用（暂存修改未应用）。",
+    ),
+    (
+        "Mesh generation / refinement lives in the mesh dialogs (partial: no per-plate mesh size here).",
+        "网格生成 / 加密在网格对话框中（partial：此处无单板网格尺寸）。",
+    ),
+    (
+        "Mesh generation / refinement lives in the mesh dialogs (partial: no per-solid mesh size here).",
+        "网格生成 / 加密在网格对话框中（partial：此处无单实体网格尺寸）。",
+    ),
+    (
+        "Inspector Project summary (U4b, single home; no standalone dialog): editable project name + description persisted in the project file (additive field, old files fall back to the file name), editing never stales results; partial: no Civil NX project-info fields beyond name/description (company / engineer / dates not modelled)",
+        "检查器项目概要（U4b，唯一入口；无独立对话框）：可编辑项目名称 + 描述并随项目文件保存（新增字段，旧文件回退为文件名），编辑不使结果失效；partial：无名称/描述之外的 Civil NX 项目信息字段（单位 / 工程师 / 日期未建模）",
+    ),
+    (
+        "same Inspector Project summary as Project Information (U4b): analysis status, node/member/plate/solid/load-case/combination/material/section counts, units, file path and unsaved-changes state; partial: no Civil NX status fields beyond these",
+        "与项目信息同一检查器项目概要（U4b）：分析状态、节点/构件/板/实体/工况/组合/材料/截面计数、单位、文件路径与未保存状态；partial：无此之外的 Civil NX 状态字段",
+    ),
+    (
+        "Inspector Display group (U4b, single home; no standalone dialog): result selector, result view mode, deformed scale with reset, local axes / grid / node + element labels, plate + solid show/contour/free-edge switches, internal-force diagrams; partial: Civil NX Display dialog content not verified, per-group display stays in the post-U4 V1 render round",
+        "检查器显示组（U4b，唯一入口；无独立对话框）：结果选择、结果视图模式、变形放大（含重置）、局部轴 / 网格 / 节点+单元标签、板+实体显示/云图/自由边开关、内力图；partial：Civil NX Display 对话框内容未核实，分组显示留 U4 后 V1 渲染轮",
+    ),
+    (
+        "Preferences › View section (linked from the Inspector Display group, not duplicated): corner triad, perspective/FOV, crossing selection, hover info/values, pick radius, box-select limit, stage slider, selection filter; partial: Civil NX Display Option dialog content not verified",
+        "偏好设置 › 视图节（由检查器显示组链接，不重复）：角落三轴、透视/FOV、交叉选择、悬停信息/数值、拾取半径、框选上限、阶段滑杆、选择过滤；partial：Civil NX Display Option 对话框内容未核实",
+    ),
     ("Search categories…", "搜索类别…"),
     ("Clear search", "清除搜索"),
     ("(no matching category)", "（无匹配类别）"),

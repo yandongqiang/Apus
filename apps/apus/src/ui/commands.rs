@@ -128,6 +128,12 @@ pub enum Command {
     TogglePerspective,
     /// Open the View Options dialog (view-options round).
     ViewOptions,
+    /// Expand the Inspector Display group (U4b; Display registry
+    /// entry — display settings live only there).
+    DisplaySettings,
+    /// Expand the Inspector Project group / summary (U4b;
+    /// Project Information + Project Status registry entries).
+    ProjectInformation,
     /// Toggle node labels.
     ToggleNodeLabels,
     /// Toggle local axes for the selected member.
@@ -341,7 +347,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 348] = [
+    pub const ALL: [Command; 350] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -380,6 +386,8 @@ impl Command {
         Command::ToggleCornerTriad,
         Command::TogglePerspective,
         Command::ViewOptions,
+        Command::DisplaySettings,
+        Command::ProjectInformation,
         Command::ToggleNodeLabels,
         Command::ToggleLocalAxes,
         Command::ToggleDeformed,
@@ -726,6 +734,8 @@ impl Command {
             Command::ToggleCornerTriad => "view.corner_triad".into(),
             Command::TogglePerspective => "view.perspective".into(),
             Command::ViewOptions => "view.options".into(),
+            Command::DisplaySettings => "view.display".into(),
+            Command::ProjectInformation => "project.information".into(),
             Command::ToggleNodeLabels => "view.node_labels".into(),
             Command::ToggleLocalAxes => "view.local_axes".into(),
             Command::ToggleDeformed => "view.deformed".into(),
@@ -845,6 +855,8 @@ impl Command {
             Command::ToggleCornerTriad => "Toggle Global Axes (Corner)".into(),
             Command::TogglePerspective => "Toggle Perspective Projection".into(),
             Command::ViewOptions => "View Options\u{2026}".into(),
+            Command::DisplaySettings => "Display".into(),
+            Command::ProjectInformation => "Project Information".into(),
             Command::ToggleNodeLabels => "Toggle Node Labels".into(),
             Command::ToggleLocalAxes => "Toggle Local Axes".into(),
             Command::ToggleDeformed => "Toggle Deformed Shape".into(),
@@ -963,6 +975,8 @@ impl Command {
             | Command::ToggleCornerTriad
             | Command::TogglePerspective
             | Command::ViewOptions
+            | Command::DisplaySettings
+            | Command::ProjectInformation
             | Command::ToggleNodeLabels
             | Command::ToggleLocalAxes
             | Command::ToggleDeformed
@@ -1414,6 +1428,14 @@ impl ViewportApp {
                 self.persist_settings();
             }
             Command::ViewOptions => self.open_preferences(super::preferences::PrefSection::View),
+            Command::DisplaySettings => {
+                self.inspector_collapsed = false;
+                self.inspector_focus = Some(super::inspector::InspectorGroup::Display);
+            }
+            Command::ProjectInformation => {
+                self.inspector_collapsed = false;
+                self.inspector_focus = Some(super::inspector::InspectorGroup::Project);
+            }
             Command::ToggleNodeLabels => {
                 self.display.show_node_labels = !self.display.show_node_labels
             }
@@ -1701,13 +1723,13 @@ mod tests {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 348);
+        assert_eq!(out.len(), 350);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 348, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 350, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);

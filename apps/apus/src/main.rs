@@ -82,11 +82,6 @@ struct ViewportApp {
     selection: SelectionState,
     display: ResultDisplayState,
     messages: Vec<AppMessage>,
-    /// Add-node coordinate, one `x, y, z` field (U2).
-    new_node_coord: String,
-    new_node_error: Option<String>,
-    new_member_i: String,
-    new_member_j: String,
     member_edit: MemberEditBuffer,
     project_path: Option<std::path::PathBuf>,
     /// Path of the last successfully opened / saved project.  Restored from
@@ -94,6 +89,13 @@ struct ViewportApp {
     /// **Open** / **Save** work immediately without re-typing a path.
     last_project_path: Option<std::path::PathBuf>,
     saved_fingerprint: Option<u64>,
+    /// Project Information (name + description) as last saved /
+    /// loaded (U4b).  Compared against the live values for the
+    /// dirty flag; editing them never bumps the model revision.
+    saved_project_info: Option<(String, String)>,
+    /// Inspector layer-2 group the next frame must expand and
+    /// scroll to (U4b Display / Project Information commands).
+    inspector_focus: Option<ui::inspector::InspectorGroup>,
     file_path_input: String,
     /// One-shot request raised when Open / Save has no usable path: the left
     /// panel's "Project file" section expands and focuses its path field on the
@@ -352,6 +354,17 @@ enum PendingAction {
 struct MemberEditBuffer {
     /// The MemberId this buffer corresponds to.
     member_id: Option<MemberId>,
+    /// Model revision the staged values were read at (U4b hard
+    /// gate): if the model moved on (table / AI / undo) while the
+    /// buffer is dirty and the member itself changed, Apply is
+    /// blocked instead of silently overwriting the newer values.
+    base_revision: u64,
+    /// Snapshot of the member state the buffer was read from;
+    /// buffer != snapshot means the user has staged edits.
+    snapshot: Option<MemberEditSnapshot>,
+    /// A conflicting external change was detected: Apply stays
+    /// blocked until the user reloads (Reset) the buffer.
+    conflict: bool,
     e: f64,
     g: f64,
     area: f64,
@@ -367,10 +380,28 @@ struct MemberEditBuffer {
     point_loads: Vec<MemberPointLoad3D>,
 }
 
+/// The member fields the edit buffer stages, as read from the
+/// model (U4b revision-stamp snapshot).
+#[derive(Clone, PartialEq)]
+struct MemberEditSnapshot {
+    e: f64,
+    g: f64,
+    area: f64,
+    iy: f64,
+    iz: f64,
+    j: f64,
+    ref_vec: [f64; 3],
+    load: apus::edit_model::MemberUniformLoad3D,
+    point_loads: Vec<MemberPointLoad3D>,
+}
+
 impl Default for MemberEditBuffer {
     fn default() -> Self {
         Self {
             member_id: None,
+            base_revision: 0,
+            snapshot: None,
+            conflict: false,
             e: 200e9,
             g: 80e9,
             area: 1e-3,
@@ -1292,6 +1323,8 @@ fn main() -> eframe::Result {
                 Ok("nonlinear") => app.load_preset(apus::model::PresetModel::NonlinearDemo),
                 _ => {}
             }
+            #[cfg(debug_assertions)]
+            ui::inspector::apply_demo(&mut app);
             // NX_BIG=<n> loads an n-node grid frame (≈ 2n elements) and
             // opens the node table — large-table / virtualisation checks and the
             // frame-time probe (`SP_FRAMETIME=1`); also in release builds.

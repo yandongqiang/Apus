@@ -1,7 +1,16 @@
-//! Right-hand Inspector panel: context-sensitive property editing,
-//! selected by the active [`WorkModule`](super::module::WorkModule).
-//! (U2 removed the dead Agent placeholder and Outline summary;
-//! the real AI assistant is its own dock tab.)
+//! Right-hand Inspector panel (U4b object-context-driven).
+//!
+//! Layer 1 is always the selected object (Node / Member / Plate /
+//! Solid / multi-selection), or the Project Information / Status
+//! summary when nothing is selected — regardless of the active
+//! [`WorkModule`](super::module::WorkModule), which now only
+//! decides which layer-2 work-context group opens by default
+//! (Section builder / Load cases / Analysis / Display).  Display
+//! settings and Project Information live only here (layer 2 /
+//! no-selection layer); there are no standalone duplicates.
+//! Staged edit buffers carry a model-revision stamp: an external
+//! change (table / AI / undo) refreshes a clean buffer and blocks
+//! Apply on a dirty one instead of silently overwriting.
 use super::layout;
 use super::module::WorkModule;
 use super::nx::p2::{fmt_num, unit_drag};
@@ -43,6 +52,15 @@ impl RightPanelMode {
 }
 
 /// Desired width for a compact single-line entry field. /// /// A `TextEdit` defaults to a fixed `ui.spacing().text_edit_width` of 280 px; /// several of those side-by-side in a non-wrapping row would impose a minimum /// width far larger than [`INSPECTOR_MIN_WIDTH`], pinning the resizable panel /// open.  Sizing the fields from the current row width instead keeps the row ///narrower than the panel's own minimum.
+/// Layer-2 Inspector group a command asks to expand + scroll to
+/// (U4b: Display / Project Information registry entries).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorGroup {
+    Analysis,
+    Display,
+    Project,
+}
+
 fn entry_width(ui: &egui::Ui) -> f32 {
     (ui.available_width() * 0.30).clamp(48.0, 110.0)
 }
@@ -75,43 +93,195 @@ pub fn show_inspector(app: &mut ViewportApp, root: &mut egui::Ui) {
     })(root);
 }
 
-///Inspector mode: the module-dependent property editing (unchanged content).
+/// U4b context Inspector: object layer always on top, work
+/// context / Analysis / Display / Project as collapsible layer-2
+/// groups.  The module no longer gates the object layer.
 fn show_module_inspector(app: &mut ViewportApp, ui: &mut egui::Ui) {
-    // Editing sections are greyed out while a background job runs.
     let locked = app.edit_locked();
-    if locked
-        && matches!(
-            app.module,
-            WorkModule::Model | WorkModule::Section | WorkModule::Load
-        )
-    {
+    if locked {
         super::jobs::lock_banner(ui);
     }
+    // Layer 1: the selected object (or project summary).
+    super::jobs::locked_scope(ui, locked, |ui| show_object_layer(app, ui));
+    ui.separator();
+
+    // Layer 2: work context driven by the module (definition
+    // editing, not object properties).
     match app.module {
-        WorkModule::Model => super::jobs::locked_scope(ui, locked, |ui| {
-            show_add_section(app, ui);
-            show_selection_geometry(app, ui);
-        }),
-        WorkModule::Section => super::jobs::locked_scope(ui, locked, |ui| {
-            super::section::show_section_module(app, ui)
-        }),
+        WorkModule::Section => {
+            group(ui, "inspector_ctx_section", "Section builder", true, |ui| {
+                super::jobs::locked_scope(ui, locked, |ui| {
+                    super::section::show_section_module(app, ui)
+                })
+            });
+        }
         WorkModule::Load => {
-            super::jobs::locked_scope(ui, locked, |ui| show_selection_loads(app, ui))
+            group(ui, "inspector_ctx_load", "Load cases", true, |ui| {
+                super::jobs::locked_scope(ui, locked, |ui| show_load_cases(app, ui))
+            });
         }
-        WorkModule::Analysis => show_analysis_section(app, ui),
-        WorkModule::Results => {
-            show_display_section(app, ui);
-            show_selection_results(app, ui);
-        }
+        _ => {}
+    }
+    let focus = app.inspector_focus.take();
+    group_focus(
+        ui,
+        "inspector_ctx_analysis",
+        "Analysis",
+        app.module == WorkModule::Analysis,
+        focus == Some(InspectorGroup::Analysis),
+        |ui| show_analysis_section(app, ui),
+    );
+    group_focus(
+        ui,
+        "inspector_ctx_display",
+        "Display",
+        app.module == WorkModule::Results,
+        focus == Some(InspectorGroup::Display),
+        |ui| show_display_section(app, ui),
+    );
+    // Project Information / Status: the no-selection layer-1 body
+    // is this same summary, so only show the group when an object
+    // is selected (no duplicate surface).
+    if !app.selected.is_empty() {
+        group_focus(
+            ui,
+            "inspector_ctx_project",
+            "Project",
+            false,
+            focus == Some(InspectorGroup::Project),
+            |ui| show_project_summary(app, ui),
+        );
     }
     ui.separator();
     show_camera_section(app, ui);
 }
 
+/// Collapsible layer-2 group.
+fn group(
+    ui: &mut egui::Ui,
+    id: &str,
+    label: &str,
+    default_open: bool,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    group_focus(ui, id, label, default_open, false, body);
+}
+
+/// Collapsible group that a command can force open + scroll to
+/// once (U4b deep link into the Inspector).
+fn group_focus(
+    ui: &mut egui::Ui,
+    id: &str,
+    label: &str,
+    default_open: bool,
+    focus: bool,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    let header = egui::CollapsingHeader::new(theme::body(tr(label)).strong())
+        .id_salt(id)
+        .default_open(default_open || focus);
+    let resp = header.show(ui, body);
+    if focus {
+        resp.header_response.scroll_to_me(Some(egui::Align::TOP));
+    }
+}
+
+/// Layer 1 dispatch by selection (U4b).
+fn show_object_layer(app: &mut ViewportApp, ui: &mut egui::Ui) {
+    let set = app.selected.clone();
+    match set.single() {
+        Some(SelectionState::Node(id)) => show_node_object(app, ui, id),
+        Some(SelectionState::Member(id)) => show_member_object(app, ui, id),
+        Some(SelectionState::Plate(id)) => super::nx::select::show_plate_panel(app, ui, id),
+        Some(SelectionState::Solid(id)) => super::nx::select::show_solid_panel(app, ui, id),
+        _ if set.is_empty() => {
+            theme::section_head(ui, "Project");
+            show_project_summary(app, ui);
+        }
+        _ => show_multi_selection(app, ui, &set),
+    }
+}
+
+/// Project Information + Status (U4b; the single home of both
+/// registry entries).  Name / description are project-level
+/// metadata: editing them marks the project dirty but never
+/// bumps the model revision, so results stay Current.
+fn show_project_summary(app: &mut ViewportApp, ui: &mut egui::Ui) {
+    let text = TextPalette::for_theme(app.dark_mode);
+    egui::Grid::new("inspector_project_info")
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            ui.label(tr("Project name"));
+            ui.add(
+                egui::TextEdit::singleline(&mut app.project.name)
+                    .desired_width((ui.available_width() - 8.0).clamp(110.0, 240.0)),
+            );
+            ui.end_row();
+            ui.label(tr("Description"));
+            ui.add(
+                egui::TextEdit::multiline(&mut app.project.description)
+                    .desired_rows(2)
+                    .desired_width((ui.available_width() - 8.0).clamp(110.0, 240.0)),
+            );
+            ui.end_row();
+        });
+    if app.project_info_dirty() {
+        ui.label(theme::small(tr("Unsaved project information changes.")).color(text.stale));
+    }
+    ui.separator();
+    // Status: analysis state, counts, units, file.
+    show_job_status(app, ui);
+    let summary = app.project.model.as_ref().map(ModelSummary::from_model);
+    show_model_summary(ui, summary.as_ref(), text);
+    if let Some(model) = app.project.model.as_ref() {
+        ui.label(trf!(
+            "Plates: {} \u{b7} Solids: {}",
+            "板单元：{} · 实体单元：{}",
+            model.plates().plates.len(),
+            model.solids().solids.len()
+        ));
+        ui.label(trf!(
+            "Load cases: {} \u{b7} Combinations: {}",
+            "荷载工况：{} · 荷载组合：{}",
+            model.n_load_cases(),
+            model.n_combinations()
+        ));
+        ui.label(trf!(
+            "Materials: {} \u{b7} Sections: {}",
+            "材料：{} · 截面：{}",
+            model.materials().len(),
+            model.sections().len()
+        ));
+    }
+    let units = app.display_units();
+    ui.label(trf!(
+        "Units: {} / {}",
+        "单位：{} / {}",
+        units.label(Quantity::Force),
+        units.label(Quantity::Length)
+    ));
+    match &app.project_path {
+        Some(path) => {
+            ui.label(theme::small(trf!("File: {}", "文件：{}", path.display())).color(text.help));
+        }
+        None => {
+            ui.label(theme::small(tr("File: (not saved yet)")).color(text.help));
+        }
+    }
+    if app.is_dirty() {
+        ui.label(theme::small(tr("Unsaved changes.")).color(text.stale));
+    }
+    ui.label(
+        theme::small(tr(
+            "Select a node, member, plate or solid to edit its properties here.",
+        ))
+        .color(text.help),
+    );
+}
+
 // ──── Analysis ————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————  /// MIDAS/Abaqus-style analysis job panel. /// /// Presents the solve action, the current [`AnalysisStatus`], a model /// summary, the one solver option the crate really honours (the linear /// backend), a post-solve results summary, and a warnings/errors list. /// /// Shared with the centre workspace's **Analysis** module /// (`ui::workspace::show_analysis_content`), which calls this same function —— /// the body is *mirrored*, never duplicated, so both surfaces read the one /// `Project`.
 pub(crate) fn show_analysis_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
-    theme::section_head(ui, "Analysis");
-
     // Snapshot the model-derived data up-front so the immutable borrow of
     // the model ends before any button mutates the project.
     let summary = app.project.model.as_ref().map(ModelSummary::from_model);
@@ -541,146 +711,96 @@ pub(crate) fn show_result_selector(app: &mut ViewportApp, ui: &mut egui::Ui) {
     }
     ui.separator();
 }
+/// Display settings (U4b layer 2; the single home of the Display
+/// registry entry).  Display Option (view preferences) stays in
+/// Preferences \u{203a} View and is linked from here, not duplicated.
 fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
     let text = TextPalette::for_theme(app.dark_mode);
-    egui::CollapsingHeader::new(tr("Display"))
-        .default_open(true)
-        .show(ui, |ui| {
-            show_result_selector(app, ui);
-            ui.label(tr("Result view mode:"));
-            ui.horizontal_wrapped(|ui| {
-                for mode in ResultViewMode::ALL {
-                    let selected = app.display.mode == mode;
-                    if ui
-                        .add(egui::Button::selectable(selected, trs(mode.label())))
-                        .clicked()
-                    {
-                        app.display.mode = mode;
-                    }
+    {
+        show_result_selector(app, ui);
+        ui.label(tr("Result view mode:"));
+        ui.horizontal_wrapped(|ui| {
+            for mode in ResultViewMode::ALL {
+                let selected = app.display.mode == mode;
+                if ui
+                    .add(egui::Button::selectable(selected, trs(mode.label())))
+                    .clicked()
+                {
+                    app.display.mode = mode;
                 }
-            });
-            let result_available = app.analysis_result().is_some();
-            if app.display.mode.requires_result() && !result_available {
-                ui.label(
-                    egui::RichText::new(tr("(no current result \u{2014} solve first)"))
-                        .color(text.stale),
-                );
             }
-            ui.separator();
-            if app.display.mode == ResultViewMode::Deformed {
-                ui.checkbox(&mut app.display.show_undeformed, tr("Undeformed reference"));
-                ui.add(
-                    egui::Slider::new(&mut app.display.deformation_scale, 0.0..=2000.0)
-                        .text("Deform scale")
-                        .logarithmic(true),
-                );
-                ui.label(trf!(
-                    "Scale: {:.1}x actual displacement",
-                    "放大：{:.1} 倍实际位移",
-                    app.display.deformation_scale
-                ));
-                if ui.button(tr("Reset scale")).clicked() {
-                    app.display.deformation_scale = 100.0;
-                }
-                ui.separator();
-            }
-            ui.checkbox(
-                &mut app.display.show_local_axes,
-                tr("Local axes (selected)"),
+        });
+        let result_available = app.analysis_result().is_some();
+        if app.display.mode.requires_result() && !result_available {
+            ui.label(
+                egui::RichText::new(tr("(no current result \u{2014} solve first)"))
+                    .color(text.stale),
             );
-            ui.checkbox(&mut app.display.show_grid, tr("Ground grid"));
-            ui.checkbox(&mut app.display.show_node_labels, tr("Node labels"));
-            ui.separator();
-            ui.label(theme::body(tr("Internal-force diagrams")).strong());
-            ui.checkbox(&mut app.display.show_diagrams, tr("Show diagrams"));
-            ui.add_enabled_ui(app.display.show_diagrams, |ui| {
-                ui.checkbox(&mut app.display.diagram_moment, tr("Moment (M)"));
-                ui.checkbox(&mut app.display.diagram_shear, tr("Shear (V)"));
-                ui.checkbox(&mut app.display.diagram_axial, tr("Axial (N)"));
-                ui.checkbox(&mut app.display.diagram_all_members, tr("All members"));
-                ui.add(egui::Slider::new(&mut app.display.diagram_scale, 0.1..=5.0).text("Scale"));
-            });
-        });
-}
-
-// ──── Add node / member ——————————————————————————————————————————————————————————————————————————————————————————————————————
-fn show_add_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
-    egui::CollapsingHeader::new(tr("Add"))
-        .default_open(true)
-        .show(ui, |ui| {
-            ui.label(tr("Add node:"));
-            // U2: one `x, y, z` field (Enter or the button adds;
-            // parse errors show inline, text kept).
-            let mut add = false;
-            ui.horizontal(|ui| {
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut app.new_node_coord)
-                        .hint_text("x, y, z")
-                        .desired_width((ui.available_width() - 92.0).clamp(110.0, 220.0)),
-                );
-                if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    add = true;
-                }
-                if ui.button(tr("Add node")).clicked() {
-                    add = true;
-                }
-            });
-            if let Some(e) = &app.new_node_error {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    super::theme::small(format!("{}: {e}", tr("Invalid coordinate"))),
-                );
-            }
-            if add {
-                app.add_node_from_input();
+        }
+        ui.separator();
+        if app.display.mode == ResultViewMode::Deformed {
+            ui.checkbox(&mut app.display.show_undeformed, tr("Undeformed reference"));
+            ui.add(
+                egui::Slider::new(&mut app.display.deformation_scale, 0.0..=2000.0)
+                    .text("Deform scale")
+                    .logarithmic(true),
+            );
+            ui.label(trf!(
+                "Scale: {:.1}x actual displacement",
+                "放大：{:.1} 倍实际位移",
+                app.display.deformation_scale
+            ));
+            if ui.button(tr("Reset scale")).clicked() {
+                app.display.deformation_scale = 100.0;
             }
             ui.separator();
-            ui.label(tr("Add member:"));
-            let avail = ui.available_width();
-            if avail < 300.0 {
-                let field = ((avail - 72.0) / 2.0).clamp(48.0, 84.0);
-                ui.horizontal(|ui| {
-                    ui.label("N i:");
-                    ui.add(egui::TextEdit::singleline(&mut app.new_member_i).desired_width(field));
-                    ui.label("N j:");
-                    ui.add(egui::TextEdit::singleline(&mut app.new_member_j).desired_width(field));
-                });
-                if ui.button(tr("Add member")).clicked() {
-                    app.add_member_from_input();
-                }
-            } else {
-                let field = ((avail - 155.0) / 2.0).clamp(48.0, 110.0);
-                ui.horizontal(|ui| {
-                    ui.label("N i:");
-                    ui.add(egui::TextEdit::singleline(&mut app.new_member_i).desired_width(field));
-                    ui.label("N j:");
-                    ui.add(egui::TextEdit::singleline(&mut app.new_member_j).desired_width(field));
-                    if ui.button(tr("Add member")).clicked() {
-                        app.add_member_from_input();
-                    }
-                });
+        }
+        ui.checkbox(
+            &mut app.display.show_local_axes,
+            tr("Local axes (selected)"),
+        );
+        ui.checkbox(&mut app.display.show_grid, tr("Ground grid"));
+        ui.checkbox(&mut app.display.show_node_labels, tr("Node labels"));
+        ui.checkbox(&mut app.display.show_element_labels, tr("Element labels"));
+        ui.separator();
+        ui.label(theme::body(tr("Plate display")).strong());
+        ui.checkbox(&mut app.plate_display.show, tr("Show plates"));
+        {
+            let mut on = app.plate_display.contour.is_some();
+            if ui.checkbox(&mut on, tr("Plate contour")).changed() {
+                app.plate_display.contour = on.then_some(structural_analysis::ShellComponent::Mx);
             }
+        }
+        ui.checkbox(&mut app.plate_display.free_edges, tr("Plate free edges"));
+        ui.label(theme::body(tr("Solid display")).strong());
+        ui.checkbox(&mut app.solid_display.show, tr("Show solids"));
+        {
+            let mut on = app.solid_display.contour.is_some();
+            if ui.checkbox(&mut on, tr("Solid contour")).changed() {
+                app.solid_display.contour =
+                    on.then_some(structural_analysis::SolidComponent::VonMises);
+            }
+        }
+        ui.checkbox(&mut app.solid_display.free_faces, tr("Solid free faces"));
+        ui.separator();
+        ui.label(theme::body(tr("Internal-force diagrams")).strong());
+        ui.checkbox(&mut app.display.show_diagrams, tr("Show diagrams"));
+        ui.add_enabled_ui(app.display.show_diagrams, |ui| {
+            ui.checkbox(&mut app.display.diagram_moment, tr("Moment (M)"));
+            ui.checkbox(&mut app.display.diagram_shear, tr("Shear (V)"));
+            ui.checkbox(&mut app.display.diagram_axial, tr("Axial (N)"));
+            ui.checkbox(&mut app.display.diagram_all_members, tr("All members"));
+            ui.add(egui::Slider::new(&mut app.display.diagram_scale, 0.1..=5.0).text("Scale"));
         });
+        ui.separator();
+        if ui.button(tr("Display Option…")).clicked() {
+            app.open_preferences(super::preferences::PrefSection::View);
+        }
+    }
 }
 
-// ──── Selection: geometry & supports (Model module) ——————————————————————————————————————————————
-fn show_selection_geometry(app: &mut ViewportApp, ui: &mut egui::Ui) {
-    let set = app.selected.clone();
-    egui::CollapsingHeader::new(tr("Selection"))
-        .default_open(true)
-        .show(ui, |ui| match set.single() {
-            Some(SelectionState::Node(id)) => show_node_geometry(app, ui, id),
-            Some(SelectionState::Member(id)) => show_member_geometry(app, ui, id),
-            Some(SelectionState::Plate(id)) => super::nx::select::show_plate_panel(app, ui, id),
-            Some(SelectionState::Solid(id)) => super::nx::select::show_solid_panel(app, ui, id),
-            _ if set.is_empty() => {
-                ui.label(tr("Nothing selected. Click a node, member or plate."));
-            }
-            _ => show_multi_selection(app, ui, &set),
-        });
-}
+// ──── Layer 1: selected object (U4b) ────
 
-/// Compact summary + bulk actions shown when more than one entity is selected. /// /// Replaces the per-entity detail fields (which are meaningless for a mixed /// selection) with the actions that *are* meaningful in bulk: delete the whole /// selection in one undo step, hide it, or route to the Section module when the ///selection contains members.
 fn show_multi_selection(app: &mut ViewportApp, ui: &mut egui::Ui, set: &SelectionSet) {
     let text = TextPalette::for_theme(app.dark_mode);
     ui.strong(trf!("{} entities selected", "已选择 {} 个对象", set.len()));
@@ -721,9 +841,6 @@ fn show_multi_selection(app: &mut ViewportApp, ui: &mut egui::Ui, set: &Selectio
         super::nx::batch::show_multi_panel(app, ui, set)
     });
     ui.separator();
-    if set.member_count() > 0 && ui.button(tr("Assign section\u{2026}")).clicked() {
-        app.module = WorkModule::Section;
-    }
     if set.plate_count() > 0 {
         let ids: Vec<u32> = set.plates().iter().map(|p| p.0).collect();
         ui.horizontal_wrapped(|ui| {
@@ -758,7 +875,7 @@ fn show_multi_selection(app: &mut ViewportApp, ui: &mut egui::Ui, set: &Selectio
         ui.label(theme::small(format!("{}{}", preview.join(", "), suffix)).color(text.help));
     }
 }
-fn show_node_geometry(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit_model::NodeId) {
+fn show_node_object(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit_model::NodeId) {
     ui.strong(trf!("Node N{}", "节点 N{}", id.0));
     let mut changed = false;
     let mut new_coords = (0.0, 0.0, 0.0);
@@ -938,6 +1055,35 @@ fn show_node_geometry(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit_m
                 .push(apus::app_state::AppMessage::error(e.message())),
         }
     }
+    // Local axes: summary + deep link (full editor is the
+    // Boundary dialog; partial per U4b scope).
+    ui.collapsing(tr("Local axes"), |ui| {
+        let axes = app.project.model.as_ref().and_then(|m| {
+            m.boundary()
+                .node_axes
+                .iter()
+                .find(|a| a.node == id.0)
+                .cloned()
+        });
+        match axes {
+            Some(a) => {
+                ui.label(trf!(
+                    "Angles (deg): {}, {}, {}",
+                    "转角（度）：{}, {}, {}",
+                    fmt_num(a.angles_deg[0]),
+                    fmt_num(a.angles_deg[1]),
+                    fmt_num(a.angles_deg[2])
+                ));
+            }
+            None => {
+                ui.label(tr("Global axes (no local axis definition)."));
+            }
+        }
+        if ui.button(tr("Node Local Axis…")).clicked() {
+            app.open_boundary_tool(super::nx::p4::BoundaryTool::NodeAxes);
+        }
+    });
+    ui.collapsing(tr("Loads"), |ui| show_node_loads(app, ui, id));
     if ui.button(tr("Delete node")).clicked()
         && let Some(model) = app.project.model.as_ref()
     {
@@ -965,7 +1111,7 @@ fn show_node_geometry(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit_m
 fn all_released(releases: &[EndFixity; 6]) -> bool {
     releases.iter().all(|r| r.is_pin())
 }
-fn show_member_geometry(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit_model::MemberId) {
+fn show_member_object(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit_model::MemberId) {
     ui.strong(trf!("Member M{}", "构件 M{}", id.0));
     let units = app.display_units();
     if let Some(s) = &app.scene
@@ -989,9 +1135,26 @@ fn show_member_geometry(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit
         }
     }
     app.sync_member_edit_buffer(id);
+    if app.member_edit.conflict {
+        ui.label(
+            theme::small(tr(
+                "\u{26a0} This member changed elsewhere (table / AI / undo) while you were editing. Apply is blocked \u{2014} Reset reloads the current values; your staged edits are kept until then.",
+            ))
+            .color(TextPalette::for_theme(app.dark_mode).stale),
+        );
+    }
 
-    // ──── Section / Material editing ————
-    ui.collapsing(tr("Section / Material"), |ui| {
+    // ──── Assignment (primary; U4b) ————
+    show_member_assignment(app, ui, id);
+
+    // ──── Custom values (staged; detaches library links) ————
+    ui.collapsing(tr("Custom values (E / G / A / Iy / Iz / J)"), |ui| {
+        ui.label(
+            theme::small(tr(
+                "Numeric values are staged and applied with Apply Changes below. Applying custom values detaches the section / material library links above.",
+            ))
+            .color(TextPalette::for_theme(app.dark_mode).help),
+        );
         egui::Grid::new("member_section_grid")
             .num_columns(2)
             .spacing([10.0, 4.0])
@@ -1099,12 +1262,57 @@ fn show_member_geometry(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit
             app.member_edit.ref_z = v[2];
         }
     });
+    // Eccentricity / end offsets: summary + deep link (partial).
+    ui.collapsing(tr("Eccentricity (end offsets)"), |ui| {
+        let offset = app.project.model.as_ref().and_then(|m| {
+            m.boundary()
+                .end_offsets
+                .iter()
+                .find(|o| o.member == id.0)
+                .cloned()
+        });
+        match offset {
+            Some(o) => {
+                ui.label(trf!(
+                    "i-end: ({}, {}, {})",
+                    "i 端：({}, {}, {})",
+                    fmt_num(o.i[0]),
+                    fmt_num(o.i[1]),
+                    fmt_num(o.i[2])
+                ));
+                ui.label(trf!(
+                    "j-end: ({}, {}, {})",
+                    "j 端：({}, {}, {})",
+                    fmt_num(o.j[0]),
+                    fmt_num(o.j[1]),
+                    fmt_num(o.j[2])
+                ));
+            }
+            None => {
+                ui.label(tr("No end offset (centroidal connection)."));
+            }
+        }
+        if ui.button(tr("Beam End Offsets…")).clicked() {
+            app.open_boundary_tool(super::nx::p4::BoundaryTool::EndOffset);
+        }
+    });
+    ui.collapsing(tr("Loads"), |ui| show_member_loads(app, ui, id));
+    show_member_results(app, ui, id);
     ui.horizontal_wrapped(|ui| {
-        if ui.button(tr("Apply Changes")).clicked() {
+        if ui
+            .add_enabled(
+                !app.member_edit.conflict,
+                egui::Button::new(tr("Apply Changes")),
+            )
+            .clicked()
+        {
             app.apply_member_edit(id);
         }
         if ui.button(tr("Reset")).clicked() {
             app.reset_member_edit(id);
+        }
+        if app.member_edit_dirty() && !app.member_edit.conflict {
+            ui.label(theme::small(tr("Staged edits not applied yet.")));
         }
     });
     if ui.button(tr("Delete member")).clicked()
@@ -1574,54 +1782,6 @@ fn terms_buffer_from_model(app: &ViewportApp, id: LoadCaseId) -> Vec<(LoadCaseId
         .map(|c| c.terms.iter().map(|t| (t.case, t.factor)).collect())
         .unwrap_or_default()
 }
-fn show_selection_loads(app: &mut ViewportApp, ui: &mut egui::Ui) {
-    let text = TextPalette::for_theme(app.dark_mode);
-    let set = app.selected.clone();
-    show_load_cases(app, ui);
-    ui.separator();
-    egui::CollapsingHeader::new(tr("Selection"))
-        .default_open(true)
-        .show(ui, |ui| match set.single() {
-            Some(SelectionState::Node(id)) => {
-                ui.strong(trf!("Node N{}", "节点 N{}", id.0));
-                show_node_loads(app, ui, id);
-            }
-            Some(SelectionState::Member(id)) => {
-                ui.strong(trf!("Member M{}", "构件 M{}", id.0));
-                show_member_loads(app, ui, id);
-            }
-            Some(SelectionState::Plate(id)) => {
-                ui.strong(trf!("Plate P{}", "板单元 P{}", id.0));
-                if ui.button(tr("Pressure loads…")).clicked() {
-                    app.open_plate_pressure_for(&[id.0]);
-                }
-            }
-            Some(SelectionState::Solid(id)) => {
-                ui.strong(trf!("Solid S{}", "实体单元 S{}", id.0));
-                ui.label(tr("Face pressure loads are edited in the solid dialogs."));
-            }
-            _ if set.is_empty() => {
-                ui.label(tr("Nothing selected. Click a node, member or plate."));
-            }
-            _ => {
-                ui.strong(trf!("{} entities selected", "已选择 {} 个对象", set.len()));
-                ui.label(trf!(
-                    "{} node(s), {} member(s), {} plate(s)",
-                    "{} 个节点，{} 个构件，{} 个板单元",
-                    set.node_count(),
-                    set.member_count(),
-                    set.plate_count()
-                ));
-                if set.solid_count() > 0 {
-                    ui.label(trf!("{} solid(s)", "{} 个实体单元", set.solid_count()));
-                }
-                ui.label(
-                    egui::RichText::new(tr("Select a single entity to edit its load."))
-                        .color(text.help),
-                );
-            }
-        });
-}
 fn show_node_loads(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit_model::NodeId) {
     let units = app.display_units();
     ui.separator();
@@ -1884,17 +2044,10 @@ fn show_member_loads(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit_mo
 }
 
 // ──── Selection: read-only results (Results module) ——————————————————————————————————————————————
-fn show_selection_results(app: &mut ViewportApp, ui: &mut egui::Ui) {
+fn show_member_results(app: &mut ViewportApp, ui: &mut egui::Ui, id: apus::edit_model::MemberId) {
     let text = TextPalette::for_theme(app.dark_mode);
-
-    // Read-only member results need a single member; with a multi-selection we
-    // simply show nothing here (the detail lives on the primary member via the
-    // viewport's end-force / local-axis overlays).
-    let Some(SelectionState::Member(id)) = app.selected.single() else {
-        return;
-    };
-    egui::CollapsingHeader::new(trf!("Member M{} results", "构件 M{} 结果", id.0))
-        .default_open(true)
+    egui::CollapsingHeader::new(tr("Results"))
+        .id_salt("inspector_member_results")
         .show(ui, |ui| {
             let Some(s) = &app.scene else {
                 return;
@@ -1935,6 +2088,124 @@ fn show_selection_results(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 ui.label(format!("  z = ({:.4}, {:.4}, {:.4})", z[0], z[1], z[2]));
             }
         });
+}
+
+/// Member section / material assignment dropdowns (U4b primary
+/// path; replaces numeric direct-edit as the main route).
+/// Immediate single-field commits through the same validated
+/// `assign_properties` / `detach_properties` path as the dialogs,
+/// one undo step each.
+fn show_member_assignment(
+    app: &mut ViewportApp,
+    ui: &mut egui::Ui,
+    id: apus::edit_model::MemberId,
+) {
+    use apus::properties::{MaterialId, SectionId};
+    let Some(model) = app.project.model.as_ref() else {
+        return;
+    };
+    let Some(member) = model.member(id) else {
+        return;
+    };
+    let (cur_mat, cur_sec) = (member.material, member.section_id);
+    let materials: Vec<(MaterialId, String)> = model
+        .materials()
+        .iter()
+        .map(|m| (m.id, format!("{} \u{b7} {}", m.id.0, m.name)))
+        .collect();
+    let sections: Vec<(SectionId, String)> = model
+        .sections()
+        .iter()
+        .map(|s| (s.id, format!("{} \u{b7} {}", s.id.0, s.name)))
+        .collect();
+    let mat_label = cur_mat
+        .and_then(|mid| {
+            materials
+                .iter()
+                .find(|(i, _)| *i == mid)
+                .map(|(_, n)| n.clone())
+        })
+        .unwrap_or_else(|| tr("(custom values)").to_string());
+    let sec_label = cur_sec
+        .and_then(|sid| {
+            sections
+                .iter()
+                .find(|(i, _)| *i == sid)
+                .map(|(_, n)| n.clone())
+        })
+        .unwrap_or_else(|| tr("(custom values)").to_string());
+    let mut action: Option<(Option<MaterialId>, Option<SectionId>, bool, bool)> = None;
+    egui::Grid::new("inspector_member_assignment")
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            ui.label(tr("Material"));
+            egui::ComboBox::from_id_salt("inspector_member_material")
+                .selected_text(mat_label)
+                .width((ui.available_width() - 8.0).clamp(120.0, 240.0))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(cur_mat.is_none(), tr("(custom values)"))
+                        .clicked()
+                        && cur_mat.is_some()
+                    {
+                        action = Some((None, None, true, false));
+                    }
+                    for (mid, name) in &materials {
+                        if ui.selectable_label(cur_mat == Some(*mid), name).clicked()
+                            && cur_mat != Some(*mid)
+                        {
+                            action = Some((Some(*mid), None, false, false));
+                        }
+                    }
+                });
+            ui.end_row();
+            ui.label(tr("Section"));
+            egui::ComboBox::from_id_salt("inspector_member_section")
+                .selected_text(sec_label)
+                .width((ui.available_width() - 8.0).clamp(120.0, 240.0))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(cur_sec.is_none(), tr("(custom values)"))
+                        .clicked()
+                        && cur_sec.is_some()
+                    {
+                        action = Some((None, None, false, true));
+                    }
+                    for (sid, name) in &sections {
+                        if ui.selectable_label(cur_sec == Some(*sid), name).clicked()
+                            && cur_sec != Some(*sid)
+                        {
+                            action = Some((None, Some(*sid), false, false));
+                        }
+                    }
+                });
+            ui.end_row();
+        });
+    if materials.is_empty() || sections.is_empty() {
+        ui.label(
+            theme::small(tr(
+                "Define materials / sections in the Section builder or the Properties dialogs, then assign them here.",
+            ))
+            .color(TextPalette::for_theme(app.dark_mode).help),
+        );
+    }
+    if let Some((mat, sec, detach_mat, detach_sec)) = action {
+        let label = trf!("Assign M{}", "赋予 M{}", id.0);
+        let ok = app.commit_prop(label, |m| {
+            if detach_mat || detach_sec {
+                m.detach_properties(&[id], detach_mat, detach_sec)
+            } else {
+                m.assign_properties(&[id], mat, sec)
+            }
+        });
+        if ok {
+            // Assignment syncs solver values: refresh a clean
+            // staged buffer, flag a dirty one as conflict via the
+            // revision stamp on next sync.
+            app.sync_member_edit_buffer(id);
+        }
+    }
 }
 
 // ──── Camera ————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
@@ -2169,7 +2440,7 @@ mod tests {
     /// undoable edit path.
     #[test]
     fn end_release_panel_draws_and_edits_the_model() {
-        use apus::edit_model::{MemberId, SupportSpec};
+        use apus::edit_model::SupportSpec;
         let (mut app, _) = beam_app();
         let a = app.project.model.as_ref().unwrap().nodes()[0].id;
         {
@@ -2223,4 +2494,43 @@ mod tests {
             Some([EndFixity::Rigid; 6])
         );
     }
+}
+
+/// Debug screenshot hook (U4b): NX_INSPECTOR=member|node|none|analysis
+/// selects an entity / clears selection / opens the Analysis group
+/// after the preset demos loaded a model.
+#[cfg(debug_assertions)]
+pub fn apply_demo(app: &mut ViewportApp) {
+    let Ok(v) = std::env::var("NX_INSPECTOR") else {
+        return;
+    };
+    match v.as_str() {
+        "member" => {
+            if let Some(id) = app
+                .project
+                .model
+                .as_ref()
+                .and_then(|m| m.members().first().map(|m| m.id))
+            {
+                app.select_only(SelectionState::Member(id));
+            }
+        }
+        "node" => {
+            if let Some(id) = app
+                .project
+                .model
+                .as_ref()
+                .and_then(|m| m.nodes().first().map(|n| n.id))
+            {
+                app.select_only(SelectionState::Node(id));
+            }
+        }
+        "none" => app.clear_selection(),
+        "analysis" => {
+            app.module = WorkModule::Analysis;
+            app.inspector_focus = Some(InspectorGroup::Analysis);
+        }
+        _ => {}
+    }
+    app.inspector_collapsed = false;
 }

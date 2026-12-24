@@ -322,6 +322,20 @@ pub struct ProjectFileV4 {
     /// Named views (snap & views round; additive, not written when empty).
     #[serde(default, skip_serializing_if = "crate::views::ProjectViews::is_empty")]
     pub views: crate::views::ProjectViews,
+    /// Project Information (U4b; additive, absent in older files —
+    /// the GUI then falls back to the file stem as the name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_info: Option<ProjectInfoFile>,
+}
+
+/// Project Information DTO (U4b): name + free-text description.
+/// Additive optional field; old readers ignore it, old files load
+/// with `None`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ProjectInfoFile {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 /// Support DTO.
@@ -1607,6 +1621,9 @@ pub struct LoadedProject {
     pub converted_from_y_up: bool,
     /// Named views saved with the project (empty for older files).
     pub views: crate::views::ProjectViews,
+    /// Project Information saved with the project (U4b; `None`
+    /// for older files).
+    pub project_info: Option<ProjectInfoFile>,
 }
 
 /// Serialize an EditModel to a JSON string (no section state).
@@ -1633,11 +1650,23 @@ pub fn serialize_project_full(
     section: Option<&SectionDef>,
     views: &crate::views::ProjectViews,
 ) -> Result<String, PersistenceError> {
+    serialize_project_full_info(model, section, views, None)
+}
+
+/// Serialize with Project Information (U4b).  `None` produces
+/// exactly the same bytes as [`serialize_project_full`].
+pub fn serialize_project_full_info(
+    model: &EditModel,
+    section: Option<&SectionDef>,
+    views: &crate::views::ProjectViews,
+    project_info: Option<&ProjectInfoFile>,
+) -> Result<String, PersistenceError> {
     let file = ProjectFileV4 {
         format_version: CURRENT_FORMAT_VERSION,
         model: model_to_dto_v4(model),
         section: section.cloned(),
         views: views.clone(),
+        project_info: project_info.cloned(),
     };
     serde_json::to_string_pretty(&file).map_err(|e| PersistenceError::JsonError(e.to_string()))
 }
@@ -1690,6 +1719,7 @@ pub fn deserialize_raw(json: &str) -> Result<(LoadedProject, u32), PersistenceEr
                     section: None,
                     converted_from_y_up: false,
                     views: Default::default(),
+                    project_info: None,
                 },
                 1,
             ))
@@ -1703,6 +1733,7 @@ pub fn deserialize_raw(json: &str) -> Result<(LoadedProject, u32), PersistenceEr
                     section: None,
                     converted_from_y_up: false,
                     views: Default::default(),
+                    project_info: None,
                 },
                 2,
             ))
@@ -1716,6 +1747,7 @@ pub fn deserialize_raw(json: &str) -> Result<(LoadedProject, u32), PersistenceEr
                     section: file.section,
                     converted_from_y_up: false,
                     views: Default::default(),
+                    project_info: None,
                 },
                 3,
             ))
@@ -1729,6 +1761,7 @@ pub fn deserialize_raw(json: &str) -> Result<(LoadedProject, u32), PersistenceEr
                     section: file.section,
                     converted_from_y_up: false,
                     views: file.views.sanitized(),
+                    project_info: file.project_info,
                 },
                 probe.format_version,
             ))
@@ -1795,7 +1828,18 @@ pub fn save_project_full(
     section: Option<&SectionDef>,
     views: &crate::views::ProjectViews,
 ) -> Result<(), PersistenceError> {
-    let json = serialize_project_full(model, section, views)?;
+    save_project_full_info(path, model, section, views, None)
+}
+
+/// Save with Project Information (U4b; atomic write).
+pub fn save_project_full_info(
+    path: &Path,
+    model: &EditModel,
+    section: Option<&SectionDef>,
+    views: &crate::views::ProjectViews,
+    project_info: Option<&ProjectInfoFile>,
+) -> Result<(), PersistenceError> {
+    let json = serialize_project_full_info(model, section, views, project_info)?;
     write_atomic(path, &json)
 }
 
@@ -1890,6 +1934,27 @@ mod tests {
         let old = deserialize_project(&v.to_string()).unwrap();
         assert_eq!(*old.settings(), ProjectSettings::default());
         assert_eq!(old.nodes().len(), 2);
+    }
+
+    #[test]
+    fn project_info_round_trip_and_absent_in_old_files() {
+        // U4b: name + description persist additively; files
+        // without the field load with project_info = None, and
+        // serializing with None is byte-identical to the old
+        // full serializer.
+        let m = sample_model();
+        let views = crate::views::ProjectViews::default();
+        let info = ProjectInfoFile {
+            name: "Bridge A".to_string(),
+            description: "two-span".to_string(),
+        };
+        let json = serialize_project_full_info(&m, None, &views, Some(&info)).unwrap();
+        let loaded = deserialize_loaded_project(&json).unwrap();
+        assert_eq!(loaded.project_info, Some(info));
+        let plain = serialize_project_full(&m, None, &views).unwrap();
+        assert!(!plain.contains("project_info"));
+        let loaded_old = deserialize_loaded_project(&plain).unwrap();
+        assert_eq!(loaded_old.project_info, None);
     }
 
     #[test]

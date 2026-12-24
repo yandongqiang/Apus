@@ -8,6 +8,7 @@
 //! the hits into the selection (replace / add / remove).
 
 use crate::ViewportApp;
+use crate::ui::commands::Command;
 use crate::ui::dock::DockableWindow;
 use apus::app_state::AppMessage;
 use apus::edit_model::NodeId;
@@ -221,6 +222,11 @@ pub struct SelectUi {
     pub by_plane: Option<ByPlaneDraft>,
     pub by_rule: Option<ByRuleDraft>,
     pub plate_edit: Option<PlateEdit>,
+    /// U4b revision stamp for the plate edit buffer: snapshot the
+    /// buffer was read from + model revision at read time.
+    pub plate_edit_base: Option<PlateEdit>,
+    pub plate_edit_revision: u64,
+    pub plate_edit_conflict: bool,
 }
 
 impl SelectUi {
@@ -985,6 +991,28 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
 
 // ── Plate inspector (single plate selected) ─────────────────────────────
 
+/// U4b plate-buffer staleness decision (pure, unit-tested):
+/// returns `(refresh_buffer, conflict)`.
+pub(crate) fn plate_buffer_decision(
+    buffer: &PlateEdit,
+    base: &PlateEdit,
+    stored: &PlateEdit,
+    base_revision: u64,
+    revision: u64,
+) -> (bool, bool) {
+    if revision == base_revision {
+        return (false, false);
+    }
+    let dirty = buffer != base;
+    if !dirty {
+        (true, false) // clean buffer follows the model
+    } else if stored != base {
+        (false, true) // dirty + externally changed: block Apply
+    } else {
+        (false, false) // unrelated edit: keep staging
+    }
+}
+
 pub(crate) fn show_plate_panel(app: &mut ViewportApp, ui: &mut egui::Ui, id: PlateId) {
     let units = app.display_units();
     let Some(model) = app.project.model.as_ref() else {
@@ -1015,6 +1043,7 @@ pub(crate) fn show_plate_panel(app: &mut ViewportApp, ui: &mut egui::Ui, id: Pla
         material: p.material,
         kind: p.kind,
     };
+    let revision = model.revision();
     if app
         .select_ui
         .plate_edit
@@ -1022,6 +1051,30 @@ pub(crate) fn show_plate_panel(app: &mut ViewportApp, ui: &mut egui::Ui, id: Pla
         .is_none_or(|e| e.id != id.0)
     {
         app.select_ui.plate_edit = Some(stored.clone());
+        app.select_ui.plate_edit_base = Some(stored.clone());
+        app.select_ui.plate_edit_revision = revision;
+        app.select_ui.plate_edit_conflict = false;
+    } else if let (Some(buf), Some(base)) = (
+        app.select_ui.plate_edit.clone(),
+        app.select_ui.plate_edit_base.clone(),
+    ) {
+        let (refresh, conflict) = plate_buffer_decision(
+            &buf,
+            &base,
+            &stored,
+            app.select_ui.plate_edit_revision,
+            revision,
+        );
+        if refresh {
+            app.select_ui.plate_edit = Some(stored.clone());
+            app.select_ui.plate_edit_base = Some(stored.clone());
+            app.select_ui.plate_edit_revision = revision;
+            app.select_ui.plate_edit_conflict = false;
+        } else if conflict {
+            app.select_ui.plate_edit_conflict = true;
+        } else {
+            app.select_ui.plate_edit_revision = revision;
+        }
     }
     let Some(mut e) = app.select_ui.plate_edit.take() else {
         return;
@@ -1037,6 +1090,14 @@ pub(crate) fn show_plate_panel(app: &mut ViewportApp, ui: &mut egui::Ui, id: Pla
             .join(", "),
         n_press
     )));
+    if app.select_ui.plate_edit_conflict {
+        ui.label(
+            theme::small(tr(
+                "\u{26a0} This plate changed elsewhere (table / AI / undo) while you were editing. Apply is blocked \u{2014} Revert reloads the current values.",
+            ))
+            .color(ui.visuals().warn_fg_color),
+        );
+    }
     egui::Grid::new("plate_inspector")
         .num_columns(3)
         .striped(true)
@@ -1081,7 +1142,7 @@ pub(crate) fn show_plate_panel(app: &mut ViewportApp, ui: &mut egui::Ui, id: Pla
             }
             ui.end_row();
         });
-    let dirty = e != stored;
+    let dirty = e != stored && !app.select_ui.plate_edit_conflict;
     let mut apply = false;
     let mut revert = false;
     ui.horizontal_wrapped(|ui| {
@@ -1093,7 +1154,7 @@ pub(crate) fn show_plate_panel(app: &mut ViewportApp, ui: &mut egui::Ui, id: Pla
             apply = true;
         }
         if ui
-            .add_enabled(dirty, egui::Button::new(tr("Revert")))
+            .add_enabled(e != stored, egui::Button::new(tr("Revert")))
             .clicked()
         {
             revert = true;
@@ -1117,7 +1178,10 @@ pub(crate) fn show_plate_panel(app: &mut ViewportApp, ui: &mut egui::Ui, id: Pla
         }
     });
     if revert {
-        e = stored;
+        e = stored.clone();
+        app.select_ui.plate_edit_base = Some(stored.clone());
+        app.select_ui.plate_edit_revision = app.project.model.as_ref().map_or(0, |m| m.revision());
+        app.select_ui.plate_edit_conflict = false;
     } else if apply {
         let e2 = e.clone();
         let label = trf!(
@@ -1134,10 +1198,65 @@ pub(crate) fn show_plate_panel(app: &mut ViewportApp, ui: &mut egui::Ui, id: Pla
                 }
             })
         });
-        if !ok {
-            e = stored;
+        if ok {
+            app.select_ui.plate_edit_base = Some(e.clone());
+            app.select_ui.plate_edit_revision =
+                app.project.model.as_ref().map_or(0, |m| m.revision());
+            app.select_ui.plate_edit_conflict = false;
         }
     }
+    // Boundary / mesh / loads groups (summary + deep link).
+    egui::CollapsingHeader::new(tr("Boundary"))
+        .id_salt("plate_insp_boundary")
+        .default_open(true)
+        .show(ui, |ui| {
+            let released: Vec<String> = p
+                .edge_releases
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| **r)
+                .map(|(i, _)| (i + 1).to_string())
+                .collect();
+            if released.is_empty() {
+                ui.label(tr("All edges rigid (no plate-end release)."));
+            } else {
+                ui.label(trf!(
+                    "Released edges: {}",
+                    "释放边：{}",
+                    released.join(", ")
+                ));
+            }
+            if ui.button(tr("Plate End Release…")).clicked() {
+                app.open_boundary_tool(super::p4::BoundaryTool::PlateEndRelease);
+            }
+        });
+    egui::CollapsingHeader::new(tr("Mesh"))
+        .id_salt("plate_insp_mesh")
+        .show(ui, |ui| {
+            ui.label(
+                theme::small(tr(
+                    "Mesh generation / refinement lives in the mesh dialogs (partial: no per-plate mesh size here).",
+                ))
+                .color(ui.visuals().weak_text_color()),
+            );
+            if ui.button(tr("Free Mesh…")).clicked() {
+                let ctx = ui.ctx().clone();
+                app.execute_command(Command::Solid(super::solid::SolidTool::FreeMesh), &ctx);
+            }
+            if ui.button(tr("Mesh Quality…")).clicked() {
+                let ctx = ui.ctx().clone();
+                app.execute_command(Command::Solid(super::solid::SolidTool::Quality), &ctx);
+            }
+        });
+    egui::CollapsingHeader::new(tr("Loads"))
+        .id_salt("plate_insp_loads")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.label(trf!("Pressure loads: {}", "压力荷载：{} 个", n_press));
+            if ui.button(tr("Pressure loads…")).clicked() {
+                app.open_plate_pressure_for(&[p.id]);
+            }
+        });
     app.select_ui.plate_edit = Some(e);
 }
 
@@ -1238,32 +1357,131 @@ pub(crate) fn show_solid_panel(app: &mut ViewportApp, ui: &mut egui::Ui, id: Sol
         .iter()
         .filter(|l| l.solid == id.0)
         .count();
-    let material = sd
-        .material
-        .and_then(|m| model.materials().iter().find(|x| x.id.0 == m))
-        .map(|x| x.name.clone());
+    let materials: Vec<(u32, String)> = model
+        .materials()
+        .iter()
+        .map(|x| (x.id.0, format!("{} \u{b7} {}", x.id.0, x.name)))
+        .collect();
     ui.strong(trf!("Solid S{}", "实体单元 S{}", sd.id));
     ui.label(theme::small(trs(sd.kind.label())));
     ui.label(theme::small(trf!(
-        "Nodes: {} · face pressure loads: {}",
-        "节点：{} · 面压力荷载：{} 个",
+        "Nodes: {}",
+        "节点：{}",
         sd.nodes
             .iter()
             .map(|n| n.to_string())
             .collect::<Vec<_>>()
-            .join(", "),
-        n_press
+            .join(", ")
     )));
+    // Properties: material / integration, immediate validated
+    // commits (single-field; no staged buffer to go stale).
+    let mut new_material: Option<Option<u32>> = None;
+    let mut new_integration: Option<apus::solid::SolidIntegration> = None;
     egui::Grid::new("solid_inspector")
-        .num_columns(2)
+        .num_columns(3)
         .striped(true)
         .show(ui, |ui| {
             ui.label(tr("Material"));
-            ui.label(material.unwrap_or_else(|| tr("(default)").to_string()));
+            let cur = sd
+                .material
+                .and_then(|m| materials.iter().find(|x| x.0 == m))
+                .map(|x| x.1.clone());
+            egui::ComboBox::from_id_salt("solid_insp_mat")
+                .selected_text(cur.unwrap_or_else(|| tr("(default)").to_string()))
+                .width((ui.available_width() - 8.0).clamp(120.0, 240.0))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(sd.material.is_none(), tr("(default)"))
+                        .clicked()
+                        && sd.material.is_some()
+                    {
+                        new_material = Some(None);
+                    }
+                    for (mid, name) in &materials {
+                        if ui
+                            .selectable_label(sd.material == Some(*mid), name)
+                            .clicked()
+                            && sd.material != Some(*mid)
+                        {
+                            new_material = Some(Some(*mid));
+                        }
+                    }
+                });
+            if theme::reset_button(ui, sd.material.is_some()) {
+                new_material = Some(None);
+            }
             ui.end_row();
             ui.label(tr("Integration"));
-            ui.label(trs(sd.integration.label()));
+            egui::ComboBox::from_id_salt("solid_insp_integration")
+                .selected_text(trs(sd.integration.label()))
+                .width((ui.available_width() - 8.0).clamp(120.0, 240.0))
+                .show_ui(ui, |ui| {
+                    for k in apus::solid::SolidIntegration::ALL {
+                        if ui
+                            .selectable_label(sd.integration == k, trs(k.label()))
+                            .clicked()
+                            && sd.integration != k
+                        {
+                            new_integration = Some(k);
+                        }
+                    }
+                });
+            if theme::reset_button(ui, sd.integration != apus::solid::SolidIntegration::Full) {
+                new_integration = Some(apus::solid::SolidIntegration::Full);
+            }
             ui.end_row();
+        });
+    if let Some(mat) = new_material {
+        let label = trf!("Solid S{} material", "实体单元 S{} 材料", sd.id);
+        app.commit_prop(label, |m| {
+            m.edit_solids(|data| {
+                if let Some(q) = data.solids.iter_mut().find(|q| q.id == sd.id) {
+                    q.material = mat;
+                }
+            })
+        });
+    }
+    if let Some(integration) = new_integration {
+        let label = trf!("Solid S{} integration", "实体单元 S{} 积分", sd.id);
+        app.commit_prop(label, |m| {
+            m.edit_solids(|data| {
+                if let Some(q) = data.solids.iter_mut().find(|q| q.id == sd.id) {
+                    q.integration = integration;
+                }
+            })
+        });
+    }
+    egui::CollapsingHeader::new(tr("Mesh"))
+        .id_salt("solid_insp_mesh")
+        .show(ui, |ui| {
+            ui.label(
+                theme::small(tr(
+                    "Mesh generation / refinement lives in the mesh dialogs (partial: no per-solid mesh size here).",
+                ))
+                .color(ui.visuals().weak_text_color()),
+            );
+            if ui.button(tr("Box Mesh…")).clicked() {
+                let ctx = ui.ctx().clone();
+                app.execute_command(Command::Solid(super::solid::SolidTool::BoxMesh), &ctx);
+            }
+            if ui.button(tr("Mesh Quality…")).clicked() {
+                let ctx = ui.ctx().clone();
+                app.execute_command(Command::Solid(super::solid::SolidTool::Quality), &ctx);
+            }
+        });
+    egui::CollapsingHeader::new(tr("Loads"))
+        .id_salt("solid_insp_loads")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.label(trf!(
+                "Face pressure loads: {}",
+                "面压力荷载：{} 个",
+                n_press
+            ));
+            if ui.button(tr("Face Pressure…")).clicked() {
+                let ctx = ui.ctx().clone();
+                app.execute_command(Command::Solid(super::solid::SolidTool::Pressure), &ctx);
+            }
         });
     ui.horizontal_wrapped(|ui| {
         if ui
@@ -1931,5 +2149,44 @@ mod tests {
             "SELECT-TIMING pick {pick_ms:.3} ms, box(all) {box_ms:.3} ms, polygon {poly_ms:.3} ms, invert {inv_ms:.3} ms"
         );
         assert!(pick_ms < 500.0 && box_ms < 2000.0);
+    }
+}
+
+#[cfg(test)]
+mod u4b_plate_buffer_tests {
+    use super::*;
+
+    fn edit(thickness: f64) -> PlateEdit {
+        PlateEdit {
+            id: 1,
+            thickness,
+            material: None,
+            kind: PlateKind::Thin,
+        }
+    }
+
+    #[test]
+    fn plate_buffer_decision_cases() {
+        let base = edit(0.2);
+        // Same revision: nothing.
+        assert_eq!(
+            plate_buffer_decision(&edit(0.3), &base, &edit(0.4), 5, 5),
+            (false, false)
+        );
+        // Clean buffer + external change: refresh.
+        assert_eq!(
+            plate_buffer_decision(&base, &base, &edit(0.4), 5, 6),
+            (true, false)
+        );
+        // Dirty buffer + external change to same plate: conflict.
+        assert_eq!(
+            plate_buffer_decision(&edit(0.3), &base, &edit(0.4), 5, 6),
+            (false, true)
+        );
+        // Dirty buffer + unrelated edit: keep staging.
+        assert_eq!(
+            plate_buffer_decision(&edit(0.3), &base, &base, 5, 6),
+            (false, false)
+        );
     }
 }

@@ -1027,13 +1027,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 348 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 348);
+        // All 350 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 350);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/348");
+        println!("commands with a Ribbon location: {located}/350");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1065,7 +1065,9 @@ mod tests {
     /// inserted in a dialog source, and the multi-label census
     /// matches the addendum (51 commands; 98 redundant distinct
     /// labels — the addendum's 99 counted one duplicated label
-    /// occurrence).
+    /// occurrence).  U4b adds two shared commands (ViewOptions =
+    /// Display Option + View Options; ProjectInformation =
+    /// Project Information + Project Status): 53 / 100.
     #[test]
     fn deep_link_head_labels_are_all_registered() {
         let multi: Vec<usize> = Command::ALL
@@ -1073,10 +1075,10 @@ mod tests {
             .map(|&c| command_label_count(c))
             .filter(|&n| n >= 2)
             .collect();
-        assert_eq!(multi.len(), 51, "multi-label commands");
+        assert_eq!(multi.len(), 53, "multi-label commands");
         assert_eq!(
             multi.iter().map(|n| n - 1).sum::<usize>(),
-            98,
+            100,
             "redundant labels"
         );
         let dialog_src = [
@@ -1296,10 +1298,14 @@ mod tests {
         // (done), Select Intersect todo -> partial (crossing drag
         // rule), RSI notes deferred; -> 136/276/148 (560),
         // commands 348.
+        // U4b: Display / Display Option / Project Information /
+        // Project Status todo -> partial (Inspector layer 2 /
+        // no-selection summary, single homes); -> 136/280/144
+        // (560), commands 350.
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.
-        assert_eq!((d, p, t), (136, 276, 148), "registry status counts");
+        assert_eq!((d, p, t), (136, 280, 144), "registry status counts");
     }
 
     #[test]

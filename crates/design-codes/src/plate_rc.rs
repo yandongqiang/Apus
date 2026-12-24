@@ -52,8 +52,14 @@ pub struct Coefficients {
     pub crack_lever_k: f64,
     /// Crack width limit wlim (mm).
     pub w_lim: f64,
-    /// Punching capacity k·βh·ft·η·um·h0.
+    /// Punching capacity (k·βh·ft + k2·σpc,m)·η·um·h0 (§6.5.1-1).
     pub punching_k: f64,
+    /// Punching prestress term k·σpc,m (§6.5.1-1/-3: 0.25).
+    pub punching_sigma_k: f64,
+    /// βs = long/short loaded side, clamped [min, max] (§6.5.1:
+    /// βs ≤ 4, below 2 take 2; circular punch face βs = 2).
+    pub punching_beta_s_min: f64,
+    pub punching_beta_s_max: f64,
     /// Punching η1 = a + b/βs: a.
     pub punching_eta1_a: f64,
     /// Punching η1 coefficient b.
@@ -74,10 +80,11 @@ pub struct Coefficients {
     pub punching_beta_h_2000: f64,
     /// Punching stirrup contribution k·fyv·Asv.
     pub punching_stirrup_k: f64,
-    /// Punching concrete term with stirrups k·βh·ft·η·um·h0
-    /// (§6.5.3: 0.5, below the 0.7 without stirrups).
+    /// Punching concrete term with stirrups
+    /// (k·ft + k2·σpc,m)·η·um·h0 — no βh (§6.5.3-2: k = 0.5).
     pub punching_stirrup_conc_k: f64,
-    /// Punching section limit with stirrups k·βh·ft·η·um·h0.
+    /// Punching section limit with stirrups k·ft·η·um·h0 — no βh
+    /// (§6.5.3-1: k = 1.2).
     pub punching_section_k: f64,
     /// Unbalanced-moment amplification: Fl,eq = Fl·(1 + k·|M|/(Fl·h0));
     /// 0 = moment transfer not modelled (default).
@@ -101,6 +108,9 @@ impl Default for Coefficients {
             crack_lever_k: 0.87,
             w_lim: 0.3,
             punching_k: 0.7,
+            punching_sigma_k: 0.25,
+            punching_beta_s_min: 2.0,
+            punching_beta_s_max: 4.0,
             punching_eta1_a: 0.4,
             punching_eta1_b: 1.2,
             punching_eta2_a: 0.5,
@@ -112,7 +122,7 @@ impl Default for Coefficients {
             punching_beta_h_2000: 0.9,
             punching_stirrup_k: 0.8,
             punching_stirrup_conc_k: 0.5,
-            punching_section_k: 1.05,
+            punching_section_k: 1.2,
             punching_moment_k: 0.0,
             wall_axial_factor: 0.9,
         }
@@ -130,6 +140,17 @@ impl Coefficients {
             status: VerificationStatus::Partial,
             source: SRC_PARTIAL,
         };
+        // Punching coefficients verified 2026-12-24 against the
+        // printed GB 50010 §6.5 pages supplied by yan (book
+        // pp. 73–75).
+        let pv = |key, label, unit, default| ParamInfo {
+            key,
+            label,
+            unit,
+            default,
+            status: VerificationStatus::Verified,
+            source: "GB 50010-2010 §6.5.1/§6.5.3, printed pp. 73-75 (yan 2026-12-24)",
+        };
         vec![
             p("gamma0", "γ0 结构重要性系数", "", d.gamma0),
             p("rho_min", "板最小配筋率", "", d.rho_min),
@@ -146,71 +167,94 @@ impl Coefficients {
                 d.crack_lever_k,
             ),
             p("w_lim", "裂缝宽度限值 wlim", "mm", d.w_lim),
-            p("punching_k", "冲切承载力 k·βh·ft·η·um·h0", "", d.punching_k),
-            p(
+            pv(
+                "punching_k",
+                "冲切承载力 (k·βh·ft+k2·σpc,m)·η·um·h0 之 k",
+                "",
+                d.punching_k,
+            ),
+            pv(
+                "punching_sigma_k",
+                "冲切预压应力项 k·σpc,m",
+                "",
+                d.punching_sigma_k,
+            ),
+            pv(
+                "punching_beta_s_min",
+                "冲切 βs 下限",
+                "",
+                d.punching_beta_s_min,
+            ),
+            pv(
+                "punching_beta_s_max",
+                "冲切 βs 上限",
+                "",
+                d.punching_beta_s_max,
+            ),
+            pv(
                 "punching_eta1_a",
                 "冲切 η1 = a+b/βs 之 a",
                 "",
                 d.punching_eta1_a,
             ),
-            p("punching_eta1_b", "冲切 η1 系数 b", "", d.punching_eta1_b),
-            p(
+            pv("punching_eta1_b", "冲切 η1 系数 b", "", d.punching_eta1_b),
+            pv(
                 "punching_eta2_a",
                 "冲切 η2 = a+αs·h0/(b·um) 之 a",
                 "",
                 d.punching_eta2_a,
             ),
-            p(
+            pv(
                 "punching_eta2_b",
                 "冲切 η2 分母系数 b",
                 "",
                 d.punching_eta2_b,
             ),
-            p(
+            pv(
                 "punching_alpha_interior",
                 "冲切 αs（中柱）",
                 "",
                 d.punching_alpha_interior,
             ),
-            p(
+            pv(
                 "punching_alpha_edge",
                 "冲切 αs（边柱）",
                 "",
                 d.punching_alpha_edge,
             ),
-            p(
+            pv(
                 "punching_alpha_corner",
                 "冲切 αs（角柱）",
                 "",
                 d.punching_alpha_corner,
             ),
-            p(
+            pv(
                 "punching_beta_h_800",
                 "冲切 βh（h≤800）",
                 "",
                 d.punching_beta_h_800,
             ),
-            p(
+            pv(
                 "punching_beta_h_2000",
                 "冲切 βh（h≥2000）",
                 "",
                 d.punching_beta_h_2000,
             ),
-            p(
+            pv(
                 "punching_stirrup_k",
                 "冲切箍筋项 k·fyv·Asv",
                 "",
                 d.punching_stirrup_k,
             ),
-            p(
+            pv(
                 "punching_stirrup_conc_k",
-                "冲切配箍混凝土项 k·βh·ft·η·um·h0",
+                "冲切配箍混凝土项 (k·ft+k2·σpc,m)·η·um·h0 之 k",
                 "",
                 d.punching_stirrup_conc_k,
             ),
-            p(
+            pv(
                 "punching_section_k",
-                "冲切截面限制 k·βh·ft·η·um·h0",
+                "冲切截面限制 k·ft·η·um·h0",
                 "",
                 d.punching_section_k,
             ),
@@ -459,7 +503,7 @@ impl CheckKind {
     }
     pub fn clause(self) -> &'static str {
         match self {
-            CheckKind::Punching | CheckKind::PunchingSection => "GB 50010 §6.5 (partial)",
+            CheckKind::Punching | CheckKind::PunchingSection => "GB 50010 §6.5.1/§6.5.3",
             CheckKind::PlateCrack => "GB 50010 §7.1.2 (partial)",
             CheckKind::WallAxialFlexure => "GB 50010 §6.2 strip (partial)",
             _ => "Wood–Armer / GB 50010 §6.2 (partial)",
@@ -665,6 +709,8 @@ pub struct PunchingInput {
     pub moment: f64,
     /// Total stirrup area crossing the critical section (mm²).
     pub asv: f64,
+    /// Effective prestress σpc,m (MPa, §6.5.1; 0 = none).
+    pub sigma_pc_m: f64,
 }
 
 /// Punching result.
@@ -696,10 +742,15 @@ pub fn critical_perimeter(cx: f64, cy: f64, h0: f64, pos: ColumnPosition) -> f64
     }
 }
 
-/// Punching shear check (GB 50010 §6.5 form, partial).
+/// Punching shear check (GB 50010 §6.5.1/§6.5.3, verified
+/// 2026-12-24 against printed pp. 73–75; edge/corner um forms,
+/// holes §6.5.2, outside-cone §6.5.4, stepped foundation §6.5.5
+/// and Appendix F unbalanced moment remain partial).
 pub fn punching(i: &PunchingInput, mat: &Materials, coef: &Coefficients) -> PunchingResult {
     let um = critical_perimeter(i.cx, i.cy, i.h0, i.position);
-    let beta_s = (i.cx.max(i.cy) / i.cx.min(i.cy).max(1.0)).max(1.0);
+    // §6.5.1: βs = long/short side, not above 4, below 2 take 2.
+    let beta_s = (i.cx.max(i.cy) / i.cx.min(i.cy).max(1.0))
+        .clamp(coef.punching_beta_s_min, coef.punching_beta_s_max);
     let alpha_s = match i.position {
         ColumnPosition::Interior => coef.punching_alpha_interior,
         ColumnPosition::Edge => coef.punching_alpha_edge,
@@ -716,16 +767,18 @@ pub fn punching(i: &PunchingInput, mat: &Materials, coef: &Coefficients) -> Punc
         let t = (i.thickness - 800.0) / 1200.0;
         coef.punching_beta_h_800 + t * (coef.punching_beta_h_2000 - coef.punching_beta_h_800)
     };
-    let base = beta_h * mat.ft * eta * um * i.h0;
-    let capacity = coef.punching_k * base;
-    let section_limit = coef.punching_section_k * base;
-    // §6.5.3: with stirrups the concrete term drops to
-    // punching_stirrup_conc_k (0.5) and the section limit caps the
-    // total; never below the no-stirrup capacity.
-    let capacity_with_stirrups = (coef.punching_stirrup_conc_k * base
-        + coef.punching_stirrup_k * mat.fyv * i.asv)
-        .min(section_limit)
-        .max(capacity.min(section_limit));
+    let sigma = coef.punching_sigma_k * i.sigma_pc_m.max(0.0);
+    // §6.5.1-1: (0.7·βh·ft + 0.25·σpc,m)·η·um·h0.
+    let capacity = (coef.punching_k * beta_h * mat.ft + sigma) * eta * um * i.h0;
+    // §6.5.3-1 section limit: 1.2·ft·η·um·h0 (no βh).
+    let section_limit = coef.punching_section_k * mat.ft * eta * um * i.h0;
+    // §6.5.3-2: (0.5·ft + 0.25·σpc,m)·η·um·h0 + 0.8·fyv·Asv
+    // (bent bars 0.8·fy·Asbu·sinα not modelled), capped by the
+    // §6.5.3-1 section limit.
+    let capacity_with_stirrups =
+        ((coef.punching_stirrup_conc_k * mat.ft + sigma) * eta * um * i.h0
+            + coef.punching_stirrup_k * mat.fyv * i.asv)
+            .min(section_limit);
     let demand = coef.gamma0
         * i.fl.abs()
         * (1.0

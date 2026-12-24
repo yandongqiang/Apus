@@ -35,8 +35,13 @@
 //! eccentric tension (§6.2.22/§6.2.23), shear with stirrups and the
 //! section limit (§6.3.1/§6.3.4/§6.3.12/§6.3.14), pure torsion, shear–torsion interaction βt (§6.4.8, concrete terms
 //! scaled, stirrup superposition allocation check §6.4.13), axial
-//! compression/tension + torsion (§6.4.7/§6.4.11, coefficients
-//! partial) and the shear–torsion section limit (§6.4.1), crack
+//! compression/tension + torsion (§6.4.7/§6.4.11) and the
+//! shear–torsion section limit (§6.4.1) — §6.4.1–§6.4.17 checked
+//! 2026-12-24 against the printed pages supplied by yan (book
+//! pp. 64–72), coefficients **verified**; not modelled: §6.4.2
+//! exemption, §6.4.5/§6.4.9 T/I flange torsion split (web rectangle
+//! only, conservative), §6.4.6/§6.4.10 box αh, §6.4.12 neglect
+//! thresholds, prestress Np0 terms — crack
 //! width (§7.1.2, quasi-permanent), deflection stiffness Bs/B/θ
 //! (§7.2.2/§7.2.3/§7.2.5), minimum reinforcement (§8.5.1), cover and
 //! slenderness detailing.  Circular sections: axial + shear by the
@@ -298,18 +303,25 @@ pub struct Coefficients {
     pub zeta_max: f64,
     /// Shear–torsion βt numerator (§6.4.8-2/-5: βt = a/(1+b·V·Wt/(T·b·h0))).
     pub beta_t_num: f64,
-    /// Shear–torsion βt denominator coefficient b (§6.4.8).
+    /// Shear–torsion βt denominator coefficient b, general members
+    /// (§6.4.8-2: βt = 1.5/(1+0.5·V·Wt/(T·b·h0))).
     pub beta_t_k: f64,
+    /// βt denominator coefficient for concentrated-load independent
+    /// members / frame columns (§6.4.8-5: b = k·(λ+1), k = 0.2).
+    pub beta_t_k_conc: f64,
     /// βt lower bound (§6.4.8).
     pub beta_t_min: f64,
     /// βt upper bound (§6.4.8).
     pub beta_t_max: f64,
-    /// Axial-compression torsion gain +k·N·Wt/A (§6.4.7, partial).
+    /// Axial-compression torsion gain +k·N·Wt/A (§6.4.7).
     pub torsion_axial_comp_k: f64,
     /// Axial compression cap for the torsion gain, k·fc·A (§6.4.7).
     pub torsion_axial_comp_cap: f64,
-    /// Axial-tension torsion concrete reduction k·Nt/(ft·A) (§6.4.11, partial).
+    /// Axial-tension torsion concrete term (0.35·ft − k·Nt/A)·Wt
+    /// (§6.4.11).
     pub torsion_axial_tens_k: f64,
+    /// Axial tension cap for the torsion reduction, k·ft·A (§6.4.11).
+    pub torsion_axial_tens_cap: f64,
     /// αcr, flexure / eccentric compression (Table 7.1.2-1).
     pub crack_alpha_flex: f64,
     /// αcr, axial tension.
@@ -386,11 +398,13 @@ impl Default for Coefficients {
             zeta_max: 1.7,
             beta_t_num: 1.5,
             beta_t_k: 0.5,
+            beta_t_k_conc: 0.2,
             beta_t_min: 0.5,
             beta_t_max: 1.0,
             torsion_axial_comp_k: 0.07,
             torsion_axial_comp_cap: 0.3,
             torsion_axial_tens_k: 0.2,
+            torsion_axial_tens_cap: 1.75,
             crack_alpha_flex: 1.9,
             crack_alpha_axial: 2.1,
             crack_alpha_ecc_tens: 2.4,
@@ -565,88 +579,104 @@ impl Coefficients {
                 "受扭混凝土项 k·ft·Wt",
                 "",
                 d.torsion_conc,
-                VerifiedSecondary,
-                "GB 50010-2010 Eq. (6.4.4-1)",
+                Verified,
+                "GB 50010-2010 Eq. (6.4.4-1), printed p. 67 (yan 2026-12-24)",
             ),
             p(
                 "torsion_steel",
                 "受扭箍筋项系数",
                 "",
                 d.torsion_steel,
-                VerifiedSecondary,
-                "GB 50010-2010 Eq. (6.4.4-1)",
+                Verified,
+                "GB 50010-2010 Eq. (6.4.4-1), printed p. 67 (yan 2026-12-24)",
             ),
             p(
                 "zeta_min",
                 "ζ 配筋强度比下限",
                 "",
                 d.zeta_min,
-                VerifiedSecondary,
-                "GB 50010-2010 §6.4.4",
+                Verified,
+                "GB 50010-2010 §6.4.4, printed p. 67 (yan 2026-12-24)",
             ),
             p(
                 "zeta_max",
                 "ζ 配筋强度比上限",
                 "",
                 d.zeta_max,
-                VerifiedSecondary,
-                "GB 50010-2010 §6.4.4",
+                Verified,
+                "GB 50010-2010 §6.4.4, printed p. 67 (yan 2026-12-24)",
             ),
             p(
                 "beta_t_num",
                 "剪扭 βt 分子",
                 "",
                 d.beta_t_num,
-                Partial,
-                "GB 50010-2010 Eq. (6.4.8-2/-5) (secondary; verify against printed §6.4.8)",
+                Verified,
+                "GB 50010-2010 Eq. (6.4.8-2/-5), printed p. 69 (yan 2026-12-24)",
             ),
             p(
                 "beta_t_k",
                 "剪扭 βt 分母系数",
                 "",
                 d.beta_t_k,
-                Partial,
-                "GB 50010-2010 Eq. (6.4.8-2/-5) (secondary; verify against printed §6.4.8)",
+                Verified,
+                "GB 50010-2010 Eq. (6.4.8-2), printed p. 69 (yan 2026-12-24)",
+            ),
+            p(
+                "beta_t_k_conc",
+                "剪扭 βt 集中荷载系数 k·(λ+1)",
+                "",
+                d.beta_t_k_conc,
+                Verified,
+                "GB 50010-2010 Eq. (6.4.8-5), printed p. 69 (yan 2026-12-24)",
             ),
             p(
                 "beta_t_min",
                 "βt 下限",
                 "",
                 d.beta_t_min,
-                Partial,
-                "GB 50010-2010 §6.4.8 (secondary)",
+                Verified,
+                "GB 50010-2010 §6.4.8, printed p. 69 (yan 2026-12-24)",
             ),
             p(
                 "beta_t_max",
                 "βt 上限",
                 "",
                 d.beta_t_max,
-                Partial,
-                "GB 50010-2010 §6.4.8 (secondary)",
+                Verified,
+                "GB 50010-2010 §6.4.8, printed p. 69 (yan 2026-12-24)",
             ),
             p(
                 "torsion_axial_comp_k",
                 "压扭提高项 +k·N·Wt/A",
                 "",
                 d.torsion_axial_comp_k,
-                Partial,
-                "GB 50010-2010 §6.4.7 commentary 0.07·N·Wt/A (secondary; verify printed §6.4.7)",
+                Verified,
+                "GB 50010-2010 Eq. (6.4.7), printed p. 68 (yan 2026-12-24)",
             ),
             p(
                 "torsion_axial_comp_cap",
                 "压扭轴压上限 k·fc·A",
                 "",
                 d.torsion_axial_comp_cap,
-                Partial,
-                "GB 50010-2010 §6.4.7 (secondary)",
+                Verified,
+                "GB 50010-2010 §6.4.7, printed p. 68 (yan 2026-12-24)",
             ),
             p(
                 "torsion_axial_tens_k",
-                "拉扭混凝土折减 k·Nt/(ft·A)",
+                "拉扭混凝土项 (0.35ft−k·Nt/A)·Wt 之 k",
                 "",
                 d.torsion_axial_tens_k,
-                Partial,
-                "GB 50010-2010 §6.4.11 (secondary; verify printed §6.4.11)",
+                Verified,
+                "GB 50010-2010 Eq. (6.4.11), printed p. 71 (yan 2026-12-24)",
+            ),
+            p(
+                "torsion_axial_tens_cap",
+                "拉扭轴拉上限 k·ft·A",
+                "",
+                d.torsion_axial_tens_cap,
+                Verified,
+                "GB 50010-2010 §6.4.11, printed p. 71 (yan 2026-12-24)",
             ),
             p(
                 "crack_alpha_flex",
@@ -1307,9 +1337,9 @@ pub fn magnified_moment(
 // ── Shear / torsion capacities ───────────────────────────────────────────
 
 /// Shear capacity parts (N): `(total, λ, b_eff, concrete, axial,
-/// stirrup)`.  The split lets §6.4.8 scale only the concrete term
-/// by (1.5−βt) under shear–torsion (steel terms do not interact).
-/// `nc` compression-positive.
+/// stirrup)`.  The split lets §6.4.8/§6.4.14/§6.4.17 scale the
+/// concrete + axial bracket by (1.5−βt) under shear–torsion (the
+/// stirrup term does not interact).  `nc` compression-positive.
 #[allow(clippy::too_many_arguments)]
 fn shear_capacity(
     sec: &Section,
@@ -1367,15 +1397,21 @@ fn shear_capacity(
     }
 }
 
-/// Shear–torsion concrete reduction βt (§6.4.8-2/-5, partial):
-/// βt = a/(1+b·V·Wt/(T·b·h0)) clamped [min, max].  Pure torsion
-/// (V = 0) gives the upper bound; shear-dominated gives the lower.
+/// Shear–torsion concrete reduction βt (§6.4.8-2, verified
+/// 2026-12-24 against printed p. 69): βt = a/(1+b·V·Wt/(T·b·h0))
+/// clamped [min, max].  Pure torsion (V = 0) gives the upper bound;
+/// shear-dominated gives the lower.
 pub fn beta_t(v: f64, t: f64, wt: f64, b: f64, h0: f64, c: &Coefficients) -> f64 {
+    beta_t_k(v, t, wt, b, h0, c.beta_t_k, c)
+}
+
+/// βt with an explicit denominator coefficient (§6.4.8-5 uses
+/// b = 0.2·(λ+1) for concentrated-load independent members).
+pub fn beta_t_k(v: f64, t: f64, wt: f64, b: f64, h0: f64, k: f64, c: &Coefficients) -> f64 {
     if t <= 0.0 || b <= 0.0 || h0 <= 0.0 {
         return c.beta_t_max;
     }
-    (c.beta_t_num / (1.0 + c.beta_t_k * v.abs() * wt / (t.abs() * b * h0)))
-        .clamp(c.beta_t_min, c.beta_t_max)
+    (c.beta_t_num / (1.0 + k * v.abs() * wt / (t.abs() * b * h0))).clamp(c.beta_t_min, c.beta_t_max)
 }
 
 /// Required Av/s (mm²/mm) for shear demand `v` (design mode).
@@ -1713,8 +1749,35 @@ pub fn check_member(
     let wt = sec.wt();
     // βt only for non-circular sections with both V and T; pure
     // torsion keeps βt = upper bound (no concrete reduction).
+    // Concentrated-load independent members (§6.4.8-5) and frame
+    // columns (§6.4.14/§6.4.17, λ shear formula) use
+    // b = 0.2·(λ+1) with λ = M/(V·h0) clamped as in shear_capacity.
     let bt = if t_abs > 0.0 && sec.kind != ShapeKind::Circular {
-        beta_t(v_abs, t_abs, wt, sec.b, h0, c)
+        if par.concentrated_shear || nc != 0.0 {
+            let lambda_raw = if v_abs > 0.0 {
+                m_abs / (v_abs * h0)
+            } else {
+                3.0
+            };
+            let lambda = if nc > 0.0 {
+                lambda_raw.clamp(1.0, 3.0)
+            } else if nc < 0.0 {
+                lambda_raw.clamp(1.5, 2.2)
+            } else {
+                lambda_raw.clamp(1.5, 3.0)
+            };
+            beta_t_k(
+                v_abs,
+                t_abs,
+                wt,
+                sec.b,
+                h0,
+                c.beta_t_k_conc * (lambda + 1.0),
+                c,
+            )
+        } else {
+            beta_t(v_abs, t_abs, wt, sec.b, h0, c)
+        }
     } else {
         c.beta_t_max
     };
@@ -1722,10 +1785,12 @@ pub fn check_member(
     if v_abs > 0.0 {
         let (v_cap0, lambda, b_eff, conc, axial, _stirrup) =
             shear_capacity(sec, mat, par, c, nc, m_abs, v_abs, h0);
-        // §6.4.8-1/-4: concrete term scaled by (1.5−βt), steel and
-        // axial terms unscaled (concrete interacts, steel does not).
+        // §6.4.8-1/-4, §6.4.14-1, §6.4.17-1: the concrete + axial
+        // bracket is scaled by (1.5−βt); the stirrup term is not.
+        // §6.4.17-1 floor: not below the stirrup term alone.
         let v_cap = if t_abs > 0.0 && sec.kind != ShapeKind::Circular {
-            v_cap0 - conc + (c.beta_t_num - bt) * conc
+            let stirrup = v_cap0 - conc - axial;
+            ((c.beta_t_num - bt) * (conc + axial) + stirrup).max(stirrup)
         } else {
             v_cap0
         };
@@ -1787,22 +1852,27 @@ pub fn check_member(
             } else {
                 c.zeta_min
             };
-            // Concrete term with axial adjustment: compression gain
-            // §6.4.7 (+k·N·Wt/A, N capped), tension reduction
-            // §6.4.11 (partial coefficients, GUI-editable).
+            // Concrete term with axial adjustment (verified
+            // 2026-12-24, printed pp. 68/71): compression gain
+            // §6.4.7 (0.35·ft + 0.07·N/A)·Wt, N ≤ 0.3·fc·A;
+            // tension reduction §6.4.11 (0.35·ft − 0.2·N/A)·Wt,
+            // N ≤ 1.75·ft·A, floored at zero (§6.4.17-2 note: the
+            // capacity is then the steel term alone).
             let conc0 = c.torsion_conc * mat.ft * wt;
             let conc = if nc > 0.0 {
                 let n_cap = nc.min(c.torsion_axial_comp_cap * mat.fc * area);
                 conc0 + c.torsion_axial_comp_k * n_cap * wt / area.max(1.0)
             } else if nt > 0.0 {
-                (conc0 * (1.0 - c.torsion_axial_tens_k * nt / (mat.ft * area).max(1.0))).max(0.0)
+                let n_cap = nt.min(c.torsion_axial_tens_cap * mat.ft * area);
+                ((c.torsion_conc * mat.ft - c.torsion_axial_tens_k * n_cap / area.max(1.0)) * wt)
+                    .max(0.0)
             } else {
                 conc0
             };
             let steel = c.torsion_steel * zeta.sqrt() * mat.fyv * par.ast1_s * acor;
             // §6.4.8-3: concrete term scaled by βt, steel unscaled.
             let t_cap = bt * conc + steel;
-            // §6.4.1 section limit (form partial): V/(b·h0)+T/(0.8Wt).
+            // §6.4.1 section limit (verified p. 64): V/(b·h0)+T/(0.8Wt) ≤ k·βc·fc.
             let hw = sec.hw(h0);
             let k_sec = if hw / sec.b <= 4.0 {
                 c.shear_section_4
@@ -1839,7 +1909,7 @@ pub fn check_member(
             // the provided total Av/s (ζ from provided Ast1/s).
             if v_abs > 0.0 {
                 if let Some((conc_v, axial_v, h0e)) = shear_parts {
-                    let req_shear = ((v_abs - (c.beta_t_num - bt) * conc_v - axial_v)
+                    let req_shear = ((v_abs - (c.beta_t_num - bt) * (conc_v + axial_v))
                         / (mat.fyv * h0e).max(1.0))
                     .max(0.0);
                     let req_torsion_leg = ((t_abs - bt * conc)

@@ -181,7 +181,7 @@ fn steel_rows_hand_checked() {
     );
     // Report carries clauses and the partial-coefficient note.
     let md = r.report_markdown();
-    assert!(md.contains("7.2.1") && md.contains("Partial-labelled coefficients"));
+    assert!(md.contains("7.2.1") && md.contains("verified 2026-12-24"));
     assert_eq!(r.rows.len(), 11);
     // Bad grade / partial properties are errors, never silent.
     inp.grade = "Q999".into();
@@ -332,8 +332,11 @@ fn steel_torsion_local_hand_checked() {
     close(tau_p, 10e6 * 100.0 / j_exp, 1e-12, "pipe tau");
 
     // Full steel check: torsion + bending/shear combined row and
-    // web local compression σc = ψF/(tw·lz), lz = 100+5·12 = 160,
-    // F = 500 kN → σc = 500e3/(8·160) = 390.625 MPa.
+    // web local compression.  Default lz is the cube-root
+    // Eq. (6.1.4-2) (verified GB 50017 p. 38): If = b*tf^3/12
+    // = 200*1728/12 = 28800, IR = 0, tw = 8 ->
+    // lz = 3.25*cbrt(28800/8) = 3.25*cbrt(3600); sigma_c =
+    // 500e3/(8*lz).
     let inp = SteelInput {
         t_knm: 5.0,
         local_f_kn: 500.0,
@@ -356,7 +359,41 @@ fn steel_torsion_local_hand_checked() {
         .iter()
         .find(|c| c.label == "Web local compression")
         .unwrap();
-    close(loc.demand, 390.625, 1e-12, "web local sigma_c");
+    let lz_cube = 3.25 * (28800.0f64 / 8.0).cbrt();
+    close(
+        loc.demand,
+        500e3 / (8.0 * lz_cube),
+        1e-12,
+        "web local sigma_c cube-root lz",
+    );
+    // Simplified Eq. (6.1.4-3): lz = a+5*hy+2*hR = 100+5*12 = 160,
+    // sigma_c = 500e3/(8*160) = 390.625 MPa.
+    let inp_s = SteelInput {
+        local_lz_cube: false,
+        ..inp.clone()
+    };
+    let r_s = check_steel(&inp_s).unwrap();
+    let loc_s = r_s
+        .checks
+        .iter()
+        .find(|c| c.label == "Web local compression")
+        .unwrap();
+    close(
+        loc_s.demand,
+        390.625,
+        1e-12,
+        "web local sigma_c simplified lz",
+    );
+    // Converted stress beta1: sagging Mx puts the top web edge in
+    // compression, same sign as sigma_c -> beta1 = 1.1 (default
+    // input N = -500 kN compression, Mx = 100 kN*m sagging).
+    let conv = r
+        .checks
+        .iter()
+        .find(|c| c.label.starts_with("Converted stress"))
+        .unwrap();
+    let beta1 = conv.detail.iter().find(|(k, _)| *k == "beta1").unwrap().1;
+    close(beta1, 1.1, 1e-12, "converted stress beta1 same sign");
     assert!(
         r.checks
             .iter()
@@ -384,10 +421,11 @@ fn rc_torsion_punching_local_hand_checked() {
             .any(|c| c.label.starts_with("Shear-torsion interaction")),
         "beta-t allocation check present"
     );
-    // Punching: interior 400×400, h=250, h0=210, um=2440,
-    // η=min(1.6, 0.5+40·210/(4·2440))=1.36066, ft=1.43:
-    // cap = 0.7·1.43·η·2440·210 N.
-    let eta = 0.5 + 40.0 * 210.0 / (4.0 * 2440.0);
+    // Punching: interior 400x400, h=250, h0=210, um=2440,
+    // beta-s = 1 clamped to 2 (section 6.5.1) so eta1 = 1.0
+    // governs over eta2 = 1.36066; ft=1.43:
+    // cap = 0.7*1.43*1.0*2440*210 N.
+    let eta = 1.0;
     let cap_kn = 0.7 * 1.43 * eta * 2440.0 * 210.0 / 1e3;
     inp.t_knm = 0.0;
     inp.punch_fl_kn = cap_kn;
@@ -402,12 +440,13 @@ fn rc_torsion_punching_local_hand_checked() {
         1e-9,
         "punching ratio at capacity",
     );
-    // With Asv=1000 mm², fyv=360: cap = min(1.05·base,
-    // 0.5·base+0.8·360·1000) where base=1.43·η·2440·210.
+    // With Asv=1000 mm2, fyv=360: cap = min(1.2*base,
+    // 0.5*base+0.8*360*1000) where base=1.43*eta*2440*210
+    // (section 6.5.3, no beta-h).
     inp.punch_asv = 1000.0;
     let r = check_rc(&inp).unwrap();
     let base = 1.43 * eta * 2440.0 * 210.0;
-    let cap2 = (0.5 * base + 0.8 * 360.0 * 1000.0).min(1.05 * base);
+    let cap2 = (0.5 * base + 0.8 * 360.0 * 1000.0).min(1.2 * base);
     close(
         row(&r, ToolboxRow::Punching)
             .governing
@@ -451,6 +490,21 @@ fn rc_torsion_punching_local_hand_checked() {
         0.9 * (28.6 + 2.0 * 0.01 * 2f64.sqrt() * 360.0) * 90000.0,
         1e-9,
         "local bearing with indirect reinforcement",
+    );
+    // Indirect alpha interpolation (section 6.2.16, partial):
+    // C80 alpha = 0.85, beta-c = 0.8, fc(C80) = 35.9.
+    inp.concrete = "C80".into();
+    let r = check_rc(&inp).unwrap();
+    let loc = r
+        .checks
+        .iter()
+        .find(|c| c.label == "Local bearing")
+        .unwrap();
+    close(
+        loc.capacity,
+        0.9 * (0.8 * 2.0 * 35.9 + 2.0 * 0.85 * 0.01 * 2f64.sqrt() * 360.0) * 90000.0,
+        1e-9,
+        "local bearing C80 alpha/beta-c",
     );
     // T2 coefficient provenance covers every field once.
     let prov = T2Coefficients::provenance();

@@ -135,7 +135,10 @@ fn en_label(key: &str) -> &str {
         "crack_deq_k" => "Crack diameter term k*deq/rho-te",
         "crack_lever_k" => "Crack sigma-s lever-arm factor k*h0",
         "w_lim" => "Crack width limit wlim (mm)",
-        "punching_k" => "Punching capacity k*beta-h*ft*eta*um*h0",
+        "punching_k" => "Punching capacity (k*beta-h*ft + k2*sigma-pc,m)*eta*um*h0, k",
+        "punching_sigma_k" => "Punching prestress term k*sigma-pc,m",
+        "punching_beta_s_min" => "Punching beta-s lower bound",
+        "punching_beta_s_max" => "Punching beta-s upper bound",
         "punching_eta1_a" => "Punching eta1 = a + b/beta-s, a",
         "punching_eta1_b" => "Punching eta1 coefficient b",
         "punching_eta2_a" => "Punching eta2 = a + alpha-s*h0/(b*um), a",
@@ -146,8 +149,10 @@ fn en_label(key: &str) -> &str {
         "punching_beta_h_800" => "Punching beta-h at h <= 800 mm",
         "punching_beta_h_2000" => "Punching beta-h at h >= 2000 mm",
         "punching_stirrup_k" => "Punching stirrup term k*fyv*Asv",
-        "punching_stirrup_conc_k" => "Punching concrete term with stirrups k*beta-h*ft*eta*um*h0",
-        "punching_section_k" => "Punching section limit k*beta-h*ft*eta*um*h0",
+        "punching_stirrup_conc_k" => {
+            "Punching concrete term with stirrups (k*ft + k2*sigma-pc,m)*eta*um*h0, k"
+        }
+        "punching_section_k" => "Punching section limit k*ft*eta*um*h0",
         "punching_moment_k" => "Punching unbalanced-moment factor (0 = off)",
         "wall_axial_factor" => "Wall strip axial factor",
         // Frame effective-length K

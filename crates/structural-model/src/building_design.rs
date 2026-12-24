@@ -128,6 +128,9 @@ coeff_mirror!(
         crack_lever_k,
         w_lim,
         punching_k,
+        punching_sigma_k,
+        punching_beta_s_min,
+        punching_beta_s_max,
         punching_eta1_a,
         punching_eta1_b,
         punching_eta2_a,
@@ -355,6 +358,8 @@ pub struct PunchingParam {
     pub moment_override_knm: f64,
     /// Total stirrup area crossing the critical section (mm²).
     pub asv_mm2: f64,
+    /// Effective prestress σpc,m (MPa, GB 50010 §6.5.1); 0 = none.
+    pub sigma_pc_m: f64,
 }
 
 impl Default for PunchingParam {
@@ -371,6 +376,7 @@ impl Default for PunchingParam {
             fl_override_kn: 0.0,
             moment_override_knm: 0.0,
             asv_mm2: 0.0,
+            sigma_pc_m: 0.0,
         }
     }
 }
@@ -1576,6 +1582,7 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<BuildingResults, St
                     moment
                 },
                 asv: p.asv_mm2,
+                sigma_pc_m: p.sigma_pc_m,
             };
             let res = plate_rc::punching(&input, &mat, &coef_plate);
             let cap = if p.asv_mm2 > 0.0 {

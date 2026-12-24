@@ -9,11 +9,15 @@
 //! dialog shows the model size; even 10k-element text files write in
 //! well under a second).
 //!
-//! Honest status (also in the dialogs): the MGT dialect and the IFC
-//! output are **partial** — not yet calibrated against a real Civil NX
-//! export / external IFC validator.  MXT, Merge data file, Print,
-//! Import Analysis Result, Dynamic Report and Convert Meta Files stay
-//! placeholders.
+//! Honest status (also in the dialogs): the MGT importer is
+//! calibrated against a real Civil NX 9.6.5 sample (PP4b) for the
+//! core tables; boundary springs/links travel in Apus extension
+//! sections (`*APUS-*`, X1a) because the real dialect's boundary
+//! sections are uncalibrated, and the rest stays **partial** (see
+//! `structural_model::mgt`).  The IFC output is partial — not yet
+//! checked by an external IFC validator.  MXT, Merge data file,
+//! Print, Import Analysis Result, Dynamic Report and Convert Meta
+//! Files stay placeholders.
 //!
 //! MODELING M4b (2026-12-20): **table batch import** (CSV/TSV paste
 //! or file; nodes / elements / sections / materials / nodal-loads
@@ -187,6 +191,10 @@ pub struct IoDraft {
     pub inc_design: bool,
     /// MCT shell command text.
     pub shell_text: String,
+    /// X1a: export warnings from the last shell attempt that would
+    /// lose data on re-import; execution needs the tick below.
+    pub shell_loss_warnings: Vec<String>,
+    pub shell_loss_confirm: bool,
     /// DXF (M4a): assumed unit when the file has no `$INSUNITS`
     /// (`true` = mm, the default; `false` = m).
     pub dxf_assumed_mm: bool,
@@ -262,6 +270,8 @@ impl IoDraft {
             shell_text:
                 "; MCT commands, e.g.\n*USE-STLD, DL\n*CONLOAD\n   2, 0, 0, -10000, 0, 0, 0,\n"
                     .into(),
+            shell_loss_warnings: Vec::new(),
+            shell_loss_confirm: false,
             dxf_assumed_mm: true,
             dxf_tol_mm: prefs.tol_mm,
             dxf_arc_segments: prefs.arc_segments,
@@ -1025,7 +1035,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             match d.tool {
                 IoTool::ImportMgt | IoTool::ExportMgt => {
                     ui.label(theme::small(tr(
-                        "MIDAS Civil text command subset: units, nodes, materials, VALUE sections, thickness, beam/truss/plate elements, constraints, end releases, static load cases with nodal/beam loads and self weight, load combinations. Partial: the dialect is not yet calibrated against a real Civil NX export (send a sample .mct/.mgt to calibrate); springs/links/stages/tendons/design data are not carried and are reported on export.",
+                        "MIDAS Civil text command subset: units, nodes, materials, VALUE sections, thickness, beam/truss/plate elements, constraints, end releases, static load cases with nodal/beam loads and self weight, load combinations. Import is calibrated against a real Civil NX 9.6.5 export for the core tables (GBK/JSON too, with a per-section coverage report). Boundary springs/links travel in Apus extension sections (*APUS-*, not Civil dialect — other software should skip them; how Civil NX reacts is unverified). Partial: linear constraints, end offsets, seismic devices, plate releases, thick plates, prescribed support values, semi-rigid springs, stages/tendons and design settings are not carried and are counted in the export warnings.",
                     )));
                 }
                 IoTool::ImportDxf => {
@@ -1126,7 +1136,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 }
                 IoTool::MctShell => {
                     ui.label(theme::small(tr(
-                        "Paste MCT commands and execute them on the current model (same parser as Import; later records override earlier supports/loads). The whole execution is one undo step. Partial: same subset as MGT import.",
+                        "Paste MCT commands and execute them on the current model (same parser as Import; later records override earlier supports/loads). The whole execution is one undo step. Boundary springs/links survive via the Apus extension sections; if anything else would be lost on re-import, the list is shown and execution needs your confirmation first. Partial: same subset as MGT import.",
                     )));
                     ui.add(
                         egui::TextEdit::multiline(&mut d.shell_text)
@@ -1134,6 +1144,19 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             .desired_rows(12)
                             .desired_width(f32::INFINITY),
                     );
+                    if !d.shell_loss_warnings.is_empty() {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            tr("Executing would lose data that the MGT subset cannot carry:"),
+                        );
+                        for w in &d.shell_loss_warnings {
+                            ui.label(theme::small(format!("• {w}")));
+                        }
+                        ui.checkbox(
+                            &mut d.shell_loss_confirm,
+                            tr("I confirm — execute and lose the data above (one undo step restores)"),
+                        );
+                    }
                 }
             }
             if d.tool != IoTool::MctShell {
@@ -2139,6 +2162,29 @@ fn run_action(app: &mut ViewportApp, d: &mut IoDraft) {
             // Execute on the current model: export, append the commands,
             // re-import (later records win).  Without a model the text
             // must define one.
+            // X1a stop-loss: the shell round-trips through export →
+            // import, so anything export cannot carry would vanish.
+            // Boundary springs/links now survive (extension
+            // sections); for the rest, list the loss and require an
+            // explicit tick instead of discarding the warnings.
+            if let Some(model) = app.project.model.as_ref()
+                && model.n_nodes() > 0
+            {
+                let (_, warnings) = export_mgt(model);
+                if !warnings.is_empty()
+                    && !(d.shell_loss_confirm && d.shell_loss_warnings == warnings)
+                {
+                    d.shell_loss_warnings = warnings;
+                    d.shell_loss_confirm = false;
+                    d.error = Some(
+                        tr("Execution would lose data — review the list and tick the confirmation")
+                            .into(),
+                    );
+                    return;
+                }
+            }
+            d.shell_loss_warnings.clear();
+            d.shell_loss_confirm = false;
             let combined = match app.project.model.as_ref() {
                 Some(model) if model.n_nodes() > 0 => {
                     let (mut text, _) = export_mgt(model);

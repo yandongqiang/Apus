@@ -194,6 +194,19 @@ pub struct AiUi {
 }
 
 impl AiUi {
+    /// U4a bottom "AI record" tab: a read-only view over the same
+    /// chat history + execution log the AI pane shows (no second
+    /// copy of the conversation).  Returns `(role, text)` lines.
+    pub(crate) fn task_record(&self) -> Vec<(&'static str, &str)> {
+        let mut out: Vec<(&'static str, &str)> = self
+            .history
+            .iter()
+            .map(|e| (e.role, e.text.as_str()))
+            .collect();
+        out.extend(self.log.iter().map(|l| ("log", l.as_str())));
+        out
+    }
+
     pub fn new(prefs: AiPrefs) -> Self {
         let fmt_list = |v: &[f64]| {
             v.iter()

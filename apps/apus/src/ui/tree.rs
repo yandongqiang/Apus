@@ -36,9 +36,29 @@ pub fn show_model_tree(app: &mut ViewportApp, root: &mut egui::Ui) {
         // says it (duplicate title layer removed).
         // MIDAS Civil NX Tree Menu tabs (Menu / Tables / Group / Works).
         super::nx::panes::tree_tabs(app, ui);
+        // U4a category search: categories / material / section /
+        // group names only (summary-only rule, yan 2026-12-23) —
+        // it never lists individual nodes or elements.
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 28.0).max(80.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut app.tree_filter)
+                    .hint_text(tr("Search categories\u{2026}"))
+                    .desired_width(w),
+            );
+            if !app.tree_filter.is_empty()
+                && ui
+                    .small_button("\u{00d7}")
+                    .on_hover_text(tr("Clear search"))
+                    .clicked()
+            {
+                app.tree_filter.clear();
+            }
+        });
         ui.separator();
         if app.tree_tab != super::nx::panes::TreeTab::Works {
-            super::nx::panes::tree_tab_body(app, ui);
+            let filter = app.tree_filter.clone();
+            super::nx::panes::tree_tab_body(app, ui, &filter);
             return;
         }
 
@@ -48,14 +68,25 @@ pub fn show_model_tree(app: &mut ViewportApp, root: &mut egui::Ui) {
         ui.separator();
         // Section head, not a second panel title (U3a §3).
         theme::section_head(ui, "Model Explorer");
+        // U4a: project name as the tree root (read-only here; the
+        // edit entry lands with the U4b Inspector overview).
+        let root_name = if app.project.is_empty() {
+            tr("Untitled").to_string()
+        } else {
+            app.project.name.clone()
+        };
+        ui.add(egui::Label::new(theme::header(root_name.clone())).truncate())
+            .on_hover_text(root_name);
 
         let mut open: Option<TableKind> = None;
         let mut edit_prop: Option<super::nx::p3::PropDrag> = None;
         if let Some(model) = app.project.model.as_ref() {
+            let filter = app.tree_filter.clone();
+            let analysis = analysis_label(app);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    summary(ui, model, &mut open, &mut edit_prop);
+                    summary(ui, model, &filter, &analysis, &mut open, &mut edit_prop);
                 });
         } else {
             ui.label(tr("No model loaded"));
@@ -135,61 +166,145 @@ fn table_row(resp: egui::Response, kind: TableKind, open: &mut Option<TableKind>
     });
 }
 
-/// Model Explorer summary (U3a): counts / categories only.  Detailed
-/// per-entity data lives in the centre table tabs (right-click a row).
+/// Analysis status text for the Results group row.
+fn analysis_label(app: &ViewportApp) -> String {
+    use apus::app_state::AnalysisStatus;
+    match app.project.analysis_status() {
+        AnalysisStatus::Current => match app.project.active_result_label() {
+            Some(label) => label,
+            None => tr("Current").to_string(),
+        },
+        AnalysisStatus::Stale => tr("STALE").to_string(),
+        AnalysisStatus::Failed => tr("FAILED").to_string(),
+        AnalysisStatus::NeverSolved => tr("Not run").to_string(),
+    }
+}
+
+/// U4a category filter match: case-insensitive substring over the
+/// English + displayed labels, plus pinyin initials of the Chinese
+/// label (`jiedian` / `jd` find 节点）.  Empty query matches all.
+pub(crate) fn filter_matches(query: &str, haystacks: &[&str]) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    haystacks
+        .iter()
+        .any(|h| h.to_lowercase().contains(&q) || apus::pinyin::initials(h).contains(&q))
+}
+
+enum RowAction {
+    Table(TableKind),
+    Edit(super::nx::p3::PropDrag),
+    None,
+}
+
+struct Row {
+    group: &'static str,
+    label: String,
+    value: String,
+    indent: f32,
+    action: RowAction,
+    /// Extra search text (English label, ids, kinds).
+    search: String,
+    /// Index of the parent row (material / section children).
+    parent: Option<usize>,
+}
+
+/// Model Explorer summary (U3a counts/categories only; U4a grouped
+/// Model / Properties / Loading / Results with category search).
+/// Detailed per-entity data lives in the centre table tabs
+/// (right-click a row).
 fn summary(
     ui: &mut egui::Ui,
     model: &EditModel,
+    filter: &str,
+    analysis: &str,
     open: &mut Option<TableKind>,
     edit_prop: &mut Option<super::nx::p3::PropDrag>,
 ) {
     let plates = model.plates().plates.len();
     let solids = model.solids().solids.len();
     let elements = model.n_members() + plates + solids;
-    table_row(
-        summary_row(ui, tr("Nodes"), &model.n_nodes().to_string(), 0.0),
-        TableKind::Node,
-        open,
+    let mut rows: Vec<Row> = Vec::new();
+    // `en` is the English category label (translated here), except for
+    // material/section child rows, which pass a prebuilt label and a
+    // non-empty search text.
+    let mut push = |group, en: &str, value: String, indent, action, search: String, parent| {
+        rows.push(Row {
+            group,
+            label: if search.is_empty() {
+                tr(en).to_string()
+            } else {
+                en.to_string()
+            },
+            value,
+            indent,
+            action,
+            search: format!("{en} {search}"),
+            parent,
+        });
+        rows.len() - 1
+    };
+    // Model
+    push(
+        "Model",
+        "Nodes",
+        model.n_nodes().to_string(),
+        0.0,
+        RowAction::Table(TableKind::Node),
+        String::new(),
+        None,
     );
-    table_row(
-        summary_row(ui, tr("Elements"), &elements.to_string(), 0.0),
-        TableKind::Element,
-        open,
+    push(
+        "Model",
+        "Elements",
+        elements.to_string(),
+        0.0,
+        RowAction::Table(TableKind::Element),
+        String::new(),
+        None,
     );
     if plates > 0 {
-        table_row(
-            summary_row(ui, tr("Plates"), &plates.to_string(), 14.0),
-            TableKind::Element,
-            open,
+        push(
+            "Model",
+            "Plates",
+            plates.to_string(),
+            14.0,
+            RowAction::Table(TableKind::Element),
+            String::new(),
+            None,
         );
     }
     if solids > 0 {
-        table_row(
-            summary_row(ui, tr("Solids"), &solids.to_string(), 14.0),
-            TableKind::Element,
-            open,
+        push(
+            "Model",
+            "Solids",
+            solids.to_string(),
+            14.0,
+            RowAction::Table(TableKind::Element),
+            String::new(),
+            None,
         );
     }
-    table_row(
-        summary_row(ui, tr("Supports"), &model.supports().len().to_string(), 0.0),
-        TableKind::Support,
-        open,
+    push(
+        "Model",
+        "Supports",
+        model.supports().len().to_string(),
+        0.0,
+        RowAction::Table(TableKind::Support),
+        String::new(),
+        None,
     );
-    table_row(
-        summary_row(ui, tr("Load cases"), &model.n_load_cases().to_string(), 0.0),
-        TableKind::LoadCase,
-        open,
-    );
-    // Materials: IDs + kinds only (yan: 材料编号）.
-    table_row(
-        summary_row(
-            ui,
-            tr("Materials"),
-            &model.materials().len().to_string(),
-            0.0,
-        ),
-        TableKind::MaterialLib,
-        open,
+    // Properties: materials / sections, IDs + kinds only (yan).
+    let mat_parent = push(
+        "Properties",
+        "Materials",
+        model.materials().len().to_string(),
+        0.0,
+        RowAction::Table(TableKind::MaterialLib),
+        String::new(),
+        None,
     );
     for m in model.materials() {
         let n = model.members_with_material(m.id).len();
@@ -199,22 +314,24 @@ fn summary(
             m.name,
             tr(m.kind.label())
         );
-        let resp = summary_row(ui, &label, &n.to_string(), 14.0);
-        if resp.double_clicked() {
-            *edit_prop = Some(super::nx::p3::PropDrag::Material(m.id));
-        }
-        resp.context_menu(|ui| {
-            if ui.button(tr("Open table")).clicked() {
-                *open = Some(TableKind::MaterialLib);
-                ui.close();
-            }
-        });
+        push(
+            "Properties",
+            &label,
+            n.to_string(),
+            14.0,
+            RowAction::Edit(super::nx::p3::PropDrag::Material(m.id)),
+            format!("Materials {} {} {}", m.id.0, m.name, m.kind.label()),
+            Some(mat_parent),
+        );
     }
-    // Sections: IDs + types only (yan: 截面种类）.
-    table_row(
-        summary_row(ui, tr("Sections"), &model.sections().len().to_string(), 0.0),
-        TableKind::SectionLib,
-        open,
+    let sec_parent = push(
+        "Properties",
+        "Sections",
+        model.sections().len().to_string(),
+        0.0,
+        RowAction::Table(TableKind::SectionLib),
+        String::new(),
+        None,
     );
     for sec in model.sections() {
         let n = model.members_with_section(sec.id).len();
@@ -224,28 +341,119 @@ fn summary(
             sec.name,
             tr(sec.shape.type_label())
         );
-        let resp = summary_row(ui, &label, &n.to_string(), 14.0);
-        if resp.double_clicked() {
-            *edit_prop = Some(super::nx::p3::PropDrag::Section(sec.id));
-        }
-        resp.context_menu(|ui| {
-            if ui.button(tr("Open table")).clicked() {
-                *open = Some(TableKind::SectionLib);
-                ui.close();
-            }
-        });
+        push(
+            "Properties",
+            &label,
+            n.to_string(),
+            14.0,
+            RowAction::Edit(super::nx::p3::PropDrag::Section(sec.id)),
+            format!(
+                "Sections {} {} {}",
+                sec.id.0,
+                sec.name,
+                sec.shape.type_label()
+            ),
+            Some(sec_parent),
+        );
     }
     if !model.tapered_groups().is_empty() {
-        table_row(
-            summary_row(
-                ui,
-                tr("Tapered Groups"),
-                &model.tapered_groups().len().to_string(),
-                0.0,
-            ),
-            TableKind::Element,
-            open,
+        push(
+            "Properties",
+            "Tapered Groups",
+            model.tapered_groups().len().to_string(),
+            0.0,
+            RowAction::Table(TableKind::Element),
+            String::new(),
+            None,
         );
+    }
+    // Loading
+    push(
+        "Loading",
+        "Load cases",
+        model.n_load_cases().to_string(),
+        0.0,
+        RowAction::Table(TableKind::LoadCase),
+        String::new(),
+        None,
+    );
+    push(
+        "Loading",
+        "Load combinations",
+        model.n_combinations().to_string(),
+        0.0,
+        RowAction::Table(TableKind::Combination),
+        String::new(),
+        None,
+    );
+    // Results
+    rows.push(Row {
+        group: "Results",
+        label: tr("Analysis").to_string(),
+        value: analysis.to_string(),
+        indent: 0.0,
+        action: RowAction::Table(TableKind::ResultDisplacement),
+        search: format!("Analysis Results {analysis}"),
+        parent: None,
+    });
+
+    // Visibility: group-name match shows the whole group; a child
+    // match keeps its parent; a parent match keeps its children.
+    let group_match = |g: &str| filter_matches(filter, &[g, tr(g)]);
+    let row_match: Vec<bool> = rows
+        .iter()
+        .map(|r| group_match(r.group) || filter_matches(filter, &[&r.label, &r.search]))
+        .collect();
+    let visible: Vec<bool> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            row_match[i]
+                || r.parent.is_some_and(|p| row_match[p])
+                || rows
+                    .iter()
+                    .enumerate()
+                    .any(|(j, c)| c.parent == Some(i) && row_match[j])
+        })
+        .collect();
+    if !visible.iter().any(|v| *v) {
+        ui.label(theme::small(tr("(no matching category)")));
+        return;
+    }
+    for group in ["Model", "Properties", "Loading", "Results"] {
+        if !rows
+            .iter()
+            .zip(&visible)
+            .any(|(r, v)| r.group == group && *v)
+        {
+            continue;
+        }
+        theme::section_head(ui, group);
+        for (r, v) in rows.iter().zip(&visible) {
+            if r.group != group || !v {
+                continue;
+            }
+            let resp = summary_row(ui, &r.label, &r.value, r.indent);
+            match &r.action {
+                RowAction::Table(kind) => table_row(resp, *kind, open),
+                RowAction::Edit(what) => {
+                    if resp.double_clicked() {
+                        *edit_prop = Some(*what);
+                    }
+                    let kind = match what {
+                        super::nx::p3::PropDrag::Material(_) => TableKind::MaterialLib,
+                        super::nx::p3::PropDrag::Section(_) => TableKind::SectionLib,
+                    };
+                    resp.context_menu(|ui| {
+                        if ui.button(tr("Open table")).clicked() {
+                            *open = Some(kind);
+                            ui.close();
+                        }
+                    });
+                }
+                RowAction::None => {}
+            }
+        }
     }
 }
 
@@ -320,6 +528,18 @@ mod tests {
         crate::ui::discard_output(ctx.run_ui(input, |root| {
             show_model_tree(app, root);
         }));
+    }
+
+    /// U4a: category search matches English, Chinese and pinyin
+    /// initials; empty query matches everything.
+    #[test]
+    fn category_filter_matches_en_zh_and_pinyin() {
+        assert!(filter_matches("", &["Nodes"]));
+        assert!(filter_matches("nod", &["Nodes", "节点"]));
+        assert!(filter_matches("节点", &["Nodes", "节点"]));
+        assert!(filter_matches("jd", &["Nodes", "节点"]));
+        assert!(!filter_matches("beam", &["Nodes", "节点"]));
+        assert!(filter_matches("C30", &["Materials 1 C30 Concrete"]));
     }
 
     #[test]

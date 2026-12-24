@@ -140,6 +140,7 @@ impl ViewportApp {
             nx_mode: 0,
             nx_placeholder: None,
             tree_tab: super::nx::panes::TreeTab::default(),
+            tree_filter: String::new(),
             table_kind: super::nx::panes::TableKind::default(),
             table_ui: Default::default(),
             p2: Default::default(),
@@ -2285,7 +2286,10 @@ impl ViewportApp {
     pub(crate) fn pick_plate(&self, mouse: [f64; 2], screen: [f64; 2]) -> Option<u32> {
         let scene = self.scene.as_ref()?;
         let plates = &self.plate_scene;
-        if plates.is_empty() {
+        // U4a: plates switched off in the display options are not
+        // pickable — the same rule pick_solid already applied
+        // (hidden plates used to stay clickable).
+        if plates.is_empty() || !self.plate_display.show {
             return None;
         }
         let (w, h) = (screen[0], screen[1]);

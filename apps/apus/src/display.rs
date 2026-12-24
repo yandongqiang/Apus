@@ -470,6 +470,15 @@ impl ResultDisplayState {
         self.hidden_solids.clear();
     }
 
+    /// Number of user-hidden entities (U4a status-line indicator;
+    /// construction-stage hiding is separate and not counted).
+    pub fn hidden_count(&self) -> usize {
+        self.hidden_nodes.len()
+            + self.hidden_members.len()
+            + self.hidden_plates.len()
+            + self.hidden_solids.len()
+    }
+
     /// `true` if anything is currently hidden.
     pub fn has_hidden(&self) -> bool {
         !self.hidden_nodes.is_empty()

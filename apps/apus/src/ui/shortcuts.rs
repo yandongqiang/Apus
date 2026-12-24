@@ -133,10 +133,17 @@ pub const BINDINGS: &[Binding] = &[
         "tools.screenshot",
     ),
     bc(
-        "Ctrl+Shift+P",
+        "Ctrl+K",
         Scope::Global,
         "command palette",
         "命令面板",
+        "tools.palette",
+    ),
+    bc(
+        "Ctrl+Shift+P",
+        Scope::Global,
+        "command palette (alias)",
+        "命令面板（别名）",
         "tools.palette",
     ),
     bc(
@@ -378,8 +385,8 @@ mod tests {
 
     /// Every command with shortcut metadata is registered here with
     /// the same keys, and every registered command id exists with
-    /// matching metadata (Ctrl+Shift+Z is the documented redo alias
-    /// without its own metadata entry).
+    /// matching metadata (Ctrl+Shift+Z redo alias and Ctrl+Shift+P
+    /// palette alias have no metadata entry of their own).
     #[test]
     fn command_shortcut_metadata_cross_check() {
         for cmd in Command::ALL {
@@ -396,8 +403,8 @@ mod tests {
         for x in BINDINGS {
             if let Some(id) = x.command_id {
                 let cmd = Command::by_id(id).unwrap_or_else(|| panic!("unknown command {id}"));
-                if x.keys == "Ctrl+Shift+Z" {
-                    continue; // redo alias, metadata shows Ctrl+Y
+                if x.keys == "Ctrl+Shift+Z" || x.keys == "Ctrl+Shift+P" {
+                    continue; // aliases; metadata shows Ctrl+Y / Ctrl+K
                 }
                 assert_eq!(cmd.shortcut(), Some(x.keys), "{id}");
             }
@@ -425,6 +432,6 @@ mod tests {
                 x.scope
             );
         }
-        assert!(manual.contains("320"), "manual command count updated");
+        assert!(manual.contains("348"), "manual command count updated");
     }
 }

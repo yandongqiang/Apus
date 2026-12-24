@@ -19,9 +19,9 @@
 //!   pixels still reaches the control instead of starting a resize.
 //!
 //! All of this is pure view state: toggling a panel, moving the window or
-//! resizing it never touches the model, the selection or the analysis.  The
-//! command palette is **not** triggered from here — it stays reachable by its
-//! `Ctrl+Shift+P` shortcut (handled in `main.rs`) and from the Help menu.
+//! resizing it never touches the model, the selection or the analysis.
+//! U4a adds the global command-search entry (opens the command palette,
+//! also on `Ctrl+K` / `Ctrl+Shift+P`, handled in `main.rs`).
 
 use egui;
 
@@ -70,6 +70,7 @@ pub fn show_title_bar(app: &mut ViewportApp, root: &mut egui::Ui) {
         ui.horizontal(|ui| {
             project_title(app, ui);
             controls.extend(quick_access(app, ui));
+            controls.extend(command_search(app, ui));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Added first in the right-to-left layout → right-most, so the
                 // controls sit at the far right, after the panel toggles.
@@ -152,6 +153,25 @@ fn quick_access(app: &mut ViewportApp, ui: &mut egui::Ui) -> Vec<egui::Rect> {
         rects.push(resp.rect);
     }
     rects
+}
+
+/// Global command-search entry (U4a): a search box look-alike that
+/// opens the command palette (the one command search body — no
+/// second search implementation).  Icon-only on narrow windows.
+fn command_search(app: &mut ViewportApp, ui: &mut egui::Ui) -> Vec<egui::Rect> {
+    ui.add_space(12.0);
+    let wide = ui.ctx().content_rect().width() >= 1150.0;
+    let label = if wide {
+        tr("Search commands\u{2026}  Ctrl+K")
+    } else {
+        ""
+    };
+    let resp = icons::icon_text_button(ui, icons::search, label, app.palette.is_open(), true)
+        .on_hover_text(tr("Search and run every command by name"));
+    if resp.clicked() {
+        super::palette::toggle(app);
+    }
+    vec![resp.rect]
 }
 
 /// Small icon toggles for the three collapsible panels.

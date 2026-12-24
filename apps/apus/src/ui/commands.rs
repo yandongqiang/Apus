@@ -140,6 +140,10 @@ pub enum Command {
     ToggleSectionCut,
     /// Toggle the solid cap over the section cut (GPU renderer only).
     ToggleCap,
+    /// Hide the current selection (U4a XS; view-only).
+    HideSelected,
+    /// Hide everything except the current selection (U4a XS).
+    HideOthers,
     /// Unhide every node and member.
     ShowAll,
     /// Switch to the software renderer.
@@ -337,7 +341,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 346] = [
+    pub const ALL: [Command; 348] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -382,6 +386,8 @@ impl Command {
         Command::ToggleDiagrams,
         Command::ToggleSectionCut,
         Command::ToggleCap,
+        Command::HideSelected,
+        Command::HideOthers,
         Command::ShowAll,
         Command::RendererSoftware,
         Command::RendererGpu,
@@ -726,6 +732,8 @@ impl Command {
             Command::ToggleDiagrams => "view.diagrams".into(),
             Command::ToggleSectionCut => "view.section_cut".into(),
             Command::ToggleCap => "view.cap".into(),
+            Command::HideSelected => "view.hide_selected".into(),
+            Command::HideOthers => "view.hide_others".into(),
             Command::ShowAll => "view.show_all".into(),
             Command::RendererSoftware => "view.renderer.software".into(),
             Command::RendererGpu => "view.renderer.gpu".into(),
@@ -843,6 +851,8 @@ impl Command {
             Command::ToggleDiagrams => "Toggle Internal-Force Diagrams".into(),
             Command::ToggleSectionCut => "Toggle Section Cut".into(),
             Command::ToggleCap => "Toggle Cut-Face Cap".into(),
+            Command::HideSelected => "Hide Selected".into(),
+            Command::HideOthers => "Hide Others".into(),
             Command::ShowAll => "Show All (Unhide)".into(),
             Command::RendererSoftware => "Renderer: Software".into(),
             Command::RendererGpu => "Renderer: GPU".into(),
@@ -959,6 +969,8 @@ impl Command {
             | Command::ToggleDiagrams
             | Command::ToggleSectionCut
             | Command::ToggleCap
+            | Command::HideSelected
+            | Command::HideOthers
             | Command::ShowAll
             | Command::RendererSoftware
             | Command::RendererGpu
@@ -1073,7 +1085,7 @@ impl Command {
             Command::ToggleBottomDock => Some("Ctrl+M"),
             Command::ToggleRightPanel => Some("Ctrl+I"),
             Command::Screenshot => Some("Ctrl+Shift+S"),
-            Command::TogglePalette => Some("Ctrl+Shift+P"),
+            Command::TogglePalette => Some("Ctrl+K"),
             _ => None,
         }
     }
@@ -1322,6 +1334,9 @@ impl ViewportApp {
             Command::RendererGpu | Command::ToggleShading | Command::ToggleMsaa => {
                 (!gl_renderer::available()).then_some("GPU renderer unavailable")
             }
+            Command::HideSelected | Command::HideOthers => {
+                self.selected.is_empty().then_some("Nothing is selected")
+            }
             Command::ShowAll => (!self.display.has_hidden()).then_some("Nothing is hidden"),
             Command::AddSupport | Command::AddNodeLoad => self
                 .selected
@@ -1418,6 +1433,8 @@ impl ViewportApp {
                 self.set_cut_enabled(on);
             }
             Command::ToggleCap => self.display.section_cut.cap = !self.display.section_cut.cap,
+            Command::HideSelected => self.hide_selected(),
+            Command::HideOthers => self.hide_others_for_selection(),
             Command::ShowAll => self.show_all_hidden(),
             Command::RendererSoftware => {
                 gl_renderer::set_mode(RenderMode::Software);
@@ -1684,13 +1701,13 @@ mod tests {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 346);
+        assert_eq!(out.len(), 348);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 346, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 348, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);
@@ -2037,6 +2054,61 @@ mod tests {
         assert!(app.command_is_enabled(Command::ShowAll));
         app.execute_command(Command::ShowAll, &ctx);
         assert!(!app.display.has_hidden());
+    }
+
+    /// U4a XS: Hide Selected / Hide Others are real commands with
+    /// selection guards, and the hidden count follows them.
+    #[test]
+    fn dispatch_hide_selected_and_others() {
+        // Two members so Hide Others has something to hide.
+        let mut app = empty_app();
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(4.0, 0.0, 0.0).unwrap();
+        let c = m.add_node(8.0, 0.0, 0.0).unwrap();
+        let mid = m.add_member(a, b).unwrap();
+        let other = m.add_member(b, c).unwrap();
+        app.project.load_model("test".to_string(), m);
+        app.rebuild_scene();
+        let ctx = egui::Context::default();
+        assert!(!app.command_is_enabled(Command::HideSelected));
+        app.select_only(SelectionState::Member(mid));
+        assert!(app.command_is_enabled(Command::HideSelected));
+        assert!(app.command_is_enabled(Command::HideOthers));
+        app.execute_command(Command::HideSelected, &ctx);
+        assert_eq!(app.display.hidden_count(), 1);
+        app.execute_command(Command::ShowAll, &ctx);
+        assert_eq!(app.display.hidden_count(), 0);
+        // Hiding deselects; re-select for Hide Others.
+        app.select_only(SelectionState::Member(mid));
+        app.execute_command(Command::HideOthers, &ctx);
+        assert!(app.display.hidden_count() > 0);
+        assert!(!app.display.is_member_hidden(mid));
+        assert!(app.display.is_member_hidden(other));
+    }
+
+    /// U4a: plates switched off in display options are not
+    /// pickable (the pick_solid rule, now applied to plates).
+    #[test]
+    fn hidden_plate_display_is_not_pickable() {
+        let mut app = empty_app();
+        let mut model = EditModel::new();
+        let n: Vec<_> = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]
+            .iter()
+            .map(|(x, y)| model.add_node(*x, *y, 0.0).unwrap())
+            .collect();
+        let plate = model.add_plate(&n).unwrap();
+        app.project.load_model("t".into(), model);
+        app.rebuild_scene();
+        app.fit_view();
+        let centre = app
+            .camera
+            .project([2.0, 2.0, 0.0], 800.0, 600.0)
+            .expect("centre projects");
+        let mouse = [centre.x, centre.y];
+        assert_eq!(app.pick_plate(mouse, [800.0, 600.0]), Some(plate));
+        app.plate_display.show = false;
+        assert_eq!(app.pick_plate(mouse, [800.0, 600.0]), None);
     }
 
     #[test]

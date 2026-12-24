@@ -231,7 +231,11 @@ struct Inner {
     backend_info: String,
     mode: RenderMode,
     available: bool,
-    renderer: Option<GlRenderer>,
+    /// U4c1: one renderer (programs + FBO set) per viewport id —
+    /// a single FBO resized to alternating viewport sizes would
+    /// thrash, and cached mesh uploads would ping-pong.  Programs
+    /// are per-view (max 4); the GL context itself is shared.
+    renderers: std::collections::HashMap<u32, GlRenderer>,
     /// One-shot message (e.g. a runtime failure) to surface in the dock.
     pending_message: Option<String>,
     /// Per-face Lambert lighting on solids (`View ▸ Shading / lighting`).
@@ -246,7 +250,7 @@ fn state() -> &'static Mutex<Inner> {
             backend_info: String::new(),
             mode: RenderMode::Software,
             available: false,
-            renderer: None,
+            renderers: Default::default(),
             pending_message: None,
             shading: true,
         })
@@ -275,7 +279,7 @@ pub fn init(gl: Option<Arc<glow::Context>>) -> Result<(), String> {
                 if v.is_embedded { " ES" } else { "" },
                 renderer.max_samples,
             );
-            inner.renderer = Some(renderer);
+            inner.renderers.insert(0, renderer);
             inner.available = true;
             inner.mode = RenderMode::Gpu;
             inner.backend = Some(GpuBackend::Glow);
@@ -289,7 +293,7 @@ pub fn init(gl: Option<Arc<glow::Context>>) -> Result<(), String> {
         }
         Err(e) => {
             eprintln!("[apus] GPU renderer init failed: {e}; falling back to software.");
-            inner.renderer = None;
+            inner.renderers.clear();
             inner.available = false;
             inner.mode = RenderMode::Software;
             Err(e)
@@ -399,7 +403,13 @@ pub fn take_message() -> Option<String> {
 ///
 /// Invoked from within the [`egui_glow::CallbackFn`]; the mutex is locked only
 /// for the duration of the draw.
-pub fn paint(painter: &egui_glow::Painter, info: &egui::PaintCallbackInfo, geom: &GlGeometry) {
+pub fn paint(
+    painter: &egui_glow::Painter,
+    info: &egui::PaintCallbackInfo,
+    geom: &GlGeometry,
+    view_id: u32,
+    degrade: bool,
+) {
     let gl = painter.gl().clone();
     let restore = painter.intermediate_fbo();
 
@@ -411,13 +421,25 @@ pub fn paint(painter: &egui_glow::Painter, info: &egui::PaintCallbackInfo, geom:
         vp.height_px.max(1),
     ];
 
-    let want_samples = apus::display::quality().msaa as i32;
+    let want_samples = if degrade {
+        1
+    } else {
+        apus::display::quality().msaa as i32
+    };
     let want_msaa = want_samples > 1;
     let mut inner = state().lock().unwrap_or_else(|e| e.into_inner());
     let want_shade = inner.shading;
 
     let outcome = {
-        let Some(renderer) = inner.renderer.as_mut() else {
+        if !inner.renderers.contains_key(&view_id) {
+            match GlRenderer::new(&gl) {
+                Ok(r) => {
+                    inner.renderers.insert(view_id, r);
+                }
+                Err(_) => return,
+            }
+        }
+        let Some(renderer) = inner.renderers.get_mut(&view_id) else {
             return;
         };
         let res = renderer.draw(&gl, restore, geom, rect, want_msaa, want_shade);
@@ -438,7 +460,7 @@ pub fn paint(painter: &egui_glow::Painter, info: &egui::PaintCallbackInfo, geom:
                 "GPU renderer failed ({e}); switched to Software renderer.",
                 "GPU 渲染器失败 ({e})；已切换到软件渲染器。"
             ));
-            inner.renderer = None;
+            inner.renderers.clear();
             inner.available = false;
             inner.mode = RenderMode::Software;
         }
@@ -834,14 +856,44 @@ fn legend_colour(s: &apus::result_view::LegendSettings, x: f64, lo: f64, hi: f64
 ///   ground grid and the global axes (a few dozen segments) are per frame.
 #[derive(Default)]
 pub struct GeomCache {
-    mesh_key: Option<u64>,
-    mesh: Option<Arc<SceneMesh>>,
-    overlay_key: Option<u64>,
-    overlay: Option<Arc<SceneMesh>>,
+    /// U4c1: keyed entries instead of a single slot — viewports
+    /// showing different display modes coexist instead of evicting
+    /// each other every frame; identical inputs share the `Arc`.
+    /// Bounded (oldest evicted) so mode cycling cannot grow it
+    /// without limit.
+    meshes: Vec<(u64, Arc<SceneMesh>)>,
+    overlays: Vec<(u64, Arc<SceneMesh>)>,
+    /// Key of the mesh the last `geometry` call returned (legend
+    /// ranges read that viewport's entry, not another view's).
+    last_mesh_key: Option<u64>,
     /// Number of scene-mesh rebuilds so far (diagnostics / tests).
     pub mesh_builds: u64,
     /// Number of selection-overlay rebuilds so far (diagnostics / tests).
     pub overlay_builds: u64,
+}
+
+/// Entries kept per cache (4 viewports + mode cycling headroom).
+const GEOM_CACHE_CAP: usize = 8;
+
+fn cache_get(
+    entries: &mut Vec<(u64, Arc<SceneMesh>)>,
+    key: u64,
+    build: impl FnOnce() -> SceneMesh,
+    builds: &mut u64,
+) -> Arc<SceneMesh> {
+    if let Some(pos) = entries.iter().position(|(k, _)| *k == key) {
+        let e = entries.remove(pos);
+        let mesh = e.1.clone();
+        entries.push(e);
+        return mesh;
+    }
+    *builds += 1;
+    let mesh = Arc::new(build());
+    entries.push((key, mesh.clone()));
+    if entries.len() > GEOM_CACHE_CAP {
+        entries.remove(0);
+    }
+    mesh
 }
 
 impl GeomCache {
@@ -849,25 +901,20 @@ impl GeomCache {
     /// their inputs changed.
     pub fn geometry(&mut self, inp: &GeomInputs<'_>, camera: &Camera3D, aspect: f64) -> GlGeometry {
         let mesh_key = mesh_key(inp);
-        if self.mesh_key != Some(mesh_key) || self.mesh.is_none() {
-            self.mesh = Some(Arc::new(build_scene_mesh(inp)));
-            self.mesh_key = Some(mesh_key);
-            self.mesh_builds += 1;
-        }
+        let mesh = cache_get(
+            &mut self.meshes,
+            mesh_key,
+            || build_scene_mesh(inp),
+            &mut self.mesh_builds,
+        );
+        self.last_mesh_key = Some(mesh_key);
         let overlay_key = overlay_key(inp, mesh_key);
-        if self.overlay_key != Some(overlay_key) || self.overlay.is_none() {
-            self.overlay = Some(Arc::new(build_overlay_mesh(inp)));
-            self.overlay_key = Some(overlay_key);
-            self.overlay_builds += 1;
-        }
-        let mesh = self
-            .mesh
-            .clone()
-            .unwrap_or_else(|| Arc::new(SceneMesh::new(1.0)));
-        let overlay = self
-            .overlay
-            .clone()
-            .unwrap_or_else(|| Arc::new(SceneMesh::new(1.0)));
+        let overlay = cache_get(
+            &mut self.overlays,
+            overlay_key,
+            || build_overlay_mesh(inp),
+            &mut self.overlay_builds,
+        );
         GlGeometry::frame(
             camera,
             inp.display,
@@ -879,23 +926,30 @@ impl GeomCache {
         )
     }
 
+    fn last_mesh(&self) -> Option<&SceneMesh> {
+        let key = self.last_mesh_key?;
+        self.meshes
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, m)| &**m)
+    }
+
     /// Range of the plate contour drawn by the last scene-mesh build.
     pub fn plate_range(&self) -> Option<(f64, f64)> {
-        self.mesh.as_ref().and_then(|m| m.plate_range)
+        self.last_mesh().and_then(|m| m.plate_range)
     }
 
     /// Range of the solid contour drawn by the last scene-mesh build.
     pub fn solid_range(&self) -> Option<(f64, f64)> {
-        self.mesh.as_ref().and_then(|m| m.solid_range)
+        self.last_mesh().and_then(|m| m.solid_range)
     }
 
     /// The diagrams sampled by the last build (scene mesh for all-member
     /// diagrams, overlay for the selected member), if any.
     pub fn diagrams(&self) -> Option<Arc<super::diagrams::Diagrams>> {
-        self.mesh
-            .as_ref()
+        self.last_mesh()
             .and_then(|m| m.diagrams.clone())
-            .or_else(|| self.overlay.as_ref().and_then(|m| m.diagrams.clone()))
+            .or_else(|| self.overlays.last().and_then(|(_, m)| m.diagrams.clone()))
     }
 }
 

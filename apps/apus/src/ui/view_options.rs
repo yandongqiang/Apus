@@ -105,6 +105,13 @@ pub fn settings_ui(app: &mut ViewportApp, ui: &mut egui::Ui) -> bool {
                 .range(apus::display::ViewPrefs::BOX_LIVE_LIMIT_RANGE),
         );
     });
+    ui.checkbox(
+        &mut v.inactive_view_degrade,
+        tr("Reduce quality in inactive viewports"),
+    )
+    .on_hover_text(tr(
+        "Multi-viewport layouts: inactive viewports render without MSAA / SSAO (default on)",
+    ));
     ui.checkbox(&mut v.stage_slider, tr("Stage Slider"))
         .on_hover_text(tr(
             "Construction-stage slider at the viewport bottom (only with construction stages)",

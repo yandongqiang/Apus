@@ -518,7 +518,6 @@ fn f32s_le(v: &[f32]) -> Vec<u8> {
 
 /// Scene pipelines for one sample count.
 struct ScenePipelines {
-    samples: u32,
     line_opaque: wgpu::RenderPipeline,
     line_blend: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
@@ -559,7 +558,20 @@ pub struct WgpuResources {
     ssao_pipeline: wgpu::RenderPipeline,
     blur_pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
-    pipelines: Option<ScenePipelines>,
+    /// Scene pipelines per MSAA sample count (shared by all
+    /// viewports — U4c1: one Device / Queue / pipeline set).
+    pipelines: std::collections::HashMap<u32, ScenePipelines>,
+    /// Per-viewport GPU state keyed by view id (U4c1): offscreen
+    /// targets, uniform / vertex buffers and cached mesh uploads.
+    /// A single shared set would make the second viewport blit the
+    /// first viewport's image.
+    views: std::collections::HashMap<u32, ViewGpu>,
+    /// Highest MSAA sample count usable for both attachment formats.
+    max_samples: u32,
+}
+
+/// GPU state owned by one viewport (U4c1).
+struct ViewGpu {
     targets: Option<Targets>,
     uniform_buf: wgpu::Buffer,
     uniform_slots: u64,
@@ -571,10 +583,32 @@ pub struct WgpuResources {
     mesh_gpu: MeshGpu,
     /// Cached selection overlay on the GPU.
     overlay_gpu: MeshGpu,
-    /// Highest MSAA sample count usable for both attachment formats.
-    max_samples: u32,
     /// Whether the last frame drew anything (paint skips the blit if not).
     ready: bool,
+}
+
+impl ViewGpu {
+    fn new(device: &wgpu::Device, uniform_bgl: &wgpu::BindGroupLayout) -> Self {
+        let uniform_slots = 16;
+        let uniform_buf = make_uniform_buf(device, uniform_slots);
+        let uniform_bg = make_uniform_bg(device, uniform_bgl, &uniform_buf);
+        Self {
+            targets: None,
+            uniform_buf,
+            uniform_slots,
+            uniform_bg,
+            post_buf: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("viewport post"),
+                size: POST_SIZE,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            vertex_buf: make_vertex_buf(device, 1 << 20),
+            mesh_gpu: MeshGpu::new(device, "viewport scene mesh"),
+            overlay_gpu: MeshGpu::new(device, "viewport selection overlay"),
+            ready: false,
+        }
+    }
 }
 
 /// Adapter description for the menu / log, e.g. "Vulkan · llvmpipe".
@@ -877,16 +911,6 @@ pub fn init(rs: &egui_wgpu::RenderState) -> Result<String, String> {
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
-    let uniform_slots = 16;
-    let uniform_buf = make_uniform_buf(device, uniform_slots);
-    let uniform_bg = make_uniform_bg(device, &uniform_bgl, &uniform_buf);
-    let post_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("viewport post"),
-        size: POST_SIZE,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let vertex_buf = make_vertex_buf(device, 1 << 20);
     let max_samples = max_msaa(rs);
 
     let res = WgpuResources {
@@ -901,17 +925,9 @@ pub fn init(rs: &egui_wgpu::RenderState) -> Result<String, String> {
         ssao_pipeline,
         blur_pipeline,
         sampler,
-        pipelines: None,
-        targets: None,
-        uniform_buf,
-        uniform_slots,
-        uniform_bg,
-        post_buf,
-        vertex_buf,
-        mesh_gpu: MeshGpu::new(device, "viewport scene mesh"),
-        overlay_gpu: MeshGpu::new(device, "viewport selection overlay"),
+        pipelines: Default::default(),
+        views: Default::default(),
         max_samples,
-        ready: false,
     };
     rs.renderer.write().callback_resources.insert(res);
     Ok(format!(
@@ -1016,11 +1032,7 @@ fn make_vertex_buf_labeled(device: &wgpu::Device, size: u64, label: &str) -> wgp
 
 impl WgpuResources {
     fn ensure_pipelines(&mut self, device: &wgpu::Device, samples: u32) {
-        if self
-            .pipelines
-            .as_ref()
-            .is_some_and(|p| p.samples == samples)
-        {
+        if self.pipelines.contains_key(&samples) {
             return;
         }
         let attrs = solid_attrs();
@@ -1065,98 +1077,101 @@ impl WgpuResources {
             attributes: &point_attrs,
         };
         let (sh, lay) = (&self.shader, &self.scene_layout);
-        self.pipelines = Some(ScenePipelines {
+        self.pipelines.insert(
             samples,
-            line_opaque: scene_pipeline(
-                device,
-                sh,
-                lay,
-                "viewport lines",
-                "vs_line",
-                "fs_line",
-                line_layout(),
-                None,
-                None,
-                COLOR_FORMAT,
-                samples,
-            ),
-            line_blend: scene_pipeline(
-                device,
-                sh,
-                lay,
-                "viewport lines (blend)",
-                "vs_line",
-                "fs_line",
-                line_layout(),
-                None,
-                Some(wgpu::BlendState::ALPHA_BLENDING),
-                COLOR_FORMAT,
-                samples,
-            ),
-            solid: scene_pipeline(
-                device,
-                sh,
-                lay,
-                "viewport solids",
-                "vs_solid",
-                "fs_scene",
-                solid_layout(),
-                Some(wgpu::Face::Back),
-                None,
-                COLOR_FORMAT,
-                samples,
-            ),
-            solid_over: scene_pipeline_depth(
-                device,
-                sh,
-                lay,
-                "viewport selection solids",
-                "vs_solid",
-                "fs_scene",
-                solid_layout(),
-                Some(wgpu::Face::Back),
-                None,
-                COLOR_FORMAT,
-                samples,
-                wgpu::CompareFunction::LessEqual,
-            ),
-            cap: scene_pipeline(
-                device,
-                sh,
-                lay,
-                "viewport cap",
-                "vs_solid",
-                "fs_scene",
-                solid_layout(),
-                Some(wgpu::Face::Front),
-                None,
-                COLOR_FORMAT,
-                samples,
-            ),
-            point: scene_pipeline(
-                device,
-                sh,
-                lay,
-                "viewport node markers",
-                "vs_point",
-                "fs_point",
-                point_layout(),
-                None,
-                None,
-                COLOR_FORMAT,
-                samples,
-            ),
-        });
+            ScenePipelines {
+                line_opaque: scene_pipeline(
+                    device,
+                    sh,
+                    lay,
+                    "viewport lines",
+                    "vs_line",
+                    "fs_line",
+                    line_layout(),
+                    None,
+                    None,
+                    COLOR_FORMAT,
+                    samples,
+                ),
+                line_blend: scene_pipeline(
+                    device,
+                    sh,
+                    lay,
+                    "viewport lines (blend)",
+                    "vs_line",
+                    "fs_line",
+                    line_layout(),
+                    None,
+                    Some(wgpu::BlendState::ALPHA_BLENDING),
+                    COLOR_FORMAT,
+                    samples,
+                ),
+                solid: scene_pipeline(
+                    device,
+                    sh,
+                    lay,
+                    "viewport solids",
+                    "vs_solid",
+                    "fs_scene",
+                    solid_layout(),
+                    Some(wgpu::Face::Back),
+                    None,
+                    COLOR_FORMAT,
+                    samples,
+                ),
+                solid_over: scene_pipeline_depth(
+                    device,
+                    sh,
+                    lay,
+                    "viewport selection solids",
+                    "vs_solid",
+                    "fs_scene",
+                    solid_layout(),
+                    Some(wgpu::Face::Back),
+                    None,
+                    COLOR_FORMAT,
+                    samples,
+                    wgpu::CompareFunction::LessEqual,
+                ),
+                cap: scene_pipeline(
+                    device,
+                    sh,
+                    lay,
+                    "viewport cap",
+                    "vs_solid",
+                    "fs_scene",
+                    solid_layout(),
+                    Some(wgpu::Face::Front),
+                    None,
+                    COLOR_FORMAT,
+                    samples,
+                ),
+                point: scene_pipeline(
+                    device,
+                    sh,
+                    lay,
+                    "viewport node markers",
+                    "vs_point",
+                    "fs_point",
+                    point_layout(),
+                    None,
+                    None,
+                    COLOR_FORMAT,
+                    samples,
+                ),
+            },
+        );
     }
 
     fn ensure_targets(
         &mut self,
+        vg: &mut ViewGpu,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         size: [u32; 2],
         samples: u32,
     ) {
-        if self
+        if vg
             .targets
             .as_ref()
             .is_some_and(|t| t.size == size && t.samples == samples)
@@ -1236,7 +1251,7 @@ impl WgpuResources {
             queue.submit([enc.finish()]);
         }
         let post = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-            buffer: &self.post_buf,
+            buffer: &vg.post_buf,
             offset: 0,
             size: wgpu::BufferSize::new(POST_SIZE),
         });
@@ -1290,7 +1305,7 @@ impl WgpuResources {
                 size[0], size[1]
             );
         }
-        self.targets = Some(Targets {
+        vg.targets = Some(Targets {
             size,
             samples,
             msaa_view,
@@ -1319,6 +1334,8 @@ pub struct SceneCallback {
     pub quality: apus::display::RenderQuality,
     /// Pixels per point (line widths / SSAO radius are DPI-scaled).
     pub ppp: f32,
+    /// Viewport id (U4c1): keys the per-viewport GPU state.
+    pub view_id: u32,
 }
 
 /// One recorded draw: which pipeline, uniform slot, buffer byte range, and
@@ -1415,7 +1432,13 @@ impl CallbackTrait for SceneCallback {
         let Some(res) = resources.get_mut::<WgpuResources>() else {
             return Vec::new();
         };
-        res.ready = false;
+        // U4c1: take this viewport's GPU state out (reinserted at
+        // the end) so shared pipelines/layouts stay borrowable.
+        let mut vg = res
+            .views
+            .remove(&self.view_id)
+            .unwrap_or_else(|| ViewGpu::new(device, &res.uniform_bgl));
+        vg.ready = false;
         let max_dim = device.limits().max_texture_dimension_2d;
         let size = [
             self.size_px[0].clamp(1, max_dim),
@@ -1423,7 +1446,7 @@ impl CallbackTrait for SceneCallback {
         ];
         let samples = effective_samples(self.msaa, res.max_samples);
         res.ensure_pipelines(device, samples);
-        res.ensure_targets(device, queue, size, samples);
+        res.ensure_targets(&mut vg, device, queue, size, samples);
         let q = self.quality;
         let post_on = q.edges || q.ssao;
 
@@ -1455,8 +1478,8 @@ impl CallbackTrait for SceneCallback {
         let cut_on = geom.clip_plane.is_some();
 
         // ── Cached meshes: upload only when their id changed ──
-        res.mesh_gpu.sync(device, queue, &geom.mesh);
-        res.overlay_gpu.sync(device, queue, &geom.overlay);
+        vg.mesh_gpu.sync(device, queue, &geom.mesh);
+        vg.overlay_gpu.sync(device, queue, &geom.overlay);
 
         // ── Lay out uniforms, per-frame vertex data and draws ──
         let mut uniforms: Vec<Uniforms> = Vec::with_capacity(12);
@@ -1501,8 +1524,8 @@ impl CallbackTrait for SceneCallback {
             *cursor += bytes;
         };
         for (which, gpu, mesh) in [
-            (Buf::Mesh, &res.mesh_gpu, &*geom.mesh),
-            (Buf::Overlay, &res.overlay_gpu, &*geom.overlay),
+            (Buf::Mesh, &vg.mesh_gpu, &*geom.mesh),
+            (Buf::Overlay, &vg.overlay_gpu, &*geom.overlay),
         ] {
             let (offset, bytes) = gpu.lines;
             if bytes > 0 {
@@ -1533,7 +1556,7 @@ impl CallbackTrait for SceneCallback {
             0.0,
             ortho_flag,
         ];
-        let (s_off, s_bytes) = res.mesh_gpu.solids;
+        let (s_off, s_bytes) = vg.mesh_gpu.solids;
         if s_bytes > 0 {
             let mut u = base;
             u.flags = solid_flags;
@@ -1561,7 +1584,7 @@ impl CallbackTrait for SceneCallback {
                 });
             }
         }
-        let (o_off, o_bytes) = res.overlay_gpu.solids;
+        let (o_off, o_bytes) = vg.overlay_gpu.solids;
         if o_bytes > 0 {
             let mut u = base;
             u.flags = solid_flags;
@@ -1577,7 +1600,7 @@ impl CallbackTrait for SceneCallback {
         }
         // Node markers last (depth-tested against the solids; the selected
         // ones are forced on top in the shader).
-        for (which, gpu) in [(Buf::Mesh, &res.mesh_gpu), (Buf::Overlay, &res.overlay_gpu)] {
+        for (which, gpu) in [(Buf::Mesh, &vg.mesh_gpu), (Buf::Overlay, &vg.overlay_gpu)] {
             let (offset, bytes) = gpu.points;
             if bytes > 0 {
                 let mut u = base;
@@ -1594,13 +1617,13 @@ impl CallbackTrait for SceneCallback {
         }
 
         // Grow buffers if needed.
-        if uniforms.len() as u64 > res.uniform_slots {
-            res.uniform_slots = (uniforms.len() as u64).next_power_of_two();
-            res.uniform_buf = make_uniform_buf(device, res.uniform_slots);
-            res.uniform_bg = make_uniform_bg(device, &res.uniform_bgl, &res.uniform_buf);
+        if uniforms.len() as u64 > vg.uniform_slots {
+            vg.uniform_slots = (uniforms.len() as u64).next_power_of_two();
+            vg.uniform_buf = make_uniform_buf(device, vg.uniform_slots);
+            vg.uniform_bg = make_uniform_bg(device, &res.uniform_bgl, &vg.uniform_buf);
         }
-        if cursor > res.vertex_buf.size() {
-            res.vertex_buf = make_vertex_buf(device, cursor.next_power_of_two());
+        if cursor > vg.vertex_buf.size() {
+            vg.vertex_buf = make_vertex_buf(device, cursor.next_power_of_two());
         }
         let mut ubytes = Vec::with_capacity(uniforms.len() * UNIFORM_STRIDE as usize);
         for u in &uniforms {
@@ -1608,14 +1631,14 @@ impl CallbackTrait for SceneCallback {
             ubytes.resize(ubytes.len() + (UNIFORM_STRIDE - UNIFORM_SIZE) as usize, 0);
         }
         if !ubytes.is_empty() {
-            queue.write_buffer(&res.uniform_buf, 0, &ubytes);
+            queue.write_buffer(&vg.uniform_buf, 0, &ubytes);
         }
         for (offset, data) in frame_chunks {
-            queue.write_buffer(&res.vertex_buf, offset, f32_bytes(data));
+            queue.write_buffer(&vg.vertex_buf, offset, f32_bytes(data));
         }
         let ppp = self.ppp.max(0.5);
         queue.write_buffer(
-            &res.post_buf,
+            &vg.post_buf,
             0,
             &f32s_le(&[
                 if q.edges { 1.0 } else { 0.0 },
@@ -1630,13 +1653,15 @@ impl CallbackTrait for SceneCallback {
         );
 
         // ── Offscreen scene pass ──
-        let (Some(pipes), Some(targets)) = (res.pipelines.as_ref(), res.targets.as_ref()) else {
+        let (Some(pipes), Some(targets)) = (res.pipelines.get(&samples), vg.targets.as_ref())
+        else {
+            res.views.insert(self.view_id, vg);
             return Vec::new();
         };
         let buf_of = |b: Buf| match b {
-            Buf::Frame => &res.vertex_buf,
-            Buf::Mesh => &res.mesh_gpu.buf,
-            Buf::Overlay => &res.overlay_gpu.buf,
+            Buf::Frame => &vg.vertex_buf,
+            Buf::Mesh => &vg.mesh_gpu.buf,
+            Buf::Overlay => &vg.overlay_gpu.buf,
         };
         let (view, resolve) = match &targets.msaa_view {
             Some(ms) => (ms, Some(&targets.resolve_view)),
@@ -1687,7 +1712,7 @@ impl CallbackTrait for SceneCallback {
                         } else {
                             &pipes.line_opaque
                         });
-                        pass.set_bind_group(0, &res.uniform_bg, &[(slot * UNIFORM_STRIDE) as u32]);
+                        pass.set_bind_group(0, &vg.uniform_bg, &[(slot * UNIFORM_STRIDE) as u32]);
                         pass.set_vertex_buffer(0, buf_of(buf).slice(offset..offset + bytes));
                         pass.draw(0..6, 0..instances);
                     }
@@ -1704,7 +1729,7 @@ impl CallbackTrait for SceneCallback {
                             SolidKind::Cap => &pipes.cap,
                             SolidKind::Overlay => &pipes.solid_over,
                         });
-                        pass.set_bind_group(0, &res.uniform_bg, &[(slot * UNIFORM_STRIDE) as u32]);
+                        pass.set_bind_group(0, &vg.uniform_bg, &[(slot * UNIFORM_STRIDE) as u32]);
                         pass.set_vertex_buffer(0, buf_of(buf).slice(offset..offset + bytes));
                         pass.draw(0..vertices, 0..1);
                     }
@@ -1716,7 +1741,7 @@ impl CallbackTrait for SceneCallback {
                         instances,
                     } => {
                         pass.set_pipeline(&pipes.point);
-                        pass.set_bind_group(0, &res.uniform_bg, &[(slot * UNIFORM_STRIDE) as u32]);
+                        pass.set_bind_group(0, &vg.uniform_bg, &[(slot * UNIFORM_STRIDE) as u32]);
                         pass.set_vertex_buffer(0, buf_of(buf).slice(offset..offset + bytes));
                         pass.draw(0..6, 0..instances);
                     }
@@ -1768,7 +1793,7 @@ impl CallbackTrait for SceneCallback {
                         } else {
                             &res.pre_solid
                         });
-                        pass.set_bind_group(0, &res.uniform_bg, &[(slot * UNIFORM_STRIDE) as u32]);
+                        pass.set_bind_group(0, &vg.uniform_bg, &[(slot * UNIFORM_STRIDE) as u32]);
                         pass.set_vertex_buffer(0, buf_of(buf).slice(offset..offset + bytes));
                         pass.draw(0..vertices, 0..1);
                     }
@@ -1811,7 +1836,8 @@ impl CallbackTrait for SceneCallback {
                 }
             }
         }
-        res.ready = true;
+        vg.ready = true;
+        res.views.insert(self.view_id, vg);
         Vec::new()
     }
 
@@ -1824,10 +1850,13 @@ impl CallbackTrait for SceneCallback {
         let Some(res) = resources.get::<WgpuResources>() else {
             return;
         };
-        let Some(targets) = res.targets.as_ref() else {
+        let Some(vg) = res.views.get(&self.view_id) else {
             return;
         };
-        if !res.ready {
+        let Some(targets) = vg.targets.as_ref() else {
+            return;
+        };
+        if !vg.ready {
             return;
         }
         render_pass.set_pipeline(&res.blit_pipeline);

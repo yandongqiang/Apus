@@ -71,6 +71,21 @@ impl ViewportApp {
                 ..Camera3D::default()
             },
             view_prefs: settings.view,
+            view_layout: Default::default(),
+            views: vec![super::multiview::ViewState {
+                camera: Camera3D {
+                    ortho: !settings.view.perspective,
+                    fov: (settings.view.fov_degrees as f64).to_radians(),
+                    ..Camera3D::default()
+                },
+                display: ResultDisplayState::default(),
+                plate_display: Default::default(),
+                solid_display: Default::default(),
+            }],
+            active_view: 0,
+            view_split: (0.5, 0.5),
+            view_render_id: 0,
+            view_interactive: true,
             selected: SelectionSet::default(),
             selection: SelectionState::None,
             display: ResultDisplayState {

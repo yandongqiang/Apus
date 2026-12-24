@@ -67,6 +67,25 @@ impl ViewportApp {
         self.refresh_model_check();
     }
 
+    /// U4a Diagnostics bottom tab: make sure a current checker
+    /// snapshot exists (same draft/report the dialog uses — one
+    /// checker, two views; the tolerance stays the dialog's
+    /// GUI-editable value).
+    pub(crate) fn ensure_model_check_snapshot(&mut self) {
+        if self.checker_ui.draft.is_none() {
+            self.checker_ui.draft = Some(CheckerDraft::default());
+        }
+        let revision = self.project.model.as_ref().map_or(0, |m| m.revision());
+        let stale = self
+            .checker_ui
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.report.is_none() || d.report_revision != revision);
+        if stale {
+            self.refresh_model_check();
+        }
+    }
+
     fn refresh_model_check(&mut self) {
         let Some(d) = self.checker_ui.draft.as_mut() else {
             return;
@@ -188,6 +207,54 @@ fn object_selection(object: CheckObject) -> SelectionState {
         CheckObject::Member(id) => SelectionState::Member(MemberId(id)),
         CheckObject::Plate(id) => SelectionState::Plate(PlateId(id)),
         CheckObject::Solid(id) => SelectionState::Solid(SolidId(id)),
+    }
+}
+
+/// U4a Diagnostics view for the bottom Output dock: the model
+/// checker snapshot (same report as the dialog, refreshed by model
+/// revision) with click-to-select rows.  Warning/error messages
+/// stay in the Messages tab — this is not a second message stream.
+pub fn diagnostics_view(app: &mut ViewportApp, ui: &mut egui::Ui) {
+    app.ensure_model_check_snapshot();
+    let Some(d) = app.checker_ui.draft.as_ref() else {
+        return;
+    };
+    let Some(report) = &d.report else {
+        ui.label(theme::small(tr("No model loaded")));
+        return;
+    };
+    if report.total() == 0 {
+        ui.label(theme::body(tr("No problems found.")).color(theme::SUPPORT_C));
+    } else {
+        ui.label(theme::body(trf!(
+            "{} problem(s), {} hint(s)",
+            "{} 个问题，{} 条提示",
+            report.defect_count(),
+            report.hint_count()
+        )));
+    }
+    let mut select: Option<SelectionState> = None;
+    for category in CheckCategory::ALL {
+        let issues = report.issues(category);
+        if issues.is_empty() {
+            continue;
+        }
+        theme::section_head(ui, category.label());
+        for issue in issues {
+            ui.horizontal(|ui| {
+                let selected = app.selected.contains_state(object_selection(issue.object));
+                if ui
+                    .selectable_label(selected, object_label(issue.object))
+                    .clicked()
+                {
+                    select = Some(object_selection(issue.object));
+                }
+                ui.label(theme::small(detail_label(issue.detail)));
+            });
+        }
+    }
+    if let Some(state) = select {
+        app.select_only(state);
     }
 }
 

@@ -188,7 +188,8 @@ pub const TABS: &[NxTab] = &[
                         &[
                             todo("Display", 2),
                             todo("Display Option", 2),
-                            todo("Hidden", 2),
+                            part("Hidden", C::HideSelected, 2, "Hide Selected / Hide Others (extra entry below) / Show All (Activations) + status-line hidden count (click to unhide); view-only, hidden entities skipped by pick/box/select-all; no per-group hide (partial)"),
+                            done("Hide Others", C::HideOthers).note("extra (not a Civil NX command): isolate the selection, attached end nodes kept"),
                             todo("Shrink", 2),
                             todo("Transparency", 2),
                             part("Rendering Option", C::ToggleShading, 2, "shading on/off only (GPU renderer)"),
@@ -223,7 +224,7 @@ pub const TABS: &[NxTab] = &[
                             done("Select Plane", C::Select(Sl::ByPlane)).note("XY / XZ / YZ plane at an offset or through 3 nodes; tolerance editable (default 0.001 m); nodes, elements, plates"),
                             done("Select by Rule", C::Select(Sl::ByRule)).note("extra (not a Civil NX command): storey / grid line (tolerance capture) / orientation (column / beam / diagonal, angle tolerance editable) / length range, AND-combined with live count; feeds Batch Modify and the edit operations"),
                             done("Invert Selection", C::Select(Sl::Invert)).note("among the visible entities"),
-                            todo("Select Intersect", 9).note("crossing-line select; the region code keeps a crossing rule for it"),
+                            part("Select Intersect", C::SnapView(Sv::ToggleCrossing), 9, "crossing select is implemented as the right-to-left drag rule (box + polygon, View Options toggle, this entry toggles that option); no separate armed intersect mode (partial)"),
                             todo("Select Volume", 9),
                             done("Select Previous", C::SnapView(Sv::SelectPrevious)).note("re-selects the set replaced last; again swaps back"),
                             done("Unselect", C::ClearSelection),
@@ -336,8 +337,8 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "RSI",
                         &[
-                            todo("Rail Track Analysis Model", 9),
-                            todo("Rail Track Analysis Report", 9),
+                            todo("Rail Track Analysis Model", 9).note("deferred / not planned (yan decision 2026-12-21): railway cluster is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
+                            todo("Rail Track Analysis Report", 9).note("deferred / not planned (yan decision 2026-12-21): railway cluster is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
                         ],
                     ),
                     panel(

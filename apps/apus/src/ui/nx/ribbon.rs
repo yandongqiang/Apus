@@ -6,6 +6,14 @@
 //! tooltip and, when clicked, opens the placeholder dialog
 //! ([`show_placeholder_dialog`]) and logs a message — it never changes the
 //! model.
+//!
+//! **Ribbon governance (U4a, yan 2026-12-24):** the Ribbon expresses
+//! the workflow, it is not the catalogue of all features.  New
+//! commands enter the command palette (Ctrl+K) and, where object-
+//! scoped, the viewport context menu first; the Ribbon only gains
+//! workflow-level entries.  Buttons stay the 3-row small form (no
+//! big icon buttons, U3 decision) so the bar cannot grow taller or
+//! wider as features land.
 
 use egui;
 

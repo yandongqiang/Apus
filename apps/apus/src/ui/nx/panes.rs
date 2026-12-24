@@ -58,17 +58,18 @@ pub fn tree_tabs(app: &mut ViewportApp, ui: &mut egui::Ui) {
     });
 }
 
-/// Body of the non-Works left-panel tab.
-pub fn tree_tab_body(app: &mut ViewportApp, ui: &mut egui::Ui) {
+/// Body of the non-Works left-panel tab.  `filter` is the U4a
+/// category search (group names only).
+pub fn tree_tab_body(app: &mut ViewportApp, ui: &mut egui::Ui, filter: &str) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| match app.tree_tab {
-            TreeTab::Group => group_tree(app, ui),
+            TreeTab::Group => group_tree(app, ui, filter),
             TreeTab::Works => {}
         });
 }
 
-fn group_tree(app: &mut ViewportApp, ui: &mut egui::Ui) {
+fn group_tree(app: &mut ViewportApp, ui: &mut egui::Ui, filter: &str) {
     use super::p8::StageTool as St;
     let Some(model) = app.project.model.as_ref() else {
         ui.label(theme::small(tr("No model loaded")));
@@ -112,7 +113,17 @@ fn group_tree(app: &mut ViewportApp, ui: &mut egui::Ui) {
         ),
     ];
     for (name, tool, items) in sections {
-        egui::CollapsingHeader::new(format!("{name} ({})", items.len()))
+        // U4a: section-name match shows all its groups; otherwise
+        // only groups whose name matches.
+        let section_match = crate::ui::tree::filter_matches(filter, &[name, tr(name)]);
+        let items: Vec<String> = items
+            .into_iter()
+            .filter(|it| section_match || crate::ui::tree::filter_matches(filter, &[it]))
+            .collect();
+        if items.is_empty() && !filter.trim().is_empty() {
+            continue;
+        }
+        egui::CollapsingHeader::new(format!("{} ({})", tr(name), items.len()))
             .id_salt(("nx_group", name))
             .default_open(!items.is_empty())
             .show(ui, |ui| {

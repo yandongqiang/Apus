@@ -1027,13 +1027,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 346 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 346);
+        // All 348 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 348);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/346");
+        println!("commands with a Ribbon location: {located}/348");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1292,10 +1292,14 @@ mod tests {
         // B3c wires Plate End Release (todo -> partial weak-form
         // hinge); -> 135/274/150 (559), commands 346, tables
         // 100 -> 101.
+        // U4a XS: Hidden todo -> partial + Hide Others extra
+        // (done), Select Intersect todo -> partial (crossing drag
+        // rule), RSI notes deferred; -> 136/276/148 (560),
+        // commands 348.
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.
-        assert_eq!((d, p, t), (135, 274, 150), "registry status counts");
+        assert_eq!((d, p, t), (136, 276, 148), "registry status counts");
     }
 
     #[test]

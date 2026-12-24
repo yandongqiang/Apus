@@ -208,6 +208,10 @@ struct ViewportApp {
     nx_placeholder: Option<ui::nx::ribbon::PlaceholderInfo>,
     /// Active Tree Menu tab of the left panel.
     tree_tab: ui::nx::panes::TreeTab,
+    /// U4a left-browser category filter (session only): matches
+    /// category / material / section / group names only — the
+    /// browser stays summary-only, never per-entity.
+    tree_filter: String,
     /// Table shown in the bottom dock's Table window.
     table_kind: ui::nx::panes::TableKind,
     /// Table filter / sort / columns / export state (tail round G).
@@ -592,12 +596,17 @@ impl eframe::App for ViewportApp {
             ui::screenshot::request(ctx);
         }
 
-        // Phase 159-A: Ctrl+Shift+P toggles the command palette.  Same
-        // no-text-focus guard as the screenshot chord (and no clash with
-        // Ctrl+Shift+S); while the palette is open its search field holds
-        // focus, so this cannot re-trigger — Esc closes the palette.
+        // Phase 159-A: Ctrl+Shift+P toggles the command palette;
+        // U4a adds the Ctrl+K alias (title-bar search entry too).
+        // Same no-text-focus guard as the screenshot chord; while
+        // the palette is open its search field holds focus, so
+        // these cannot re-trigger — Esc closes the palette.
         if ctx.memory(|m| m.focused().is_none())
-            && ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::P))
+            && ctx.input(|i| {
+                i.modifiers.ctrl
+                    && ((i.modifiers.shift && i.key_pressed(egui::Key::P))
+                        || (!i.modifiers.shift && i.key_pressed(egui::Key::K)))
+            })
         {
             ui::palette::toggle(self);
         }

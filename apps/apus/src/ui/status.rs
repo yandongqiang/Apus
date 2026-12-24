@@ -1,8 +1,15 @@
-//! Output dock (Messages / History) plus the thin status line.
+//! Output dock plus the thin status line.
 //!
-//! U2 merged the former Problems + Solver Log tabs into one
-//! **Messages** tab with level filter chips; **History** stays.
-//! The Table is a centre dock tab beside the Workspace.
+//! U4a regrouped the bottom tabs as *filtered views of the same
+//! data* (no duplicated bodies, duplicate-merge rule): **Messages**
+//! (the one message stream, level chips), **Analysis Log** (the
+//! info-level slice of that stream), **Diagnostics** (the model
+//! checker snapshot), **History**, **Tables** (quick entries into
+//! the centre Table tab — not a second table), **AI Record** (a
+//! read-only view of the AI pane's history/log) and **Progress**
+//! (only while a background job runs; same cancel as the status
+//! line).  The Table itself stays a centre dock tab beside the
+//! Workspace.
 //! [`show_status_line`] is the separate, always-visible one-line
 //! status strip spanning the full window width; it carries a
 //! problem count and the output-dock collapse toggle.
@@ -13,7 +20,6 @@ use apus::app_state::{AnalysisStatus, AppMessage, MessageLevel};
 use apus::selection::{SelectionSet, SelectionState};
 
 use super::icons;
-#[cfg(test)]
 use super::icons::IconFn;
 use super::layout;
 use super::theme::{self, TextPalette};
@@ -22,34 +28,52 @@ use apus::i18n::tr;
 use apus::i18n::trs;
 use apus::trf;
 
-/// Tabs available in the bottom output dock.
+/// Tabs available in the bottom output dock (U4a filtered views).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BottomTab {
-    /// Warning / error diagnostics.
+    /// Messages: the whole stream, level-filter chips.
     #[default]
     Problems,
-    /// Informational messages (analysis / solve output).
+    /// Analysis Log: info-level slice of the same stream.
     SolverLog,
+    /// Diagnostics: model-checker snapshot (click to select).
+    Diagnostics,
     /// Edit history, newest first.
     History,
-    /// MIDAS Civil NX Table window (model tables).
+    /// Tables quick entries (opens the centre Table tab).
+    Tables,
+    /// AI task record (read-only view of the AI pane history).
+    AiRecord,
+    /// Background-job progress (tab shown only while a job runs).
+    Progress,
+    /// Legacy request signal: focus the centre Table pane (set by
+    /// dialogs that produced a table; not a bottom tab itself).
     Table,
 }
 
-#[cfg(test)]
 impl BottomTab {
-    const ALL: [BottomTab; 4] = [
+    #[cfg(test)]
+    const ALL: [BottomTab; 8] = [
         BottomTab::Problems,
         BottomTab::SolverLog,
+        BottomTab::Diagnostics,
         BottomTab::History,
+        BottomTab::Tables,
+        BottomTab::AiRecord,
+        BottomTab::Progress,
         BottomTab::Table,
     ];
 
+    #[cfg(test)]
     const fn label(self) -> &'static str {
         match self {
-            BottomTab::Problems => "Problems",
-            BottomTab::SolverLog => "Solver Log",
+            BottomTab::Problems => "Messages",
+            BottomTab::SolverLog => "Analysis Log",
+            BottomTab::Diagnostics => "Diagnostics",
             BottomTab::History => "History",
+            BottomTab::Tables => "Tables",
+            BottomTab::AiRecord => "AI Record",
+            BottomTab::Progress => "Progress",
             BottomTab::Table => "Table",
         }
     }
@@ -59,8 +83,11 @@ impl BottomTab {
         match self {
             BottomTab::Problems => icons::problems,
             BottomTab::SolverLog => icons::sliders,
+            BottomTab::Diagnostics => icons::search,
             BottomTab::History => icons::history,
-            BottomTab::Table => icons::table,
+            BottomTab::Tables | BottomTab::Table => icons::table,
+            BottomTab::AiRecord => icons::agent,
+            BottomTab::Progress => icons::play,
         }
     }
 }
@@ -156,33 +183,72 @@ pub(crate) fn show_output_dock(app: &mut ViewportApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     // GUI optimisation round: drawn inside an egui_dock tab (`ui::dock`).
     (|ui: &mut egui::Ui| {
-        ui.horizontal(|ui| {
+        // U4a: if the Progress tab was selected and the job ended,
+        // fall back to Messages instead of a dead tab.
+        if app.bottom_tab == BottomTab::Progress && !app.job_running() {
+            app.bottom_tab = BottomTab::Problems;
+        }
+        ui.horizontal_wrapped(|ui| {
             ui.set_min_height(theme::ROW_HEIGHT);
-            // U2: Problems + Solver Log merged into one Messages tab
-            // with level filter chips; History stays.  (Table is a
-            // centre dock tab beside the Workspace.)
-            let on_messages = app.bottom_tab != BottomTab::History;
-            let label = trf!("Messages ({})", "消息（{}）", app.messages.len());
-            if icons::icon_text_button(ui, icons::problems, &label, on_messages, true)
-                .on_hover_text(tr("All messages, filterable by level"))
+            // Filtered views of the same data (U4a decision 4):
+            // Messages / Analysis Log slice the one message stream,
+            // Diagnostics is the checker snapshot, Tables are quick
+            // entries, AI Record views the AI pane history.
+            let info_count = app.messages.iter().filter(|m| !is_problem(m)).count();
+            let tabs: [(BottomTab, String, &str); 6] = [
+                (
+                    BottomTab::Problems,
+                    trf!("Messages ({})", "消息（{}）", app.messages.len()),
+                    "All messages, filterable by level",
+                ),
+                (
+                    BottomTab::SolverLog,
+                    trf!("Analysis Log ({})", "分析日志（{}）", info_count),
+                    "Informational messages (analysis / solve output)",
+                ),
+                (
+                    BottomTab::Diagnostics,
+                    tr("Diagnostics").to_string(),
+                    "Model checker snapshot; click a row to select",
+                ),
+                (
+                    BottomTab::History,
+                    trf!("History ({})", "历史（{}）", app.history.undo_depth()),
+                    "Edit history (newest first)",
+                ),
+                (
+                    BottomTab::Tables,
+                    tr("Tables").to_string(),
+                    "Quick entries into the centre Table tab",
+                ),
+                (
+                    BottomTab::AiRecord,
+                    tr("AI Record").to_string(),
+                    "AI task record (same history as the AI pane)",
+                ),
+            ];
+            for (tab, label, hint) in tabs {
+                if icons::icon_text_button(ui, tab.icon(), &label, app.bottom_tab == tab, true)
+                    .on_hover_text(tr(hint))
+                    .clicked()
+                {
+                    app.bottom_tab = tab;
+                }
+            }
+            if app.job_running()
+                && icons::icon_text_button(
+                    ui,
+                    icons::play,
+                    tr("Progress"),
+                    app.bottom_tab == BottomTab::Progress,
+                    true,
+                )
+                .on_hover_text(tr("Background job progress"))
                 .clicked()
             {
-                app.bottom_tab = BottomTab::Problems;
+                app.bottom_tab = BottomTab::Progress;
             }
-            let label = trf!("History ({})", "历史（{}）", app.history.undo_depth());
-            if icons::icon_text_button(
-                ui,
-                icons::history,
-                &label,
-                app.bottom_tab == BottomTab::History,
-                true,
-            )
-            .on_hover_text(tr("Edit history (newest first)"))
-            .clicked()
-            {
-                app.bottom_tab = BottomTab::History;
-            }
-            if on_messages {
+            if app.bottom_tab == BottomTab::Problems {
                 ui.separator();
                 for (f, en, zh) in [
                     (0u8, "All", "全部"),
@@ -216,6 +282,14 @@ pub(crate) fn show_output_dock(app: &mut ViewportApp, ui: &mut egui::Ui) {
             .auto_shrink([false, false])
             .show(ui, |ui| match app.bottom_tab {
                 BottomTab::History => history_view(app, ui),
+                BottomTab::SolverLog => analysis_log_view(app, ui),
+                BottomTab::Diagnostics => super::nx::checker::diagnostics_view(app, ui),
+                BottomTab::Tables => tables_quick_view(app, ui),
+                BottomTab::AiRecord => ai_record_view(app, ui),
+                BottomTab::Progress => {
+                    // Same widget (and same cancel) as the status line.
+                    super::jobs::status_widget(app, ui);
+                }
                 _ => messages_view(app, ui),
             });
 
@@ -234,9 +308,13 @@ pub(crate) fn show_output_dock(app: &mut ViewportApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 fn tab_hint(tab: BottomTab) -> &'static str {
     match tab {
-        BottomTab::Problems => "Warnings and errors",
+        BottomTab::Problems => "All messages, filterable by level",
         BottomTab::SolverLog => "Informational messages (analysis / solve output)",
+        BottomTab::Diagnostics => "Model checker snapshot; click a row to select",
         BottomTab::History => "Edit history (newest first)",
+        BottomTab::Tables => "Quick entries into the centre Table tab",
+        BottomTab::AiRecord => "AI task record (same history as the AI pane)",
+        BottomTab::Progress => "Background job progress",
         BottomTab::Table => "Civil NX Table window: model tables (Tree Menu \u{203a} Tables)",
     }
 }
@@ -292,6 +370,75 @@ fn messages_view(app: &ViewportApp, ui: &mut egui::Ui) {
     }
     if !any {
         ui.label(egui::RichText::new(tr("(no messages)")).color(text.help));
+    }
+}
+
+/// Analysis Log tab: the info-level slice of the same message
+/// stream (U4a filtered view — no second log).
+fn analysis_log_view(app: &ViewportApp, ui: &mut egui::Ui) {
+    let text = TextPalette::for_theme(app.dark_mode);
+    let mut any = false;
+    for msg in app.messages.iter().filter(|m| !is_problem(m)) {
+        any = true;
+        ui.label(egui::RichText::new(trs(&msg.text)).color(text.label));
+    }
+    if !any {
+        ui.label(egui::RichText::new(tr("(no analysis log yet)")).color(text.help));
+    }
+}
+
+/// Tables tab: quick entries into the centre Table tab (the one
+/// table body; this is only an entry list, U4a decision 4).
+fn tables_quick_view(app: &mut ViewportApp, ui: &mut egui::Ui) {
+    use super::nx::panes::TableKind;
+    ui.label(theme::small(tr("Open a table in the centre workspace:")));
+    let mut open: Option<TableKind> = None;
+    ui.horizontal_wrapped(|ui| {
+        for kind in [
+            TableKind::Node,
+            TableKind::Element,
+            TableKind::MaterialLib,
+            TableKind::SectionLib,
+            TableKind::Support,
+            TableKind::LoadCase,
+            TableKind::Combination,
+            TableKind::ResultDisplacement,
+            TableKind::ResultReaction,
+            TableKind::ResultBeamForce,
+        ] {
+            if ui.button(trs(kind.label())).clicked() {
+                open = Some(kind);
+            }
+        }
+    });
+    if let Some(kind) = open {
+        app.open_table(kind);
+    }
+}
+
+/// AI Record tab: read-only view of the AI pane's chat history and
+/// execution log (same data, no second conversation).
+fn ai_record_view(app: &ViewportApp, ui: &mut egui::Ui) {
+    let text = TextPalette::for_theme(app.dark_mode);
+    let record = app.ai.task_record();
+    if record.is_empty() {
+        ui.label(
+            egui::RichText::new(tr("(no AI tasks yet \u{2014} open the AI Assistant pane)"))
+                .color(text.help),
+        );
+        return;
+    }
+    for (role, line) in record {
+        let role_label = match role {
+            "user" => tr("You"),
+            "assistant" => "AI",
+            "log" => tr("Log"),
+            _ => tr("System"),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::small(role_label).color(text.help));
+            ui.label(trs(line));
+        });
     }
 }
 
@@ -457,6 +604,22 @@ fn status_line(app: &mut ViewportApp, ui: &mut egui::Ui) {
             }
             ui.label(theme::body(format!("\u{26a0} {warnings}")).color(text.stale));
         }
+        // U4a XS: hidden-entity count indicator (status line, not
+        // the viewport); clicking it shows everything again.
+        let hidden = app.display.hidden_count();
+        if hidden > 0 {
+            ui.separator();
+            if ui
+                .add(
+                    egui::Button::new(theme::body(trf!("Hidden: {}", "已隐藏：{}", hidden)))
+                        .small(),
+                )
+                .on_hover_text(tr("Show All (Unhide)"))
+                .clicked()
+            {
+                app.show_all_hidden();
+            }
+        }
         // U2: module display removed (the Ribbon tab already shows it).
         if !compact {
             ui.separator();
@@ -608,9 +771,21 @@ mod tests {
     /// Every tab has a distinct, non-empty label and a glyph.
     #[test]
     fn tab_labels_are_distinct_and_complete() {
-        assert_eq!(BottomTab::ALL.len(), 4);
+        assert_eq!(BottomTab::ALL.len(), 8);
         let labels: Vec<&str> = BottomTab::ALL.iter().map(|t| t.label()).collect();
-        assert_eq!(labels, vec!["Problems", "Solver Log", "History", "Table"]);
+        assert_eq!(
+            labels,
+            vec![
+                "Messages",
+                "Analysis Log",
+                "Diagnostics",
+                "History",
+                "Tables",
+                "AI Record",
+                "Progress",
+                "Table"
+            ]
+        );
         for tab in BottomTab::ALL {
             let _ = tab.icon();
             assert!(!tab_hint(tab).is_empty());
@@ -669,7 +844,14 @@ mod tests {
         for tab in BottomTab::ALL {
             app.bottom_tab = tab;
             run_dock_frame(&mut app, &ctx);
-            assert_eq!(app.bottom_tab, tab);
+            // U4a: Progress only exists while a job runs; with no job it
+            // falls back to Messages instead of showing an empty tab.
+            let expected = if tab == BottomTab::Progress {
+                BottomTab::Problems
+            } else {
+                tab
+            };
+            assert_eq!(app.bottom_tab, expected);
         }
     }
 }

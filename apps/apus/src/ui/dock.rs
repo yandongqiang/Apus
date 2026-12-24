@@ -74,21 +74,62 @@ impl Pane {
     }
 }
 
+/// U4a pixel targets for the default layout, tiered by dock width
+/// (yan 2026-12-24): the 1200 px tier keeps the centre at ~680 px
+/// (the proposal's 220-260 + 300-340 at every width would have
+/// squeezed it to 600-680); the wide tier gives the side panels a
+/// little more.  Returns `(left, right, bottom)` in points.  These
+/// are *defaults* only — the user drags the splitters to taste and
+/// that layout is persisted; Reset returns here.
+pub fn default_panel_sizes(dock_w: f32) -> (f32, f32, f32) {
+    if dock_w < 1400.0 {
+        (220.0, 300.0, 180.0)
+    } else {
+        (240.0, 320.0, 200.0)
+    }
+}
+
+/// Split fractions realising [`default_panel_sizes`] in a dock area
+/// of `w` x `h` points: `(left, centre_of_rest, workspace_of_centre)`.
+/// On very narrow / short windows the targets are capped so the
+/// centre keeps a usable share instead of being squeezed out.
+pub fn default_fractions(w: f32, h: f32) -> (f32, f32, f32) {
+    let (left_t, right_t, bottom_t) = default_panel_sizes(w);
+    let left = left_t.min(w * 0.26).max(0.0);
+    let right = right_t.min(w * 0.32).max(0.0);
+    let centre = (w - left - right).max(1.0);
+    let bottom = bottom_t.min(h * 0.45).max(0.0);
+    (
+        (left / w.max(1.0)).clamp(0.05, 0.5),
+        (centre / (centre + right).max(1.0)).clamp(0.3, 0.95),
+        ((h - bottom).max(1.0) / h.max(1.0)).clamp(0.3, 0.95),
+    )
+}
+
 /// The default arrangement: tree left, inspector right, Table beside
 /// the Workspace as switchable centre tabs (yan 2026-12-22), Output
-/// stacked under the centre.
-pub fn default_state() -> DockState<Pane> {
+/// stacked under the centre (width = centre column only).  Sized
+/// from the U4a pixel tiers for a dock area of `w` x `h` points;
+/// applied to new installs and Reset only — a saved user layout is
+/// never re-sized (U4a decision 2).
+pub fn default_state_for(w: f32, h: f32) -> DockState<Pane> {
+    let (left_f, centre_f, ws_f) = default_fractions(w, h);
     let mut s = DockState::new(vec![Pane::Workspace, Pane::Table]);
     let t = s.main_surface_mut();
     // `split_left`: the new (left) node gets `fraction`; `split_right` /
     // `split_below`: the old node keeps `fraction`.
-    let [ws, _tree] = t.split_left(NodeIndex::root(), 0.17, vec![Pane::Tree]);
-    // 0.73 (was 0.78): at the default 1200 px window the inspector
-    // gets ~270 px instead of ~220 px, enough for its input rows;
-    // at 1600 px the labelled mode strip fits again.
-    let [ws, _insp] = t.split_right(ws, 0.73, vec![Pane::Inspector]);
-    let [_ws, _out] = t.split_below(ws, 0.68, vec![Pane::Output]);
+    let [ws, _tree] = t.split_left(NodeIndex::root(), left_f, vec![Pane::Tree]);
+    let [ws, _insp] = t.split_right(ws, centre_f, vec![Pane::Inspector]);
+    let [_ws, _out] = t.split_below(ws, ws_f, vec![Pane::Output]);
     s
+}
+
+/// Default arrangement at the reference 1200 px window (dock height
+/// ~650 pt after title / ribbon / toolbar / status).  The live
+/// default is re-derived from the real dock size on the first frame
+/// (see `DockUi::needs_default_sizing`).
+pub fn default_state() -> DockState<Pane> {
+    default_state_for(1200.0, 650.0)
 }
 
 /// Settings-file key of the persisted layout.
@@ -142,6 +183,14 @@ pub struct DockUi {
     pub dock_dialogs: bool,
     last_bottom_tab: Option<BottomTab>,
     last_saved: String,
+    /// U4a: this layout is a fresh default (new install, unreadable
+    /// settings, or Reset) and still has to be sized from the real
+    /// dock area on the next frame.  A restored user layout never
+    /// sets this, so saved splitter positions are untouched.
+    needs_default_sizing: bool,
+    /// Last seen dock-area size (points), for sizing re-inserted
+    /// panes from the pixel tiers.  Session only.
+    last_size: Option<(f32, f32)>,
 }
 
 impl Default for DockUi {
@@ -152,6 +201,8 @@ impl Default for DockUi {
             dock_dialogs: false,
             last_bottom_tab: None,
             last_saved: String::new(),
+            needs_default_sizing: true,
+            last_size: None,
         }
     }
 }
@@ -169,6 +220,7 @@ impl DockUi {
                 if p.version == LAYOUT_VERSION && p.state.find_tab(&Pane::Workspace).is_some() =>
             {
                 ui.state = p.state;
+                ui.needs_default_sizing = false;
                 ui.dock_dialogs = p.dock_dialogs;
                 ui.table_closed = p.table_closed;
                 ui.last_saved = ui.serialized();
@@ -247,21 +299,27 @@ impl DockUi {
             self.state = default_state();
             return;
         };
+        // Re-inserted panes come back at the U4a pixel-tier size
+        // for the current dock area (fractions are relative to the
+        // workspace node, so this is approximate once the user has
+        // rearranged splits — dragging still wins afterwards).
+        let (w, h) = self.last_size.unwrap_or((1200.0, 650.0));
+        let (left_f, centre_f, ws_f) = default_fractions(w, h);
         let t = &mut self.state[SurfaceIndex::main()];
         match pane {
             Pane::Tree => {
-                t.split_left(ws, 0.17, vec![pane]);
+                t.split_left(ws, left_f, vec![pane]);
             }
             Pane::Inspector | Pane::Dialogs | Pane::AiAssistant => {
-                t.split_right(ws, 0.78, vec![pane]);
+                t.split_right(ws, centre_f, vec![pane]);
             }
             Pane::Output => {
-                t.split_below(ws, 0.68, vec![pane]);
+                t.split_below(ws, ws_f, vec![pane]);
             }
             Pane::Table => {
                 // Sibling insertion above normally handles this (the
                 // Workspace tab always exists); keep a safe fallback.
-                t.split_below(ws, 0.68, vec![pane]);
+                t.split_below(ws, ws_f, vec![pane]);
             }
             Pane::Workspace => {}
         }
@@ -318,11 +376,25 @@ impl DockUi {
     /// Back to the default layout (all panes visible).
     pub fn reset(&mut self) {
         let dock_dialogs = self.dock_dialogs;
+        let last_size = self.last_size;
         *self = Self {
             last_saved: std::mem::take(&mut self.last_saved),
+            last_size,
             ..Self::default()
         };
         self.dock_dialogs = dock_dialogs;
+        // Default::default() sets needs_default_sizing: the next
+        // frame re-derives the fractions from the real dock size.
+    }
+
+    /// U4a: size a fresh default layout from the real dock area.
+    /// No-op for a restored user layout.
+    fn apply_default_sizing(&mut self, w: f32, h: f32) {
+        self.last_size = Some((w, h));
+        if self.needs_default_sizing && w > 200.0 && h > 200.0 {
+            self.state = default_state_for(w, h);
+            self.needs_default_sizing = false;
+        }
     }
 }
 
@@ -352,6 +424,8 @@ impl Flags {
 pub fn show(app: &mut ViewportApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let mut dock = std::mem::take(&mut app.dock);
+    let size = ui.available_size();
+    dock.apply_default_sizing(size.x, size.y);
     dock.sync(Flags::of(app), &ctx);
     let mut viewer = Viewer {
         app,
@@ -791,6 +865,48 @@ mod tests {
             );
         }
         assert!(s.find_tab(&Pane::Dialogs).is_none());
+    }
+
+    /// U4a decision 2: the 1200 px tier is left 220 / right 300 /
+    /// bottom 180 with the centre keeping ~680 px; the wide tier is
+    /// 240 / 320 / 200.  Fractions must reconstruct those pixels.
+    #[test]
+    fn default_fractions_realise_the_pixel_tiers() {
+        let (lf, cf, wf) = default_fractions(1200.0, 650.0);
+        assert!((lf * 1200.0 - 220.0).abs() < 0.5, "left {}", lf * 1200.0);
+        let rest = 1200.0 - 220.0;
+        assert!((cf * rest - 680.0).abs() < 0.5, "centre {}", cf * rest);
+        assert!(((1.0 - cf) * rest - 300.0).abs() < 0.5, "right");
+        assert!(((1.0 - wf) * 650.0 - 180.0).abs() < 0.5, "bottom");
+        let (lf, cf, wf) = default_fractions(1600.0, 800.0);
+        assert!((lf * 1600.0 - 240.0).abs() < 0.5);
+        let rest = 1600.0 - 240.0;
+        assert!(((1.0 - cf) * rest - 320.0).abs() < 0.5);
+        assert!(((1.0 - wf) * 800.0 - 200.0).abs() < 0.5);
+        // Very narrow: targets cap, centre keeps the majority share.
+        let (lf, cf, _) = default_fractions(900.0, 600.0);
+        assert!(lf * 900.0 <= 234.0 && cf > 0.55, "{lf} {cf}");
+    }
+
+    /// U4a: a restored user layout is never re-sized; only a fresh
+    /// default (new install / Reset) takes the pixel tiers.
+    #[test]
+    fn restored_layout_is_not_resized_but_reset_is() {
+        let path = std::env::temp_dir().join("test_dock_u4a_layout.json");
+        let mut d = DockUi::default();
+        d.remove(Pane::Tree);
+        std::fs::write(&path, format!(r#"{{"dock": {}}}"#, d.serialized())).unwrap();
+        let (mut loaded, warn) = DockUi::load(&path);
+        assert!(warn.is_none());
+        let before = loaded.serialized();
+        loaded.apply_default_sizing(1600.0, 800.0);
+        assert_eq!(loaded.serialized(), before, "user layout untouched");
+        assert!(!loaded.has(Pane::Tree));
+        loaded.reset();
+        loaded.apply_default_sizing(1600.0, 800.0);
+        assert!(loaded.has(Pane::Tree), "reset restores every pane");
+        assert_ne!(loaded.serialized(), before);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

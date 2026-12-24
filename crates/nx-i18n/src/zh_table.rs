@@ -2,6 +2,52 @@
 // Review data: docs/i18n/zh/*.jsonl; regenerate instead of editing by hand.
 
 pub(super) static ZH: &[(&str, &str)] = &[
+    ("Search categories…", "搜索类别…"),
+    ("Clear search", "清除搜索"),
+    ("(no matching category)", "（无匹配类别）"),
+    ("Loading", "荷载"),
+    ("Diagnostics", "诊断"),
+    (
+        "Model checker snapshot; click a row to select",
+        "模型检查快照；点击行选中对象",
+    ),
+    (
+        "Quick entries into the centre Table tab",
+        "中央表格标签页快捷入口",
+    ),
+    ("AI Record", "AI 记录"),
+    (
+        "AI task record (same history as the AI pane)",
+        "AI 任务记录（与 AI 面板同一历史）",
+    ),
+    ("Progress", "进度"),
+    ("Background job progress", "后台任务进度"),
+    ("(no analysis log yet)", "（暂无分析日志）"),
+    (
+        "Open a table in the centre workspace:",
+        "在中央工作区打开表格：",
+    ),
+    (
+        "(no AI tasks yet — open the AI Assistant pane)",
+        "（暂无 AI 任务——打开 AI 助手面板）",
+    ),
+    ("Log", "日志"),
+    ("System", "系统"),
+    ("Search commands…  Ctrl+K", "搜索命令…  Ctrl+K"),
+    ("Hide Selected", "隐藏所选"),
+    ("Hide Others", "隐藏其他"),
+    (
+        "Hide Selected / Hide Others (extra entry below) / Show All (Activations) + status-line hidden count (click to unhide); view-only, hidden entities skipped by pick/box/select-all; no per-group hide (partial)",
+        "隐藏所选 / 隐藏其他（下方 extra 条目）/ 全部显示（Activations）+ 状态行已隐藏计数（点击恢复）；仅视图，隐藏对象跳过拾取/框选/全选；无按组隐藏（partial）",
+    ),
+    (
+        "crossing select is implemented as the right-to-left drag rule (box + polygon, View Options toggle, this entry toggles that option); no separate armed intersect mode (partial)",
+        "相交选择即右向左拖拽规则（框选+多边形，显示选项开关，本条目切换该选项）；无独立待命相交模式（partial）",
+    ),
+    (
+        "extra (not a Civil NX command): isolate the selection, attached end nodes kept",
+        "extra（非 Civil NX 命令）：隔离所选，保留相连端节点",
+    ),
     (
         "Punching capacity (k*beta-h*ft + k2*sigma-pc,m)*eta*um*h0, k",
         "冲切承载力 (k·βh·ft+k2·σpc,m)·η·um·h0 之 k",

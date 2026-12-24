@@ -594,6 +594,11 @@ impl AnalysisResult {
 /// to (re-)run the analysis.
 pub struct Project {
     pub name: String,
+    /// Free-text project description (U4b Project Information).
+    /// Project-level metadata: editing it never touches the model
+    /// revision, so analysis results stay Current; the GUI tracks
+    /// it in the dirty flag separately.
+    pub description: String,
     pub model: Option<EditModel>,
     pub analysis: Option<AnalysisResult>,
     /// Solver backend selected for the next solve.
@@ -624,6 +629,7 @@ impl Project {
     pub fn empty() -> Self {
         Self {
             name: "Untitled".to_string(),
+            description: String::new(),
             model: None,
             analysis: None,
             solver_backend: SolverBackend::default(),
@@ -932,6 +938,7 @@ impl Project {
     /// meaningless.  The failed flag is also reset.
     pub fn load_model(&mut self, name: String, model: EditModel) {
         self.name = name;
+        self.description.clear();
         self.select_active_case(model.active_case());
         self.model = Some(model);
         self.analysis = None;
@@ -1040,6 +1047,7 @@ impl Project {
     /// Clear the project to the empty state.
     pub fn clear(&mut self) {
         self.name = "Untitled".to_string();
+        self.description.clear();
         self.model = None;
         self.analysis = None;
         self.last_solve_failed = false;

@@ -1,6 +1,6 @@
 # partial 清单（用户版）
 
-命令注册表 559 项：135 已实现、274 部分实现（partial）、150 占位。
+命令注册表 560 项：136 已实现、280 部分实现（partial）、144 占位。
 本页说明 partial 的含义与主要复核点；逐项状态以软件内注册表标注
 为准。
 
@@ -13,6 +13,14 @@
   不是软件错误，报告会给出所需配筋等修正量。
 
 ## 主要 partial 领域
+
+- **上下文 Inspector（U4b）**：Display / Display Option /
+  Project Information / Project Status 为 partial——
+  Display 只住 Inspector 显示组、Display Option 为偏好
+  设置›视图、工程信息/状态为无选择概要（名称+描述可
+  编辑随文件保存）；Civil NX 对应对话框字段未核实，
+  公司/工程师/日期等未建模。偏心/节点局部轴/板边释放/
+  网格在 Inspector 为摘要+深链对话框，非组内全编辑。
 
 - **面弹簧与土压力（B1a）**：ks 预设档位为 partial/secondary
   量级值（选档填入，定义只存数值，正式设计按规范/勘察复核）；

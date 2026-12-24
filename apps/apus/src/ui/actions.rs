@@ -23,7 +23,9 @@ use structural_analysis::FrameAnalysisResult3D;
 use super::inspector::RightPanelMode;
 use super::module::WorkModule;
 use super::status::BottomTab;
-use crate::{BoundaryPopup, MemberEditBuffer, PendingAction, QuickEdit, ViewportApp};
+use crate::{
+    BoundaryPopup, MemberEditBuffer, MemberEditSnapshot, PendingAction, QuickEdit, ViewportApp,
+};
 use apus::i18n::tr;
 use apus::trf;
 
@@ -75,10 +77,6 @@ impl ViewportApp {
                 ..ResultDisplayState::default()
             },
             messages,
-            new_node_coord: String::new(),
-            new_node_error: None,
-            new_member_i: String::new(),
-            new_member_j: String::new(),
             member_edit: MemberEditBuffer::default(),
             project_path: None,
             last_project_path: settings
@@ -86,6 +84,8 @@ impl ViewportApp {
                 .as_deref()
                 .map(std::path::PathBuf::from),
             saved_fingerprint: None,
+            saved_project_info: None,
+            inspector_focus: None,
             file_path_input: settings.last_project_path.clone().unwrap_or_default(),
             focus_project_path: false,
             show_unsaved_dialog: false,
@@ -409,6 +409,7 @@ impl ViewportApp {
         )));
         self.project_path = None;
         self.saved_fingerprint = None;
+        self.saved_project_info = None;
         self.history.clear();
         self.snapview.reset_project(Default::default());
         self.draw.points.clear();
@@ -1605,12 +1606,73 @@ impl ViewportApp {
         }
     }
 
-    /// Sync the member edit buffer when the selected member changes.
+    /// Snapshot of the staged member fields as currently stored.
+    fn member_edit_snapshot(&self, id: MemberId) -> Option<MemberEditSnapshot> {
+        let model = self.project.model.as_ref()?;
+        let member = model.members().iter().find(|m| m.id == id)?;
+        let sec = &member.section;
+        Some(MemberEditSnapshot {
+            e: sec.E(),
+            g: sec.G(),
+            area: sec.area(),
+            iy: sec.iy(),
+            iz: sec.iz(),
+            j: sec.j(),
+            ref_vec: member.ref_vec,
+            load: model.member_uniform_load(id).copied().unwrap_or_default(),
+            point_loads: model.member_point_loads_for(id),
+        })
+    }
+
+    /// `true` when the staged buffer differs from its snapshot
+    /// (the user has un-applied edits).
+    pub(crate) fn member_edit_dirty(&self) -> bool {
+        let b = &self.member_edit;
+        let Some(snap) = &b.snapshot else {
+            return false;
+        };
+        b.e != snap.e
+            || b.g != snap.g
+            || b.area != snap.area
+            || b.iy != snap.iy
+            || b.iz != snap.iz
+            || b.j != snap.j
+            || [b.ref_x, b.ref_y, b.ref_z] != snap.ref_vec
+            || MemberUniformLoad3D::new(b.load_qx, b.load_qy, b.load_qz) != snap.load
+            || b.point_loads != snap.point_loads
+    }
+
+    /// Sync the member edit buffer (U4b revision stamp).
+    ///
+    /// - Different member: reload.
+    /// - Same member, model revision moved on (table / AI / undo):
+    ///   buffer not dirty -> auto-refresh to the new values;
+    ///   buffer dirty but this member unchanged -> re-stamp and
+    ///   keep staging; buffer dirty and this member changed
+    ///   externally -> mark conflict, Apply is blocked until the
+    ///   user reloads.  Never silently overwrite newer values.
     pub(crate) fn sync_member_edit_buffer(&mut self, id: MemberId) {
-        if self.member_edit.member_id == Some(id) {
+        if self.member_edit.member_id != Some(id) {
+            self.reset_member_edit(id);
             return;
         }
-        self.reset_member_edit(id);
+        let Some(model) = self.project.model.as_ref() else {
+            return;
+        };
+        let revision = model.revision();
+        if revision == self.member_edit.base_revision {
+            return;
+        }
+        let current = self.member_edit_snapshot(id);
+        let externally_changed = current != self.member_edit.snapshot;
+        if !self.member_edit_dirty() {
+            self.reset_member_edit(id);
+        } else if externally_changed {
+            self.member_edit.conflict = true;
+        } else {
+            // Unrelated edit elsewhere: keep staging, re-stamp.
+            self.member_edit.base_revision = revision;
+        }
     }
 
     /// Reset the edit buffer to the current model values for a member.
@@ -1623,6 +1685,19 @@ impl ViewportApp {
             let point_loads = model.member_point_loads_for(id);
             self.member_edit = MemberEditBuffer {
                 member_id: Some(id),
+                base_revision: model.revision(),
+                snapshot: Some(MemberEditSnapshot {
+                    e: sec.E(),
+                    g: sec.G(),
+                    area: sec.area(),
+                    iy: sec.iy(),
+                    iz: sec.iz(),
+                    j: sec.j(),
+                    ref_vec: member.ref_vec,
+                    load,
+                    point_loads: point_loads.clone(),
+                }),
+                conflict: false,
                 e: sec.E(),
                 g: sec.G(),
                 area: sec.area(),
@@ -1642,6 +1717,17 @@ impl ViewportApp {
 
     /// Apply the edit buffer to the model for a member.
     pub(crate) fn apply_member_edit(&mut self, id: MemberId) {
+        // U4b hard gate: re-check staleness at Apply time too (the
+        // buffer may have been staged from a surface that did not
+        // sync this frame), and never overwrite a conflicting
+        // external change.
+        self.sync_member_edit_buffer(id);
+        if self.member_edit.conflict {
+            self.messages.push(AppMessage::error(tr(
+                "Member changed elsewhere while editing \u{2014} reload the Inspector values before applying (your staged edits were not applied).",
+            )));
+            return;
+        }
         let buf = &self.member_edit;
         let (e, g, area, iy, iz, j, rv, load, point_loads) = (
             buf.e,
@@ -1706,9 +1792,13 @@ impl ViewportApp {
                 "已将修改应用到 M{}",
                 id.0
             )));
+            // Re-stamp from the committed model so the buffer is
+            // clean at the new revision.
+            self.reset_member_edit(id);
         } else {
             self.messages
                 .push(AppMessage::info(tr("No changes to apply.")));
+            self.reset_member_edit(id);
         }
     }
 
@@ -1824,6 +1914,7 @@ impl ViewportApp {
         self.clear_selection();
         self.project_path = None;
         self.saved_fingerprint = None;
+        self.saved_project_info = None;
         self.history.clear();
         self.snapview.reset_project(Default::default());
         self.draw.points.clear();
@@ -1838,8 +1929,33 @@ impl ViewportApp {
     /// saved state correctly reports `dirty = false`.
     pub(crate) fn is_dirty(&self) -> bool {
         self.project.model.as_ref().map_or(false, |m| {
-            self.saved_fingerprint != Some(m.fingerprint()) || self.snapview.views_dirty()
+            self.saved_fingerprint != Some(m.fingerprint())
+                || self.snapview.views_dirty()
+                || self.project_info_dirty()
         })
+    }
+
+    /// U4b: Project Information (name + description) differs from
+    /// the last saved / loaded values.  Project-level metadata —
+    /// deliberately outside the model fingerprint / revision, so
+    /// renaming never makes results Stale.
+    pub(crate) fn project_info_dirty(&self) -> bool {
+        self.saved_project_info
+            .as_ref()
+            .is_some_and(|(name, desc)| {
+                *name != self.project.name || *desc != self.project.description
+            })
+            || (self.saved_project_info.is_none()
+                && (!self.project.description.is_empty()
+                    || (self.project_path.is_some() && self.project.name != "Untitled")))
+    }
+
+    /// Current Project Information as a persistence DTO (U4b).
+    pub(crate) fn project_info_dto(&self) -> persistence::ProjectInfoFile {
+        persistence::ProjectInfoFile {
+            name: self.project.name.clone(),
+            description: self.project.description.clone(),
+        }
     }
 
     /// L1 autosave + crash-recovery tick (called every frame):
@@ -1882,7 +1998,11 @@ impl ViewportApp {
         let Some(model) = self.project.model.as_ref() else {
             return;
         };
-        let fp = model.fingerprint();
+        // Include Project Information so a rename-only change
+        // still autosaves (U4b).
+        let fp = model.fingerprint()
+            ^ (self.project.name.len() as u64).wrapping_mul(0x9e37_79b9)
+            ^ (self.project.description.len() as u64).wrapping_mul(0x85eb_ca6b);
         if self.autosave_fingerprint == Some(fp) {
             return;
         }
@@ -1891,7 +2011,13 @@ impl ViewportApp {
             None => persistence::untitled_autosave_path(&self.settings_path),
         };
         let section = self.section_editor.def.clone();
-        match persistence::save_project_full(&path, model, Some(&section), &self.snapview.named) {
+        match persistence::save_project_full_info(
+            &path,
+            model,
+            Some(&section),
+            &self.snapview.named,
+            Some(&self.project_info_dto()),
+        ) {
             Ok(()) => {
                 self.autosave_fingerprint = Some(fp);
                 self.messages.push(AppMessage::info(trf!(
@@ -1919,6 +2045,7 @@ impl ViewportApp {
         self.clear_selection();
         self.project_path = None;
         self.saved_fingerprint = None;
+        self.saved_project_info = None;
         self.history.clear();
         self.snapview.reset_project(Default::default());
         self.draw.points.clear();
@@ -1998,14 +2125,23 @@ impl ViewportApp {
         self.file_path_input = path.to_string_lossy().to_string();
         match persistence::load_project_with_section(&path) {
             Ok(loaded) => {
-                let name = path
+                // U4b: saved Project Information wins; older files
+                // fall back to the file stem (previous behaviour).
+                let stem = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| "Untitled".to_string());
+                let (name, description) = match &loaded.project_info {
+                    Some(info) if !info.name.trim().is_empty() => {
+                        (info.name.clone(), info.description.clone())
+                    }
+                    _ => (stem, String::new()),
+                };
                 let fp = loaded.model.fingerprint();
                 let axis_note = loaded.model.axis_convention_note();
                 let converted = loaded.converted_from_y_up;
                 self.project.load_model(name, loaded.model);
+                self.project.description = description;
                 // Restore the Section module's definition, if the file has one
                 // (files written before this feature simply won't).
                 if let Some(section) = loaded.section {
@@ -2017,6 +2153,8 @@ impl ViewportApp {
                 // A Y-up file converted to Z-up shows as modified so the
                 // next save writes the new format.
                 self.saved_fingerprint = (!converted).then_some(fp);
+                self.saved_project_info =
+                    Some((self.project.name.clone(), self.project.description.clone()));
                 self.history.clear();
                 // Named views of the file (snap & views round; absent in
                 // older files → none); the view history starts afresh.
@@ -2143,13 +2281,20 @@ impl ViewportApp {
         let fp = model.fingerprint();
         // Capture the Section module's current definition alongside the model.
         let section = self.section_editor.def.clone();
-        let result =
-            persistence::save_project_full(path, model, Some(&section), &self.snapview.named);
+        let info = self.project_info_dto();
+        let result = persistence::save_project_full_info(
+            path,
+            model,
+            Some(&section),
+            &self.snapview.named,
+            Some(&info),
+        );
         match result {
             Ok(()) => {
                 self.snapview.mark_views_saved();
                 self.project_path = Some(path.to_path_buf());
                 self.saved_fingerprint = Some(fp);
+                self.saved_project_info = Some((info.name, info.description));
                 self.file_path_input = path.to_string_lossy().to_string();
                 self.remember_last_path(path);
                 self.messages.push(AppMessage::info(trf!(
@@ -2378,82 +2523,6 @@ impl ViewportApp {
             }
         }
         best.map(|(id, _)| id)
-    }
-
-    /// Add a node from the text inputs, with validation and feedback.
-    pub(crate) fn add_node_from_input(&mut self) {
-        // U2: one `x, y, z` field; parse errors stay inline.
-        let [x, y, z] = match structural_model::modeling::parse_vec3_input(&self.new_node_coord) {
-            Ok(v) => {
-                self.new_node_error = None;
-                v
-            }
-            Err(e) => {
-                self.new_node_error = Some(e);
-                return;
-            }
-        };
-        let Some(model) = self.project.model.as_ref() else {
-            self.messages.push(AppMessage::error(tr("No model loaded")));
-            return;
-        };
-        let g = model.settings().coord_from_display([x, y, z]);
-        let mut candidate = model.clone();
-        match candidate.add_node(g[0], g[1], g[2]) {
-            Ok(id) => {
-                self.commit_edit(candidate, trf!("Add node N{}", "添加节点 N{}", id.0));
-                self.messages.push(AppMessage::info(trf!(
-                    "Added node N{} at ({}, {}, {})",
-                    "已添加节点 N{}，位于 ({}, {}, {})",
-                    id.0,
-                    x,
-                    y,
-                    z
-                )));
-                self.new_node_coord.clear();
-            }
-            Err(e) => self.messages.push(AppMessage::error(e.message())),
-        }
-    }
-
-    /// Add a member from the text inputs, with validation and feedback.
-    pub(crate) fn add_member_from_input(&mut self) {
-        let ni: u32 = match self.new_member_i.trim().parse() {
-            Ok(v) => v,
-            Err(_) => {
-                self.messages
-                    .push(AppMessage::error(tr("Invalid node i ID")));
-                return;
-            }
-        };
-        let nj: u32 = match self.new_member_j.trim().parse() {
-            Ok(v) => v,
-            Err(_) => {
-                self.messages
-                    .push(AppMessage::error(tr("Invalid node j ID")));
-                return;
-            }
-        };
-        let Some(model) = self.project.model.as_ref() else {
-            self.messages.push(AppMessage::error(tr("No model loaded")));
-            return;
-        };
-        let mut candidate = model.clone();
-        match candidate.add_member(NodeId(ni), NodeId(nj)) {
-            Ok(id) => {
-                self.commit_edit(candidate, trf!("Add member M{}", "添加构件 M{}", id.0));
-                self.messages.push(AppMessage::info(trf!(
-                    "Added member M{} (N{} \u{2192} N{})",
-                    "已添加构件 M{} (N{} → N{})",
-                    id.0,
-                    ni,
-                    nj
-                )));
-                self.new_member_i.clear();
-                self.new_member_j.clear();
-            }
-            Err(e) => self.messages.push(AppMessage::error(e.message())),
-        }
     }
 
     // ── Dirty-guarded requests (shared by the File menu) ────────────────
@@ -2792,6 +2861,123 @@ mod tests {
         &app.messages.last().expect("no message").text
     }
 
+    // ── U4b: Inspector buffer revision stamp ────────────────────────
+
+    #[test]
+    fn member_buffer_clean_refreshes_after_external_edit() {
+        let (mut app, _a, mid) = beam_app();
+        app.sync_member_edit_buffer(mid);
+        let area0 = app.member_edit.area;
+        // External edit (table / AI / undo path): commit a candidate.
+        let mut candidate = app.project.model.as_ref().unwrap().clone();
+        let sec = candidate.member(mid).unwrap().section.clone();
+        candidate
+            .set_member_section(
+                mid,
+                sec.E(),
+                sec.G(),
+                area0 * 2.0,
+                sec.iy(),
+                sec.iz(),
+                sec.j(),
+            )
+            .unwrap();
+        app.commit_edit(candidate, "external".to_string());
+        app.sync_member_edit_buffer(mid);
+        assert!(!app.member_edit.conflict);
+        assert_eq!(
+            app.member_edit.area,
+            area0 * 2.0,
+            "clean buffer follows model"
+        );
+    }
+
+    #[test]
+    fn member_buffer_dirty_conflict_blocks_apply() {
+        let (mut app, _a, mid) = beam_app();
+        app.sync_member_edit_buffer(mid);
+        app.member_edit.area *= 3.0; // staged, not applied
+        let mut candidate = app.project.model.as_ref().unwrap().clone();
+        let sec = candidate.member(mid).unwrap().section.clone();
+        let external_area = sec.area() * 2.0;
+        candidate
+            .set_member_section(
+                mid,
+                sec.E(),
+                sec.G(),
+                external_area,
+                sec.iy(),
+                sec.iz(),
+                sec.j(),
+            )
+            .unwrap();
+        app.commit_edit(candidate, "external".to_string());
+        app.apply_member_edit(mid);
+        assert!(app.member_edit.conflict, "conflict must be flagged");
+        let area = app
+            .project
+            .model
+            .as_ref()
+            .unwrap()
+            .member(mid)
+            .unwrap()
+            .section
+            .area();
+        assert_eq!(area, external_area, "staged edit must not overwrite");
+        // Reset reloads and clears the conflict.
+        app.reset_member_edit(mid);
+        assert!(!app.member_edit.conflict);
+        assert_eq!(app.member_edit.area, external_area);
+    }
+
+    #[test]
+    fn member_buffer_dirty_unrelated_edit_still_applies() {
+        let (mut app, _a, mid) = beam_app();
+        app.sync_member_edit_buffer(mid);
+        app.member_edit.area *= 3.0;
+        let staged = app.member_edit.area;
+        let mut candidate = app.project.model.as_ref().unwrap().clone();
+        candidate.add_node(9.0, 9.0, 0.0).unwrap();
+        app.commit_edit(candidate, "unrelated".to_string());
+        app.apply_member_edit(mid);
+        assert!(!app.member_edit.conflict);
+        let area = app
+            .project
+            .model
+            .as_ref()
+            .unwrap()
+            .member(mid)
+            .unwrap()
+            .section
+            .area();
+        assert_eq!(area, staged);
+    }
+
+    #[test]
+    fn project_info_edit_dirties_without_staling_results() {
+        let (mut app, a, _mid) = beam_app();
+        // Make it solvable, solve, mark saved.
+        let mut candidate = app.project.model.as_ref().unwrap().clone();
+        candidate.set_support(a, SupportSpec::fixed()).unwrap();
+        app.commit_edit(candidate, "support".to_string());
+        app.run_solve();
+        assert_eq!(
+            app.project.analysis_status(),
+            apus::app_state::AnalysisStatus::Current
+        );
+        app.saved_fingerprint = Some(app.project.model.as_ref().unwrap().fingerprint());
+        app.saved_project_info = Some((app.project.name.clone(), String::new()));
+        assert!(!app.is_dirty());
+        app.project.name = "Renamed".to_string();
+        app.project.description = "notes".to_string();
+        assert!(app.is_dirty(), "rename marks dirty");
+        assert_eq!(
+            app.project.analysis_status(),
+            apus::app_state::AnalysisStatus::Current,
+            "rename must not stale results"
+        );
+    }
+
     // ── Phase B1: Boundary quick-add popups ─────────────────────────────
 
     #[test]
@@ -3044,21 +3230,25 @@ mod tests {
         app.project.load_model("edit".to_string(), EditModel::new());
         app.rebuild_scene();
 
-        // Two nodes from the text inputs.
+        // Two nodes + one member, each a labelled undo step
+        // (U4b removed the Inspector Add form; creation lives in
+        // the draw mode / Create Nodes / Create Elements dialogs).
         for coord in ["0, 0, 0", "2\u{ff0c}0\u{ff0c}0"] {
-            app.new_node_coord = coord.into();
-            app.add_node_from_input();
+            let [x, y, z] = structural_model::modeling::parse_vec3_input(coord).unwrap();
+            let mut candidate = app.project.model.as_ref().unwrap().clone();
+            candidate.add_node(x, y, z).unwrap();
+            app.commit_edit(candidate, "Add node".to_string());
         }
         assert_eq!(app.project.model.as_ref().unwrap().n_nodes(), 2);
-
-        // One member from the text inputs.
-        app.new_member_i = "0".into();
-        app.new_member_j = "1".into();
-        app.add_member_from_input();
+        let mut candidate = app.project.model.as_ref().unwrap().clone();
+        candidate.add_member(NodeId(0), NodeId(1)).unwrap();
+        app.commit_edit(candidate, "Add member".to_string());
         let mid = app.project.model.as_ref().unwrap().members()[0].id;
         assert_eq!(app.project.model.as_ref().unwrap().n_members(), 1);
 
-        // Apply a new section through the member-edit buffer.
+        // Apply a new section through the member-edit buffer
+        // (sync first: U4b revision stamp).
+        app.sync_member_edit_buffer(mid);
         app.member_edit.e = 210e9;
         app.member_edit.area = 5e-3;
         app.apply_member_edit(mid);

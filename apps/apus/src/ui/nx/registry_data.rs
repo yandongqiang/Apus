@@ -121,9 +121,9 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Management",
                         &[
-                            todo("Project Information", 2),
+                            part("Project Information", C::ProjectInformation, 2, "Inspector Project summary (U4b, single home; no standalone dialog): editable project name + description persisted in the project file (additive field, old files fall back to the file name), editing never stales results; partial: no Civil NX project-info fields beyond name/description (company / engineer / dates not modelled)"),
                             done("Preferences", C::Preferences).note("U2: general / view / render / snap / units / AI / updates in one dialog; existing settings commands deep-link to their section"),
-                            todo("Project Status", 2),
+                            part("Project Status", C::ProjectInformation, 2, "same Inspector Project summary as Project Information (U4b): analysis status, node/member/plate/solid/load-case/combination/material/section counts, units, file path and unsaved-changes state; partial: no Civil NX status fields beyond these"),
                         ],
                     ),
                     panel(
@@ -186,8 +186,8 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Display",
                         &[
-                            todo("Display", 2),
-                            todo("Display Option", 2),
+                            part("Display", C::DisplaySettings, 2, "Inspector Display group (U4b, single home; no standalone dialog): result selector, result view mode, deformed scale with reset, local axes / grid / node + element labels, plate + solid show/contour/free-edge switches, internal-force diagrams; partial: Civil NX Display dialog content not verified, per-group display stays in the post-U4 V1 render round"),
+                            part("Display Option", C::ViewOptions, 2, "Preferences \u{203a} View section (linked from the Inspector Display group, not duplicated): corner triad, perspective/FOV, crossing selection, hover info/values, pick radius, box-select limit, stage slider, selection filter; partial: Civil NX Display Option dialog content not verified"),
                             part("Hidden", C::HideSelected, 2, "Hide Selected / Hide Others (extra entry below) / Show All (Activations) + status-line hidden count (click to unhide); view-only, hidden entities skipped by pick/box/select-all; no per-group hide (partial)"),
                             done("Hide Others", C::HideOthers).note("extra (not a Civil NX command): isolate the selection, attached end nodes kept"),
                             todo("Shrink", 2),

@@ -1014,7 +1014,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             ui.end_row();
                         }
                     });
-                    ui.label(theme::small(tr("Partial (weak-form hinge): only the corner moments about the edge tangent vanish; the mid-edge normal moment is generally non-zero on coarse meshes and shrinks under refinement, adjacent edges are partly softened at shared corners, and the Thick (MITC) formulation also softens along-edge shear. No edge springs; mass is not condensed; MGT export writes rigid edges with a warning.")));
+                    ui.label(theme::small(tr("Partial (weak-form hinge): only the corner moments about the edge tangent vanish; the mid-edge normal moment is generally non-zero on coarse meshes and shrinks under refinement, adjacent edges are partly softened at shared corners, and the Thick (MITC) formulation also softens along-edge shear. No edge springs; mass is not condensed; MGT carries releases + plate kind in *APUS-PLATE-RELEASE extension sections (X1b, not Civil dialect).")));
                     ui.label(theme::small(tr("If nothing else (beam, wall, rotational support) holds the rotation about a released edge, that rotation is a mechanism and the solve is singular — the Model Checker flags such nodes.")));
                 }
                 BoundaryTool::LinearConstraint => {
@@ -1129,7 +1129,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     };
                     ui.strong(preview.equation());
                     ui.label(theme::small(tr("Exact elimination (no penalty stiffness), merged with rigid links: chains across both kinds resolve, cycles and doubly constrained slave DOFs are rejected. Coefficients are in node local axes (global when the node has none); no constant term. Apply replaces the selected constraint, or creates a new one; Delete removes it (new: constraints whose slave is selected).")));
-                    ui.label(theme::small(tr("Partial: construction stages / nonlinear / pushover ignore linear constraints (warned); MGT export does not carry them (counted warning); Define Constraint Label Direction is not implemented. Deleting the slave or a term node deletes the whole constraint.")));
+                    ui.label(theme::small(tr("Partial: construction stages / nonlinear / pushover ignore linear constraints (warned); MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect); Define Constraint Label Direction is not implemented. Deleting the slave or a term node deletes the whole constraint.")));
                 }
                 BoundaryTool::Settlement => {
                     egui::Grid::new("p4_disp").num_columns(3).show(ui, |ui| {

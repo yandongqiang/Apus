@@ -331,8 +331,8 @@ pub struct LinearConstraintTerm {
 /// elimination together with rigid links (chains across both kinds
 /// resolve; cycles and doubly constrained slaves are rejected).
 /// Partial: construction stages / nonlinear / pushover ignore
-/// linear constraints (warned); MGT export does not carry them
-/// (counted warning); *Define Constraint Label Direction* is not
+/// linear constraints (warned); MGT carries them in
+/// *APUS-LINEAR-CONSTRAINT extension sections (X1b); *Define Constraint Label Direction* is not
 /// implemented.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinearConstraint {

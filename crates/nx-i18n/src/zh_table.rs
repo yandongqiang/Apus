@@ -64,8 +64,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "拉扭混凝土项 (0.35ft−k·Nt/A)·Wt 之 k（§6.4.11）",
     ),
     (
-        "MIDAS Civil text command subset: units, nodes, materials, VALUE sections, thickness, beam/truss/plate elements, constraints, end releases, static load cases with nodal/beam loads and self weight, load combinations. Import is calibrated against a real Civil NX 9.6.5 export for the core tables (GBK/JSON too, with a per-section coverage report). Boundary springs/links travel in Apus extension sections (*APUS-*, not Civil dialect — other software should skip them; how Civil NX reacts is unverified). Partial: linear constraints, end offsets, seismic devices, plate releases, thick plates, prescribed support values, semi-rigid springs, stages/tendons and design settings are not carried and are counted in the export warnings.",
-        "MIDAS Civil 文本命令子集：单位、节点、材料、VALUE 截面、厚度、梁/桁架/板单元、约束、杆端释放、静力工况（节点/梁荷载与自重）、荷载组合。导入核心表已用真实 Civil NX 9.6.5 导出校准（GBK/JSON 亦然，逐段覆盖报告）。边界弹簧/连接以 Apus 扩展段（*APUS-*，非 Civil 方言——其他软件应跳过；Civil NX 的反应未验证）携带。partial：线性约束、端偏心、隔震装置、板端释放、厚板、强迫位移、半刚性弹簧值、阶段/预应力与设计设置不携带，导出警告逐类计数。",
+        "MIDAS Civil text command subset: units, nodes, materials, VALUE sections, thickness, beam/truss/plate elements, constraints, end releases, static load cases with nodal/beam loads and self weight, load combinations. Import is calibrated against a real Civil NX 9.6.5 export for the core tables (GBK/JSON too, with a per-section coverage report). Boundary data (springs/links/linear constraints/end offsets/seismic devices/plate releases+kind/prescribed support values) travels in Apus extension sections (*APUS-*, not Civil dialect — other software should skip them; how Civil NX reacts is unverified); semi-rigid end springs travel as FRAME-RLS values (partial, semantics uncalibrated). Partial: stages/tendons, design settings and uncarried load classes are not carried and are counted in the export warnings.",
+        "MIDAS Civil 文本命令子集：单位、节点、材料、VALUE 截面、厚度、梁/桁架/板单元、约束、杆端释放、静力工况（节点/梁荷载与自重）、荷载组合。导入核心表已用真实 Civil NX 9.6.5 导出校准（GBK/JSON 亦然，逐段覆盖报告）。边界数据（弹簧/连接/线性约束/端偏心/隔震装置/板端释放+板类型/强迫位移）以 Apus 扩展段（*APUS-*，非 Civil 方言——其他软件应跳过；Civil NX 的反应未验证）携带；半刚性杆端弹簧以 FRAME-RLS 值携带（partial，语义未校准）。partial：阶段/预应力、设计设置与未携带荷载类不携带，导出警告逐类计数。",
     ),
     (
         "Paste MCT commands and execute them on the current model (same parser as Import; later records override earlier supports/loads). The whole execution is one undo step. Boundary springs/links survive via the Apus extension sections; if anything else would be lost on re-import, the list is shown and execution needs your confirmation first. Partial: same subset as MGT import.",
@@ -499,12 +499,12 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "三维 / X-Z / Y-Z 平面框架 / X-Y 平面（面外自由度约束），重力加速度可编辑，自重转质量带 GUI 可编辑系数（默认 1.0，构件/板/实体，B3c），一致/集中质量；重力方向固定 −Z（Z 向上，同 Civil NX）；无 Constraint RZ / 梁顶对齐选项",
     ),
     (
-        "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T M_r r_free (effective masses sum to the total) and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT export does not carry them (counted warning), Define Constraint Label Direction not implemented",
-        "B3b 子集：u_从 = Σ 系数·u_项，无常数项，系数在节点局部坐标系（无则整体），精确消元并与刚性连接合并（混合链解析，环/从自由度重复约束拒绝），变长项对话框+表格+AI linear_constraint；模态参与 φᵀM_r r_free（有效质量合计为总质量）、时程从节点输出精确；partial：施工阶段/非线性/Pushover 忽略并警告，MGT 导出不携带（计数警告），Define Constraint Label Direction 未实现",
+        "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T M_r r_free (effective masses sum to the total) and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect), Define Constraint Label Direction not implemented",
+        "B3b 子集：u_从 = Σ 系数·u_项，无常数项，系数在节点局部坐标系（无则整体），精确消元并与刚性连接合并（混合链解析，环/从自由度重复约束拒绝），变长项对话框+表格+AI linear_constraint；模态参与 φᵀM_r r_free（有效质量合计为总质量）、时程从节点输出精确；partial：施工阶段/非线性/Pushover 忽略并警告，MGT 以 *APUS-LINEAR-CONSTRAINT 扩展段携带（X1b，非 Civil 方言），Define Constraint Label Direction 未实现",
     ),
     (
-        "B3c weak-form corner hinge: selected plate edges hinged about their tangents by generalised condensation (corner normal moments vanish exactly, mid-edge normal moment residual shrinks O(h^2) under refinement, shared corners partly soften adjacent edges); bulk dialog on selected plates + table + AI set_plate_release + model-check mechanism hint; partial: no edge springs, mass matrix not condensed, MGT export writes rigid edges (counted warning), a released edge held by nothing else is a rotation mechanism",
-        "B3c 弱形式角点铰：所选板边绕切线铰接，广义凝聚实现（角点法向弯矩严格为零，边中点法向弯矩残余随加密 O(h²) 减小，共享角点相邻边部分软化）；选择集批量对话框+表格+AI set_plate_release+模型检查机构提示；partial：无边弹簧，质量矩阵不凝聚，MGT 导出写刚接边（计数警告），已释放边无其他约束时为转动机构",
+        "B3c weak-form corner hinge: selected plate edges hinged about their tangents by generalised condensation (corner normal moments vanish exactly, mid-edge normal moment residual shrinks O(h^2) under refinement, shared corners partly soften adjacent edges); bulk dialog on selected plates + table + AI set_plate_release + model-check mechanism hint; partial: no edge springs, mass matrix not condensed, MGT carries releases + plate kind in *APUS-PLATE-RELEASE (X1b), a released edge held by nothing else is a rotation mechanism",
+        "B3c 弱形式角点铰：所选板边绕切线铰接，广义凝聚实现（角点法向弯矩严格为零，边中点法向弯矩残余随加密 O(h²) 减小，共享角点相邻边部分软化）；选择集批量对话框+表格+AI set_plate_release+模型检查机构提示；partial：无边弹簧，质量矩阵不凝聚，MGT 以 *APUS-PLATE-RELEASE 携带释放与板类型（X1b），已释放边无其他约束时为转动机构",
     ),
     (
         "extra (not a Civil NX command): isolated/duplicate nodes, degenerate/duplicate elements, dangling material/section links, no-path-to-support, unshared-end and released-plate-edge rotation-mechanism hints (B3c); click a row to select, delete isolated nodes with confirm (one undo); connectivity hints do not prove a mechanism (partial)",
@@ -529,8 +529,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "将所选边绕其切线铰接（边 i 为单元节点顺序的节点 i → 节点 i+1；三角形只有边 1–3）。赋予将同一组边写入每个所选板单元；删除将其恢复为刚接。",
     ),
     (
-        "Partial (weak-form hinge): only the corner moments about the edge tangent vanish; the mid-edge normal moment is generally non-zero on coarse meshes and shrinks under refinement, adjacent edges are partly softened at shared corners, and the Thick (MITC) formulation also softens along-edge shear. No edge springs; mass is not condensed; MGT export writes rigid edges with a warning.",
-        "partial（弱形式铰）：仅角点绕边切线的弯矩为零；粗网格下边中点法向弯矩一般不为零，随加密减小，共享角点处相邻边部分软化，厚板（MITC）公式还软化沿边剪切。无边弹簧；质量不凝聚；MGT 导出按刚接边写出并警告。",
+        "Partial (weak-form hinge): only the corner moments about the edge tangent vanish; the mid-edge normal moment is generally non-zero on coarse meshes and shrinks under refinement, adjacent edges are partly softened at shared corners, and the Thick (MITC) formulation also softens along-edge shear. No edge springs; mass is not condensed; MGT carries releases + plate kind in *APUS-PLATE-RELEASE extension sections (X1b, not Civil dialect).",
+        "partial（弱形式铰）：仅角点绕边切线的弯矩为零；粗网格下边中点法向弯矩一般不为零，随加密减小，共享角点处相邻边部分软化，厚板（MITC）公式还软化沿边剪切。无边弹簧；质量不凝聚；MGT 以 *APUS-PLATE-RELEASE 扩展段携带释放与板类型（X1b，非 Civil 方言）。",
     ),
     (
         "If nothing else (beam, wall, rotational support) holds the rotation about a released edge, that rotation is a mechanism and the solve is singular — the Model Checker flags such nodes.",
@@ -586,20 +586,20 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "精确消元（无罚刚度），与刚性连接合并求解：跨两种约束的链可解析，环与从自由度重复约束被拒绝。系数在节点局部坐标系（无局部坐标时为整体坐标系）；无常数项。应用替换所选约束或新建；删除移除它（新建状态：删除从节点被选中的约束）。",
     ),
     (
-        "Partial: construction stages / nonlinear / pushover ignore linear constraints (warned); MGT export does not carry them (counted warning); Define Constraint Label Direction is not implemented. Deleting the slave or a term node deletes the whole constraint.",
-        "partial：施工阶段/非线性/Pushover 忽略线性约束（有警告）；MGT 导出不携带（计数警告）；Define Constraint Label Direction 未实现。删除从节点或项节点将删除整个约束。",
+        "Partial: construction stages / nonlinear / pushover ignore linear constraints (warned); MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect); Define Constraint Label Direction is not implemented. Deleting the slave or a term node deletes the whole constraint.",
+        "partial：施工阶段/非线性/Pushover 忽略线性约束（有警告）；MGT 以 *APUS-LINEAR-CONSTRAINT 扩展段携带（X1b，非 Civil 方言）；Define Constraint Label Direction 未实现。删除从节点或项节点将删除整个约束。",
     ),
     (
-        "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T C^T M r and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT export does not carry them (counted warning), Define Constraint Label Direction not implemented",
-        "B3b 子集：u_从 = Σ 系数·u_项，无常数项，系数在节点局部坐标系（无则整体），精确消元与刚性连接合并（混合链可解析，环/从自由度重复约束拒绝），变长项对话框+表格+AI linear_constraint；振型参与 φᵀCᵀMr 与时程从节点输出精确；partial：施工阶段/非线性/Pushover 忽略（警告），MGT 导出不携带（计数警告），Define Constraint Label Direction 未实现",
+        "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T C^T M r and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect), Define Constraint Label Direction not implemented",
+        "B3b 子集：u_从 = Σ 系数·u_项，无常数项，系数在节点局部坐标系（无则整体），精确消元与刚性连接合并（混合链可解析，环/从自由度重复约束拒绝），变长项对话框+表格+AI linear_constraint；振型参与 φᵀCᵀMr 与时程从节点输出精确；partial：施工阶段/非线性/Pushover 忽略（警告），MGT 以 *APUS-LINEAR-CONSTRAINT 扩展段携带（X1b，非 Civil 方言），Define Constraint Label Direction 未实现",
     ),
     (
         "supports, point / general / surface / soil spring, elastic / rigid / general link (properties + assignments), end release, linear constraint, end offset tables (read-only)",
         "支座、点/一般/面/土弹簧、弹性/刚性/一般连接（属性+赋予）、杆端释放、线性约束、端部偏移表格（只读）",
     ),
     (
-        "rotational rigid/pin/semi-rigid spring ends (B3a, bulk dialog + inspector + AI); translational/warping releases unsupported, spring rotation not displayed, MGT spring values warn-and-degrade (partial)",
-        "转动刚接/铰接/半刚性弹簧杆端（B3a，批量对话框+检查器+AI）；平动/翘曲释放不支持，弹簧转角不显示，MGT 弹簧值警告降级（partial）",
+        "rotational rigid/pin/semi-rigid spring ends (B3a, bulk dialog + inspector + AI); translational/warping releases unsupported, spring rotation not displayed, MGT semi-rigid springs travel as FRAME-RLS values (partial, semantics uncalibrated)",
+        "转动刚接/铰接/半刚性弹簧杆端（B3a，批量对话框+检查器+AI）；平动/翘曲释放不支持，弹簧转角不显示，MGT 半刚性弹簧以 FRAME-RLS 值携带（partial，语义未校准）",
     ),
     ("Releases i Rx", "i 端释放 Rx"),
     ("Releases i Ry", "i 端释放 Ry"),
@@ -789,7 +789,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ),
     ("Length unit scale", "长度单位比例"),
     (
-        "MGT/MCT text command subset (units/nodes/materials/VALUE sections/elements/constraints/loads/combinations), DXF drawing import (LINE/LWPOLYLINE/POLYLINE bulge/ARC/CIRCLE/INSERT one level, $INSUNITS conversion, preview report with explicit skipped list, layer mapping to beam/column/truss/ignore with section/material names, GUI-editable merge tolerance and arc segments), CSV/TSV table batch import (nodes/elements/sections/materials/nodal-loads templates, column mapping, error-row report) and IFC import (bounded axis/profile subset, skipped report); replace or merge with confirmation, one undo step. MGT core tables calibrated on a real Civil NX 9.6.5 sample (PP4b); boundary springs/links travel in Apus extension sections (*APUS-*, X1a — not Civil dialect, real Civil spring/link sections have no sample and are skipped with a coverage warning, never guessed); partial: DXF/IFC import not yet calibrated against a real PKPM/YJK/AutoCAD/Revit sample, nested blocks and OCS-extruded entities skipped and reported, DWG/xlsx not read (save as DXF/CSV); MXT and other Civil import formats not supported",
+        "MGT/MCT text command subset (units/nodes/materials/VALUE sections/elements/constraints/loads/combinations), DXF drawing import (LINE/LWPOLYLINE/POLYLINE bulge/ARC/CIRCLE/INSERT one level, $INSUNITS conversion, preview report with explicit skipped list, layer mapping to beam/column/truss/ignore with section/material names, GUI-editable merge tolerance and arc segments), CSV/TSV table batch import (nodes/elements/sections/materials/nodal-loads templates, column mapping, error-row report) and IFC import (bounded axis/profile subset, skipped report); replace or merge with confirmation, one undo step. MGT core tables calibrated on a real Civil NX 9.6.5 sample (PP4b); boundary data (springs/links/linear constraints/end offsets/seismic devices/plate releases+kind/prescribed support values) travels in Apus extension sections (*APUS-*, X1a/X1b — not Civil dialect, real Civil spring/link sections have no sample and are skipped with a coverage warning, never guessed); partial: DXF/IFC import not yet calibrated against a real PKPM/YJK/AutoCAD/Revit sample, nested blocks and OCS-extruded entities skipped and reported, DWG/xlsx not read (save as DXF/CSV); MXT and other Civil import formats not supported",
         "MGT/MCT 文本命令子集（单位/节点/材料/VALUE 截面/单元/约束/荷载/组合）、DXF 图纸导入（LINE/LWPOLYLINE/POLYLINE bulge/ARC/CIRCLE/INSERT 一层、$INSUNITS 换算、预览报告明示跳过清单、图层映射梁/柱/桁架/忽略+截面材料名称、合并容差与弧段数 GUI 可编辑）、CSV/TSV 表格批量导入（节点/单元/截面/材料/节点荷载模板、列映射、错误行报告）与 IFC 导入（划界轴线/型材子集、跳过报告）；替换或合并需确认、一步撤销。Partial：MGT 方言未用真实 Civil NX 导出校准，DXF/IFC 导入未用真实 PKPM/YJK/AutoCAD/Revit 样本校准，嵌套块与 OCS 拉伸实体跳过并报告，DWG/xlsx 不读取（另存 DXF/CSV）；MXT 等其他 Civil 导入格式不支持",
     ),
     ("No header row", "无表头行"),
@@ -1195,6 +1195,17 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "import_table text must be 1–200000 characters",
         "import_table 文本须为 1–200000 字符",
     ),
+    (
+        "import_mgt text must be 1–2000000 characters",
+        "import_mgt 文本须为 1–2000000 字符",
+    ),
+    ("replace current model", "替换当前模型"),
+    ("merge into current model", "合并到当前模型"),
+    ("Query: MGT export summary", "查询：MGT 导出摘要"),
+    (
+        "\nNo not-carried data: everything in the model travels in the export (boundary data in *APUS-* extension sections; semi-rigid springs as FRAME-RLS values, partial).",
+        "\n无未携带数据：模型全部内容随导出携带（边界数据在 *APUS-* 扩展段；半刚性弹簧为 FRAME-RLS 值，partial）。",
+    ),
     ("merge", "合并"),
     (
         "multiplies the file unit (1 = trust the file)",
@@ -1259,8 +1270,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "MGT/MCT 文本命令子集（单位/节点/材料/VALUE 截面/单元/约束/荷载/组合）与线框 DXF；替换或合并需确认，一步撤销。部分实现：MGT 方言尚未用真实 Civil NX 导出文件校准；不支持 MXT 等其他 Civil 导入格式",
     ),
     (
-        "Gen MGT (calibrated core subset + *APUS-* boundary extension sections X1a; uncarried classes counted in export warnings, never silently dropped), whole-model wireframe DXF with optional deformed layer, IFC4 STEP (rectangular profiles, no property sets, no external validator). MXT and Frame Section for Solid/Plate not supported",
-        "生成 MGT（子集，方言部分实现）、整模型线框 DXF（可选变形图层）、IFC4 STEP（矩形截面，无属性集，未经外部校验）。不支持 MXT 与实体/板框架截面",
+        "Gen MGT (calibrated core subset + *APUS-* boundary extension sections X1a/X1b + FRAME-RLS semi-rigid spring values partial; uncarried classes counted in export warnings, never silently dropped), whole-model wireframe DXF with optional deformed layer, IFC4 STEP (rectangular profiles, no property sets, no external validator). MXT and Frame Section for Solid/Plate not supported",
+        "生成 MGT（校准核心子集 + *APUS-* 边界扩展段 X1a/X1b + FRAME-RLS 半刚性弹簧值 partial；未携带类计数警告，绝不静默丢弃）、整模型线框 DXF（可选变形图层）、IFC4 STEP（矩形截面，无属性集，未经外部校验）。不支持 MXT 与实体/板框架截面",
     ),
     (
         "CSV/TSV Excel report (displacements/reactions/beam forces/stress estimate/combination envelope/design results, UTF-8 BOM option); no xlsx, no print pipeline",
@@ -1271,8 +1282,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "钢/混凝土/AISC-EC3/木/连接设计结果表（表格窗口虚拟滚动）+ CSV/TSV 导出；PSC 设计表另行提供",
     ),
     (
-        "paste-and-execute MCT commands on the current model (same parser as MGT import, later records win, one undo step); boundary springs/links survive via *APUS-* extension sections, and data the subset cannot carry is listed with an explicit confirm before execution (X1a stop-loss); partial subset",
-        "粘贴 MCT 命令并在当前模型上执行（与 MGT 导入同一解析器，后记录覆盖，一步撤销）；部分子集",
+        "paste-and-execute MCT commands on the current model (same parser as MGT import, later records win, one undo step); boundary data survives via *APUS-* extension sections + FRAME-RLS spring values, and data the subset cannot carry is listed with an explicit confirm before execution (X1a stop-loss); partial subset",
+        "粘贴 MCT 命令并在当前模型上执行（与 MGT 导入同一解析器，后记录覆盖，一步撤销）；边界数据经 *APUS-* 扩展段 + FRAME-RLS 弹簧值保留，子集不能携带的数据执行前列明并需确认（X1a 止损）；partial 子集",
     ),
     (
         "extra (not a Civil NX command): displacements/reactions/beam forces/stress estimate/combination envelope/design results as CSV/TSV with UTF-8 BOM option",
@@ -12601,7 +12612,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "底图端点/中点/交点捕捉在捕捉设置中开关（F9 总开关）。大图纸整图绘制；真机帧率未验证（partial）。",
     ),
     (
-        "MGT/MCT text command subset (units/nodes/materials/VALUE sections/elements/constraints/loads/combinations) and DXF drawing import (LINE/LWPOLYLINE/POLYLINE bulge/ARC/CIRCLE/INSERT one level, $INSUNITS conversion, preview report with explicit skipped list, layer mapping to beam/column/truss/ignore with section/material names, GUI-editable merge tolerance and arc segments); replace or merge with confirmation, one undo step. MGT core tables calibrated on a real Civil NX 9.6.5 sample (PP4b); boundary springs/links travel in Apus extension sections (*APUS-*, X1a — not Civil dialect, real Civil spring/link sections have no sample and are skipped with a coverage warning, never guessed); partial: DXF import not yet calibrated against a real PKPM/YJK/AutoCAD sample, nested blocks and OCS-extruded entities skipped and reported, DWG not read (save as DXF); MXT and other Civil import formats not supported",
+        "MGT/MCT text command subset (units/nodes/materials/VALUE sections/elements/constraints/loads/combinations) and DXF drawing import (LINE/LWPOLYLINE/POLYLINE bulge/ARC/CIRCLE/INSERT one level, $INSUNITS conversion, preview report with explicit skipped list, layer mapping to beam/column/truss/ignore with section/material names, GUI-editable merge tolerance and arc segments); replace or merge with confirmation, one undo step. MGT core tables calibrated on a real Civil NX 9.6.5 sample (PP4b); boundary data (springs/links/linear constraints/end offsets/seismic devices/plate releases+kind/prescribed support values) travels in Apus extension sections (*APUS-*, X1a/X1b — not Civil dialect, real Civil spring/link sections have no sample and are skipped with a coverage warning, never guessed); partial: DXF import not yet calibrated against a real PKPM/YJK/AutoCAD sample, nested blocks and OCS-extruded entities skipped and reported, DWG not read (save as DXF); MXT and other Civil import formats not supported",
         "MGT/MCT 文本命令子集（单位/节点/材料/VALUE 截面/单元/约束/荷载/组合）与 DXF 图纸导入（LINE/LWPOLYLINE/POLYLINE bulge/ARC/CIRCLE/INSERT 一层、$INSUNITS 换算、预览报告明示跳过清单、图层映射梁/柱/桁架/忽略+截面材料名称、合并容差与弧段数 GUI 可编辑）；替换或合并需确认、一步撤销。Partial：MGT 方言未用真实 Civil NX 导出校准，DXF 导入未用真实 PKPM/YJK/AutoCAD 样本校准，嵌套块与 OCS 拉伸实体跳过并报告，DWG 不读取（另存 DXF）；MXT 等其他 Civil 导入格式不支持",
     ),
     (

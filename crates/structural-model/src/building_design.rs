@@ -138,6 +138,7 @@ coeff_mirror!(
         punching_beta_h_800,
         punching_beta_h_2000,
         punching_stirrup_k,
+        punching_stirrup_conc_k,
         punching_section_k,
         punching_moment_k,
         wall_axial_factor,

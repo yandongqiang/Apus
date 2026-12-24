@@ -2,6 +2,249 @@
 // Review data: docs/i18n/zh/*.jsonl; regenerate instead of editing by hand.
 
 pub(super) static ZH: &[(&str, &str)] = &[
+    (
+        "Punching concrete term with stirrups k*beta-h*ft*eta*um*h0",
+        "冲切配箍混凝土项 k·βh·ft·η·um·h0",
+    ),
+    (
+        "extra (not a Civil NX command): standalone section-check toolbox (yan 2026-12-23, T1 first batch + T2 torsion/punching/local bearing) — all 11 rows live: axial tension/compression, bending, shear, combined incl. bending-shear-torsion, stability, crack width, deflection, torsion, punching, local bearing, for steel GB 50017 (library / hand shape / hand values) and RC GB 50010 (rect/T/I/circular), same design-module formulas (shear-torsion beta-t interaction, plate punching), clause-referenced Markdown report, coefficients GUI-editable with verification status, AI toolbox_check + create_section/create_material; partial: torsion/punching/local coefficients secondary-sourced, steel warping torsion not modelled, punching unbalanced moment only via editable factor, crack/deflection coefficients partial, no required-As design mode, no model-force import",
+        "额外功能（非 Civil NX 命令）：独立截面验算工具箱（yan 2026-12-23，T1 首批 + T2 扭转/冲切/局压）——11 行全点亮：轴拉/轴压、弯曲、剪切、复合受力（含弯剪扭）、稳定、裂缝、挠度、扭转、冲切、局压，钢 GB 50017（型钢库/手填形状/手填特性值）与 RC GB 50010（矩形/T/I/圆形），与设计模块同一套公式（剪扭 βt 相关、板冲切），条文 Markdown 报告，系数 GUI 可编辑带验证状态，AI toolbox_check + create_section/create_material；partial：扭转/冲切/局压系数为二手来源，钢约束扭转未建模，冲切不平衡弯矩仅经可编辑系数，裂缝/挠度系数 partial，无配筋反算模式，不接模型内力",
+    ),
+    (
+        "extra (not a Civil NX command): OpenAI-compatible chat (OpenAI/DeepSeek/Qwen/Kimi/Ollama presets), model-summary context preview, typed command batches previewed and confirmed before applying atomically as one undo step, queries auto-run, analysis-configuration and load-combination commands, result digest interpretation, multi-step plans approved then confirmed step by step with a feedback loop (step digest back to the model, revised remaining steps re-validated and re-approved, GUI-editable round cap), SSE streaming with fallback, import_table nodes/elements, construction-stage/group creation, mesh config/generation, design-check config/run/query commands, viewport-screenshot input for multimodal models (PNG preview + disclosure, size caps GUI-editable), toolbox_check query incl. torsion/punching/local bearing and create_section/create_material definitions (T1/T2); partial: feedback digest may precede a still-running analysis job, screenshot is the whole window not a cropped viewport, set_mesh stored with project views not in undo stack, tool-calling best-effort, API key plaintext in local settings only",
+        "额外功能（非 Civil NX 命令）：OpenAI 兼容聊天（OpenAI/DeepSeek/通义/Kimi/Ollama 预设），模型摘要上下文可预览，类型化命令批次预览确认后原子应用为一步撤销，查询自动执行，分析配置与荷载组合命令，结果摘要解读，多步计划批准后逐步确认带反馈环（步骤摘要回传模型，修订的剩余步骤重新校验并重新批准，轮次上限 GUI 可编辑），SSE 流式带回退，import_table 节点/单元，施工阶段/组创建，网格配置/生成，设计验算配置/运行/查询命令，多模态模型视口截图输入（PNG 预览+披露，尺寸上限 GUI 可编辑），toolbox_check 查询（含扭转/冲切/局压）与 create_section/create_material 定义（T1/T2）；partial：反馈摘要可能先于仍在运行的分析任务，截图为整窗非裁剪视口，set_mesh 随项目视图保存不在撤销栈，tool-calling 尽力而为，API 密钥明文仅存本地设置",
+    ),
+    ("Steel torsion shear stress", "钢扭转剪应力"),
+    (
+        "Combined bending-shear-torsion (von Mises)",
+        "弯剪扭复合（von Mises）",
+    ),
+    ("Web local compression", "腹板局部压应力"),
+    (
+        "Converted stress (sigma, tau, sigma_c)",
+        "折算应力（σ、τ、σc）",
+    ),
+    ("Local bearing section limit", "局压截面限制"),
+    ("Shear-torsion interaction (beta-t)", "剪扭相关（βt）"),
+    (
+        "bending-shear-torsion von Mises partial; warping not modelled",
+        "弯剪扭 von Mises partial；约束扭转未建模",
+    ),
+    (
+        "elastic torsion partial; warping not modelled",
+        "弹性扭转 partial；约束扭转未建模",
+    ),
+    (
+        "web local compression partial; lz simplified form",
+        "腹板局压 partial；lz 简化式",
+    ),
+    ("enter torque T to check", "输入扭矩 T 后验算"),
+    ("enter local load F to check", "输入局部荷载 F 后验算"),
+    (
+        "bending-shear-torsion superposition partial (beta-t interaction)",
+        "弯剪扭叠加 partial（βt 相关）",
+    ),
+    (
+        "shear-torsion beta-t interaction partial; stirrup superposition",
+        "剪扭 βt 相关 partial；箍筋叠加",
+    ),
+    (
+        "punching coefficients partial; GUI-editable",
+        "冲切系数 partial；GUI 可编辑",
+    ),
+    (
+        "local bearing coefficients partial; GUI-editable",
+        "局压系数 partial；GUI 可编辑",
+    ),
+    ("enter punching force Fl to check", "输入冲切力 Fl 后验算"),
+    (
+        "enter local bearing force Fl to check",
+        "输入局压力 Fl 后验算",
+    ),
+    (
+        "Torsion / local bearing (T2, partial)",
+        "扭转 / 局压（T2，partial）",
+    ),
+    (
+        "Torsion / punching / local bearing (T2, partial)",
+        "扭转 / 冲切 / 局压（T2，partial）",
+    ),
+    ("Torque T (kN·m, 0 = skip)", "扭矩 T (kN·m，0 = 跳过)"),
+    ("J (mm⁴, 0 = analytic)", "J (mm⁴，0 = 解析)"),
+    ("Local load F (kN, 0 = skip)", "局部荷载 F (kN，0 = 跳过)"),
+    ("Bearing length a (mm)", "支承长度 a (mm)"),
+    ("hy (mm, 0 = tf)", "hy (mm，0 = tf)"),
+    ("Rail height hR (mm)", "钢轨高度 hR (mm)"),
+    ("T2 coefficients (GUI-editable)", "T2 系数（GUI 可编辑）"),
+    (
+        "Punching coefficients (GUI-editable)",
+        "冲切系数（GUI 可编辑）",
+    ),
+    ("Astl (mm², 0 = As + As')", "Astl (mm²，0 = As + As')"),
+    (
+        "Ast1/s (mm²/mm, 0 = Av/s / 2)",
+        "Ast1/s (mm²/mm，0 = Av/s / 2)",
+    ),
+    ("Punching Fl (kN, 0 = skip)", "冲切力 Fl (kN，0 = 跳过)"),
+    ("Unbalanced moment (kN·m)", "不平衡弯矩 (kN·m)"),
+    ("Slab h (mm)", "板厚 h (mm)"),
+    ("Slab h0 (mm, 0 = h − 40)", "板 h0 (mm，0 = h − 40)"),
+    ("Asv (mm²)", "Asv (mm²)"),
+    ("Local Fl (kN, 0 = skip)", "局压力 Fl (kN，0 = 跳过)"),
+    ("Al (mm²)", "Al (mm²)"),
+    ("Aln (mm², 0 = Al)", "Aln (mm²，0 = Al)"),
+    ("Ab (mm²)", "Ab (mm²)"),
+    ("Acor (mm², 0 = none)", "Acor (mm²，0 = 无)"),
+    ("ρv indirect (fraction)", "ρv 间接钢筋（小数）"),
+    ("Indirect fy (MPa, 0 = fyv)", "间接钢筋 fy (MPa，0 = fyv)"),
+    (
+        "Standalone section checks, independent of the current model. Units: mm, kN, kN·m, MPa (the model itself is SI). Axial tension/compression, bending, shear, combined (incl. bending–shear–torsion), stability, crack width, deflection, torsion, punching, local bearing — steel GB 50017 / RC GB 50010, same formulas as the design modules; partial coefficients are labelled and GUI-editable.",
+        "独立截面验算，与当前模型无关。单位：mm、kN、kN·m、MPa（模型本身为 SI）。轴拉/轴压、弯曲、剪切、复合受力（含弯剪扭）、稳定、裂缝、挠度、扭转、冲切、局压——钢 GB 50017 / RC GB 50010，与设计模块同一套公式；partial 系数已标注且 GUI 可编辑。",
+    ),
+    (
+        "steel torsion: elastic St Venant/Bredt only, warping torsion not modelled (partial)",
+        "钢扭转：仅弹性 St Venant/Bredt，约束扭转未建模（partial）",
+    ),
+    (
+        "web local compression needs web thickness tw",
+        "腹板局压需要腹板厚度 tw",
+    ),
+    (
+        "punching unbalanced moment entered but punching_moment_k = 0: moment transfer not modelled (partial)",
+        "已输入冲切不平衡弯矩但 punching_moment_k = 0：弯矩传递未建模（partial）",
+    ),
+    (
+        "local bearing indirect reinforcement rho-v entered without Acor: beta-cor taken as 1.0 (partial)",
+        "已输入局压间接钢筋 ρv 但无 Acor：βcor 取 1.0（partial）",
+    ),
+    (
+        "Steel elastic torsion τ ≤ k·fv (partial)",
+        "钢弹性扭转 τ ≤ k·fv（partial）",
+    ),
+    (
+        "Steel converted-stress β1, same sign (§6.1.5, partial)",
+        "钢折算应力 β1，同号（§6.1.5，partial）",
+    ),
+    (
+        "Steel converted-stress β1, opposite signs (§6.1.5, partial)",
+        "钢折算应力 β1，异号（§6.1.5，partial）",
+    ),
+    (
+        "Steel web local compression ψ (§6.1.4, partial)",
+        "钢腹板局压 ψ（§6.1.4，partial）",
+    ),
+    (
+        "Steel lz = a + k·hy + k2·hR, k (§6.1.4, partial)",
+        "钢 lz = a + k·hy + k2·hR 之 k（§6.1.4，partial）",
+    ),
+    (
+        "Steel lz simplified form k2 (§6.1.4, partial)",
+        "钢 lz 简化式 k2（§6.1.4，partial）",
+    ),
+    (
+        "RC local section limit k·βc·βl·fc·Aln (§6.6.1, partial)",
+        "RC 局压截面限制 k·βc·βl·fc·Aln（§6.6.1，partial）",
+    ),
+    (
+        "RC local bearing factor k (§6.6.3, partial)",
+        "RC 局压系数 k（§6.6.3，partial）",
+    ),
+    (
+        "RC local indirect term k·α·ρv·βcor·fy (§6.6.3, partial)",
+        "RC 局压间接钢筋项 k·α·ρv·βcor·fy（§6.6.3，partial）",
+    ),
+    (
+        "RC local α, indirect reinforcement (§6.6.3, partial)",
+        "RC 局压 α，间接钢筋（§6.6.3，partial）",
+    ),
+    (
+        "βcor = 1 limit Acor/Al (§6.6.3, partial)",
+        "βcor = 1 界限 Acor/Al（§6.6.3，partial）",
+    ),
+    (
+        "Punching capacity k·βh·ft·η·um·h0 (§6.5.1, partial)",
+        "冲切承载力 k·βh·ft·η·um·h0（§6.5.1，partial）",
+    ),
+    (
+        "Punching η1 = a + b/βs, a (§6.5.1, partial)",
+        "冲切 η1 = a + b/βs 之 a（§6.5.1，partial）",
+    ),
+    (
+        "Punching η1 coefficient b (§6.5.1, partial)",
+        "冲切 η1 系数 b（§6.5.1，partial）",
+    ),
+    (
+        "Punching η2 = a + αs·h0/(b·um), a (§6.5.1, partial)",
+        "冲切 η2 = a + αs·h0/(b·um) 之 a（§6.5.1，partial）",
+    ),
+    (
+        "Punching η2 denominator factor b (§6.5.1, partial)",
+        "冲切 η2 分母系数 b（§6.5.1，partial）",
+    ),
+    (
+        "Punching αs, interior column (§6.5.1, partial)",
+        "冲切 αs，中柱（§6.5.1，partial）",
+    ),
+    (
+        "Punching αs, edge column (§6.5.1, partial)",
+        "冲切 αs，边柱（§6.5.1，partial）",
+    ),
+    (
+        "Punching αs, corner column (§6.5.1, partial)",
+        "冲切 αs，角柱（§6.5.1，partial）",
+    ),
+    (
+        "Punching βh at h ≤ 800 mm (§6.5.1, partial)",
+        "冲切 βh，h ≤ 800 mm（§6.5.1，partial）",
+    ),
+    (
+        "Punching βh at h ≥ 2000 mm (§6.5.1, partial)",
+        "冲切 βh，h ≥ 2000 mm（§6.5.1，partial）",
+    ),
+    (
+        "Punching stirrup term k·fyv·Asv (§6.5.3, partial)",
+        "冲切箍筋项 k·fyv·Asv（§6.5.3，partial）",
+    ),
+    (
+        "Punching concrete term with stirrups k·βh·ft·η·um·h0 (§6.5.3, partial)",
+        "冲切配箍混凝土项 k·βh·ft·η·um·h0（§6.5.3，partial）",
+    ),
+    (
+        "Punching section limit k·βh·ft·η·um·h0 (§6.5.3, partial)",
+        "冲切截面限制 k·βh·ft·η·um·h0（§6.5.3，partial）",
+    ),
+    (
+        "Punching unbalanced-moment factor (0 = off, partial)",
+        "冲切不平衡弯矩系数（0 = 关，partial）",
+    ),
+    (
+        "βt numerator a (§6.4.8, partial)",
+        "βt 分子 a（§6.4.8，partial）",
+    ),
+    (
+        "βt denominator coefficient b (§6.4.8, partial)",
+        "βt 分母系数 b（§6.4.8，partial）",
+    ),
+    (
+        "βt lower bound (§6.4.8, partial)",
+        "βt 下限（§6.4.8，partial）",
+    ),
+    (
+        "βt upper bound (§6.4.8, partial)",
+        "βt 上限（§6.4.8，partial）",
+    ),
+    (
+        "Torsion axial-compression gain k·N·Wt/A (§6.4.7, partial)",
+        "扭转轴压增益 k·N·Wt/A（§6.4.7，partial）",
+    ),
+    (
+        "Torsion axial-compression cap k·fc·A (§6.4.7, partial)",
+        "扭转轴压上限 k·fc·A（§6.4.7，partial）",
+    ),
+    (
+        "Torsion axial-tension reduction k (§6.4.11, partial)",
+        "扭转轴拉折减 k（§6.4.11，partial）",
+    ),
     ("no tensile axial force entered", "未输入轴向拉力"),
     ("no compressive axial force entered", "未输入轴向压力"),
     (

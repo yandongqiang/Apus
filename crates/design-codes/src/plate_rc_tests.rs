@@ -147,7 +147,8 @@ fn punching_hand_check() {
     close(r.capacity, 0.7 * 1.43 * eta * 2440.0 * 210.0, 1.0);
     close(r.ratio, 600e3 / r.capacity, 1e-12);
     assert!(r.ratio < 1.0, "{r:?}");
-    // Stirrups add 0.8·fyv·Asv, capped by 1.05·βh·ft·η·um·h0.
+    // With stirrups (§6.5.3): 0.5·βh·ft·η·um·h0 + 0.8·fyv·Asv,
+    // capped by 1.05·βh·ft·η·um·h0, never below no-stirrup capacity.
     let i2 = PunchingInput {
         asv: 1000.0,
         fl: 900e3,
@@ -156,7 +157,9 @@ fn punching_hand_check() {
     let r2 = punching(&i2, &m, &coef);
     close(
         r2.capacity_with_stirrups,
-        (r.capacity + 0.8 * 270.0 * 1000.0).min(1.05 * 1.43 * eta * 2440.0 * 210.0),
+        (0.5 * 1.43 * eta * 2440.0 * 210.0 + 0.8 * 270.0 * 1000.0)
+            .min(1.05 * 1.43 * eta * 2440.0 * 210.0)
+            .max(r.capacity),
         1.0,
     );
     // Thick slab βh interpolation at h = 1400: 1.0 − 0.5·0.1.
@@ -235,7 +238,7 @@ fn plate_point_and_wall_strip() {
 #[test]
 fn provenance_all_partial() {
     let prov = Coefficients::provenance();
-    assert_eq!(prov.len(), 24);
+    assert_eq!(prov.len(), 25);
     assert!(prov.iter().all(|q| q.status == VerificationStatus::Partial));
     let mut keys: Vec<_> = prov.iter().map(|q| q.key).collect();
     keys.sort_unstable();

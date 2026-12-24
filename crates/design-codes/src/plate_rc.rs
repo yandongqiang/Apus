@@ -74,6 +74,9 @@ pub struct Coefficients {
     pub punching_beta_h_2000: f64,
     /// Punching stirrup contribution k·fyv·Asv.
     pub punching_stirrup_k: f64,
+    /// Punching concrete term with stirrups k·βh·ft·η·um·h0
+    /// (§6.5.3: 0.5, below the 0.7 without stirrups).
+    pub punching_stirrup_conc_k: f64,
     /// Punching section limit with stirrups k·βh·ft·η·um·h0.
     pub punching_section_k: f64,
     /// Unbalanced-moment amplification: Fl,eq = Fl·(1 + k·|M|/(Fl·h0));
@@ -108,6 +111,7 @@ impl Default for Coefficients {
             punching_beta_h_800: 1.0,
             punching_beta_h_2000: 0.9,
             punching_stirrup_k: 0.8,
+            punching_stirrup_conc_k: 0.5,
             punching_section_k: 1.05,
             punching_moment_k: 0.0,
             wall_axial_factor: 0.9,
@@ -197,6 +201,12 @@ impl Coefficients {
                 "冲切箍筋项 k·fyv·Asv",
                 "",
                 d.punching_stirrup_k,
+            ),
+            p(
+                "punching_stirrup_conc_k",
+                "冲切配箍混凝土项 k·βh·ft·η·um·h0",
+                "",
+                d.punching_stirrup_conc_k,
             ),
             p(
                 "punching_section_k",
@@ -709,8 +719,13 @@ pub fn punching(i: &PunchingInput, mat: &Materials, coef: &Coefficients) -> Punc
     let base = beta_h * mat.ft * eta * um * i.h0;
     let capacity = coef.punching_k * base;
     let section_limit = coef.punching_section_k * base;
-    let capacity_with_stirrups =
-        (capacity + coef.punching_stirrup_k * mat.fyv * i.asv).min(section_limit);
+    // §6.5.3: with stirrups the concrete term drops to
+    // punching_stirrup_conc_k (0.5) and the section limit caps the
+    // total; never below the no-stirrup capacity.
+    let capacity_with_stirrups = (coef.punching_stirrup_conc_k * base
+        + coef.punching_stirrup_k * mat.fyv * i.asv)
+        .min(section_limit)
+        .max(capacity.min(section_limit));
     let demand = coef.gamma0
         * i.fl.abs()
         * (1.0

@@ -1,35 +1,32 @@
-//! Structural toolbox (yan 2026-12-23 placeholder; T1 first batch):
-//! standalone section checks independent of the current model.
+//! Structural toolbox (yan 2026-12-23 placeholder; T1 first batch,
+//! T2 torsion / punching / local bearing): standalone section
+//! checks independent of the current model.
 //!
-//! First batch lights eight rows — axial tension / compression,
-//! bending, shear, combined axial + bending, stability, crack width,
-//! deflection — for steel (GB 50017) and RC (GB 50010), reusing the
-//! design modules' `check_member` through
-//! [`design_codes::toolbox`].  Torsion / punching / local bearing
-//! stay disabled placeholder rows (T2).  Units are the code units
+//! All eleven rows are live — axial tension / compression,
+//! bending, shear, combined (incl. bending–shear–torsion),
+//! stability, crack width, deflection, torsion, punching, local
+//! bearing — for steel (GB 50017) and RC (GB 50010), reusing the
+//! design modules through [`design_codes::toolbox`]; inapplicable
+//! rows state why.  Units are the code units
 //! mm / kN / kN·m / MPa, stated in the dialog (the model is SI, the
 //! toolbox is not).  Wired through the ribbon (Apps › This App) and
 //! the command palette only.
 
 use crate::ViewportApp;
 use crate::ui::dock::DockableWindow;
+use apus::building_design::PlateCoeffMirror;
 use apus::concrete_design::ConcreteCoeffMirror;
 use apus::i18n::{tr, trs};
 use apus::properties::{DbFamily, SectionShape, compute};
 use apus::steel_design::SteelCoeffMirror;
 use design_codes::gb50010;
 use design_codes::gb50017;
+use design_codes::plate_rc;
+use design_codes::toolbox::T2Coefficients;
 use design_codes::toolbox::{RcInput, SteelInput, ToolboxResult, ToolboxRow};
 use egui;
 
 use super::super::theme;
-
-/// T2 placeholder rows: (label, planned scope).
-const T2_CHECKS: &[(&str, &str)] = &[
-    ("Torsion", "combined torsion check"),
-    ("Punching shear", "slab / foundation punching"),
-    ("Local bearing", "local compression under bearing"),
-];
 
 /// Toolbox dialog state (not saved with the project: a standalone
 /// calculator; coefficients start from the code defaults each launch).
@@ -41,6 +38,7 @@ pub struct ToolboxState {
     pub rc: RcInput,
     pub steel_coeff: SteelCoeffMirror,
     pub rc_coeff: ConcreteCoeffMirror,
+    pub plate_coeff: PlateCoeffMirror,
     /// Steel section source: 0 library, 1 hand shape, 2 hand values.
     pub source: u8,
     pub family: DbFamily,
@@ -62,6 +60,7 @@ impl Default for ToolboxState {
             rc: RcInput::default(),
             steel_coeff: SteelCoeffMirror::default(),
             rc_coeff: ConcreteCoeffMirror::default(),
+            plate_coeff: PlateCoeffMirror::default(),
             source: 1,
             family: DbFamily::GbH,
             designation: DbFamily::GbH
@@ -96,6 +95,7 @@ impl ToolboxState {
         } else {
             let mut inp = self.rc.clone();
             inp.coeff = self.rc_coeff.to_crate();
+            inp.punching_coeff = self.plate_coeff.to_crate();
             design_codes::toolbox::check_rc(&inp)
         };
         match r {
@@ -290,6 +290,52 @@ fn rc_en_label(key: &str) -> &str {
         "cover_min" => "Minimum cover, beam/column, mm (Table 8.2.1)",
         "lambda_limit_l0b" => "Column slenderness limit l0/b",
         "biaxial_alpha" => "Biaxial contour exponent α (§6.2.21, partial)",
+        "beta_t_num" => "βt numerator a (§6.4.8, partial)",
+        "beta_t_k" => "βt denominator coefficient b (§6.4.8, partial)",
+        "beta_t_min" => "βt lower bound (§6.4.8, partial)",
+        "beta_t_max" => "βt upper bound (§6.4.8, partial)",
+        "torsion_axial_comp_k" => "Torsion axial-compression gain k·N·Wt/A (§6.4.7, partial)",
+        "torsion_axial_comp_cap" => "Torsion axial-compression cap k·fc·A (§6.4.7, partial)",
+        "torsion_axial_tens_k" => "Torsion axial-tension reduction k (§6.4.11, partial)",
+        k => k,
+    }
+}
+
+fn t2_en_label(key: &str) -> &str {
+    match key {
+        "steel_torsion_k" => "Steel elastic torsion τ ≤ k·fv (partial)",
+        "steel_eq_beta1_same" => "Steel converted-stress β1, same sign (§6.1.5, partial)",
+        "steel_eq_beta1_opp" => "Steel converted-stress β1, opposite signs (§6.1.5, partial)",
+        "steel_local_psi" => "Steel web local compression ψ (§6.1.4, partial)",
+        "steel_local_lz_hy" => "Steel lz = a + k·hy + k2·hR, k (§6.1.4, partial)",
+        "steel_local_lz_hr" => "Steel lz simplified form k2 (§6.1.4, partial)",
+        "rc_local_section_k" => "RC local section limit k·βc·βl·fc·Aln (§6.6.1, partial)",
+        "rc_local_k" => "RC local bearing factor k (§6.6.3, partial)",
+        "rc_local_indirect_k" => "RC local indirect term k·α·ρv·βcor·fy (§6.6.3, partial)",
+        "rc_local_alpha" => "RC local α, indirect reinforcement (§6.6.3, partial)",
+        "rc_local_beta_cor_ratio" => "βcor = 1 limit Acor/Al (§6.6.3, partial)",
+        k => k,
+    }
+}
+
+fn punching_en_label(key: &str) -> &str {
+    match key {
+        "punching_k" => "Punching capacity k·βh·ft·η·um·h0 (§6.5.1, partial)",
+        "punching_eta1_a" => "Punching η1 = a + b/βs, a (§6.5.1, partial)",
+        "punching_eta1_b" => "Punching η1 coefficient b (§6.5.1, partial)",
+        "punching_eta2_a" => "Punching η2 = a + αs·h0/(b·um), a (§6.5.1, partial)",
+        "punching_eta2_b" => "Punching η2 denominator factor b (§6.5.1, partial)",
+        "punching_alpha_interior" => "Punching αs, interior column (§6.5.1, partial)",
+        "punching_alpha_edge" => "Punching αs, edge column (§6.5.1, partial)",
+        "punching_alpha_corner" => "Punching αs, corner column (§6.5.1, partial)",
+        "punching_beta_h_800" => "Punching βh at h ≤ 800 mm (§6.5.1, partial)",
+        "punching_beta_h_2000" => "Punching βh at h ≥ 2000 mm (§6.5.1, partial)",
+        "punching_stirrup_k" => "Punching stirrup term k·fyv·Asv (§6.5.3, partial)",
+        "punching_stirrup_conc_k" => {
+            "Punching concrete term with stirrups k·βh·ft·η·um·h0 (§6.5.3, partial)"
+        }
+        "punching_section_k" => "Punching section limit k·βh·ft·η·um·h0 (§6.5.3, partial)",
+        "punching_moment_k" => "Punching unbalanced-moment factor (0 = off, partial)",
         k => k,
     }
 }
@@ -492,6 +538,47 @@ fn steel_ui(ui: &mut egui::Ui, st: &mut ToolboxState) {
     theme::form_row(ui, lw, tr("Deflection δ/L = 1/n (0 = skip)"), |ui| {
         num(ui, &mut s.defl_den, 10.0);
     });
+    theme::section_head(ui, "Torsion / local bearing (T2, partial)");
+    row2(
+        ui,
+        lw,
+        "Torque T (kN·m, 0 = skip)",
+        &mut s.t_knm,
+        1.0,
+        "J (mm⁴, 0 = analytic)",
+        &mut s.j_mm4,
+        1e4,
+    );
+    row2(
+        ui,
+        lw,
+        "Local load F (kN, 0 = skip)",
+        &mut s.local_f_kn,
+        10.0,
+        "Bearing length a (mm)",
+        &mut s.local_a_mm,
+        10.0,
+    );
+    row2(
+        ui,
+        lw,
+        "hy (mm, 0 = tf)",
+        &mut s.local_hy_mm,
+        1.0,
+        "Rail height hR (mm)",
+        &mut s.local_hr_mm,
+        1.0,
+    );
+    ui.collapsing(tr("T2 coefficients (GUI-editable)"), |ui| {
+        let rows = T2Coefficients::provenance();
+        theme::coeff_grid(
+            ui,
+            &rows,
+            st.steel.t2.fields_mut(),
+            "toolbox_steel_t2_coeff",
+            t2_en_label,
+        );
+    });
     ui.collapsing(tr("Code coefficients (GUI-editable)"), |ui| {
         let rows = gb50017::Coefficients::provenance();
         theme::coeff_grid(
@@ -653,6 +740,116 @@ fn rc_ui(ui: &mut egui::Ui, st: &mut ToolboxState) {
             num(ui, &mut s.defl_den, 10.0);
         },
     );
+    theme::section_head(ui, "Torsion / punching / local bearing (T2, partial)");
+    row2(
+        ui,
+        lw,
+        "Torque T (kN·m, 0 = skip)",
+        &mut s.t_knm,
+        1.0,
+        "Astl (mm², 0 = As + As')",
+        &mut s.astl,
+        10.0,
+    );
+    theme::form_row(ui, lw, tr("Ast1/s (mm²/mm, 0 = Av/s / 2)"), |ui| {
+        num(ui, &mut s.ast1_s, 0.01);
+    });
+    row2(
+        ui,
+        lw,
+        "Punching Fl (kN, 0 = skip)",
+        &mut s.punch_fl_kn,
+        10.0,
+        "Unbalanced moment (kN·m)",
+        &mut s.punch_m_knm,
+        10.0,
+    );
+    row2(
+        ui,
+        lw,
+        "Column cx (mm)",
+        &mut s.punch_cx,
+        10.0,
+        "Column cy (mm)",
+        &mut s.punch_cy,
+        10.0,
+    );
+    row2(
+        ui,
+        lw,
+        "Slab h (mm)",
+        &mut s.punch_h,
+        10.0,
+        "Slab h0 (mm, 0 = h − 40)",
+        &mut s.punch_h0,
+        10.0,
+    );
+    theme::form_row(ui, lw, tr("Column position"), |ui| {
+        ui.radio_value(&mut s.punch_pos, 0, tr("Interior"));
+        ui.radio_value(&mut s.punch_pos, 1, tr("Edge"));
+        ui.radio_value(&mut s.punch_pos, 2, tr("Corner"));
+        ui.label(theme::small(tr("Asv (mm²)")));
+        num(ui, &mut s.punch_asv, 10.0);
+    });
+    row2(
+        ui,
+        lw,
+        "Local Fl (kN, 0 = skip)",
+        &mut s.local_fl_kn,
+        10.0,
+        "Al (mm²)",
+        &mut s.local_al,
+        1000.0,
+    );
+    row2(
+        ui,
+        lw,
+        "Aln (mm², 0 = Al)",
+        &mut s.local_aln,
+        1000.0,
+        "Ab (mm²)",
+        &mut s.local_ab,
+        1000.0,
+    );
+    row2(
+        ui,
+        lw,
+        "Acor (mm², 0 = none)",
+        &mut s.local_acor,
+        1000.0,
+        "ρv indirect (fraction)",
+        &mut s.local_rho_v,
+        0.001,
+    );
+    theme::form_row(ui, lw, tr("Indirect fy (MPa, 0 = fyv)"), |ui| {
+        num(ui, &mut s.local_fy, 1.0);
+    });
+    ui.collapsing(tr("T2 coefficients (GUI-editable)"), |ui| {
+        let rows = T2Coefficients::provenance();
+        theme::coeff_grid(
+            ui,
+            &rows,
+            st.rc.t2.fields_mut(),
+            "toolbox_rc_t2_coeff",
+            t2_en_label,
+        );
+    });
+    ui.collapsing(tr("Punching coefficients (GUI-editable)"), |ui| {
+        let rows = plate_rc::Coefficients::provenance();
+        let fields: Vec<(&'static str, &mut f64)> = st
+            .plate_coeff
+            .fields_mut()
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("punching_"))
+            .collect();
+        theme::coeff_grid(
+            ui,
+            &rows,
+            fields,
+            "toolbox_punching_coeff",
+            punching_en_label,
+        );
+    });
     ui.collapsing(tr("Code coefficients (GUI-editable)"), |ui| {
         let rows = gb50010::Coefficients::provenance();
         theme::coeff_grid(
@@ -756,7 +953,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 theme::partial_badge(ui);
             });
             ui.label(theme::small(tr(
-                "Standalone section checks, independent of the current model. Units: mm, kN, kN·m, MPa (the model itself is SI). First batch: axial tension/compression, bending, shear, combined axial + bending, stability, crack width, deflection — steel GB 50017 / RC GB 50010, same formulas as the design modules. Torsion, punching and local bearing are not implemented yet.",
+                "Standalone section checks, independent of the current model. Units: mm, kN, kN·m, MPa (the model itself is SI). Axial tension/compression, bending, shear, combined (incl. bending–shear–torsion), stability, crack width, deflection, torsion, punching, local bearing — steel GB 50017 / RC GB 50010, same formulas as the design modules; partial coefficients are labelled and GUI-editable.",
             )));
             ui.horizontal(|ui| {
                 ui.radio_value(&mut st.system, 0, tr("Steel GB 50017"));
@@ -785,21 +982,6 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             if let Some(r) = &st.result {
                 result_ui(ui, r);
             }
-            ui.separator();
-            theme::section_head(ui, "Not yet implemented (T2)");
-            egui::Grid::new("toolbox_t2")
-                .num_columns(4)
-                .striped(true)
-                .spacing([10.0, 4.0])
-                .show(ui, |ui| {
-                    for (label, scope) in T2_CHECKS {
-                        ui.label(theme::body(tr(label)));
-                        ui.label(theme::small(tr(scope)));
-                        theme::partial_badge(ui);
-                        ui.add_enabled(false, egui::Button::new(tr("Calculate")));
-                        ui.end_row();
-                    }
-                });
             let _ = ToolboxRow::ALL;
         });
     if !open {
@@ -820,7 +1002,8 @@ fn fmt_num(v: f64) -> String {
 }
 
 /// Debug screenshot hook: `NX_TOOLBOX_DEMO=1` opens the toolbox
-/// (steel, calculated), `=2` the RC side.
+/// (steel, calculated), `=2` the RC side, `=3` steel torsion +
+/// local bearing, `=4` RC torsion + punching + local bearing.
 #[cfg(debug_assertions)]
 pub(crate) fn apply_demo(app: &mut ViewportApp) {
     match std::env::var("NX_TOOLBOX_DEMO").as_deref() {
@@ -833,6 +1016,23 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
             app.toolbox.system = 1;
             app.toolbox.calculate();
         }
+        Ok("3") => {
+            app.open_toolbox();
+            app.toolbox.steel.t_knm = 5.0;
+            app.toolbox.steel.local_f_kn = 500.0;
+            app.toolbox.calculate();
+        }
+        Ok("4") => {
+            app.open_toolbox();
+            app.toolbox.system = 1;
+            app.toolbox.rc.t_knm = 20.0;
+            app.toolbox.rc.punch_fl_kn = 600.0;
+            app.toolbox.rc.punch_asv = 1000.0;
+            app.toolbox.rc.local_fl_kn = 1500.0;
+            app.toolbox.rc.local_rho_v = 0.01;
+            app.toolbox.rc.local_acor = 180000.0;
+            app.toolbox.calculate();
+        }
         _ => {}
     }
 }
@@ -843,17 +1043,7 @@ mod tests {
 
     #[test]
     fn t2_rows_labelled_and_translated() {
-        assert_eq!(T2_CHECKS.len(), 3);
-        for (label, scope) in T2_CHECKS {
-            assert!(
-                apus::i18n::zh(label).is_some(),
-                "missing zh for toolbox check {label:?}"
-            );
-            assert!(
-                apus::i18n::zh(scope).is_some(),
-                "missing zh for toolbox scope {scope:?}"
-            );
-        }
+        assert_eq!(ToolboxRow::ALL.len(), 11);
         for row in ToolboxRow::ALL {
             assert!(
                 apus::i18n::zh(row.label()).is_some(),
@@ -868,10 +1058,10 @@ mod tests {
         let mut st = ToolboxState::default();
         st.calculate();
         assert!(st.error.is_none(), "{:?}", st.error);
-        assert_eq!(st.result.as_ref().unwrap().rows.len(), 8);
+        assert_eq!(st.result.as_ref().unwrap().rows.len(), 11);
         st.system = 1;
         st.calculate();
         assert!(st.error.is_none(), "{:?}", st.error);
-        assert_eq!(st.result.as_ref().unwrap().rows.len(), 8);
+        assert_eq!(st.result.as_ref().unwrap().rows.len(), 11);
     }
 }

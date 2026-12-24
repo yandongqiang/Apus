@@ -510,7 +510,7 @@ fn circular_and_detailing() {
     close(minr.ratio, 3.0, 1e-9);
     // Provenance covers every coefficient field exactly once.
     let prov = Coefficients::provenance();
-    assert_eq!(prov.len(), 44);
+    assert_eq!(prov.len(), 51);
     let mut keys: Vec<_> = prov.iter().map(|p| p.key).collect();
     keys.sort();
     keys.dedup();
@@ -565,4 +565,109 @@ fn biaxial_contour_hand_check() {
     );
     // Tension: no biaxial compression check.
     assert!(biaxial_check(&sec, &mat, &p, -100e3, 180e6, 120e6, 1520.0, &coef).is_none());
+}
+
+#[test]
+fn shear_torsion_beta_t_hand_check() {
+    // 300×600 C30, h0 = 560, Wt = 22.5e6 mm³.
+    // βt = 1.5/(1+0.5·V·Wt/(T·b·h0)); V = 150 kN, T = 20 kN·m:
+    // 0.5·150e3·22.5e6/(20e6·300·560) = 0.50223 → βt = 0.99851.
+    let c = Coefficients::default();
+    let bt = beta_t(150e3, 20e6, 22.5e6, 300.0, 560.0, &c);
+    close(
+        bt,
+        1.5 / (1.0 + 0.5 * 150e3 * 22.5e6 / (20e6 * 300.0 * 560.0)),
+        1e-12,
+    );
+    // Bounds: pure torsion → 1.0, shear-dominated → 0.5.
+    close(beta_t(0.0, 20e6, 22.5e6, 300.0, 560.0, &c), 1.0, 1e-12);
+    close(beta_t(1.0e7, 1.0e6, 22.5e6, 300.0, 560.0, &c), 0.5, 1e-12);
+
+    let sec = Section::rect(300.0, 600.0);
+    let run = |f: Forces| check_member(&sec, &mat_c30(), &par(1500.0, 1500.0), &f, None, None, &c);
+    let get =
+        |r: &MemberResult, k: CheckKind| r.checks.iter().find(|x| x.kind == k).unwrap().clone();
+    // Shear alone: Vcap = 0.7·1.43·300·560 + 270·0.67·560.
+    let v_only = get(
+        &run(Forces {
+            n: 0.0,
+            m: 0.0,
+            v: 150e3,
+            t: 0.0,
+        }),
+        CheckKind::Shear,
+    );
+    close(
+        v_only.capacity,
+        0.7 * 1.43 * 300.0 * 560.0 + 270.0 * 0.67 * 560.0,
+        1e-9,
+    );
+    // With torsion the concrete term scales by (1.5−βt), steel not.
+    let both = run(Forces {
+        n: 0.0,
+        m: 100e6,
+        v: 150e3,
+        t: 20e6,
+    });
+    let v_both = get(&both, CheckKind::Shear);
+    close(
+        v_both.capacity,
+        (1.5 - bt) * 0.7 * 1.43 * 300.0 * 560.0 + 270.0 * 0.67 * 560.0,
+        1e-9,
+    );
+    // Torsion concrete term scales by βt: capacity drops vs pure.
+    let t_only = get(
+        &run(Forces {
+            n: 0.0,
+            m: 0.0,
+            v: 0.0,
+            t: 20e6,
+        }),
+        CheckKind::Torsion,
+    );
+    let t_both = get(&both, CheckKind::Torsion);
+    close(
+        t_only.capacity - t_both.capacity,
+        (1.0 - bt) * 0.35 * 1.43 * 22.5e6,
+        1e-9,
+    );
+    // Stirrup superposition allocation (§6.4.13): required total
+    // = shear portion + 2 × torsion single leg.
+    let st = get(&both, CheckKind::ShearTorsion);
+    let req_shear = ((150e3 - (1.5 - bt) * 0.7 * 1.43 * 300.0 * 560.0) / (270.0 * 560.0)).max(0.0);
+    assert!(st.demand >= req_shear);
+    close(st.capacity, 0.67, 1e-12);
+    close(st.ratio, st.demand / 0.67, 1e-12);
+    // Axial compression raises torsion capacity (§6.4.7 gain
+    // 0.07·N·Wt/A, N = 500 kN < 0.3·fc·A = 772.2 kN).
+    let t_comp = get(
+        &run(Forces {
+            n: -500e3,
+            m: 0.0,
+            v: 0.0,
+            t: 20e6,
+        }),
+        CheckKind::Torsion,
+    );
+    close(
+        t_comp.capacity - t_only.capacity,
+        0.07 * 500e3 * 22.5e6 / 180000.0,
+        1e-9,
+    );
+    // Axial tension reduces the concrete term (§6.4.11 partial):
+    // factor 1 − 0.2·Nt/(ft·A), Nt = 200 kN.
+    let t_tens = get(
+        &run(Forces {
+            n: 200e3,
+            m: 0.0,
+            v: 0.0,
+            t: 20e6,
+        }),
+        CheckKind::Torsion,
+    );
+    close(
+        t_only.capacity - t_tens.capacity,
+        0.35 * 1.43 * 22.5e6 * 0.2 * 200e3 / (1.43 * 180000.0),
+        1e-9,
+    );
 }

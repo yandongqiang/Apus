@@ -1,8 +1,10 @@
-//! Structural toolbox, first batch (T1, yan 2026-12-23): standalone
-//! section checks independent of any model — axial tension /
-//! compression, bending, shear, combined axial + bending, stability,
-//! crack width and deflection — for steel (GB 50017-2017) and RC
-//! (GB 50010-2010, 2015 ed.) members.
+//! Structural toolbox (T1 first batch 2026-12-23; T2 torsion /
+//! punching / local bearing 2026-12-24, yan): standalone section
+//! checks independent of any model — axial tension / compression,
+//! bending, shear, combined axial + bending, stability, crack
+//! width, deflection, torsion (incl. combined bending–shear–
+//! torsion), punching shear and local bearing — for steel
+//! (GB 50017-2017) and RC (GB 50010-2010, 2015 ed.) members.
 //!
 //! This module is only the input/report surface: every formula is the
 //! existing [`crate::gb50017::check_member`] /
@@ -12,17 +14,30 @@
 //! kN·m (stated in the UI and in every report — the model itself is
 //! SI, the toolbox is not).
 //!
-//! Torsion, punching shear and local bearing stay placeholder rows
-//! (T2): no input for them exists here, so nothing can be mistaken
-//! for a check.  Crack width / deflection coefficients keep the
-//! partial labelling of the GB 50010 module; steel has no crack
-//! check and the row says so instead of inventing one.
+//! T2 scope: RC torsion reuses `gb50010::check_member` (pure
+//! torsion §6.4.4, shear–torsion βt §6.4.8, axial ± torsion
+//! §6.4.7/§6.4.11, stirrup superposition §6.4.13; bending–shear–
+//! torsion is the superposition of the normal-section, shear–
+//! torsion and torsion rows, §6.4.12/§6.4.13 style); RC punching
+//! reuses [`crate::plate_rc::punching`] (§6.5 form, partial); RC
+//! local bearing is §6.6.1/§6.6.3 from secondary sources (partial,
+//! coefficients GUI-editable — printed §6.6 pages would verify
+//! them).  Steel torsion is an elastic shear-stress check
+//! (St Venant / Bredt, warping torsion not modelled, partial) with
+//! a von Mises combined bending–shear–torsion stress (partial);
+//! steel local bearing is the web local-compression check
+//! §6.1.4 with the §6.1.5 converted stress (partial coefficients).
+//! Punching does not apply to steel members and the row says so.
+//! Crack width / deflection coefficients keep the partial
+//! labelling of the GB 50010 module; steel has no crack check.
 
 use crate::gb50010;
 use crate::gb50017;
+use crate::plate_rc;
+use crate::time_dependent::ParamInfo;
 use crate::time_dependent::VerificationStatus;
 
-/// The eight first-batch toolbox rows, in dialog order.
+/// The eleven toolbox rows, in dialog order (T1 eight + T2 three).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolboxRow {
     AxialTension,
@@ -33,10 +48,13 @@ pub enum ToolboxRow {
     Stability,
     CrackWidth,
     Deflection,
+    Torsion,
+    Punching,
+    LocalBearing,
 }
 
 impl ToolboxRow {
-    pub const ALL: [ToolboxRow; 8] = [
+    pub const ALL: [ToolboxRow; 11] = [
         ToolboxRow::AxialTension,
         ToolboxRow::AxialCompression,
         ToolboxRow::Bending,
@@ -45,6 +63,9 @@ impl ToolboxRow {
         ToolboxRow::Stability,
         ToolboxRow::CrackWidth,
         ToolboxRow::Deflection,
+        ToolboxRow::Torsion,
+        ToolboxRow::Punching,
+        ToolboxRow::LocalBearing,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -56,6 +77,9 @@ impl ToolboxRow {
             ToolboxRow::Stability => "Stability",
             ToolboxRow::CrackWidth => "Crack width",
             ToolboxRow::Deflection => "Deflection",
+            ToolboxRow::Torsion => "Torsion",
+            ToolboxRow::Punching => "Punching shear",
+            ToolboxRow::LocalBearing => "Local bearing",
         }
     }
 }
@@ -166,8 +190,9 @@ impl ToolboxResult {
             }
         }
         s.push_str(
-            "\nTorsion / punching shear / local bearing are not implemented yet (T2 placeholder). \
-             Partial-labelled coefficients keep the design modules' labelling and are GUI-editable.\n",
+            "\nPartial-labelled coefficients (torsion interaction, punching, local bearing, \
+             steel elastic torsion) keep their labelling and are GUI-editable; \
+             verify against the printed standard pages named in the partial list.\n",
         );
         s
     }
@@ -209,6 +234,128 @@ fn governing_of<'a>(checks: &'a [ToolboxCheck], labels: &[&str]) -> Option<Toolb
         .filter(|c| labels.contains(&c.label))
         .max_by(|a, b| a.ratio.total_cmp(&b.ratio))
         .cloned()
+}
+
+// ── T2 coefficients (torsion / punching / local bearing) ────────────────
+
+const SRC_T2_PARTIAL: &str = "secondary sources / memory — verify against the printed standard pages named in the partial list";
+
+/// GUI-editable T2 coefficients (all partial / verified-secondary;
+/// defaults shown in the dialog with reset).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct T2Coefficients {
+    /// Steel elastic torsion: τ ≤ k·fv.
+    pub steel_torsion_k: f64,
+    /// Steel converted stress β1, σ/σc same sign or σc = 0 (§6.1.5).
+    pub steel_eq_beta1_same: f64,
+    /// Steel converted stress β1, σ/σc opposite signs (§6.1.5).
+    pub steel_eq_beta1_opp: f64,
+    /// Steel web local compression ψ (§6.1.4; 1.35 heavy crane).
+    pub steel_local_psi: f64,
+    /// Steel lz = a + k·hy + k2·hR simplified form (§6.1.4-3): k.
+    pub steel_local_lz_hy: f64,
+    /// Steel lz simplified form: k2.
+    pub steel_local_lz_hr: f64,
+    /// RC local bearing section limit k·βc·βl·fc·Aln (§6.6.1).
+    pub rc_local_section_k: f64,
+    /// RC local bearing capacity factor k·(…)·Aln (§6.6.3).
+    pub rc_local_k: f64,
+    /// RC local bearing indirect-reinforcement term k·α·ρv·βcor·fy.
+    pub rc_local_indirect_k: f64,
+    /// RC local bearing α (indirect reinforcement, ≤ C50 = 1.0).
+    pub rc_local_alpha: f64,
+    /// βcor = 1 when Acor ≤ k·Al (§6.6.3).
+    pub rc_local_beta_cor_ratio: f64,
+}
+
+impl Default for T2Coefficients {
+    fn default() -> Self {
+        Self {
+            steel_torsion_k: 1.0,
+            steel_eq_beta1_same: 1.1,
+            steel_eq_beta1_opp: 1.2,
+            steel_local_psi: 1.0,
+            steel_local_lz_hy: 5.0,
+            steel_local_lz_hr: 2.0,
+            rc_local_section_k: 1.35,
+            rc_local_k: 0.9,
+            rc_local_indirect_k: 2.0,
+            rc_local_alpha: 1.0,
+            rc_local_beta_cor_ratio: 1.25,
+        }
+    }
+}
+
+impl T2Coefficients {
+    pub fn provenance() -> Vec<ParamInfo> {
+        let d = T2Coefficients::default();
+        let p = |key, label, default| ParamInfo {
+            key,
+            label,
+            unit: "",
+            default,
+            status: VerificationStatus::Partial,
+            source: SRC_T2_PARTIAL,
+        };
+        vec![
+            p(
+                "steel_torsion_k",
+                "钢弹性扭转 τ≤k·fv 之 k",
+                d.steel_torsion_k,
+            ),
+            p(
+                "steel_eq_beta1_same",
+                "钢折算应力 β1（σ/σc 同号）",
+                d.steel_eq_beta1_same,
+            ),
+            p(
+                "steel_eq_beta1_opp",
+                "钢折算应力 β1（σ/σc 异号）",
+                d.steel_eq_beta1_opp,
+            ),
+            p("steel_local_psi", "钢腹板局压 ψ", d.steel_local_psi),
+            p(
+                "steel_local_lz_hy",
+                "钢 lz=a+k·hy+k2·hR 之 k",
+                d.steel_local_lz_hy,
+            ),
+            p("steel_local_lz_hr", "钢 lz 简化式 k2", d.steel_local_lz_hr),
+            p(
+                "rc_local_section_k",
+                "RC 局压截面限制 k·βc·βl·fc·Aln",
+                d.rc_local_section_k,
+            ),
+            p("rc_local_k", "RC 局压承载力系数 k", d.rc_local_k),
+            p(
+                "rc_local_indirect_k",
+                "RC 局压间接钢筋项 k·α·ρv·βcor·fy",
+                d.rc_local_indirect_k,
+            ),
+            p("rc_local_alpha", "RC 局压 α（间接钢筋）", d.rc_local_alpha),
+            p(
+                "rc_local_beta_cor_ratio",
+                "βcor=1 界限 Acor/Al",
+                d.rc_local_beta_cor_ratio,
+            ),
+        ]
+    }
+
+    /// `(key, value)` mutable access for the GUI grid.
+    pub fn fields_mut(&mut self) -> Vec<(&'static str, &mut f64)> {
+        vec![
+            ("steel_torsion_k", &mut self.steel_torsion_k),
+            ("steel_eq_beta1_same", &mut self.steel_eq_beta1_same),
+            ("steel_eq_beta1_opp", &mut self.steel_eq_beta1_opp),
+            ("steel_local_psi", &mut self.steel_local_psi),
+            ("steel_local_lz_hy", &mut self.steel_local_lz_hy),
+            ("steel_local_lz_hr", &mut self.steel_local_lz_hr),
+            ("rc_local_section_k", &mut self.rc_local_section_k),
+            ("rc_local_k", &mut self.rc_local_k),
+            ("rc_local_indirect_k", &mut self.rc_local_indirect_k),
+            ("rc_local_alpha", &mut self.rc_local_alpha),
+            ("rc_local_beta_cor_ratio", &mut self.rc_local_beta_cor_ratio),
+        ]
+    }
 }
 
 // ── Steel (GB 50017) ─────────────────────────────────────────────────────
@@ -350,6 +497,131 @@ pub fn steel_props_from_dims(
     }
 }
 
+/// Elastic torsion shear stress τ (MPa) and torsion constant J
+/// (mm⁴) for torque `t_nmm`: closed sections by Bredt, open
+/// sections by St Venant Σl·t³/3 with τ = T·tmax/J, solid
+/// rectangle by the α/β coefficient table (mechanics of materials,
+/// partial).  Warping (restrained) torsion is not modelled.
+pub fn steel_torsion_shear(
+    kind: gb50017::ShapeKind,
+    d: &gb50017::PlateDims,
+    t_nmm: f64,
+    j_override: f64,
+) -> Result<(f64, f64), String> {
+    use gb50017::ShapeKind as K;
+    use std::f64::consts::PI;
+    let (h, b, tw, tf) = (d.h, d.b, d.tw, d.tf);
+    let t = t_nmm.abs();
+    match kind {
+        K::Pipe => {
+            positive("pipe diameter d", h)?;
+            positive("pipe wall t", tw)?;
+            let di = h - 2.0 * tw;
+            if di <= 0.0 {
+                return Err("pipe wall too thick: 2t must be < d".into());
+            }
+            let j = if j_override > 0.0 {
+                j_override
+            } else {
+                PI / 32.0 * (h.powi(4) - di.powi(4))
+            };
+            Ok((t * (h / 2.0) / j, j))
+        }
+        K::SolidCircle => {
+            positive("diameter d", h)?;
+            let j = if j_override > 0.0 {
+                j_override
+            } else {
+                PI * h.powi(4) / 64.0
+            };
+            Ok((t * (h / 2.0) / j, j))
+        }
+        K::SolidRect => {
+            positive("width b", b)?;
+            positive("height h", h)?;
+            let (long, short) = if h >= b { (h, b) } else { (b, h) };
+            // α/β table by long/short ratio (partial, secondary).
+            let table = [
+                (1.0, 0.208, 0.141),
+                (1.5, 0.231, 0.196),
+                (2.0, 0.246, 0.229),
+                (3.0, 0.267, 0.263),
+                (4.0, 0.282, 0.281),
+                (6.0, 0.299, 0.299),
+                (10.0, 0.312, 0.312),
+            ];
+            let r = long / short;
+            let (alpha, beta) = if r >= 10.0 {
+                (1.0 / 3.0, 1.0 / 3.0)
+            } else {
+                let mut ab = (table[0].1, table[0].2);
+                for w in table.windows(2) {
+                    if r >= w[0].0 && r <= w[1].0 {
+                        let f = (r - w[0].0) / (w[1].0 - w[0].0);
+                        ab = (
+                            w[0].1 + f * (w[1].1 - w[0].1),
+                            w[0].2 + f * (w[1].2 - w[0].2),
+                        );
+                    }
+                }
+                ab
+            };
+            let j = if j_override > 0.0 {
+                j_override
+            } else {
+                beta * long * short.powi(3)
+            };
+            Ok((t / (alpha * long * short * short), j))
+        }
+        K::Box => {
+            positive("height h", h)?;
+            positive("width b", b)?;
+            positive("web thickness tw", tw)?;
+            positive("flange thickness tf", tf)?;
+            let am = (b - tw) * (h - tf);
+            if am <= 0.0 {
+                return Err("box dimensions leave no enclosed area".into());
+            }
+            let j = if j_override > 0.0 {
+                j_override
+            } else {
+                4.0 * am * am / (2.0 * (b - tw) / tf + 2.0 * (h - tf) / tw)
+            };
+            Ok((t / (2.0 * am * tw.min(tf)), j))
+        }
+        K::Other => {
+            if j_override > 0.0 && tw.max(tf) > 0.0 {
+                Ok((t * tw.max(tf) / j_override, j_override))
+            } else {
+                Err("torsion needs J (mm⁴) and plate thickness for this shape".into())
+            }
+        }
+        _ => {
+            positive("height h", h)?;
+            positive("width b", b)?;
+            positive("web thickness tw", tw)?;
+            positive("flange thickness tf", tf)?;
+            // Open-section St Venant: J = Σ l·t³/3 (rectangle lengths).
+            let parts: &[(f64, f64)] = match kind {
+                K::I => &[(b, tf), (b, tf), (h - 2.0 * tf, tw)],
+                K::Channel => &[(h, tw), (b - tw, tf), (b - tw, tf)],
+                K::Tee => &[(b, tf), (h - tf, tw)],
+                K::Angle => &[(h, tw), (b - tw, tf)],
+                _ => unreachable!(),
+            };
+            if parts.iter().any(|p| p.0 <= 0.0) {
+                return Err("plate dimensions leave a non-positive plate".into());
+            }
+            let j = if j_override > 0.0 {
+                j_override
+            } else {
+                parts.iter().map(|p| p.0 * p.1.powi(3) / 3.0).sum()
+            };
+            Ok((t * tw.max(tf) / j, j))
+        }
+    }
+}
+
 /// Steel toolbox input (mm / kN / kN·m / MPa).  Zero means "derive /
 /// code default" where documented.
 #[derive(Debug, Clone, PartialEq)]
@@ -397,6 +669,20 @@ pub struct SteelInput {
     pub mx_knm: f64,
     pub my_knm: f64,
     pub v_kn: f64,
+    /// Torque (kN·m, magnitude; elastic torsion check, partial).
+    pub t_knm: f64,
+    /// Torsion constant J (mm⁴); 0 = analytic from `dims`.
+    pub j_mm4: f64,
+    /// Concentrated local load F (kN) for web local compression
+    /// (§6.1.4); 0 = no local-bearing check.
+    pub local_f_kn: f64,
+    /// Bearing length a along the beam (mm).
+    pub local_a_mm: f64,
+    /// hy: top face to web calculation-height edge (mm); 0 = tf.
+    pub local_hy_mm: f64,
+    /// Rail height hR (mm); 0 = no rail.
+    pub local_hr_mm: f64,
+    pub t2: T2Coefficients,
     /// Actual deflection ratio denominator: δ/L = 1/`defl_den`;
     /// 0 = no deflection check.
     pub defl_den: f64,
@@ -444,6 +730,13 @@ impl Default for SteelInput {
             mx_knm: 100.0,
             my_knm: 0.0,
             v_kn: 150.0,
+            t_knm: 0.0,
+            j_mm4: 0.0,
+            local_f_kn: 0.0,
+            local_a_mm: 100.0,
+            local_hy_mm: 0.0,
+            local_hr_mm: 0.0,
+            t2: T2Coefficients::default(),
             defl_den: 0.0,
             coeff: gb50017::Coefficients::default(),
         }
@@ -478,6 +771,8 @@ pub fn check_steel(input: &SteelInput) -> Result<ToolboxResult, String> {
         ("Mx", input.mx_knm),
         ("My", input.my_knm),
         ("V", input.v_kn),
+        ("T", input.t_knm),
+        ("local F", input.local_f_kn),
     ] {
         finite(n, v)?;
     }
@@ -589,7 +884,7 @@ pub fn check_steel(input: &SteelInput) -> Result<ToolboxResult, String> {
         defl,
         &input.coeff,
     );
-    let checks: Vec<ToolboxCheck> = res
+    let mut checks: Vec<ToolboxCheck> = res
         .checks
         .iter()
         .map(|c| ToolboxCheck {
@@ -601,6 +896,137 @@ pub fn check_steel(input: &SteelInput) -> Result<ToolboxResult, String> {
             detail: c.detail.clone(),
         })
         .collect();
+    let mut warnings: Vec<String> = res.warnings.iter().map(|w| w.to_string()).collect();
+    // ── T2 steel torsion (elastic, partial) + combined von Mises ──
+    let s_na = if input.s_na > 0.0 { input.s_na } else { s_auto };
+    let yw = (input.dims.h / 2.0 - input.dims.tf).max(0.0);
+    let xw = (input.dims.b / 2.0 - input.dims.tw).max(0.0);
+    let mut tau_torsion = 0.0;
+    if input.t_knm != 0.0 {
+        match steel_torsion_shear(input.kind, &input.dims, input.t_knm * 1e6, input.j_mm4) {
+            Ok((tau, j)) => {
+                tau_torsion = tau;
+                let cap = input.t2.steel_torsion_k * fv;
+                checks.push(ToolboxCheck {
+                    label: "Steel torsion shear stress",
+                    clause: "elastic (partial)",
+                    ratio: tau / cap.max(1e-9),
+                    demand: tau,
+                    capacity: cap,
+                    detail: vec![
+                        ("T(kN·m)", input.t_knm.abs()),
+                        ("J(mm4)", j),
+                        ("tau(MPa)", tau),
+                    ],
+                });
+                warnings.push(
+                    "steel torsion: elastic St Venant/Bredt only, warping torsion not modelled (partial)"
+                        .to_string(),
+                );
+            }
+            Err(e) => warnings.push(format!("steel torsion not checked: {e}")),
+        }
+    }
+    if input.t_knm != 0.0
+        && tau_torsion > 0.0
+        && (input.n_kn != 0.0 || input.mx_knm != 0.0 || input.my_knm != 0.0 || input.v_kn != 0.0)
+    {
+        // Combined bending–shear–torsion at the web/flange junction
+        // (elastic von Mises, partial): σ from N/Mx/My, τ from
+        // transverse shear plus torsion (worst-sign addition).
+        let sigma = input.n_kn.abs() * 1e3 / a
+            + input.mx_knm.abs() * 1e6 * yw / ix
+            + input.my_knm.abs() * 1e6 * xw / iy;
+        let tau_v = if input.dims.tw > 0.0 && s_na > 0.0 {
+            input.v_kn.abs() * 1e3 * s_na / (ix * input.dims.tw)
+        } else {
+            0.0
+        };
+        let tau = tau_v + tau_torsion;
+        let seq = (sigma * sigma + 3.0 * tau * tau).sqrt();
+        let cap = input.t2.steel_eq_beta1_same * f;
+        checks.push(ToolboxCheck {
+            label: "Combined bending-shear-torsion (von Mises)",
+            clause: "6.1.5 style (partial)",
+            ratio: seq / cap.max(1e-9),
+            demand: seq,
+            capacity: cap,
+            detail: vec![
+                ("sigma(MPa)", sigma),
+                ("tau V(MPa)", tau_v),
+                ("tau T(MPa)", tau_torsion),
+                ("sigma_eq(MPa)", seq),
+            ],
+        });
+    }
+    // ── T2 steel web local compression (§6.1.4/§6.1.5, partial) ──
+    if input.local_f_kn != 0.0 {
+        if input.dims.tw <= 0.0 {
+            warnings.push("web local compression needs web thickness tw".to_string());
+        } else {
+            let hy = if input.local_hy_mm > 0.0 {
+                input.local_hy_mm
+            } else {
+                input.dims.tf
+            };
+            let lz = input.local_a_mm
+                + input.t2.steel_local_lz_hy * hy
+                + input.t2.steel_local_lz_hr * input.local_hr_mm;
+            let webs = if input.kind == gb50017::ShapeKind::Box {
+                2.0
+            } else {
+                1.0
+            };
+            let sigma_c = input.t2.steel_local_psi * input.local_f_kn.abs() * 1e3
+                / (webs * input.dims.tw * lz.max(1.0));
+            checks.push(ToolboxCheck {
+                label: "Web local compression",
+                clause: "6.1.4 (partial)",
+                ratio: sigma_c / f.max(1e-9),
+                demand: sigma_c,
+                capacity: f,
+                detail: vec![
+                    ("F(kN)", input.local_f_kn.abs()),
+                    ("lz(mm)", lz),
+                    ("sigma_c(MPa)", sigma_c),
+                ],
+            });
+            if input.mx_knm != 0.0 || input.v_kn != 0.0 || input.n_kn != 0.0 {
+                // §6.1.5 converted stress at the web calculation
+                // height edge: σ tensile +, σc compressive −.
+                let sigma = input.n_kn * 1e3 / a + input.mx_knm.abs() * 1e6 * yw / ix;
+                let sc = -sigma_c;
+                let tau_v = if s_na > 0.0 {
+                    input.v_kn.abs() * 1e3 * s_na / (ix * input.dims.tw)
+                } else {
+                    0.0
+                };
+                let tau = tau_v + tau_torsion;
+                let seq = (sigma * sigma + sc * sc - sigma * sc + 3.0 * tau * tau)
+                    .max(0.0)
+                    .sqrt();
+                let beta1 = if sigma * sc < 0.0 {
+                    input.t2.steel_eq_beta1_opp
+                } else {
+                    input.t2.steel_eq_beta1_same
+                };
+                let cap = beta1 * f;
+                checks.push(ToolboxCheck {
+                    label: "Converted stress (sigma, tau, sigma_c)",
+                    clause: "6.1.5 (partial)",
+                    ratio: seq / cap.max(1e-9),
+                    demand: seq,
+                    capacity: cap,
+                    detail: vec![
+                        ("sigma(MPa)", sigma),
+                        ("sigma_c(MPa)", sc),
+                        ("tau(MPa)", tau),
+                        ("beta1", beta1),
+                    ],
+                });
+            }
+        }
+    }
     use gb50017::CheckKind as K;
     let by_kind = |kinds: &[K]| -> Option<ToolboxCheck> {
         let labels: Vec<&str> = kinds.iter().map(|k| k.label()).collect();
@@ -624,7 +1050,18 @@ pub fn check_steel(input: &SteelInput) -> Result<ToolboxResult, String> {
         ToolboxRow::Bending => (by_kind(&[K::BendingStrength]), ""),
         ToolboxRow::Shear => (by_kind(&[K::ShearStrength]), ""),
         ToolboxRow::Combined => {
-            if input.n_kn != 0.0 && (input.mx_knm != 0.0 || input.my_knm != 0.0) {
+            if input.t_knm != 0.0 {
+                (
+                    governing_of(
+                        &checks,
+                        &[
+                            K::CombinedStrength.label(),
+                            "Combined bending-shear-torsion (von Mises)",
+                        ],
+                    ),
+                    "bending-shear-torsion von Mises partial; warping not modelled",
+                )
+            } else if input.n_kn != 0.0 && (input.mx_knm != 0.0 || input.my_knm != 0.0) {
                 (by_kind(&[K::CombinedStrength]), "")
             } else {
                 (None, "enter both axial force and moment to check")
@@ -651,11 +1088,38 @@ pub fn check_steel(input: &SteelInput) -> Result<ToolboxResult, String> {
                 (None, "enter the actual deflection ratio δ/L to check")
             }
         }
+        ToolboxRow::Torsion => {
+            if input.t_knm != 0.0 {
+                (
+                    governing_of(&checks, &["Steel torsion shear stress"]),
+                    "elastic torsion partial; warping not modelled",
+                )
+            } else {
+                (None, "enter torque T to check")
+            }
+        }
+        ToolboxRow::Punching => (None, "not applicable to steel members"),
+        ToolboxRow::LocalBearing => {
+            if input.local_f_kn != 0.0 {
+                (
+                    governing_of(
+                        &checks,
+                        &[
+                            "Web local compression",
+                            "Converted stress (sigma, tau, sigma_c)",
+                        ],
+                    ),
+                    "web local compression partial; lz simplified form",
+                )
+            } else {
+                (None, "enter local load F to check")
+            }
+        }
     });
     Ok(ToolboxResult {
         system: "GB 50017-2017 steel",
         input_echo: format!(
-            "{} section h={:.0} b={:.0} tw={:.0} tf={:.0} mm, A={:.0} mm², Ix={:.3e} mm⁴, Iy={:.3e} mm⁴, Wx={:.3e} mm³, Wy={:.3e} mm³; {} t={:.0} mm, f={:.0} fv={:.0} fy={:.0} MPa, class {}; N={:.1} kN, Mx={:.1} kN·m, My={:.1} kN·m, V={:.1} kN; l0x={:.0} l0y={:.0} l1={:.0} mm",
+            "{} section h={:.0} b={:.0} tw={:.0} tf={:.0} mm, A={:.0} mm², Ix={:.3e} mm⁴, Iy={:.3e} mm⁴, Wx={:.3e} mm³, Wy={:.3e} mm³; {} t={:.0} mm, f={:.0} fv={:.0} fy={:.0} MPa, class {}; N={:.1} kN, Mx={:.1} kN·m, My={:.1} kN·m, V={:.1} kN, T={:.1} kN·m, local F={:.1} kN; l0x={:.0} l0y={:.0} l1={:.0} mm",
             input.kind.label(),
             input.dims.h,
             input.dims.b,
@@ -676,13 +1140,15 @@ pub fn check_steel(input: &SteelInput) -> Result<ToolboxResult, String> {
             input.mx_knm,
             input.my_knm,
             input.v_kn,
+            input.t_knm,
+            input.local_f_kn,
             input.l0x,
             input.l0y,
             input.l1,
         ),
         rows,
         checks,
-        warnings: res.warnings.iter().map(|w| w.to_string()).collect(),
+        warnings,
         material_status: grade.status,
     })
 }
@@ -690,7 +1156,8 @@ pub fn check_steel(input: &SteelInput) -> Result<ToolboxResult, String> {
 // ── RC (GB 50010) ────────────────────────────────────────────────────────
 
 /// RC toolbox input (mm / kN / kN·m / MPa).  Zero means "derive /
-/// code default" where documented.  No torsion input in T1.
+/// code default" where documented.  T2 adds torsion, punching
+/// and local-bearing inputs (0 = row not checked).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RcInput {
     pub kind: gb50010::ShapeKind,
@@ -733,7 +1200,45 @@ pub struct RcInput {
     /// Elastic deflection ratio denominator δ/L = 1/`defl_den`;
     /// 0 = no deflection check.
     pub defl_den: f64,
+    /// Torque (kN·m, magnitude).
+    pub t_knm: f64,
+    /// Torsion longitudinal area Astl (mm²); 0 = As + As'.
+    pub astl: f64,
+    /// Torsion single-leg stirrup Ast1/s (mm²/mm); 0 = Av/s / 2
+    /// (used for ζ; superposition allocation uses total Av/s).
+    pub ast1_s: f64,
+    /// Punching force Fl (kN); 0 = no punching check.
+    pub punch_fl_kn: f64,
+    /// Punching column / loaded area cx × cy (mm).
+    pub punch_cx: f64,
+    pub punch_cy: f64,
+    /// Slab thickness h (mm) and effective depth h0 (0 = h − 40).
+    pub punch_h: f64,
+    pub punch_h0: f64,
+    /// Column position: 0 interior, 1 edge, 2 corner.
+    pub punch_pos: u8,
+    /// Total punching stirrup area Asv crossing the critical
+    /// section (mm²).
+    pub punch_asv: f64,
+    /// Unbalanced moment (kN·m); only via the editable
+    /// punching_moment_k coefficient (0 = not modelled, warned).
+    pub punch_m_knm: f64,
+    /// Local bearing force Fl (kN); 0 = no local-bearing check.
+    pub local_fl_kn: f64,
+    /// Local loaded area Al (mm²) and net area Aln (0 = Al).
+    pub local_al: f64,
+    pub local_aln: f64,
+    /// Calculation base area Ab (mm², §6.6.2 concentric rule).
+    pub local_ab: f64,
+    /// Indirect-reinforcement core area Acor (mm²); 0 = none.
+    pub local_acor: f64,
+    /// Indirect reinforcement volumetric ratio ρv (fraction).
+    pub local_rho_v: f64,
+    /// Indirect reinforcement fy (MPa); 0 = stirrup fyv.
+    pub local_fy: f64,
     pub coeff: gb50010::Coefficients,
+    pub punching_coeff: plate_rc::Coefficients,
+    pub t2: T2Coefficients,
 }
 
 impl Default for RcInput {
@@ -771,7 +1276,27 @@ impl Default for RcInput {
             mq_knm: 120.0,
             mk_knm: 0.0,
             defl_den: 0.0,
+            t_knm: 0.0,
+            astl: 0.0,
+            ast1_s: 0.0,
+            punch_fl_kn: 0.0,
+            punch_cx: 400.0,
+            punch_cy: 400.0,
+            punch_h: 250.0,
+            punch_h0: 0.0,
+            punch_pos: 0,
+            punch_asv: 0.0,
+            punch_m_knm: 0.0,
+            local_fl_kn: 0.0,
+            local_al: 90000.0,
+            local_aln: 0.0,
+            local_ab: 360000.0,
+            local_acor: 0.0,
+            local_rho_v: 0.0,
+            local_fy: 0.0,
             coeff: gb50010::Coefficients::default(),
+            punching_coeff: plate_rc::Coefficients::default(),
+            t2: T2Coefficients::default(),
         }
     }
 }
@@ -857,8 +1382,12 @@ pub fn check_rc(input: &RcInput) -> Result<ToolboxResult, String> {
         as_bot: input.as_bot,
         as_top: input.as_top,
         av_s: input.av_s,
-        ast1_s: input.av_s / 2.0,
-        astl: 0.0,
+        ast1_s: if input.ast1_s > 0.0 {
+            input.ast1_s
+        } else {
+            input.av_s / 2.0
+        },
+        astl: input.astl,
         cover: input.cover,
         a_s: input.a_s,
         a_s_top: input.a_s_top,
@@ -874,7 +1403,7 @@ pub fn check_rc(input: &RcInput) -> Result<ToolboxResult, String> {
         n: input.n_kn * 1e3,
         m: input.m_knm * 1e6,
         v: input.v_kn * 1e3,
-        t: 0.0,
+        t: input.t_knm * 1e6,
     };
     let has_service = input.nq_kn != 0.0 || input.mq_knm != 0.0;
     let svc = if has_service {
@@ -892,7 +1421,144 @@ pub fn check_rc(input: &RcInput) -> Result<ToolboxResult, String> {
         None
     };
     let res = gb50010::check_member(&sec, &mat, &par, &fc, None, svc.as_ref(), &input.coeff);
-    let checks: Vec<ToolboxCheck> = res
+    let mut warnings: Vec<String> = res.warnings.iter().map(|w| w.to_string()).collect();
+    let mut extra_checks: Vec<ToolboxCheck> = Vec::new();
+    // ── T2 punching (§6.5 form via plate_rc, partial) ──
+    if input.punch_fl_kn != 0.0 {
+        positive("punching cx", input.punch_cx)?;
+        positive("punching cy", input.punch_cy)?;
+        positive("slab thickness h", input.punch_h)?;
+        let h0 = if input.punch_h0 > 0.0 {
+            input.punch_h0
+        } else {
+            input.punch_h - 40.0
+        };
+        positive("slab effective depth h0", h0)?;
+        let pos = match input.punch_pos {
+            0 => plate_rc::ColumnPosition::Interior,
+            1 => plate_rc::ColumnPosition::Edge,
+            2 => plate_rc::ColumnPosition::Corner,
+            _ => return Err("punching position must be interior/edge/corner".into()),
+        };
+        let pmat = plate_rc::Materials {
+            fcu_k: mat.fcu_k,
+            fc: mat.fc,
+            ft: mat.ft,
+            ftk: mat.ftk,
+            ec: mat.ec,
+            fy: mat.fy,
+            fy_c: mat.fy_c,
+            fyv: mat.fyv,
+            es: mat.es,
+            plain_bar: mat.plain_bar,
+        };
+        let r = plate_rc::punching(
+            &plate_rc::PunchingInput {
+                cx: input.punch_cx,
+                cy: input.punch_cy,
+                thickness: input.punch_h,
+                h0,
+                position: pos,
+                fl: input.punch_fl_kn.abs() * 1e3,
+                moment: input.punch_m_knm.abs() * 1e6,
+                asv: input.punch_asv.max(0.0),
+            },
+            &pmat,
+            &input.punching_coeff,
+        );
+        let cap = if input.punch_asv > 0.0 {
+            r.capacity_with_stirrups
+        } else {
+            r.capacity
+        };
+        extra_checks.push(ToolboxCheck {
+            label: "Punching shear",
+            clause: "6.5.1/6.5.3 (partial)",
+            ratio: r.ratio,
+            demand: r.demand,
+            capacity: cap,
+            detail: vec![
+                ("Fl(kN)", input.punch_fl_kn.abs()),
+                ("um(mm)", r.um),
+                ("eta", r.eta),
+                ("beta-h", r.beta_h),
+                ("cap no stirrup(kN)", r.capacity / 1e3),
+                ("section limit(kN)", r.section_limit / 1e3),
+            ],
+        });
+        if input.punch_m_knm != 0.0 && input.punching_coeff.punching_moment_k == 0.0 {
+            warnings.push(
+                "punching unbalanced moment entered but punching_moment_k = 0: moment transfer not modelled (partial)"
+                    .to_string(),
+            );
+        }
+    }
+    // ── T2 local bearing (§6.6.1/§6.6.3, partial) ──
+    if input.local_fl_kn != 0.0 {
+        positive("local area Al", input.local_al)?;
+        positive("local base area Ab", input.local_ab)?;
+        let al = input.local_al;
+        let aln = if input.local_aln > 0.0 {
+            input.local_aln
+        } else {
+            al
+        };
+        let beta_l = (input.local_ab / al).sqrt();
+        let beta_c = gb50010::beta_c(mat.fcu_k);
+        let beta_cor = if input.local_acor <= input.t2.rc_local_beta_cor_ratio * al {
+            1.0
+        } else {
+            (input.local_acor.min(input.local_ab) / al).sqrt()
+        };
+        let fy_ind = if input.local_fy > 0.0 {
+            input.local_fy
+        } else {
+            mat.fyv
+        };
+        let cap_section = input.t2.rc_local_section_k * beta_c * beta_l * mat.fc * aln;
+        let cap = input.t2.rc_local_k
+            * (beta_c * beta_l * mat.fc
+                + input.t2.rc_local_indirect_k
+                    * input.t2.rc_local_alpha
+                    * input.local_rho_v.max(0.0)
+                    * beta_cor
+                    * fy_ind)
+            * aln;
+        let fl = input.local_fl_kn.abs() * 1e3;
+        extra_checks.push(ToolboxCheck {
+            label: "Local bearing",
+            clause: "6.6.3 (partial)",
+            ratio: fl / cap.max(1.0),
+            demand: fl,
+            capacity: cap,
+            detail: vec![
+                ("Fl(kN)", input.local_fl_kn.abs()),
+                ("beta-l", beta_l),
+                ("beta-c", beta_c),
+                ("beta-cor", beta_cor),
+                ("rho-v", input.local_rho_v),
+            ],
+        });
+        extra_checks.push(ToolboxCheck {
+            label: "Local bearing section limit",
+            clause: "6.6.1 (partial)",
+            ratio: fl / cap_section.max(1.0),
+            demand: fl,
+            capacity: cap_section,
+            detail: vec![
+                ("Al(mm2)", al),
+                ("Aln(mm2)", aln),
+                ("Ab(mm2)", input.local_ab),
+            ],
+        });
+        if input.local_rho_v > 0.0 && input.local_acor <= 0.0 {
+            warnings.push(
+                "local bearing indirect reinforcement rho-v entered without Acor: beta-cor taken as 1.0 (partial)"
+                    .to_string(),
+            );
+        }
+    }
+    let mut checks: Vec<ToolboxCheck> = res
         .checks
         .iter()
         .map(|c| ToolboxCheck {
@@ -904,6 +1570,7 @@ pub fn check_rc(input: &RcInput) -> Result<ToolboxResult, String> {
             detail: c.detail.clone(),
         })
         .collect();
+    checks.extend(extra_checks);
     use gb50010::CheckKind as K;
     let by_kind = |kinds: &[K]| -> Option<ToolboxCheck> {
         let labels: Vec<&str> = kinds.iter().map(|k| k.label()).collect();
@@ -937,7 +1604,22 @@ pub fn check_rc(input: &RcInput) -> Result<ToolboxResult, String> {
             }
         }
         ToolboxRow::Shear => (by_kind(&[K::Shear, K::ShearSection]), ""),
-        ToolboxRow::Combined => (by_kind(&[K::EccentricCompression, K::EccentricTension]), ""),
+        ToolboxRow::Combined => {
+            if input.t_knm != 0.0 {
+                (
+                    by_kind(&[
+                        K::EccentricCompression,
+                        K::EccentricTension,
+                        K::Flexure,
+                        K::ShearTorsion,
+                        K::Torsion,
+                    ]),
+                    "bending-shear-torsion superposition partial (beta-t interaction)",
+                )
+            } else {
+                (by_kind(&[K::EccentricCompression, K::EccentricTension]), "")
+            }
+        }
         ToolboxRow::Stability => (
             by_kind(&[K::AxialCompression]),
             "φ stability of §6.2.15 (same check as axial compression); slenderness detailing in the full table",
@@ -965,11 +1647,41 @@ pub fn check_rc(input: &RcInput) -> Result<ToolboxResult, String> {
                 )
             }
         }
+        ToolboxRow::Torsion => {
+            if input.t_knm != 0.0 {
+                (
+                    by_kind(&[K::Torsion, K::ShearTorsion]),
+                    "shear-torsion beta-t interaction partial; stirrup superposition",
+                )
+            } else {
+                (None, "enter torque T to check")
+            }
+        }
+        ToolboxRow::Punching => {
+            if input.punch_fl_kn != 0.0 {
+                (
+                    governing_of(&checks, &["Punching shear"]),
+                    "punching coefficients partial; GUI-editable",
+                )
+            } else {
+                (None, "enter punching force Fl to check")
+            }
+        }
+        ToolboxRow::LocalBearing => {
+            if input.local_fl_kn != 0.0 {
+                (
+                    governing_of(&checks, &["Local bearing", "Local bearing section limit"]),
+                    "local bearing coefficients partial; GUI-editable",
+                )
+            } else {
+                (None, "enter local bearing force Fl to check")
+            }
+        }
     });
     Ok(ToolboxResult {
         system: "GB 50010-2010 RC",
         input_echo: format!(
-            "{} section b={:.0} h={:.0} mm; {} fc={:.1} ft={:.2} MPa, {} fy={:.0} MPa, stirrup fyv={:.0} MPa; As={:.0} As'={:.0} mm², Av/s={:.3} mm²/mm; N={:.1} kN, M={:.1} kN·m, V={:.1} kN; l0x={:.0} l0y={:.0} L={:.0} mm",
+            "{} section b={:.0} h={:.0} mm; {} fc={:.1} ft={:.2} MPa, {} fy={:.0} MPa, stirrup fyv={:.0} MPa; As={:.0} As'={:.0} mm², Av/s={:.3} mm²/mm; N={:.1} kN, M={:.1} kN·m, V={:.1} kN, T={:.1} kN·m, punch Fl={:.1} kN, local Fl={:.1} kN; l0x={:.0} l0y={:.0} L={:.0} mm",
             input.kind.label(),
             input.b,
             input.h,
@@ -985,13 +1697,16 @@ pub fn check_rc(input: &RcInput) -> Result<ToolboxResult, String> {
             input.n_kn,
             input.m_knm,
             input.v_kn,
+            input.t_knm,
+            input.punch_fl_kn,
+            input.local_fl_kn,
             input.l0x,
             input.l0y,
             input.length,
         ),
         rows,
         checks,
-        warnings: res.warnings.iter().map(|w| w.to_string()).collect(),
+        warnings,
         material_status: conc.status,
     })
 }

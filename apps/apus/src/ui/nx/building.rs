@@ -146,6 +146,7 @@ fn en_label(key: &str) -> &str {
         "punching_beta_h_800" => "Punching beta-h at h <= 800 mm",
         "punching_beta_h_2000" => "Punching beta-h at h >= 2000 mm",
         "punching_stirrup_k" => "Punching stirrup term k*fyv*Asv",
+        "punching_stirrup_conc_k" => "Punching concrete term with stirrups k*beta-h*ft*eta*um*h0",
         "punching_section_k" => "Punching section limit k*beta-h*ft*eta*um*h0",
         "punching_moment_k" => "Punching unbalanced-moment factor (0 = off)",
         "wall_axial_factor" => "Wall strip axial factor",

@@ -395,7 +395,7 @@ impl LegendOrientation {
 }
 
 /// Legend of one result mode (key e.g. `"displacement"`, `"plate:Mx"`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LegendSettings {
     /// Use the manual `[min, max]` instead of the automatic range; the
@@ -417,6 +417,30 @@ pub struct LegendSettings {
     pub offset_x: f32,
     /// Margin from the viewport top in points (PP1; stacking adds to it).
     pub offset_y: f32,
+    /// U4c2 legend linkage: union auto-range across the viewports
+    /// showing this field, injected at draw time so compared views
+    /// share one colour scale (decision 10, default on).  Transient:
+    /// never persisted, never part of equality / `is_default`, and a
+    /// user-locked manual range still wins over it.
+    #[serde(skip)]
+    pub linked_range: Option<(f64, f64)>,
+}
+
+impl PartialEq for LegendSettings {
+    fn eq(&self, other: &Self) -> bool {
+        // `linked_range` is a draw-time injection, not a setting.
+        self.manual == other.manual
+            && self.min == other.min
+            && self.max == other.max
+            && self.auto_divisions == other.auto_divisions
+            && self.divisions == other.divisions
+            && self.symmetric == other.symmetric
+            && self.out_of_range == other.out_of_range
+            && self.orientation == other.orientation
+            && self.length_px == other.length_px
+            && self.offset_x == other.offset_x
+            && self.offset_y == other.offset_y
+    }
 }
 
 impl Default for LegendSettings {
@@ -433,6 +457,7 @@ impl Default for LegendSettings {
             length_px: 260.0,
             offset_x: 24.0,
             offset_y: 16.0,
+            linked_range: None,
         }
     }
 }
@@ -464,10 +489,19 @@ impl LegendSettings {
     }
 
     /// Effective `[lo, hi]` for the automatic range `[auto_lo, auto_hi]`.
+    /// A user-locked manual range wins; otherwise the U4c2 linked
+    /// union range (when injected) replaces this view's own auto
+    /// range so compared viewports share one colour scale.
     pub fn range(&self, auto_lo: f64, auto_hi: f64) -> (f64, f64) {
         let (mut lo, mut hi) =
             if self.manual && self.min.is_finite() && self.max.is_finite() && self.max > self.min {
                 (self.min, self.max)
+            } else if let Some((llo, lhi)) = self.linked_range
+                && llo.is_finite()
+                && lhi.is_finite()
+                && lhi > llo
+            {
+                (llo, lhi)
             } else {
                 (auto_lo, auto_hi)
             };

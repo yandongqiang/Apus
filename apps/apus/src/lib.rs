@@ -15,6 +15,7 @@ pub mod camera;
 pub mod commands;
 pub mod display;
 pub mod hover;
+pub mod multiview;
 pub mod persistence;
 pub mod pinyin;
 pub mod post_viz;

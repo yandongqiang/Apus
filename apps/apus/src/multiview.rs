@@ -1,0 +1,423 @@
+//! Multi-viewport split tree + persisted layout (U4c1 presets,
+//! U4c2 free splitting + save / restore).  The drawing and state
+//! swapping live in the binary crate (`ui::multiview`); the tree
+//! and the settings-file form live here so `persistence` can carry
+//! them.
+
+use serde::{Deserialize, Serialize};
+
+use crate::camera::Camera3D;
+
+/// Preset viewport layouts (U4c1 P1).  Free splitting beyond the
+/// presets is the split tree below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewLayout {
+    #[default]
+    Single,
+    /// Two viewports side by side.
+    Two,
+    /// 2 × 2 grid.
+    Four,
+}
+
+impl ViewLayout {
+    pub const fn count(self) -> usize {
+        match self {
+            ViewLayout::Single => 1,
+            ViewLayout::Two => 2,
+            ViewLayout::Four => 4,
+        }
+    }
+
+    pub fn from_count(n: u8) -> Self {
+        match n {
+            2 => ViewLayout::Two,
+            4 => ViewLayout::Four,
+            _ => ViewLayout::Single,
+        }
+    }
+
+    /// The preset split tree (leaf = viewport index).
+    pub fn tree(self) -> SplitNode {
+        match self {
+            ViewLayout::Single => SplitNode::Leaf(0),
+            ViewLayout::Two => SplitNode::split(true, 0.5, SplitNode::Leaf(0), SplitNode::Leaf(1)),
+            ViewLayout::Four => SplitNode::split(
+                false,
+                0.5,
+                SplitNode::split(true, 0.5, SplitNode::Leaf(0), SplitNode::Leaf(1)),
+                SplitNode::split(true, 0.5, SplitNode::Leaf(2), SplitNode::Leaf(3)),
+            ),
+        }
+    }
+}
+
+/// Recursive viewport split tree (U4c2 free splitting).  A leaf is
+/// a viewport index; a split divides its rect vertically
+/// (`vertical`, side by side) or horizontally at fraction `frac`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SplitNode {
+    Leaf(usize),
+    Split {
+        vertical: bool,
+        frac: f32,
+        a: Box<SplitNode>,
+        b: Box<SplitNode>,
+    },
+}
+
+impl Default for SplitNode {
+    fn default() -> Self {
+        SplitNode::Leaf(0)
+    }
+}
+
+/// Splitter thickness (points) between viewports.
+pub const SPLITTER: f32 = 5.0;
+/// A viewport narrower than this still renders (legend / triad
+/// degrade), it just cannot be shrunk further by dragging.
+pub const MIN_VIEW: f32 = 120.0;
+
+impl SplitNode {
+    pub fn split(vertical: bool, frac: f32, a: SplitNode, b: SplitNode) -> Self {
+        SplitNode::Split {
+            vertical,
+            frac,
+            a: Box::new(a),
+            b: Box::new(b),
+        }
+    }
+
+    /// Leaf viewport indices in draw order.
+    pub fn leaves(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        self.collect_leaves(&mut out);
+        out
+    }
+
+    fn collect_leaves(&self, out: &mut Vec<usize>) {
+        match self {
+            SplitNode::Leaf(i) => out.push(*i),
+            SplitNode::Split { a, b, .. } => {
+                a.collect_leaves(out);
+                b.collect_leaves(out);
+            }
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        match self {
+            SplitNode::Leaf(_) => 1,
+            SplitNode::Split { a, b, .. } => a.count() + b.count(),
+        }
+    }
+
+    /// The preset this tree matches structurally (fractions
+    /// ignored), for the toolbar highlight; `None` = free split.
+    pub fn preset(&self) -> Option<ViewLayout> {
+        fn shape(n: &SplitNode) -> String {
+            match n {
+                SplitNode::Leaf(_) => "L".into(),
+                SplitNode::Split { vertical, a, b, .. } => {
+                    format!(
+                        "{}{}{}",
+                        if *vertical { "V" } else { "H" },
+                        shape(a),
+                        shape(b)
+                    )
+                }
+            }
+        }
+        [ViewLayout::Single, ViewLayout::Two, ViewLayout::Four]
+            .into_iter()
+            .find(|l| shape(&l.tree()) == shape(self))
+    }
+
+    /// Split leaf `idx` into itself + new leaf `new_idx`.
+    /// Returns `false` when `idx` is not a leaf.
+    pub fn split_leaf(&mut self, idx: usize, vertical: bool, new_idx: usize) -> bool {
+        match self {
+            SplitNode::Leaf(i) if *i == idx => {
+                *self = SplitNode::split(
+                    vertical,
+                    0.5,
+                    SplitNode::Leaf(idx),
+                    SplitNode::Leaf(new_idx),
+                );
+                true
+            }
+            SplitNode::Leaf(_) => false,
+            SplitNode::Split { a, b, .. } => {
+                a.split_leaf(idx, vertical, new_idx) || b.split_leaf(idx, vertical, new_idx)
+            }
+        }
+    }
+
+    /// Remove leaf `idx`, collapsing its parent split into the
+    /// sibling.  Returns `false` for the last remaining leaf.
+    pub fn remove_leaf(&mut self, idx: usize) -> bool {
+        match self {
+            SplitNode::Leaf(_) => false,
+            SplitNode::Split { a, b, .. } => {
+                if **a == SplitNode::Leaf(idx) {
+                    *self = (**b).clone();
+                    true
+                } else if **b == SplitNode::Leaf(idx) {
+                    *self = (**a).clone();
+                    true
+                } else {
+                    a.remove_leaf(idx) || b.remove_leaf(idx)
+                }
+            }
+        }
+    }
+
+    /// Leaf rects inside `rect` (splitter gaps excluded), in draw
+    /// order.  Fractions clamp so no viewport vanishes.
+    pub fn rects(&self, rect: egui::Rect, out: &mut Vec<(usize, egui::Rect)>) {
+        match self {
+            SplitNode::Leaf(i) => out.push((*i, rect)),
+            SplitNode::Split {
+                vertical,
+                frac,
+                a,
+                b,
+            } => {
+                let (ra, rb) = split_rect(rect, *vertical, *frac);
+                a.rects(ra, out);
+                b.rects(rb, out);
+            }
+        }
+    }
+
+    /// Splitter handles: `(path, vertical, handle rect)` where the
+    /// path is the child choices (`false` = a, `true` = b) from
+    /// the root to the split node.
+    pub fn splitters(
+        &self,
+        rect: egui::Rect,
+        path: &mut Vec<bool>,
+        out: &mut Vec<(Vec<bool>, bool, egui::Rect)>,
+    ) {
+        if let SplitNode::Split {
+            vertical,
+            frac,
+            a,
+            b,
+        } = self
+        {
+            let (ra, rb) = split_rect(rect, *vertical, *frac);
+            let handle = if *vertical {
+                egui::Rect::from_min_max(
+                    egui::pos2(ra.max.x, rect.min.y),
+                    egui::pos2(ra.max.x + SPLITTER, rect.max.y),
+                )
+            } else {
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.min.x, ra.max.y),
+                    egui::pos2(rect.max.x, ra.max.y + SPLITTER),
+                )
+            };
+            out.push((path.clone(), *vertical, handle));
+            path.push(false);
+            a.splitters(ra, path, out);
+            path.pop();
+            path.push(true);
+            b.splitters(rb, path, out);
+            path.pop();
+        }
+    }
+
+    pub fn node_mut(&mut self, path: &[bool]) -> Option<&mut SplitNode> {
+        let mut cur = self;
+        for &go_b in path {
+            match cur {
+                SplitNode::Split { a, b, .. } => cur = if go_b { b } else { a },
+                SplitNode::Leaf(_) => return None,
+            }
+        }
+        Some(cur)
+    }
+
+    /// Rect of the split node at `path` inside `rect`.
+    pub fn node_rect(&self, rect: egui::Rect, path: &[bool]) -> egui::Rect {
+        let mut cur = self;
+        let mut r = rect;
+        for &go_b in path {
+            match cur {
+                SplitNode::Split {
+                    vertical,
+                    frac,
+                    a,
+                    b,
+                } => {
+                    let (ra, rb) = split_rect(r, *vertical, *frac);
+                    if go_b {
+                        cur = b;
+                        r = rb;
+                    } else {
+                        cur = a;
+                        r = ra;
+                    }
+                }
+                SplitNode::Leaf(_) => break,
+            }
+        }
+        r
+    }
+
+    /// Validate a restored tree: 1..=`max` leaves, unique indices
+    /// below `n_views`.
+    pub fn is_valid(&self, n_views: usize, max: usize) -> bool {
+        let leaves = self.leaves();
+        if leaves.is_empty() || leaves.len() > max.max(1) {
+            return false;
+        }
+        let mut seen = std::collections::HashSet::new();
+        leaves.iter().all(|&i| i < n_views && seen.insert(i))
+    }
+}
+
+fn clamp_frac(f: f32, total: f32) -> f32 {
+    let lo = ((MIN_VIEW + SPLITTER) / total.max(1.0)).min(0.45);
+    if f.is_finite() {
+        f.clamp(lo, 1.0 - lo)
+    } else {
+        0.5
+    }
+}
+
+/// Divide `rect` at `frac`, leaving a [`SPLITTER`] gap.
+pub fn split_rect(rect: egui::Rect, vertical: bool, frac: f32) -> (egui::Rect, egui::Rect) {
+    if vertical {
+        let x = rect.min.x + (rect.width() - SPLITTER) * clamp_frac(frac, rect.width());
+        (
+            egui::Rect::from_min_max(rect.min, egui::pos2(x, rect.max.y)),
+            egui::Rect::from_min_max(egui::pos2(x + SPLITTER, rect.min.y), rect.max),
+        )
+    } else {
+        let y = rect.min.y + (rect.height() - SPLITTER) * clamp_frac(frac, rect.height());
+        (
+            egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, y)),
+            egui::Rect::from_min_max(egui::pos2(rect.min.x, y + SPLITTER), rect.max),
+        )
+    }
+}
+
+/// Persisted multi-viewport layout (settings file, additive
+/// `"multiview"` key; absent = single viewport as before U4c2).
+/// Hidden-entity sets and the section cut are deliberately not
+/// persisted: entity IDs belong to one project and could hide the
+/// wrong entities in the next.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedMultiView {
+    pub tree: SplitNode,
+    pub active: usize,
+    pub views: Vec<SavedView>,
+}
+
+impl Default for SavedMultiView {
+    fn default() -> Self {
+        Self {
+            tree: SplitNode::Leaf(0),
+            active: 0,
+            views: vec![SavedView::default()],
+        }
+    }
+}
+
+impl SavedMultiView {
+    /// `None` when the saved data is unusable (hand-edited file):
+    /// the app then starts single-viewport instead of guessing.
+    pub fn sanitized(self) -> Option<Self> {
+        if self.views.is_empty() || self.views.len() > 8 {
+            return None;
+        }
+        if !self.tree.is_valid(self.views.len(), 8) {
+            return None;
+        }
+        if !self.tree.leaves().contains(&self.active) {
+            return None;
+        }
+        Some(Self {
+            tree: self.tree,
+            active: self.active,
+            views: self.views.into_iter().map(|v| v.sanitized()).collect(),
+        })
+    }
+}
+
+/// One viewport's persisted state (camera / display subset /
+/// result selection; see [`SavedMultiView`] for exclusions).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedView {
+    pub camera: structural_model::views::ViewState,
+    /// Result view mode by label (`Model` / `Deformed` / …).
+    pub mode: String,
+    pub deformation_scale: f64,
+    pub show_undeformed: bool,
+    pub show_grid: bool,
+    pub show_node_labels: bool,
+    pub show_element_labels: bool,
+    pub show_diagrams: bool,
+    pub diagram_axial: bool,
+    pub diagram_shear: bool,
+    pub diagram_moment: bool,
+    pub diagram_scale: f64,
+    pub diagram_all_members: bool,
+    pub plate_show: bool,
+    /// Plate contour component by label, if on.
+    pub plate_contour: Option<String>,
+    pub plate_free_edges: bool,
+    pub solid_show: bool,
+    pub solid_contour: Option<String>,
+    pub solid_free_faces: bool,
+    /// Result selection kind code (`ActiveResult::code`) + id.
+    pub result_kind: String,
+    pub result_id: u32,
+}
+
+impl Default for SavedView {
+    fn default() -> Self {
+        Self {
+            camera: Camera3D::default().state(),
+            mode: "Model".into(),
+            deformation_scale: 100.0,
+            show_undeformed: true,
+            show_grid: true,
+            show_node_labels: true,
+            show_element_labels: false,
+            show_diagrams: false,
+            diagram_axial: true,
+            diagram_shear: true,
+            diagram_moment: true,
+            diagram_scale: 1.0,
+            diagram_all_members: false,
+            plate_show: true,
+            plate_contour: None,
+            plate_free_edges: false,
+            solid_show: true,
+            solid_contour: None,
+            solid_free_faces: false,
+            result_kind: "case".into(),
+            result_id: 0,
+        }
+    }
+}
+
+impl SavedView {
+    pub fn sanitized(mut self) -> Self {
+        if !self.camera.is_valid() {
+            self.camera = Camera3D::default().state();
+        }
+        if !self.deformation_scale.is_finite() || self.deformation_scale < 0.0 {
+            self.deformation_scale = 100.0;
+        }
+        if !self.diagram_scale.is_finite() || self.diagram_scale <= 0.0 {
+            self.diagram_scale = 1.0;
+        }
+        self
+    }
+}

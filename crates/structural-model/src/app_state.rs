@@ -184,6 +184,48 @@ pub enum ActiveResult {
     Nonlinear,
 }
 
+impl ActiveResult {
+    /// Stable string code (U4c2 per-viewport result selection is
+    /// persisted in the settings file by code, never by discriminant).
+    pub const fn code(self) -> &'static str {
+        match self {
+            ActiveResult::Case => "case",
+            ActiveResult::Combination => "combination",
+            ActiveResult::Mode => "mode",
+            ActiveResult::Buckling => "buckling",
+            ActiveResult::Spectrum => "spectrum",
+            ActiveResult::MovingMax => "moving_max",
+            ActiveResult::MovingMin => "moving_min",
+            ActiveResult::Tracer => "tracer",
+            ActiveResult::CombinationMin => "combination_min",
+            ActiveResult::Stage => "stage",
+            ActiveResult::CsCase => "cs_case",
+            ActiveResult::Nonlinear => "nonlinear",
+        }
+    }
+
+    /// Inverse of [`code`](Self::code); unknown codes (hand-edited
+    /// settings) fall back to `None` so the caller can use the
+    /// default case selection instead of guessing.
+    pub fn from_code(code: &str) -> Option<Self> {
+        Some(match code {
+            "case" => ActiveResult::Case,
+            "combination" => ActiveResult::Combination,
+            "mode" => ActiveResult::Mode,
+            "buckling" => ActiveResult::Buckling,
+            "spectrum" => ActiveResult::Spectrum,
+            "moving_max" => ActiveResult::MovingMax,
+            "moving_min" => ActiveResult::MovingMin,
+            "tracer" => ActiveResult::Tracer,
+            "combination_min" => ActiveResult::CombinationMin,
+            "stage" => ActiveResult::Stage,
+            "cs_case" => ActiveResult::CsCase,
+            "nonlinear" => ActiveResult::Nonlinear,
+            _ => return None,
+        })
+    }
+}
+
 /// Analysis result paired with the model revision and solver backend it was
 /// produced from.
 ///
@@ -741,6 +783,64 @@ impl Project {
     /// depending on [`active_result_kind`](Self::active_result_kind)).
     pub fn active_result_id(&self) -> LoadCaseId {
         self.active_result_id
+    }
+
+    /// `true` when the stored analysis actually contains the
+    /// `(kind, id)` result (U4c2 per-viewport selection validation:
+    /// a viewport whose result vanished in a re-solve falls back to
+    /// the active viewport's selection instead of drawing nothing).
+    /// A stage step counts as present when the step exists, even if
+    /// it is not the currently materialised `stage_display`.
+    pub fn has_result_selection(&self, kind: ActiveResult, id: LoadCaseId) -> bool {
+        let Some(a) = &self.analysis else {
+            return false;
+        };
+        if kind == ActiveResult::Stage {
+            return a
+                .stages
+                .as_ref()
+                .is_some_and(|s| s.step_result(id.0 as usize).is_some());
+        }
+        a.result_of(kind, id).is_some()
+    }
+
+    /// Exchange the displayed-result selection with a viewport's
+    /// parked selection (U4c2 result comparison): installs
+    /// `(kind, id)` as the displayed result, swaps the materialised
+    /// stage-display slot with `stage_slot` (each viewport owns its
+    /// slot, so two stage steps can show side by side), and returns
+    /// the previously displayed selection.  Calling it again with
+    /// the returned selection and the same slot restores the exact
+    /// previous state.
+    ///
+    /// Deliberately does **not** bump [`result_gen`](Self::result_gen):
+    /// the geometry-cache key already contains the result identity
+    /// (pointer + generation), so per-viewport draws keep stable
+    /// cache keys frame after frame instead of rebuilding geometry
+    /// on every swap.  A stage selection whose slot is empty (or
+    /// holds another step) materialises that step here.
+    pub fn exchange_result_selection(
+        &mut self,
+        kind: ActiveResult,
+        id: LoadCaseId,
+        stage_slot: &mut Option<(u32, FrameAnalysisResult3D)>,
+    ) -> (ActiveResult, LoadCaseId) {
+        let prev = (self.active_result_kind, self.active_result_id);
+        self.active_result_kind = kind;
+        self.active_result_id = id;
+        if let Some(a) = &mut self.analysis {
+            std::mem::swap(&mut a.stage_display, stage_slot);
+            if kind == ActiveResult::Stage
+                && a.stage_display.as_ref().map(|(s, _)| *s) != Some(id.0)
+            {
+                a.stage_display = a
+                    .stages
+                    .as_ref()
+                    .and_then(|s| s.step_result(id.0 as usize))
+                    .map(|r| (id.0, r));
+            }
+        }
+        prev
     }
 
     /// Select which **load case**'s results to display.

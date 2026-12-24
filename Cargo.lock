@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "apus"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "design-codes",
  "eframe",
@@ -835,7 +835,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "design-codes"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "section-properties",
  "serde",
@@ -2209,7 +2209,7 @@ dependencies = [
 
 [[package]]
 name = "nx-i18n"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "egui",
 ]
@@ -3471,7 +3471,7 @@ dependencies = [
 
 [[package]]
 name = "structural-analysis"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "design-codes",
  "section-properties",
@@ -3480,7 +3480,7 @@ dependencies = [
 
 [[package]]
 name = "structural-model"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "design-codes",
  "encoding_rs",

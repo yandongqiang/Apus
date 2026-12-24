@@ -2269,6 +2269,8 @@ mod tests {
                 length_px: 320.0,
                 offset_x: 40.0,
                 offset_y: 28.0,
+                // U4c2 transient linkage range is never persisted.
+                linked_range: Some((-99.0, 99.0)),
             },
         );
         // PP1 post-viz settings ride along; defaults stay unwritten.
@@ -2280,6 +2282,7 @@ mod tests {
         let json = serialize_project_full(&model, None, &views).unwrap();
         assert!(json.contains("\"views\""));
         assert!(json.contains("\"post_viz\""));
+        assert!(!json.contains("linked_range"), "transient range not saved");
         let back = deserialize_loaded_project(&json).unwrap();
         assert_eq!(back.views, views);
         assert_eq!(back.model.fingerprint(), model.fingerprint());

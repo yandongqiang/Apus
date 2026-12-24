@@ -1069,6 +1069,15 @@ fn mesh_key(inp: &GeomInputs<'_>) -> u64 {
         h.bool(l.manual);
         h.f64(l.min);
         h.f64(l.max);
+        // U4c2 legend linkage: the union range recolours the mesh.
+        match l.linked_range {
+            Some((lo, hi)) => {
+                h.u64(1);
+                h.f64(lo);
+                h.f64(hi);
+            }
+            None => h.u64(0),
+        }
         h.bool(l.auto_divisions);
         h.u64(l.divisions as u64);
         h.bool(l.symmetric);

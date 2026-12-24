@@ -880,6 +880,20 @@ pub struct ViewPrefs {
     /// U4c1 multi-viewport: render inactive viewports without MSAA /
     /// SSAO (default on; per-view GPU cost otherwise multiplies).
     pub inactive_view_degrade: bool,
+    /// U4c2 camera linkage: linked viewports follow the active
+    /// viewport's camera (orbit / pan / zoom / standard view /
+    /// named-view recall propagate).  Default **off** — the seeded
+    /// Iso | Top split would be overridden immediately otherwise;
+    /// turn it on for same-camera result comparison.
+    pub camera_link: bool,
+    /// U4c2 legend linkage (U4 decision 10): viewports showing the
+    /// same contour field share the union colour range so colours
+    /// stay comparable.  Default **on**; a user-locked manual
+    /// legend range still wins.
+    pub legend_link: bool,
+    /// U4c2 free splitting: maximum simultaneous viewports
+    /// (preset layouts use at most 4).  Default 8.
+    pub max_viewports: u32,
 }
 
 impl ViewPrefs {
@@ -913,6 +927,14 @@ impl ViewPrefs {
     pub const DEFAULT_BOX_LIVE_LIMIT: u32 = 20_000;
     /// Allowed live box-count limit range in the GUI.
     pub const BOX_LIVE_LIMIT_RANGE: std::ops::RangeInclusive<u32> = 0..=200_000;
+    /// Default camera-linkage state (off; see the field docs).
+    pub const DEFAULT_CAMERA_LINK: bool = false;
+    /// Default legend-linkage state (on; U4 decision 10).
+    pub const DEFAULT_LEGEND_LINK: bool = true;
+    /// Default maximum simultaneous viewports (free splitting).
+    pub const DEFAULT_MAX_VIEWPORTS: u32 = 8;
+    /// Allowed maximum-viewport range in the GUI.
+    pub const MAX_VIEWPORTS_RANGE: std::ops::RangeInclusive<u32> = 1..=8;
 
     /// Clamp out-of-range values from a hand-edited settings file.
     pub fn sanitized(self) -> Self {
@@ -925,6 +947,9 @@ impl ViewPrefs {
         }
         if !Self::BOX_LIVE_LIMIT_RANGE.contains(&v.box_live_limit) {
             v.box_live_limit = Self::DEFAULT_BOX_LIVE_LIMIT;
+        }
+        if !Self::MAX_VIEWPORTS_RANGE.contains(&v.max_viewports) {
+            v.max_viewports = Self::DEFAULT_MAX_VIEWPORTS;
         }
         v
     }
@@ -943,6 +968,9 @@ impl Default for ViewPrefs {
             hover_info: true,
             box_live_limit: Self::DEFAULT_BOX_LIVE_LIMIT,
             inactive_view_degrade: true,
+            camera_link: Self::DEFAULT_CAMERA_LINK,
+            legend_link: Self::DEFAULT_LEGEND_LINK,
+            max_viewports: Self::DEFAULT_MAX_VIEWPORTS,
         }
     }
 }

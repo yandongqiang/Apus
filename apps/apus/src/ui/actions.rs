@@ -47,6 +47,9 @@ impl ViewportApp {
         settings_path: std::path::PathBuf,
         settings_warning: Option<String>,
     ) -> Self {
+        // U4c2: saved multi-viewport layout (sanitised; invalid
+        // data starts single-viewport instead of guessing).
+        let saved_multiview = settings.multiview.clone().and_then(|m| m.sanitized());
         let mut messages = vec![AppMessage::info(tr(
             "Application started. Select a model from the browser.",
         ))];
@@ -56,7 +59,7 @@ impl ViewportApp {
                 "设置：{warning}"
             )));
         }
-        Self {
+        let mut app = Self {
             project: Project::empty(),
             scene: None,
             plate_scene: Default::default(),
@@ -71,7 +74,7 @@ impl ViewportApp {
                 ..Camera3D::default()
             },
             view_prefs: settings.view,
-            view_layout: Default::default(),
+            view_tree: Default::default(),
             views: vec![super::multiview::ViewState {
                 camera: Camera3D {
                     ortho: !settings.view.perspective,
@@ -81,9 +84,12 @@ impl ViewportApp {
                 display: ResultDisplayState::default(),
                 plate_display: Default::default(),
                 solid_display: Default::default(),
+                result: (apus::app_state::ActiveResult::Case, 0),
+                stage_slot: None,
             }],
             active_view: 0,
-            view_split: (0.5, 0.5),
+            legend_link_ranges: Default::default(),
+            legend_link_key: 0,
             view_render_id: 0,
             view_interactive: true,
             selected: SelectionSet::default(),
@@ -224,7 +230,11 @@ impl ViewportApp {
             autosave_fingerprint: None,
             recovery_offer: None,
             recovery_checked: false,
+        };
+        if let Some(saved) = saved_multiview {
+            app.restore_multiview(saved);
         }
+        app
     }
 
     /// Persist the current app settings (theme + window size) to disk.
@@ -259,6 +269,7 @@ impl ViewportApp {
             beam_load_templates: self.beam_load_templates.clone(),
             autosave: self.autosave_prefs,
             show_unimplemented: self.show_unimplemented,
+            multiview: self.saved_multiview(),
         };
         if let Err(e) = persistence::save_settings(&self.settings_path, &settings) {
             self.messages.push(AppMessage::warning(trf!(

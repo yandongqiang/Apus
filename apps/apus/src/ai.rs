@@ -2219,6 +2219,25 @@ pub enum AiCommand {
         #[serde(default)]
         on_error: Option<String>,
     },
+    /// Import MGT/MCT text (X1b): whole-model text through the same
+    /// importer as the GUI (incl. `*APUS-*` boundary extension
+    /// sections and FRAME-RLS spring values, partial).  Text only —
+    /// no file path is ever accepted.  `mode` defaults to `merge`
+    /// (renumbered append, boundary data merges for real);
+    /// `replace` must be explicit and discards the current model.
+    /// Preview-confirm + one undo, like every mutation.
+    ImportMgt {
+        /// MGT/MCT text.
+        text: String,
+        /// `merge` (default) or `replace`.
+        #[serde(default)]
+        mode: Option<String>,
+    },
+    /// Export summary query (X1b, auto-run): section/record counts,
+    /// byte size and the per-class not-carried warnings of an MGT
+    /// export.  Summary only — never the file text, never a file
+    /// write (saving stays a GUI action).
+    ExportMgt {},
     /// Create a structure group (round 3; construction stages
     /// activate groups by name).  Elements by id or batch `ref`.
     CreateStructureGroup {
@@ -2607,6 +2626,7 @@ impl AiCommand {
                 | AiCommand::QueryDesign { .. }
                 | AiCommand::QuerySanity { .. }
                 | AiCommand::ToolboxCheck { .. }
+                | AiCommand::ExportMgt {}
         )
     }
     pub fn op_name(&self) -> &'static str {
@@ -2645,6 +2665,8 @@ impl AiCommand {
             AiCommand::SetStoreyHeight { .. } => "set_storey_height",
             AiCommand::CopyStoreys { .. } => "copy_storeys",
             AiCommand::ImportTable { .. } => "import_table",
+            AiCommand::ImportMgt { .. } => "import_mgt",
+            AiCommand::ExportMgt {} => "export_mgt",
             AiCommand::CreateStructureGroup { .. } => "create_structure_group",
             AiCommand::CreateBoundaryGroup { .. } => "create_boundary_group",
             AiCommand::CreateLoadGroup { .. } => "create_load_group",
@@ -2840,6 +2862,8 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         "set_storey_height" => &["op", "storey_id", "name", "height_m", "mode"],
         "copy_storeys" => &["op", "storey_id", "name", "heights_m"],
         "import_table" => &["op", "template", "text", "unit_scale", "on_error"],
+        "import_mgt" => &["op", "text", "mode"],
+        "export_mgt" => &["op"],
         "create_structure_group" => &["op", "name", "elements"],
         "create_boundary_group" => &["op", "name", "nodes"],
         "create_load_group" => &["op", "name", "case_ids"],
@@ -3930,6 +3954,19 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 )),
             }
         }
+        AiCommand::ImportMgt { text, mode } => {
+            if text.trim().is_empty() || text.len() > 2_000_000 {
+                return Err(tr("import_mgt text must be 1–2000000 characters").to_string());
+            }
+            match mode.as_deref() {
+                None | Some("merge") | Some("replace") => Ok(()),
+                Some(other) => Err(trf!(
+                    "unknown import_mgt mode \"{other}\" (merge/replace)",
+                    "未知 import_mgt mode“{other}”（merge/replace）"
+                )),
+            }
+        }
+        AiCommand::ExportMgt {} => Ok(()),
         AiCommand::CreateStructureGroup { name, elements } => {
             check_group_name(name)?;
             check_id_list(elements.len())
@@ -6252,6 +6289,62 @@ pub fn apply_batch_with_mesh(
                         report.errors.len() - 10
                     ));
                 }
+            }
+            AiCommand::ImportMgt { text, mode } => {
+                // X1b: same importer as the GUI, on the batch clone;
+                // preview lines carry counts + coverage/warnings so
+                // the user confirms with the losses visible.
+                let (imported, report) = structural_model::mgt::import_mgt(text).map_err(step)?;
+                let replace = mode.as_deref() == Some("replace");
+                let mut warnings = report.warnings.clone();
+                if replace {
+                    m = imported;
+                } else {
+                    let merge_report = structural_model::mgt::merge_models(&mut m, &imported);
+                    warnings.extend(merge_report.warnings);
+                }
+                lines.push(trf!(
+                    "Import MGT ({}): {}",
+                    "导入 MGT（{}）：{}",
+                    if replace {
+                        tr("replace current model")
+                    } else {
+                        tr("merge into current model")
+                    },
+                    report.summary()
+                ));
+                for c in report
+                    .coverage
+                    .iter()
+                    .filter(|c| c.status != structural_model::mgt::CoverageStatus::Imported)
+                    .take(10)
+                {
+                    lines.push(format!(
+                        "  {}: {} record(s), {}{}",
+                        c.section,
+                        c.records,
+                        c.status.label(),
+                        if c.note.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", c.note)
+                        }
+                    ));
+                }
+                for w in warnings.iter().take(10) {
+                    lines.push(format!("  {w}"));
+                }
+                if warnings.len() > 10 {
+                    lines.push(trf!(
+                        "  … and {} more warning(s)",
+                        "  ……另有 {} 条警告",
+                        warnings.len() - 10
+                    ));
+                }
+            }
+            AiCommand::ExportMgt {} => {
+                queries.push(cmd.clone());
+                lines.push(tr("Query: MGT export summary").to_string());
             }
             AiCommand::CreateStructureGroup { name, elements } => {
                 let ids: Vec<u32> = elements
@@ -8821,8 +8914,43 @@ pub fn run_query(
             }
         }
         AiCommand::ToolboxCheck { .. } => toolbox_report(cmd).unwrap_or_else(|e| e),
+        AiCommand::ExportMgt {} => export_mgt_summary(model),
         _ => tr("Not a query command.").to_string(),
     }
+}
+
+/// `export_mgt` query answer (X1b): counts + warnings only, never
+/// the file text and never a file write.
+fn export_mgt_summary(model: &EditModel) -> String {
+    let (text, warnings) = structural_model::mgt::export_mgt(model);
+    let sections = text.lines().filter(|l| l.starts_with('*')).count();
+    let records = text
+        .lines()
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with(';') && !t.starts_with('*')
+        })
+        .count();
+    let mut out = trf!(
+        "MGT export summary: {} section(s), {} record(s), {} bytes. Saving the file is a GUI action; the text itself is not returned.",
+        "MGT 导出摘要：{} 个段、{} 条记录、{} 字节。保存文件请在界面操作；此处不返回文件文本。",
+        sections,
+        records,
+        text.len()
+    );
+    if warnings.is_empty() {
+        out.push_str(&tr("\nNo not-carried data: everything in the model travels in the export (boundary data in *APUS-* extension sections; semi-rigid springs as FRAME-RLS values, partial).").to_string());
+    } else {
+        out.push_str(&trf!(
+            "\n{} not-carried / partial warning(s):",
+            "\n{} 条未携带/partial 警告：",
+            warnings.len()
+        ));
+        for w in &warnings {
+            out.push_str(&format!("\n- {w}"));
+        }
+    }
+    out
 }
 
 fn query_nodes(
@@ -9388,6 +9516,8 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - set_storey_height {{storey_id? or name?, height_m, mode?: \"this_and_above\" (default) | \"floor_only\"}}\n\
 - copy_storeys {{storey_id? or name?, heights_m: [one height per new storey, chained upward]}}\n\
 - import_table {{template: \"nodes\"|\"elements\", text: CSV/TSV table text, unit_scale? (default 1, 0.001 = mm), on_error?: \"abort\" (default) | \"skip\"}} (nodes columns id?,x,y,z; elements columns id?,i,j,section?,material?,type? beam|column|truss; ids are model numbers, section/material by existing library name; DXF/IFC file import is GUI-only)\n\
+- import_mgt {{text: MGT/MCT text, mode?: \"merge\" (default, renumbered append incl. boundary data) | \"replace\" (explicit only, discards current model)}} (text only, no file path; preview shows counts + coverage/warnings; *APUS-* extension sections and FRAME-RLS spring values are partial-labelled — relay that)\n\
+- export_mgt {{}} (auto-run query: MGT export section/record counts, byte size and not-carried warnings only; never returns file text or writes a file)\n\
 - run_analysis {{kind?: \"static\" (default full analysis incl. modal/buckling/p_delta/stages when configured) | \"nonlinear\"}}\n\
 - query_results {{kind: \"displacements\"|\"reactions\"|\"forces\"|\"design_ratios\"|\"digest\", ids?, top_n?}} (digest = structured summary with NG list)\n\
 - create_structure_group {{name, elements: [ids/refs]}}, create_boundary_group {{name, nodes: [ids/refs]}}, create_load_group {{name, case_ids: [ids]}}\n\
@@ -10494,6 +10624,54 @@ mod tests {
             assert!(parse_batch_json(bad).is_err(), "{bad}");
         }
         assert!(system_prompt().contains("import_table"));
+    }
+
+    #[test]
+    fn import_export_mgt_commands() {
+        // X1b: import_mgt merge (default) / replace (explicit),
+        // text only; export_mgt is an auto-run summary query.
+        let model = fixture_model();
+        let before = model.n_nodes();
+        let mgt = "*UNIT\n   N, M, KJ, C\n*NODE\n   1, 0, 0, 0\n   2, 5, 0, 0\n*MATERIAL\n   1, STEEL, Q235, 206000000000, 0.3, 0.000012, 7850, 79000000000, 235000000\n*SECTION\n   1, VALUE, S1\n   0.01, 0.005, 0.005, 0.000001, 0.0001, 0.0001, 0.3, 0.2\n*ELEMENT\n   1, BEAM, 1, 1, 1, 2, 0, 0\n*APUS-POINT-SPRING\n   1, COMP-ONLY, 0, 0, 10000000, 0, 0, 0\n*ENDDATA\n";
+        let batch = parse_batch_json(&format!(
+            "{{\"commands\":[{{\"op\":\"import_mgt\",\"text\":{}}}]}}",
+            serde_json::to_string(mgt).unwrap()
+        ))
+        .unwrap();
+        assert!(batch.has_mutations());
+        let (m, out) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(m.n_nodes(), before + 2);
+        assert_eq!(m.boundary().point_springs.len(), 1);
+        assert!(
+            out.lines.iter().any(|l| l.contains("MGT")),
+            "{:?}",
+            out.lines
+        );
+        // Replace is explicit and discards the current model.
+        let batch = parse_batch_json(&format!(
+            "{{\"commands\":[{{\"op\":\"import_mgt\",\"mode\":\"replace\",\"text\":{}}}]}}",
+            serde_json::to_string(mgt).unwrap()
+        ))
+        .unwrap();
+        let (m2, _) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(m2.n_nodes(), 2);
+        // Strict schema: no path field, no unknown mode, no empty text.
+        for bad in [
+            r#"{"commands":[{"op":"import_mgt","text":"*NODE","path":"a.mgt"}]}"#,
+            r#"{"commands":[{"op":"import_mgt","text":"*NODE","mode":"overwrite"}]}"#,
+            r#"{"commands":[{"op":"import_mgt","text":""}]}"#,
+            r#"{"commands":[{"op":"export_mgt","path":"a.mgt"}]}"#,
+        ] {
+            assert!(parse_batch_json(bad).is_err(), "{bad}");
+        }
+        // export_mgt: query, summary only (no file text).
+        let batch = parse_batch_json(r#"{"commands":[{"op":"export_mgt"}]}"#).unwrap();
+        assert!(!batch.has_mutations());
+        let answer = run_query(&model, None, &[], &batch.commands[0]);
+        assert!(answer.contains("MGT"), "{answer}");
+        assert!(!answer.contains("*NODE"), "{answer}");
+        let prompt = system_prompt();
+        assert!(prompt.contains("import_mgt") && prompt.contains("export_mgt"));
     }
 
     #[test]

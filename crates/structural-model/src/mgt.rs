@@ -39,21 +39,25 @@
 //! tapered/PSC/user-dimension sections, stages, tendons and design
 //! data are not imported (export counts them in its warnings).
 //!
-//! Boundary springs/links (X1a): the real Civil dialect's spring /
+//! Boundary data (X1a/X1b): the real Civil dialect's spring /
 //! link / constraint sections have **no sample calibration** (the
 //! 9.6.5 sample has none), so point / general / surface / soil
-//! springs, elastic / rigid / general links, node local axes and
-//! the one-way iteration control travel in clearly marked **Apus
+//! springs, elastic / rigid / general links, node local axes, the
+//! one-way iteration control, linear constraints, beam end
+//! offsets, seismic devices, plate edge releases + plate kind and
+//! prescribed support values travel in clearly marked **Apus
 //! extension sections** (`*APUS-*`, not Civil NX dialect — other
 //! software should skip them; how Civil NX reacts to unknown
 //! sections is unverified).  That keeps Apus export → import
 //! lossless for those classes; a real Civil file's own spring/link
 //! sections are still unknown sections here and are reported
-//! skipped-unsupported in coverage, never guessed.  Linear
-//! constraints, end offsets, seismic devices, plate edge releases,
-//! thick-plate kind, prescribed support values and semi-rigid end
-//! springs are not carried yet (X1b) and are counted per class in
-//! the export warnings — nothing is dropped silently.  Export
+//! skipped-unsupported in coverage, never guessed.  Semi-rigid
+//! end springs travel in the real two-line `*FRAME-RLS` record
+//! (`bVALUE=YES` + rotational values, the only boundary record
+//! with sample header evidence) — **partial**: the sample values
+//! are all zero, so the value semantics (flagged rotational DOF =
+//! spring stiffness in force·length/rad) are uncalibrated and
+//! labelled as such on import/export.  Export
 //! still writes the documented subset below plus the extension
 //! sections (not the full real dialect); export → import
 //! round-trips losslessly for everything written (tested), and the
@@ -95,8 +99,23 @@
 //! *APUS-NODE-AXES       ; node, alpha_x, alpha_y, alpha_z (degrees)
 //! *APUS-ONE-WAY-CONTROL ; enabled, max_iterations, tolerance,
 //!                       ;   slack_factor, disp_band (non-default only)
-//! *APUS-BOUNDARY-NEXT   ; next surface/soil/GL-property/GL numbers
+//! *APUS-BOUNDARY-NEXT   ; next surface/soil/GL-property/GL/
+//!                       ;   linear-constraint numbers
+//! *APUS-LINEAR-CONSTRAINT ; id, slave_node, slave_dof, then
+//!                       ;   node, dof, coeff triples (dof = DX..RZ)
+//! *APUS-PLATE-RELEASE   ; plate, edge mask(4), THIN|THICK
+//! *APUS-SUPPORT-VALUE   ; node, mask(6), prescribed values (6)
+//! *APUS-END-OFFSET      ; member, ELEMENT|GLOBAL, i xyz, j xyz
+//! *APUS-SEISMIC-DEVICE  ; id, node_i, node_j, kind, k1, k2, qd, dy,
+//!                       ;   radius, mu, weight, c_damp, alpha_exp,
+//!                       ;   f_max, k_vertical, rot_factor,
+//!                       ;   design_disp, design_vel
 //! ```
+//!
+//! `*FRAME-RLS` with semi-rigid springs uses the real two-line
+//! record (`elem, YES, FLAG_I(7), Fx..Mz, warping` / `FLAG_J(7),
+//! values...`, partial — see above); pin-only members keep the
+//! subset mask record.
 //!
 //! Node / element numbers are exported as `id + 1` (Civil numbers from
 //! 1; our internal IDs may start at 0).  Import keeps the file numbers.
@@ -108,14 +127,15 @@ use std::collections::HashMap;
 use structural_analysis::FrameSection3D;
 
 use crate::boundary::{
-    BoundaryData, ElasticLink, GeneralLink, GeneralLinkKind, GeneralLinkProperty, GeneralSpring,
-    NodeAxes, OneWayControl, PointSpring, RigidLink, SoilSpringDef, SpringKind, SurfaceSpringDef,
-    SurfaceSpringDirection,
+    BoundaryData, DOF_NAMES, ElasticLink, EndOffset, GeneralLink, GeneralLinkKind,
+    GeneralLinkProperty, GeneralSpring, LinearConstraint, LinearConstraintTerm, NodeAxes,
+    OffsetCoord, OneWayControl, PointSpring, RigidLink, SeismicDevice, SoilSpringDef, SpringKind,
+    SurfaceSpringDef, SurfaceSpringDirection,
 };
 use crate::edit_model::{
-    ComboTerm, EditLoadCase, EditLoadCombination, EditMember, EditModel, EditNode, LoadCaseId,
-    MemberId, MemberPointLoad3D, MemberUniformLoad3D, NodalLoadSpec, NodeId, SupportSpec,
-    civil_nx_beta, civil_nx_ref_vec,
+    ComboTerm, EditLoadCase, EditLoadCombination, EditMember, EditModel, EditNode, EndFixity,
+    LoadCaseId, MemberId, MemberPointLoad3D, MemberUniformLoad3D, NodalLoadSpec, NodeId,
+    SupportSpec, civil_nx_beta, civil_nx_ref_vec,
 };
 use crate::plate::{EditPlate, PlateData, PlateKind, PlatePressure, PressureDir};
 use crate::properties::{
@@ -353,33 +373,16 @@ fn parse_mask6(tok: &str) -> Option<[bool; 6]> {
 }
 
 /// Warnings for model data the MGT subset + extension sections do
-/// not carry, counted per class (X1a: no silent loss — surface/soil
-/// springs, general-link properties, one-way control and thick
-/// plates used to vanish uncounted; the first four now travel in
-/// `*APUS-*` sections, thick plates are counted here).  Shared by
+/// not carry, counted per class (X1a/X1b: no silent loss — every
+/// boundary class now travels in `*APUS-*` sections or FRAME-RLS
+/// values; what remains is loads / setting blocks).  Shared by
 /// export and by merge (source data merge does not bring over).
 fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
     let mut warnings = Vec::new();
-    let b = model.boundary();
-    let mut boundary = |n: usize, what: &str| {
-        if n > 0 {
-            warnings.push(format!("{n} {what} not {verb} (partial)"));
-        }
-    };
-    boundary(b.linear_constraints.len(), "linear constraint(s)");
-    boundary(b.end_offsets.len(), "beam end offset(s)");
-    boundary(b.seismic_devices.len(), "seismic device(s)");
-    let thick = model
-        .plates()
-        .plates
-        .iter()
-        .filter(|p| p.kind == PlateKind::Thick)
-        .count();
-    if thick > 0 {
-        warnings.push(format!(
-            "{thick} thick (Mindlin) plate(s) {verb} as thin (subset carries no plate kind; partial)"
-        ));
-    }
+    // X1b: linear constraints, end offsets, seismic devices, plate
+    // edge releases / kind, prescribed support values and semi-rigid
+    // end springs are all carried now (extension sections /
+    // FRAME-RLS values), so they no longer warn here.
     let l = model.loads();
     let n_loads = l.trapezoids.len()
         + l.system_temps.len()
@@ -464,8 +467,8 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
          ; STLDCASE USE-STLD SELFWEIGHT CONLOAD BEAMLOAD LOADCOMB (export subset;\n\
          ; the importer also reads the real Civil NX 9.6.5 dialect).\n\
          ; *APUS-* sections are Apus extensions (not Civil NX dialect): boundary\n\
-         ; springs/links with no calibrated real-format record; other software\n\
-         ; should skip them.\n",
+         ; data with no calibrated real-format record; other software should\n\
+         ; skip them. Semi-rigid springs use FRAME-RLS values (partial).\n",
     );
     out.push_str("*VERSION\n   1.0\n");
     out.push_str("*UNIT    ; Force, Length, Heat, Temperature\n   N, M, KJ, C\n");
@@ -705,19 +708,8 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
             model.solids().solids.len()
         ));
     }
-    // B3c: plate edge releases have no calibrated record in the
-    // subset — count them instead of dropping silently.
-    let released_plates = model
-        .plates()
-        .plates
-        .iter()
-        .filter(|p| p.has_edge_releases())
-        .count();
-    if released_plates > 0 {
-        warnings.push(format!(
-            "{released_plates} plate(s) with edge releases exported as rigid edges (subset has no plate-release record; partial)"
-        ));
-    }
+    // X1b: plate edge releases + plate kind travel in
+    // *APUS-PLATE-RELEASE below.
     if !model.plates().pressures.is_empty() {
         warnings.push(format!(
             "{} plate pressure load(s) not exported (subset has no pressure record)",
@@ -725,64 +717,86 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
         ));
     }
 
-    // ── Supports.
-    let mut prescribed = 0usize;
+    // ── Supports (mask here; prescribed values in
+    // *APUS-SUPPORT-VALUE below, X1b).
     if !model.supports().is_empty() {
         out.push_str("*CONSTRAINT    ; node, mask, group\n");
         for (id, spec) in model.supports() {
             let mask: String = spec
                 .dofs()
                 .iter()
-                .map(|d| match d {
-                    Some(v) => {
-                        if *v != 0.0 {
-                            prescribed += 1;
-                        }
-                        '1'
-                    }
-                    None => '0',
-                })
+                .map(|d| if d.is_some() { '1' } else { '0' })
                 .collect();
             if mask != "000000" {
                 out.push_str(&format!("   {}, {mask}, \n", id.0 + 1));
             }
         }
     }
-    if prescribed > 0 {
-        warnings.push(format!(
-            "{prescribed} prescribed support displacement(s) exported as fixed (subset carries no values)"
-        ));
-    }
 
     // ── End releases (truss elements already imply full release).
-    // Semi-rigid springs have no calibrated real-format record yet
-    // (component order / units unverified), so they export as rigid
-    // at those DOFs with an explicit warning — never silently
-    // (B3a pitfall 7).
-    let spring_members = model
-        .members()
-        .iter()
-        .filter(|m| m.releases.iter().any(|r| r.is_spring()))
-        .count();
-    if spring_members > 0 {
-        warnings.push(format!(
-            "{spring_members} member(s) with semi-rigid end springs exported as rigid at the spring DOFs (spring values not written; MGT spring record uncalibrated, partial)"
-        ));
-    }
+    // X1b: semi-rigid springs use the real two-line FRAME-RLS
+    // record (bVALUE=YES + rotational values; sample header
+    // evidence only, value semantics uncalibrated — partial,
+    // warned once).  Pin-only members keep the subset mask record.
     let released: Vec<&EditMember> = model
         .members()
         .iter()
-        .filter(|m| m.releases.iter().any(|r| r.is_pin()) && !m.releases.iter().all(|r| r.is_pin()))
+        .filter(|m| {
+            m.releases.iter().any(|r| !r.is_rigid()) && !m.releases.iter().all(|r| r.is_pin())
+        })
         .collect();
     if !released.is_empty() {
-        out.push_str("*FRAME-RLS    ; elem, mask, group\n");
+        out.push_str(
+            "*FRAME-RLS    ; elem, mask, group (two-line YES record = spring values, partial)\n",
+        );
+        let mut spring_members = 0usize;
         for m in released {
-            let mask: String = m
-                .releases
-                .iter()
-                .map(|r| if r.is_pin() { '1' } else { '0' })
-                .collect();
-            out.push_str(&format!("   {}, {mask}, \n", m.id.0 + 1));
+            if m.releases.iter().any(|r| r.is_spring()) {
+                spring_members += 1;
+                // FLAG_I / FLAG_J are 7 chars (Fx Fy Fz Mx My Mz
+                // warping); translational + warping stay 0 (the
+                // model has no such releases).
+                let flag = |end: usize| -> String {
+                    let mut f = String::from("000");
+                    for k in 0..3 {
+                        f.push(if m.releases[end + k].is_rigid() {
+                            '0'
+                        } else {
+                            '1'
+                        });
+                    }
+                    f.push('0');
+                    f
+                };
+                let vals = |end: usize| -> String {
+                    let mut v: Vec<String> = vec!["0".into(), "0".into(), "0".into()];
+                    for k in 0..3 {
+                        v.push(num(m.releases[end + k].spring_stiffness()));
+                    }
+                    v.push("0".into());
+                    v.join(", ")
+                };
+                out.push_str(&format!(
+                    "   {}, YES, {}, {}\n   {}, {}, \n",
+                    m.id.0 + 1,
+                    flag(0),
+                    vals(0),
+                    flag(3),
+                    vals(3)
+                ));
+            } else {
+                let mask: String = m
+                    .releases
+                    .iter()
+                    .map(|r| if r.is_pin() { '1' } else { '0' })
+                    .collect();
+                out.push_str(&format!("   {}, {mask}, \n", m.id.0 + 1));
+            }
+        }
+        if spring_members > 0 {
+            warnings.push(format!(
+                "{spring_members} member(s) with semi-rigid end springs exported as FRAME-RLS spring values (bVALUE=YES; value semantics uncalibrated against a real Civil sample, partial)"
+            ));
         }
     }
 
@@ -1026,18 +1040,141 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
             num(c.disp_band)
         ));
     }
+    // ── X1b extension sections: linear constraints, plate edge
+    // releases + kind, prescribed support values, end offsets,
+    // seismic devices.
+    if !b.linear_constraints.is_empty() {
+        out.push_str(
+            "*APUS-LINEAR-CONSTRAINT    ; id, slave_node, slave_dof, node, dof, coeff, ...\n",
+        );
+        for c in &b.linear_constraints {
+            let mut fields = vec![
+                c.id.to_string(),
+                (c.slave_node + 1).to_string(),
+                DOF_NAMES[c.slave_dof].to_string(),
+            ];
+            for t in &c.terms {
+                fields.push((t.node + 1).to_string());
+                fields.push(DOF_NAMES[t.dof].to_string());
+                fields.push(num(t.coeff));
+            }
+            out.push_str(&format!("   {}\n", fields.join(", ")));
+        }
+    }
+    let plate_ext: Vec<&EditPlate> = model
+        .plates()
+        .plates
+        .iter()
+        .filter(|p| p.has_edge_releases() || p.kind == PlateKind::Thick)
+        .collect();
+    if !plate_ext.is_empty() {
+        out.push_str("*APUS-PLATE-RELEASE    ; plate, edge mask(4), THIN|THICK\n");
+        for p in plate_ext {
+            let mask: String = p
+                .edge_releases
+                .iter()
+                .map(|r| if *r { '1' } else { '0' })
+                .collect();
+            let kind = match p.kind {
+                PlateKind::Thin => "THIN",
+                PlateKind::Thick => "THICK",
+            };
+            out.push_str(&format!("   {}, {mask}, {kind}\n", p.id + 1));
+        }
+    }
+    let prescribed: Vec<_> = model
+        .supports()
+        .iter()
+        .filter(|(_, spec)| {
+            spec.dofs()
+                .iter()
+                .any(|d| matches!(d, Some(v) if *v != 0.0))
+        })
+        .collect();
+    if !prescribed.is_empty() {
+        out.push_str("*APUS-SUPPORT-VALUE    ; node, mask(6), prescribed values (6)\n");
+        for (id, spec) in prescribed {
+            let mask: String = spec
+                .dofs()
+                .iter()
+                .map(|d| if d.is_some() { '1' } else { '0' })
+                .collect();
+            let vals: Vec<String> = spec.dofs().iter().map(|d| num(d.unwrap_or(0.0))).collect();
+            out.push_str(&format!("   {}, {mask}, {}\n", id.0 + 1, vals.join(", ")));
+        }
+    }
+    if !b.end_offsets.is_empty() {
+        out.push_str(
+            "*APUS-END-OFFSET    ; member, ELEMENT|GLOBAL, i_x, i_y, i_z, j_x, j_y, j_z\n",
+        );
+        for o in &b.end_offsets {
+            let coord = match o.coord {
+                OffsetCoord::Element => "ELEMENT",
+                OffsetCoord::Global => "GLOBAL",
+            };
+            out.push_str(&format!(
+                "   {}, {coord}, {}, {}, {}, {}, {}, {}\n",
+                o.member + 1,
+                num(o.i[0]),
+                num(o.i[1]),
+                num(o.i[2]),
+                num(o.j[0]),
+                num(o.j[1]),
+                num(o.j[2])
+            ));
+        }
+    }
+    if !b.seismic_devices.is_empty() {
+        out.push_str(
+            "*APUS-SEISMIC-DEVICE    ; id, node_i, node_j, kind, k1, k2, qd, dy, radius, mu, weight, c_damp, alpha_exp, f_max, k_vertical, rot_factor, design_disp, design_vel\n",
+        );
+        for d in &b.seismic_devices {
+            let params = [
+                d.k1,
+                d.k2,
+                d.qd,
+                d.dy,
+                d.radius,
+                d.mu,
+                d.weight,
+                d.c_damp,
+                d.alpha_exp,
+                d.f_max,
+                d.k_vertical,
+                d.rot_factor,
+                d.design_disp,
+                d.design_vel,
+            ];
+            out.push_str(&format!(
+                "   {}, {}, {}, {}, {}\n",
+                d.id,
+                d.node_i + 1,
+                d.node_j + 1,
+                d.kind,
+                params
+                    .iter()
+                    .map(|v| num(*v))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
     if b.next_surface_spring_id != 0
         || b.next_soil_spring_id != 0
         || b.next_general_link_property_id != 0
         || b.next_general_link_id != 0
+        || b.next_linear_constraint_id != 0
     {
-        out.push_str("*APUS-BOUNDARY-NEXT    ; next surface, soil, GL-property, GL numbers\n");
+        out.push_str(
+            "*APUS-BOUNDARY-NEXT    ; next surface, soil, GL-property, GL, linear-constraint numbers\n",
+        );
         out.push_str(&format!(
-            "   {}, {}, {}, {}\n",
+            "   {}, {}, {}, {}, {}\n",
             b.next_surface_spring_id,
             b.next_soil_spring_id,
             b.next_general_link_property_id,
-            b.next_general_link_id
+            b.next_general_link_id,
+            b.next_linear_constraint_id
         ));
     }
     out.push_str("*ENDDATA\n");
@@ -1173,56 +1310,127 @@ fn inum(f: &[String], i: usize) -> Option<i64> {
     f.get(i).and_then(|s| s.parse::<i64>().ok())
 }
 
-/// Map Civil `FLAG_I`/`FLAG_J` masks (Fx Fy Fz Mx My Mz [warping]) to
-/// member rotational releases `[rx_i, ry_i, rz_i, rx_j, ry_j, rz_j]`.
-/// Translational / warping releases have no model counterpart: warned
+/// Map Civil `FLAG_I`/`FLAG_J` masks (Fx Fy Fz Mx My Mz [warping])
+/// plus the two-line record's values to member rotational fixity
+/// `[rx_i, ry_i, rz_i, rx_j, ry_j, rz_j]` (X1b).
+///
+/// Value semantics are **partial / uncalibrated**: the 9.6.5 sample
+/// header gives the fields but every value is zero, so a flagged
+/// rotational DOF with `bVALUE=YES` and a positive value is read
+/// as a semi-rigid spring of that stiffness (force·length/rad in
+/// file units); flagged with no/zero value is a pin.  Translational
+/// / warping releases and values have no model counterpart: warned
 /// once and marked partial, never silently dropped.
-fn release_flags(
+#[allow(clippy::too_many_arguments)]
+fn release_fixity(
     flag_i: &str,
+    vals_i: [f64; 7],
     flag_j: &str,
+    vals_j: [f64; 7],
+    bvalue: bool,
+    scales: &Scales,
     report: &mut ImportReport,
     warned: &mut std::collections::HashSet<String>,
-) -> [bool; 6] {
-    let mut rel = [false; 6];
-    for (end, flag) in [(0usize, flag_i), (3usize, flag_j)] {
+) -> [EndFixity; 6] {
+    let mut rel = [EndFixity::Rigid; 6];
+    for (end, flag, vals) in [(0usize, flag_i, vals_i), (3usize, flag_j, vals_j)] {
         let chars: Vec<char> = flag.chars().collect();
-        for (k, c) in chars.iter().enumerate() {
-            if *c != '1' {
-                continue;
-            }
+        for k in 0..7 {
+            let flagged = chars.get(k) == Some(&'1');
+            let v = vals[k];
             match k {
                 0..=2 => {
-                    warn_once(
-                        report,
-                        warned,
-                        "frame-rls-translational",
-                        "translational end release (Fx/Fy/Fz) unsupported, ignored (partial)"
-                            .into(),
-                    );
-                    coverage_partial(
-                        &mut report.coverage,
-                        "FRAME-RLS",
-                        "translational releases unsupported",
-                    );
+                    if flagged || (bvalue && v != 0.0) {
+                        warn_once(
+                            report,
+                            warned,
+                            "frame-rls-translational",
+                            "translational end release (Fx/Fy/Fz) unsupported, ignored (partial)"
+                                .into(),
+                        );
+                        coverage_partial(
+                            &mut report.coverage,
+                            "FRAME-RLS",
+                            "translational releases unsupported",
+                        );
+                    }
                 }
-                3..=5 => rel[end + (k - 3)] = true,
+                3..=5 => {
+                    if flagged {
+                        if bvalue && v > 0.0 {
+                            rel[end + (k - 3)] =
+                                EndFixity::Spring(v * scales.force * scales.length);
+                            warn_once(
+                                report,
+                                warned,
+                                "frame-rls-spring-values",
+                                "FRAME-RLS spring values read as semi-rigid stiffness (value semantics uncalibrated against a real Civil sample, partial)"
+                                    .into(),
+                            );
+                            coverage_partial(
+                                &mut report.coverage,
+                                "FRAME-RLS",
+                                "spring value semantics uncalibrated (partial)",
+                            );
+                        } else {
+                            if bvalue && v < 0.0 {
+                                warn_once(
+                                    report,
+                                    warned,
+                                    "frame-rls-negative-value",
+                                    "negative FRAME-RLS spring value read as fully released (partial)"
+                                        .into(),
+                                );
+                                coverage_partial(
+                                    &mut report.coverage,
+                                    "FRAME-RLS",
+                                    "negative spring value degraded to pin",
+                                );
+                            }
+                            rel[end + (k - 3)] = EndFixity::Pin;
+                        }
+                    } else if bvalue && v != 0.0 {
+                        warn_once(
+                            report,
+                            warned,
+                            "frame-rls-unflagged-value",
+                            "FRAME-RLS spring value on an unflagged DOF ignored, read as rigid (partial)"
+                                .into(),
+                        );
+                        coverage_partial(
+                            &mut report.coverage,
+                            "FRAME-RLS",
+                            "unflagged spring value ignored",
+                        );
+                    }
+                }
                 _ => {
-                    warn_once(
-                        report,
-                        warned,
-                        "frame-rls-warping",
-                        "warping end release unsupported, ignored (partial)".into(),
-                    );
-                    coverage_partial(
-                        &mut report.coverage,
-                        "FRAME-RLS",
-                        "warping release unsupported",
-                    );
+                    if flagged || (bvalue && v != 0.0) {
+                        warn_once(
+                            report,
+                            warned,
+                            "frame-rls-warping",
+                            "warping end release unsupported, ignored (partial)".into(),
+                        );
+                        coverage_partial(
+                            &mut report.coverage,
+                            "FRAME-RLS",
+                            "warping release unsupported",
+                        );
+                    }
                 }
             }
         }
     }
     rel
+}
+
+/// Parse a DOF token (`DX`..`RZ`, case-insensitive) for the
+/// `*APUS-LINEAR-CONSTRAINT` extension record.
+fn parse_dof(tok: &str) -> Option<usize> {
+    DOF_NAMES
+        .iter()
+        .position(|d| d.eq_ignore_ascii_case(tok.trim()))
 }
 
 fn warn_once(
@@ -1263,7 +1471,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     }
     let mut elems: Vec<RawElem> = Vec::new();
     let mut supports: Vec<(NodeId, SupportSpec)> = Vec::new();
-    let mut releases: HashMap<u32, [bool; 6]> = HashMap::new();
+    let mut releases: HashMap<u32, [EndFixity; 6]> = HashMap::new();
     let mut cases: Vec<EditLoadCase> = Vec::new();
     let mut case_by_name: HashMap<String, LoadCaseId> = HashMap::new();
     let mut nodal: Vec<(NodeId, NodalLoadSpec, LoadCaseId)> = Vec::new();
@@ -1274,8 +1482,12 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     // X1a Apus extension sections (boundary springs/links).
     let mut boundary = BoundaryData::default();
     let mut warned: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // Two-line *FRAME-RLS: (elem, FLAG_I) awaiting the FLAG_J line.
-    let mut pending_release: Option<(u32, String, bool)> = None;
+    // Two-line *FRAME-RLS: (elem, FLAG_I, values_I, bVALUE)
+    // awaiting the FLAG_J line.
+    let mut pending_release: Option<(u32, String, [f64; 7], bool)> = None;
+    // X1b extension data applied after assembly.
+    let mut support_values: Vec<(u32, [bool; 6], [f64; 6])> = Vec::new();
+    let mut plate_ext: HashMap<u32, ([bool; 4], PlateKind)> = HashMap::new();
     // Unsupported *SECTION type: swallow its continuation lines.
     let mut section_skip_rest = false;
     let mut current_case: Option<LoadCaseId> = None;
@@ -1321,13 +1533,22 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
             if kw != "LOADCOMB" {
                 pending_combo = None;
             }
-            if let Some((elem, flag_i, _)) = pending_release.take() {
+            if let Some((elem, flag_i, vals_i, bvalue)) = pending_release.take() {
                 report.warnings.push(format!(
                     "line {line_no}: *FRAME-RLS for element {elem} missing its FLAG_J line, J end read as unreleased"
                 ));
                 releases.insert(
                     elem,
-                    release_flags(&flag_i, "000000", &mut report, &mut warned),
+                    release_fixity(
+                        &flag_i,
+                        vals_i,
+                        "000000",
+                        [0.0; 7],
+                        bvalue,
+                        &scales,
+                        &mut report,
+                        &mut warned,
+                    ),
                 );
             }
             coverage_touch(&mut report.coverage, &kw);
@@ -1362,7 +1583,12 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 | "APUS-GENERAL-LINK"
                 | "APUS-NODE-AXES"
                 | "APUS-ONE-WAY-CONTROL"
-                | "APUS-BOUNDARY-NEXT" => {}
+                | "APUS-BOUNDARY-NEXT"
+                | "APUS-LINEAR-CONSTRAINT"
+                | "APUS-PLATE-RELEASE"
+                | "APUS-SUPPORT-VALUE"
+                | "APUS-END-OFFSET"
+                | "APUS-SEISMIC-DEVICE" => {}
                 _ if metadata_note(&kw).is_some() || partial_note(&kw).is_some() => {}
                 _ => {
                     if !unknown_sections.contains(&kw) {
@@ -1745,29 +1971,26 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 }
             }
             "FRAME-RLS" => {
-                if let Some((elem, flag_i, bvalue)) = pending_release.take() {
+                if let Some((elem, flag_i, vals_i, bvalue)) = pending_release.take() {
                     // FLAG_J line: mask, values...
                     let flag_j = f.first().map(|s| s.trim().to_string()).unwrap_or_default();
                     if !is_mask(&flag_j) {
                         return Err(err("*FRAME-RLS (FLAG_J line)"));
                     }
-                    // J-end spring values were previously unchecked
-                    // (B3a pitfall 7): same warn-and-degrade as I.
-                    if bvalue && (1..7).any(|i| fnum(&f, i).map(|v| v != 0.0).unwrap_or(false)) {
-                        warn_once(
-                            &mut report,
-                            &mut warned,
-                            "frame-rls-values",
-                            "end-release spring values ignored, read as fully released (partial)"
-                                .into(),
-                        );
-                        coverage_partial(
-                            &mut report.coverage,
-                            "FRAME-RLS",
-                            "release spring values ignored",
-                        );
+                    let mut vals_j = [0.0; 7];
+                    for (k, v) in vals_j.iter_mut().enumerate() {
+                        *v = fnum(&f, 1 + k).unwrap_or(0.0);
                     }
-                    let rel = release_flags(&flag_i, &flag_j, &mut report, &mut warned);
+                    let rel = release_fixity(
+                        &flag_i,
+                        vals_i,
+                        &flag_j,
+                        vals_j,
+                        bvalue,
+                        &scales,
+                        &mut report,
+                        &mut warned,
+                    );
                     releases.insert(elem, rel);
                 } else {
                     let elem = inum(&f, 0).ok_or_else(|| err("*FRAME-RLS"))?;
@@ -1779,30 +2002,21 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                         && f.get(2).map(|s| is_mask(s.trim())).unwrap_or(false)
                     {
                         // Real two-line record: elem, bVALUE, FLAG_I,
-                        // values... / FLAG_J, values...
-                        if f1 == "YES"
-                            && (3..9).any(|i| fnum(&f, i).map(|v| v != 0.0).unwrap_or(false))
-                        {
-                            warn_once(
-                                &mut report,
-                                &mut warned,
-                                "frame-rls-values",
-                                "end-release spring values ignored, read as fully released (partial)"
-                                    .into(),
-                            );
-                            coverage_partial(
-                                &mut report.coverage,
-                                "FRAME-RLS",
-                                "release spring values ignored",
-                            );
+                        // values... / FLAG_J, values...  Spring
+                        // values are read by release_fixity (X1b,
+                        // partial semantics).
+                        let mut vals_i = [0.0; 7];
+                        for (k, v) in vals_i.iter_mut().enumerate() {
+                            *v = fnum(&f, 3 + k).unwrap_or(0.0);
                         }
-                        pending_release = Some((elem as u32, f[2].trim().to_string(), f1 == "YES"));
+                        pending_release =
+                            Some((elem as u32, f[2].trim().to_string(), vals_i, f1 == "YES"));
                     } else {
                         // Export subset: elem, mask6, group.
                         let mask = f.get(1).cloned().unwrap_or_default();
-                        let mut rel = [false; 6];
+                        let mut rel = [EndFixity::Rigid; 6];
                         for (i, c) in mask.chars().take(6).enumerate() {
-                            rel[i] = c == '1';
+                            rel[i] = EndFixity::from_bool(c == '1');
                         }
                         releases.insert(elem as u32, rel);
                     }
@@ -2427,17 +2641,179 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 boundary.next_general_link_property_id =
                     get(2).ok_or_else(|| err("*APUS-BOUNDARY-NEXT"))?;
                 boundary.next_general_link_id = get(3).ok_or_else(|| err("*APUS-BOUNDARY-NEXT"))?;
+                // X1b fifth counter; X1a files have only four.
+                if let Some(v) = get(4) {
+                    boundary.next_linear_constraint_id = v;
+                }
+            }
+            "APUS-LINEAR-CONSTRAINT" => {
+                let mut f = f.clone();
+                while f.last().map(|t| t.trim().is_empty()).unwrap_or(false) {
+                    f.pop();
+                }
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-LINEAR-CONSTRAINT"))?;
+                let slave_node = inum(&f, 1)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-LINEAR-CONSTRAINT"))?;
+                let slave_dof = f
+                    .get(2)
+                    .and_then(|t| parse_dof(t))
+                    .ok_or_else(|| err("*APUS-LINEAR-CONSTRAINT slave dof"))?;
+                if f.len() < 6 || (f.len() - 3) % 3 != 0 {
+                    return Err(err("*APUS-LINEAR-CONSTRAINT terms"));
+                }
+                // Coefficient dimension: u_slave = sum coeff*u_term;
+                // a translational DOF carries the length unit, a
+                // rotational DOF is dimensionless (rad).
+                let dim = |dof: usize| if dof < 3 { scales.length } else { 1.0 };
+                let mut terms = Vec::new();
+                let mut i = 3;
+                while i < f.len() {
+                    let node = inum(&f, i)
+                        .filter(|n| *n >= 0)
+                        .ok_or_else(|| err("*APUS-LINEAR-CONSTRAINT term node"))?;
+                    let dof = f
+                        .get(i + 1)
+                        .and_then(|t| parse_dof(t))
+                        .ok_or_else(|| err("*APUS-LINEAR-CONSTRAINT term dof"))?;
+                    let coeff = fnum(&f, i + 2)
+                        .ok_or_else(|| err("*APUS-LINEAR-CONSTRAINT coeff"))?
+                        * dim(slave_dof)
+                        / dim(dof);
+                    terms.push(LinearConstraintTerm {
+                        node: node as u32,
+                        dof,
+                        coeff,
+                    });
+                    i += 3;
+                }
+                boundary.linear_constraints.push(LinearConstraint {
+                    id: id as u32,
+                    slave_node: slave_node as u32,
+                    slave_dof,
+                    terms,
+                });
+            }
+            "APUS-PLATE-RELEASE" => {
+                let plate = inum(&f, 0)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-PLATE-RELEASE"))?;
+                let mask = f.get(1).map(|t| t.trim().to_string()).unwrap_or_default();
+                if mask.len() != 4 || !mask.chars().all(|c| c == '0' || c == '1') {
+                    return Err(err("*APUS-PLATE-RELEASE mask"));
+                }
+                let mut edge_releases = [false; 4];
+                for (i, c) in mask.chars().enumerate() {
+                    edge_releases[i] = c == '1';
+                }
+                let kind = match f.get(2).map(|t| t.trim().to_ascii_uppercase()).as_deref() {
+                    Some("THIN") => PlateKind::Thin,
+                    Some("THICK") => PlateKind::Thick,
+                    _ => return Err(err("*APUS-PLATE-RELEASE kind")),
+                };
+                plate_ext.insert(plate as u32, (edge_releases, kind));
+            }
+            "APUS-SUPPORT-VALUE" => {
+                let node = inum(&f, 0)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-SUPPORT-VALUE"))?;
+                let mask = f
+                    .get(1)
+                    .and_then(|t| parse_mask6(t))
+                    .ok_or_else(|| err("*APUS-SUPPORT-VALUE mask"))?;
+                if !mask.iter().any(|m| *m) {
+                    return Err(err("*APUS-SUPPORT-VALUE mask"));
+                }
+                let mut vals = [0.0; 6];
+                for (i, v) in vals.iter_mut().enumerate() {
+                    *v = fnum(&f, 2 + i).ok_or_else(|| err("*APUS-SUPPORT-VALUE"))?
+                        * if i < 3 { scales.length } else { 1.0 };
+                }
+                support_values.push((node as u32, mask, vals));
+            }
+            "APUS-END-OFFSET" => {
+                let member = inum(&f, 0)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-END-OFFSET"))?;
+                let coord = match f.get(1).map(|t| t.trim().to_ascii_uppercase()).as_deref() {
+                    Some("ELEMENT") => OffsetCoord::Element,
+                    Some("GLOBAL") => OffsetCoord::Global,
+                    _ => return Err(err("*APUS-END-OFFSET coord")),
+                };
+                let mut ij = [0.0; 6];
+                for (i, v) in ij.iter_mut().enumerate() {
+                    *v = fnum(&f, 2 + i).ok_or_else(|| err("*APUS-END-OFFSET"))? * scales.length;
+                }
+                boundary.end_offsets.push(EndOffset {
+                    member: member as u32,
+                    coord,
+                    i: [ij[0], ij[1], ij[2]],
+                    j: [ij[3], ij[4], ij[5]],
+                });
+            }
+            "APUS-SEISMIC-DEVICE" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-SEISMIC-DEVICE"))?;
+                let ni = inum(&f, 1)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-SEISMIC-DEVICE"))?;
+                let nj = inum(&f, 2)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-SEISMIC-DEVICE"))?;
+                let kind = inum(&f, 3)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-SEISMIC-DEVICE kind"))?;
+                let mut raw = [0.0; 14];
+                for (i, v) in raw.iter_mut().enumerate() {
+                    *v = fnum(&f, 4 + i).ok_or_else(|| err("*APUS-SEISMIC-DEVICE"))?;
+                }
+                let (force, len) = (scales.force, scales.length);
+                boundary.seismic_devices.push(SeismicDevice {
+                    id: id as u32,
+                    node_i: ni as u32,
+                    node_j: nj as u32,
+                    kind: kind as usize,
+                    k1: raw[0] * force / len,
+                    k2: raw[1] * force / len,
+                    qd: raw[2] * force,
+                    dy: raw[3] * len,
+                    radius: raw[4] * len,
+                    mu: raw[5],
+                    weight: raw[6] * force,
+                    // C in force/(length/s)^alpha.
+                    c_damp: raw[7] * force / len.powf(raw[8]),
+                    alpha_exp: raw[8],
+                    f_max: raw[9] * force,
+                    k_vertical: raw[10] * force / len,
+                    // rot_factor: kr = kh * rot_factor, so it
+                    // carries length^2.
+                    rot_factor: raw[11] * len * len,
+                    design_disp: raw[12] * len,
+                    design_vel: raw[13] * len,
+                });
             }
             _ => {} // unknown section: skipped, warned once below
         }
     }
-    if let Some((elem, flag_i, _)) = pending_release.take() {
+    if let Some((elem, flag_i, vals_i, bvalue)) = pending_release.take() {
         report.warnings.push(format!(
             "*FRAME-RLS for element {elem} missing its FLAG_J line, J end read as unreleased"
         ));
         releases.insert(
             elem,
-            release_flags(&flag_i, "000000", &mut report, &mut warned),
+            release_fixity(
+                &flag_i,
+                vals_i,
+                "000000",
+                [0.0; 7],
+                bvalue,
+                &scales,
+                &mut report,
+                &mut warned,
+            ),
         );
     }
     for kw in unknown_sections {
@@ -2478,6 +2854,38 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     supports.reverse();
     supports.retain(|(id, _)| sup_seen.insert(id.0));
     supports.reverse();
+    // X1b prescribed support values: later records win per node;
+    // masked DOFs take the value, unmasked keep the *CONSTRAINT
+    // state (a value record alone also constrains its masked DOFs).
+    {
+        let mut seen = std::collections::HashSet::new();
+        support_values.reverse();
+        support_values.retain(|(n, _, _)| seen.insert(*n));
+        support_values.reverse();
+        for (node, mask, vals) in &support_values {
+            let entry = supports.iter_mut().find(|(id, _)| id.0 == *node);
+            match entry {
+                Some((_, spec)) => {
+                    let mut dofs = spec.dofs();
+                    for i in 0..6 {
+                        if mask[i] {
+                            dofs[i] = Some(vals[i]);
+                        }
+                    }
+                    *spec = SupportSpec::custom(dofs);
+                }
+                None => {
+                    let mut dofs = [None; 6];
+                    for i in 0..6 {
+                        if mask[i] {
+                            dofs[i] = Some(vals[i]);
+                        }
+                    }
+                    supports.push((NodeId(*node), SupportSpec::custom(dofs)));
+                }
+            }
+        }
+    }
     let mut load_seen = std::collections::HashSet::new();
     nodal.reverse();
     nodal.retain(|(id, _, c)| load_seen.insert((id.0, c.0)));
@@ -2540,10 +2948,9 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     releases
                         .get(&e.id)
                         .copied()
-                        .unwrap_or([false; 6])
-                        .map(crate::edit_model::EndFixity::from_bool)
+                        .unwrap_or([EndFixity::Rigid; 6])
                 } else {
-                    [crate::edit_model::EndFixity::Pin; 6]
+                    [EndFixity::Pin; 6]
                 };
                 members.push(EditMember {
                     id: MemberId(e.id),
@@ -2568,13 +2975,17 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     ));
                     0.2
                 });
+                let (edge_releases, kind) = plate_ext
+                    .get(&e.id)
+                    .copied()
+                    .unwrap_or(([false; 4], PlateKind::Thin));
                 plates.push(EditPlate {
                     id: e.id,
                     nodes: e.nodes.clone(),
                     thickness,
                     material: (e.mat != 0).then_some(e.mat),
-                    kind: Default::default(),
-                    edge_releases: [false; 4],
+                    kind,
+                    edge_releases,
                 });
             }
             other => {
@@ -2649,6 +3060,9 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     dedup(&mut boundary.soil_springs, |d| d.id);
     dedup(&mut boundary.general_link_properties, |p| p.id);
     dedup(&mut boundary.general_links, |l| l.id);
+    dedup(&mut boundary.linear_constraints, |c| c.id);
+    dedup(&mut boundary.end_offsets, |o| o.member);
+    dedup(&mut boundary.seismic_devices, |d| d.id);
     if !boundary.is_empty() {
         let node_ids: Vec<u32> = model.nodes().iter().map(|n| n.id.0).collect();
         let member_ids: Vec<u32> = model.members().iter().map(|m| m.id.0).collect();
@@ -2894,17 +3308,39 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
             }
         }
     }
-    // FRLS: key = element, ITEMS[].FLAG_I / FLAG_J (7-char masks).
+    // FRLS: key = element, ITEMS[].FLAG_I / FLAG_J (7-char masks)
+    // with bVALUE + VALUE_I / VALUE_J spring values (X1b: the
+    // values used to be silently dropped here; they now transcribe
+    // into the two-line record and share its partial semantics).
     out.push_str("*FRAME-RLS\n");
     for (elem, v) in json_table(&dbg, "FRLS") {
         if let Some(items) = v.get("ITEMS").and_then(|i| i.as_array()) {
             for item in items {
                 let flag_i = json_str(item, &["FLAG_I"]);
                 let flag_j = json_str(item, &["FLAG_J"]);
-                let flag_i = if flag_i.is_empty() { "000000" } else { flag_i };
-                let flag_j = if flag_j.is_empty() { "000000" } else { flag_j };
+                let flag_i = if flag_i.is_empty() { "0000000" } else { flag_i };
+                let flag_j = if flag_j.is_empty() { "0000000" } else { flag_j };
+                let bvalue = item
+                    .get("bVALUE")
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
+                let vals = |key: &str| -> String {
+                    let arr = item.get(key).and_then(|a| a.as_array());
+                    (0..7)
+                        .map(|i| {
+                            num(arr
+                                .and_then(|a| a.get(i))
+                                .and_then(|x| x.as_f64())
+                                .unwrap_or(0.0))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
                 out.push_str(&format!(
-                    "   {elem}, NO, {flag_i}, 0, 0, 0, 0, 0, 0\n   {flag_j}, 0, 0, 0, 0, 0, 0,\n"
+                    "   {elem}, {}, {flag_i}, {}\n   {flag_j}, {},\n",
+                    if bvalue { "YES" } else { "NO" },
+                    vals("VALUE_I"),
+                    vals("VALUE_J")
                 ));
             }
         }
@@ -3121,6 +3557,229 @@ pub fn import_civil_json_bytes(bytes: &[u8]) -> Result<(EditModel, ImportReport)
     Ok((model, report))
 }
 
+/// Merge the source boundary block into the destination's (X1b
+/// true merge): node / member / plate references shift by the
+/// entity offsets, definition numbers shift above the destination
+/// maxima / next counters, definition names rename on clash
+/// (`-IMP<n>`, like load cases), and the one-way control is adopted
+/// only when the destination still has the default (a differing
+/// non-default destination control is kept and warned).  The
+/// caller validates the result; on failure it keeps the
+/// destination boundary and warns (never a silent half-merge).
+fn merge_boundary(
+    dst: &BoundaryData,
+    src: &BoundaryData,
+    node_off: u32,
+    member_off: u32,
+    plate_off: u32,
+    report: &mut ImportReport,
+) -> BoundaryData {
+    let mut out = dst.clone();
+    let base = |next: u32, max_id: u32| next.saturating_sub(1).max(max_id);
+    let surf_base = base(
+        dst.next_surface_spring_id,
+        dst.surface_springs.iter().map(|d| d.id).max().unwrap_or(0),
+    );
+    let soil_base = base(
+        dst.next_soil_spring_id,
+        dst.soil_springs.iter().map(|d| d.id).max().unwrap_or(0),
+    );
+    let glp_base = base(
+        dst.next_general_link_property_id,
+        dst.general_link_properties
+            .iter()
+            .map(|p| p.id)
+            .max()
+            .unwrap_or(0),
+    );
+    let gl_base = base(
+        dst.next_general_link_id,
+        dst.general_links.iter().map(|l| l.id).max().unwrap_or(0),
+    );
+    let lc_base = base(
+        dst.next_linear_constraint_id,
+        dst.linear_constraints
+            .iter()
+            .map(|c| c.id)
+            .max()
+            .unwrap_or(0),
+    );
+    let elastic_base = dst.elastic_links.iter().map(|l| l.id).max().unwrap_or(0);
+    let device_base = dst.seismic_devices.iter().map(|d| d.id).max().unwrap_or(0);
+    let rename = |name: &str, taken: &[String]| -> String {
+        if !taken.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            return name.to_string();
+        }
+        let mut i = 1;
+        loop {
+            let cand = format!("{name}-IMP{i}");
+            if !taken.iter().any(|n| n.eq_ignore_ascii_case(&cand)) {
+                return cand;
+            }
+            i += 1;
+        }
+    };
+
+    for s in &src.point_springs {
+        out.point_springs.push(PointSpring {
+            node: s.node + node_off,
+            ..*s
+        });
+    }
+    for s in &src.general_springs {
+        out.general_springs.push(GeneralSpring {
+            node: s.node + node_off,
+            ..*s
+        });
+    }
+    for l in &src.elastic_links {
+        out.elastic_links.push(ElasticLink {
+            id: l.id + elastic_base,
+            node_i: l.node_i + node_off,
+            node_j: l.node_j + node_off,
+            ..*l
+        });
+    }
+    for r in &src.rigid_links {
+        out.rigid_links.push(RigidLink {
+            master: r.master + node_off,
+            slaves: r.slaves.iter().map(|n| n + node_off).collect(),
+            dofs: r.dofs,
+        });
+    }
+    for o in &src.end_offsets {
+        out.end_offsets.push(EndOffset {
+            member: o.member + member_off,
+            ..*o
+        });
+    }
+    for a in &src.node_axes {
+        out.node_axes.push(NodeAxes {
+            node: a.node + node_off,
+            ..*a
+        });
+    }
+    for d in &src.seismic_devices {
+        out.seismic_devices.push(SeismicDevice {
+            id: d.id + device_base,
+            node_i: d.node_i + node_off,
+            node_j: d.node_j + node_off,
+            ..*d
+        });
+    }
+    for d in &src.surface_springs {
+        let taken: Vec<String> = out.surface_springs.iter().map(|x| x.name.clone()).collect();
+        out.surface_springs.push(SurfaceSpringDef {
+            id: d.id + surf_base,
+            name: rename(&d.name, &taken),
+            plates: d.plates.iter().map(|p| p + plate_off).collect(),
+            ..d.clone()
+        });
+    }
+    for d in &src.soil_springs {
+        let taken: Vec<String> = out.soil_springs.iter().map(|x| x.name.clone()).collect();
+        out.soil_springs.push(SoilSpringDef {
+            id: d.id + soil_base,
+            name: rename(&d.name, &taken),
+            members: d.members.iter().map(|m| m + member_off).collect(),
+            ..d.clone()
+        });
+    }
+    for p in &src.general_link_properties {
+        let taken: Vec<String> = out
+            .general_link_properties
+            .iter()
+            .map(|x| x.name.clone())
+            .collect();
+        out.general_link_properties.push(GeneralLinkProperty {
+            id: p.id + glp_base,
+            name: rename(&p.name, &taken),
+            ..p.clone()
+        });
+    }
+    for l in &src.general_links {
+        out.general_links.push(GeneralLink {
+            id: l.id + gl_base,
+            node_i: l.node_i + node_off,
+            node_j: l.node_j + node_off,
+            property_id: l.property_id + glp_base,
+            ..*l
+        });
+    }
+    for c in &src.linear_constraints {
+        out.linear_constraints.push(LinearConstraint {
+            id: c.id + lc_base,
+            slave_node: c.slave_node + node_off,
+            terms: c
+                .terms
+                .iter()
+                .map(|t| LinearConstraintTerm {
+                    node: t.node + node_off,
+                    ..*t
+                })
+                .collect(),
+            ..c.clone()
+        });
+    }
+    if dst.one_way_control.is_default() {
+        out.one_way_control = src.one_way_control;
+    } else if src.one_way_control != dst.one_way_control && !src.one_way_control.is_default() {
+        report.warnings.push(
+            "merge: source one-way iteration control differs from the destination's; destination kept (partial)"
+                .into(),
+        );
+    }
+    let bump = |next: u32, src_next: u32, base: u32, max_id: u32| -> u32 {
+        let mut n = next;
+        if src_next != 0 {
+            n = n.max(src_next + base);
+        }
+        if max_id != 0 {
+            n = n.max(max_id + 1);
+        }
+        n
+    };
+    out.next_surface_spring_id = bump(
+        out.next_surface_spring_id,
+        src.next_surface_spring_id,
+        surf_base,
+        out.surface_springs.iter().map(|d| d.id).max().unwrap_or(0),
+    );
+    out.next_soil_spring_id = bump(
+        out.next_soil_spring_id,
+        src.next_soil_spring_id,
+        soil_base,
+        out.soil_springs.iter().map(|d| d.id).max().unwrap_or(0),
+    );
+    out.next_general_link_property_id = bump(
+        out.next_general_link_property_id,
+        src.next_general_link_property_id,
+        glp_base,
+        out.general_link_properties
+            .iter()
+            .map(|p| p.id)
+            .max()
+            .unwrap_or(0),
+    );
+    out.next_general_link_id = bump(
+        out.next_general_link_id,
+        src.next_general_link_id,
+        gl_base,
+        out.general_links.iter().map(|l| l.id).max().unwrap_or(0),
+    );
+    out.next_linear_constraint_id = bump(
+        out.next_linear_constraint_id,
+        src.next_linear_constraint_id,
+        lc_base,
+        out.linear_constraints
+            .iter()
+            .map(|c| c.id)
+            .max()
+            .unwrap_or(0),
+    );
+    out
+}
+
 /// Merge `src` into `dst`: every entity is renumbered above the current
 /// maxima, load cases / combinations are appended (renamed on clash).
 /// Returns the report of what was added.  Used by *Import › Merge* and
@@ -3226,7 +3885,7 @@ pub fn merge_models(dst: &mut EditModel, src: &EditModel) -> ImportReport {
     }
     let active = merged.active_case();
     let settings = *merged.settings();
-    let boundary = merged.boundary().clone();
+    let dst_boundary = merged.boundary().clone();
     let loads = merged.loads().clone();
     let mut plates = merged.plates().clone();
     for p in &src.plates().plates {
@@ -3281,41 +3940,38 @@ pub fn merge_models(dst: &mut EditModel, src: &EditModel) -> ImportReport {
     );
     merged.set_settings(settings);
     merged.set_property_parts(materials, sections, tapered);
-    merged.set_boundary_parts(boundary);
+    // X1b: true boundary merge (renumbered), validated as a whole;
+    // an invalid combination keeps the destination boundary with a
+    // warning instead of applying a half-merge.
+    {
+        let candidate = merge_boundary(
+            &dst_boundary,
+            src.boundary(),
+            node_off,
+            member_off,
+            plate_off,
+            &mut report,
+        );
+        let node_ids: Vec<u32> = merged.nodes().iter().map(|n| n.id.0).collect();
+        let member_ids: Vec<u32> = merged.members().iter().map(|m| m.id.0).collect();
+        let plate_ids: Vec<u32> = plates.plates.iter().map(|p| p.id).collect();
+        match candidate.validate(&node_ids, &member_ids, &plate_ids) {
+            Ok(()) => merged.set_boundary_parts(candidate),
+            Err(e) => {
+                report.warnings.push(format!(
+                    "merge: merged boundary data invalid ({e}); destination boundary kept (partial)"
+                ));
+                merged.set_boundary_parts(dst_boundary);
+            }
+        }
+    }
     merged.set_loads_parts(loads);
     merged.set_plates_parts(plates);
     merged.ensure_revision_at_least(dst.revision() + 1);
-    // X1a: merge does not bring the source boundary / loads-setting
-    // blocks / tapered groups / solids over yet (true boundary
-    // merge is X1b) — count them in the report instead of dropping
-    // silently.  Now that import can carry boundary data, this is
-    // the difference between a warned partial merge and data loss.
+    // What merge still does not bring over (loads / setting blocks,
+    // tapered groups, solids) is counted, never silent.  Boundary
+    // data merges for real above (X1b).
     {
-        let b = src.boundary();
-        let mut items: Vec<String> = Vec::new();
-        let mut add = |n: usize, what: &str| {
-            if n > 0 {
-                items.push(format!("{n} {what}"));
-            }
-        };
-        add(b.point_springs.len(), "point spring(s)");
-        add(b.general_springs.len(), "general spring(s)");
-        add(b.surface_springs.len(), "surface spring(s)");
-        add(b.soil_springs.len(), "soil spring(s)");
-        add(b.elastic_links.len(), "elastic link(s)");
-        add(b.rigid_links.len(), "rigid link(s)");
-        add(b.general_link_properties.len(), "general-link propertie(s)");
-        add(b.general_links.len(), "general link(s)");
-        add(b.node_axes.len(), "node local axes");
-        if !b.one_way_control.is_default() {
-            items.push("non-default one-way iteration control".into());
-        }
-        if !items.is_empty() {
-            report.warnings.push(format!(
-                "merge: source boundary data not merged ({}); destination boundary kept (partial, X1b)",
-                items.join(", ")
-            ));
-        }
         report.warnings.extend(uncarried_warnings(src, "merged"));
         if !src.tapered_groups().is_empty() {
             report.warnings.push(format!(
@@ -3408,6 +4064,9 @@ mod tests {
 
     #[test]
     fn linear_constraints_counted_in_export_warning() {
+        // X1b: linear constraints travel in the extension section
+        // (this test used to assert the counted not-exported
+        // warning); no warning, exact round trip.
         use crate::boundary::{LinearConstraint, LinearConstraintTerm};
         let mut model = PresetModel::Portal.build_edit();
         let (a, b) = (model.nodes()[0].id.0, model.nodes()[1].id.0);
@@ -3421,18 +4080,21 @@ mod tests {
                     terms: vec![LinearConstraintTerm {
                         node: a,
                         dof: 2,
-                        coeff: 1.0,
+                        coeff: 1.5,
                     }],
                 });
             })
             .unwrap();
-        let (_text, warnings) = export_mgt(&model);
+        let (text, warnings) = export_mgt(&model);
         assert!(
-            warnings
-                .iter()
-                .any(|w| w.contains("linear constraint") && w.contains("not exported")),
+            !warnings.iter().any(|w| w.contains("linear constraint")),
             "{warnings:?}"
         );
+        assert!(text.contains("*APUS-LINEAR-CONSTRAINT"), "{text}");
+        let (back, _) = import_mgt(&text).unwrap();
+        let lc = &back.boundary().linear_constraints[0];
+        assert_eq!(lc.slave_node, b + 1);
+        assert!(close(lc.terms[0].coeff, 1.5));
     }
 
     #[test]
@@ -3726,8 +4388,9 @@ mod tests {
 
     #[test]
     fn spring_export_warns_and_import_j_values_warn() {
-        // B3a pitfall 7: export degradation speaks; import checks
-        // J-end spring values too (previously unchecked).
+        // X1b: semi-rigid springs export as the real two-line
+        // FRAME-RLS record with values (partial, warned); import
+        // reads flagged positive values as springs, J end included.
         use crate::edit_model::EndFixity;
         let mut m = EditModel::new();
         let a = m.add_node(0.0, 0.0, 0.0).unwrap();
@@ -3741,15 +4404,29 @@ mod tests {
         assert!(
             warnings
                 .iter()
-                .any(|w| w.contains("semi-rigid end springs exported as rigid")),
+                .any(|w| w.contains("FRAME-RLS") && w.contains("partial")),
             "{warnings:?}"
         );
-        // Pin bit still exported; spring DOF mask 0 (rigid).
-        assert!(text.contains("010000") || text.contains("001000"), "{text}");
-        // Import: bVALUE YES with nonzero J-end values only.
+        assert!(text.contains("YES, 0000110"), "{text}");
+        assert!(text.contains("2e7"), "{text}");
+        let (back, report) = import_mgt(&text).unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("semi-rigid stiffness")),
+            "{:?}",
+            report.warnings
+        );
+        assert!(close(
+            back.members()[0].releases[1].spring_stiffness(),
+            2.0e7
+        ));
+        assert!(back.members()[0].releases[2].is_pin());
+        // Import: bVALUE YES with a J-end value on a flagged DOF.
         let text = REAL_MCT.replace(
             "   1, NO, 100011, 0, 0, 0, 0, 0, 0\n   000100, 0, 0, 0, 0, 0, 0,",
-            "   1, YES, 100011, 0, 0, 0, 0, 0, 0\n   000100, 0, 0, 0, 0, 12345, 0,",
+            "   1, YES, 1000110, 0, 0, 0, 0, 0, 0, 0\n   0000100, 0, 0, 0, 0, 12345, 0, 0,",
         );
         assert_ne!(text, REAL_MCT);
         let (back, report) = import_mgt(&text).unwrap();
@@ -3757,12 +4434,63 @@ mod tests {
             report
                 .warnings
                 .iter()
-                .any(|w| w.contains("spring values ignored")),
+                .any(|w| w.contains("semi-rigid stiffness")),
             "{:?}",
             report.warnings
         );
-        // Degraded to pins per FLAG masks.
+        // J-end ry (index 4) is a spring; I-end pins per FLAG_I.
+        assert!(close(
+            back.members()[0].releases[4].spring_stiffness(),
+            12345.0e3 // KN/M file units
+        ));
         assert!(back.members()[0].releases[1].is_pin());
+        // Negative value degrades to pin with a warning; unflagged
+        // nonzero value is ignored (rigid) with a warning.
+        let text = REAL_MCT.replace(
+            "   1, NO, 100011, 0, 0, 0, 0, 0, 0\n   000100, 0, 0, 0, 0, 0, 0,",
+            "   1, YES, 0000100, 0, 0, 0, 0, -5, 0, 0\n   0000000, 0, 0, 0, 777, 0, 0, 0,",
+        );
+        let (back, report) = import_mgt(&text).unwrap();
+        assert!(back.members()[0].releases[1].is_pin());
+        assert!(back.members()[0].releases[3].is_rigid());
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("negative FRAME-RLS")),
+            "{:?}",
+            report.warnings
+        );
+        assert!(
+            report.warnings.iter().any(|w| w.contains("unflagged DOF")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn json_frls_values_transcribed() {
+        // X1b: JSON bVALUE / VALUE_I / VALUE_J reach the importer
+        // (previously hardcoded NO / zeros — silent loss).
+        let json = r#"{"DBG":{
+            "UNIT":{"1":{"FORCE":"N","DIST":"M","HEAT":"KJ","TEMPER":"C"}},
+            "NODE":{"1":{"X":0,"Y":0,"Z":0},"2":{"X":4,"Y":0,"Z":0}},
+            "MATL":{"1":{"TYPE":"STEEL","NAME":"Q235","PARAM":[{"P_TYPE":1,"STANDARD":"GB50017-17(S)","CODE":"","DB":"Q235","bELAST":false,"ELAST":206000000.0}]}},
+            "SECT":{"1":{"SECTTYPE":"DBUSER","SECT_NAME":"HW 100x100x6/8","SECT_BEFORE":{"SHAPE":"H","SECT_I":{"DB_NAME":"GB-YB05","SECT_NAME":"HW 100x100x6/8"}}}},
+            "ELEM":{"1":{"TYPE":"BEAM","MATL":1,"SECT":1,"NODE":[1,2,0,0,0,0,0,0],"ANGLE":0}},
+            "FRLS":{"1":{"ITEMS":[{"bVALUE":true,
+                "FLAG_I":"0000100","VALUE_I":[0,0,0,0,3000000,0,0],
+                "FLAG_J":"0000000","VALUE_J":[0,0,0,0,0,0,0]}]}}}}"#;
+        let (m, report) = import_civil_json(json).unwrap();
+        assert!(close(m.members()[0].releases[1].spring_stiffness(), 3.0e6));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("semi-rigid stiffness")),
+            "{:?}",
+            report.warnings
+        );
     }
 
     #[test]
@@ -4023,10 +4751,12 @@ mod tests {
 
     fn boundary_model() -> EditModel {
         use crate::boundary::{
-            ElasticLink, GeneralLink, GeneralLinkKind, GeneralLinkProperty, GeneralSpring,
-            NodeAxes, OneWayControl, PointSpring, RigidLink, SoilSpringDef, SpringKind,
+            ElasticLink, EndOffset, GeneralLink, GeneralLinkKind, GeneralLinkProperty,
+            GeneralSpring, LinearConstraint, LinearConstraintTerm, NodeAxes, OffsetCoord,
+            OneWayControl, PointSpring, RigidLink, SeismicDevice, SoilSpringDef, SpringKind,
             SurfaceSpringDef, SurfaceSpringDirection,
         };
+        use crate::edit_model::{EndFixity, SupportSpec};
         let mut m = EditModel::new();
         let n0 = m.add_node(0.0, 0.0, 0.0).unwrap();
         let n1 = m.add_node(6.0, 0.0, 0.0).unwrap();
@@ -4040,11 +4770,22 @@ mod tests {
             nodes: vec![n0.0, n1.0, n2.0, n3.0],
             thickness: 0.25,
             material: None,
-            kind: Default::default(),
-            edge_releases: [false; 4],
+            kind: PlateKind::Thick,
+            edge_releases: [true, false, true, false],
         });
         plates.next_id = 8;
         m.set_plates(plates).unwrap();
+        // X1b: prescribed support values + semi-rigid end spring.
+        m.set_support(
+            n0,
+            SupportSpec::custom([Some(0.01), Some(0.0), Some(-0.02), None, Some(0.001), None]),
+        )
+        .unwrap();
+        let mut fix = [EndFixity::Rigid; 6];
+        fix[1] = EndFixity::Spring(2.0e7);
+        fix[2] = EndFixity::Pin;
+        fix[5] = EndFixity::Spring(3.0e6);
+        m.set_member_releases(beam, fix).unwrap();
         let mut k = [[0.0; 6]; 6];
         for a in 0..6 {
             for c in 0..6 {
@@ -4117,6 +4858,52 @@ mod tests {
                 node: n2.0,
                 angles_deg: [10.0, -20.0, 30.0],
             });
+            // X1b classes: linear constraint (mixed translational /
+            // rotational terms), end offset, seismic device.
+            d.linear_constraints.push(LinearConstraint {
+                id: 8,
+                slave_node: n3.0,
+                slave_dof: 2,
+                terms: vec![
+                    LinearConstraintTerm {
+                        node: n0.0,
+                        dof: 2,
+                        coeff: 2.0,
+                    },
+                    LinearConstraintTerm {
+                        node: n1.0,
+                        dof: 4,
+                        coeff: -0.5,
+                    },
+                ],
+            });
+            d.next_linear_constraint_id = 13;
+            d.end_offsets.push(EndOffset {
+                member: beam.0,
+                coord: OffsetCoord::Global,
+                i: [0.1, -0.2, 0.05],
+                j: [0.0, 0.3, -0.05],
+            });
+            d.seismic_devices.push(SeismicDevice {
+                id: 9,
+                node_i: n0.0,
+                node_j: n3.0,
+                kind: 2,
+                k1: 1.1e7,
+                k2: 1.2e6,
+                qd: 3.0e5,
+                dy: 0.02,
+                radius: 2.5,
+                mu: 0.06,
+                weight: 4.0e6,
+                c_damp: 5.0e5,
+                alpha_exp: 0.4,
+                f_max: 6.0e5,
+                k_vertical: 7.0e8,
+                rot_factor: 0.8,
+                design_disp: 0.25,
+                design_vel: 0.9,
+            });
             d.one_way_control = OneWayControl {
                 enabled: false,
                 max_iterations: 33,
@@ -4131,13 +4918,18 @@ mod tests {
 
     #[test]
     fn boundary_extension_round_trip_field_by_field() {
-        // X1a: every carried boundary class survives export->import
-        // exactly (node/member/plate refs shift by the +1 export
-        // numbering, definition ids and counters raw), and carried
-        // classes produce no export warning.
+        // X1a/X1b: every carried boundary class survives
+        // export->import exactly (node/member/plate refs shift by
+        // the +1 export numbering, definition ids and counters
+        // raw).  The only warning is the labelled FRAME-RLS
+        // spring-value partial.
         let m = boundary_model();
         let (text, warnings) = export_mgt(&m);
-        assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+        assert_eq!(warnings.len(), 1, "{warnings:?}\n{text}");
+        assert!(
+            warnings[0].contains("FRAME-RLS") && warnings[0].contains("partial"),
+            "{warnings:?}"
+        );
         for sec in [
             "*APUS-POINT-SPRING",
             "*APUS-GENERAL-SPRING",
@@ -4150,11 +4942,21 @@ mod tests {
             "*APUS-NODE-AXES",
             "*APUS-ONE-WAY-CONTROL",
             "*APUS-BOUNDARY-NEXT",
+            "*APUS-LINEAR-CONSTRAINT",
+            "*APUS-PLATE-RELEASE",
+            "*APUS-SUPPORT-VALUE",
+            "*APUS-END-OFFSET",
+            "*APUS-SEISMIC-DEVICE",
         ] {
             assert!(text.contains(sec), "missing {sec}");
         }
         let (back, report) = import_mgt(&text).unwrap();
-        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(
+            report.warnings[0].contains("semi-rigid stiffness"),
+            "{:?}",
+            report.warnings
+        );
         let b = back.boundary();
         assert_eq!(b.point_springs.len(), 1);
         assert_eq!(b.point_springs[0].node, 1);
@@ -4210,13 +5012,53 @@ mod tests {
         assert_eq!(b.node_axes.len(), 1);
         assert_eq!(b.node_axes[0].node, 3);
         assert_eq!(b.node_axes[0].angles_deg, [10.0, -20.0, 30.0]);
+        // X1b classes, field by field.
+        assert_eq!(b.linear_constraints.len(), 1);
+        let lc = &b.linear_constraints[0];
+        assert_eq!((lc.id, lc.slave_node, lc.slave_dof), (8, 4, 2));
+        assert_eq!(lc.terms.len(), 2);
+        assert_eq!((lc.terms[0].node, lc.terms[0].dof), (1, 2));
+        assert!(close(lc.terms[0].coeff, 2.0));
+        assert_eq!((lc.terms[1].node, lc.terms[1].dof), (2, 4));
+        assert!(close(lc.terms[1].coeff, -0.5));
+        assert_eq!(b.next_linear_constraint_id, 13);
+        assert_eq!(b.end_offsets.len(), 1);
+        assert_eq!(b.end_offsets[0].member, 1);
+        assert_eq!(b.end_offsets[0].coord, crate::boundary::OffsetCoord::Global);
+        assert_eq!(b.end_offsets[0].i, [0.1, -0.2, 0.05]);
+        assert_eq!(b.end_offsets[0].j, [0.0, 0.3, -0.05]);
+        assert_eq!(b.seismic_devices.len(), 1);
+        let dev = &b.seismic_devices[0];
+        assert_eq!((dev.id, dev.node_i, dev.node_j, dev.kind), (9, 1, 4, 2));
+        assert!(close(dev.k1, 1.1e7) && close(dev.k2, 1.2e6));
+        assert!(close(dev.qd, 3.0e5) && close(dev.dy, 0.02));
+        assert!(close(dev.radius, 2.5) && close(dev.mu, 0.06));
+        assert!(close(dev.weight, 4.0e6) && close(dev.c_damp, 5.0e5));
+        assert!(close(dev.alpha_exp, 0.4) && close(dev.f_max, 6.0e5));
+        assert!(close(dev.k_vertical, 7.0e8) && close(dev.rot_factor, 0.8));
+        assert!(close(dev.design_disp, 0.25) && close(dev.design_vel, 0.9));
+        // Plate kind + edge releases.
+        let plate = &back.plates().plates[0];
+        assert_eq!(plate.kind, PlateKind::Thick);
+        assert_eq!(plate.edge_releases, [true, false, true, false]);
+        // Prescribed support values (node 1 after +1 numbering).
+        let sup = back.support(NodeId(1)).unwrap();
+        assert_eq!(
+            sup.dofs(),
+            [Some(0.01), Some(0.0), Some(-0.02), None, Some(0.001), None]
+        );
+        // Semi-rigid springs + pin via FRAME-RLS values.
+        let rel = back.members()[0].releases;
+        assert!(close(rel[1].spring_stiffness(), 2.0e7));
+        assert!(rel[2].is_pin());
+        assert!(close(rel[5].spring_stiffness(), 3.0e6));
         assert!(!b.one_way_control.enabled);
         assert_eq!(b.one_way_control.max_iterations, 33);
         assert!(close(b.one_way_control.tolerance, 2e-6));
         assert!(close(b.one_way_control.disp_band, 4e-9));
-        // Second round trip is stable.
+        // Second round trip is stable (same single partial warning).
         let (text2, w2) = export_mgt(&back);
-        assert!(w2.is_empty(), "{w2:?}");
+        assert_eq!(w2.len(), 1, "{w2:?}");
         let (back2, _) = import_mgt(&text2).unwrap();
         assert_eq!(back2.boundary().point_springs[0].node, 2);
         assert_eq!(back2.boundary().surface_springs[0].plates, vec![9]);
@@ -4242,16 +5084,37 @@ mod tests {
         assert!(close(b.one_way_control.disp_band, 4e-12));
         // General-spring coupling block scales by F alone.
         assert!(close(b.general_springs[0].k[0][3], (1.0e5 + 3.0) * 1e3));
+        // X1b: LC coefficient DZ<-DZ dimensionless, DZ<-RY carries
+        // the length unit (1e-3); offsets/values scale by length,
+        // rotational prescribed value unchanged; device k F/L,
+        // qd F, dy L, c_damp F/L^alpha, rot_factor L^2; FRAME-RLS
+        // spring value F*L = 1.
+        let lc = &b.linear_constraints[0];
+        assert!(close(lc.terms[0].coeff, 2.0));
+        assert!(close(lc.terms[1].coeff, -0.5e-3));
+        assert!(close(b.end_offsets[0].i[0], 0.1e-3));
+        assert!(close(b.end_offsets[0].j[1], 0.3e-3));
+        let sup = m.support(NodeId(1)).unwrap();
+        assert!(close(sup.dofs()[0].unwrap(), 0.01e-3));
+        assert!(close(sup.dofs()[4].unwrap(), 0.001));
+        let dev = &b.seismic_devices[0];
+        assert!(close(dev.k1, 1.1e7 * 1e6));
+        assert!(close(dev.qd, 3.0e5 * 1e3));
+        assert!(close(dev.dy, 0.02e-3));
+        assert!(close(dev.mu, 0.06));
+        assert!(close(dev.c_damp, 5.0e5 * 1e3 / 1e-3f64.powf(0.4)));
+        assert!(close(dev.rot_factor, 0.8e-6));
+        assert!(close(dev.design_vel, 0.9e-3));
+        assert!(close(m.members()[0].releases[1].spring_stiffness(), 2.0e7));
     }
 
     #[test]
     fn uncarried_classes_warn_per_class() {
-        // X1a stop-loss: each uncarried class alone produces a
-        // counted export warning (surface/soil springs used to
-        // vanish uncounted before they were carried).
-        use crate::boundary::{EndOffset, SeismicDevice};
+        // X1b: boundary classes are all carried now (no warning);
+        // what still cannot travel (uncarried load classes) keeps
+        // its per-class counted warning.
         let base = || PresetModel::Portal.build_edit();
-        // Thick plate.
+        // Thick plate + edge releases: carried, silent.
         let mut m = base();
         let nodes: Vec<u32> = m.nodes().iter().take(4).map(|n| n.id.0).collect();
         let mut plates = m.plates().clone();
@@ -4261,59 +5124,119 @@ mod tests {
             thickness: 0.3,
             material: None,
             kind: PlateKind::Thick,
-            edge_releases: [false; 4],
+            edge_releases: [true, false, false, true],
         });
         plates.next_id = 2;
         m.set_plates(plates).unwrap();
-        let (_, w) = export_mgt(&m);
-        assert!(w.iter().any(|x| x.contains("thick")), "{w:?}");
-        // End offset.
+        let (text, w) = export_mgt(&m);
+        assert!(!w.iter().any(|x| x.contains("thick")), "{w:?}");
+        assert!(text.contains("*APUS-PLATE-RELEASE"), "{text}");
+        let (back, _) = import_mgt(&text).unwrap();
+        assert_eq!(back.plates().plates[0].kind, PlateKind::Thick);
+        assert_eq!(
+            back.plates().plates[0].edge_releases,
+            [true, false, false, true]
+        );
+        // Still-uncarried load class: counted warning stays.
         let mut m = base();
-        let (a, b) = (m.nodes()[0].id.0, m.nodes()[1].id.0);
-        let mid = m.members()[0].id.0;
-        m.edit_boundary(|d| {
-            d.end_offsets.push(EndOffset {
-                member: mid,
-                coord: Default::default(),
-                i: [0.1, 0.0, 0.0],
-                j: [0.0; 3],
-            });
-            let _ = (a, b);
-        })
-        .unwrap();
-        let (_, w) = export_mgt(&m);
-        assert!(w.iter().any(|x| x.contains("end offset")), "{w:?}");
-        // Seismic device.
-        let mut m = base();
-        let (a, b) = (m.nodes()[0].id.0, m.nodes()[1].id.0);
-        m.edit_boundary(|d| {
-            d.seismic_devices.push(SeismicDevice {
-                id: 1,
-                node_i: a,
-                node_j: b,
-                ..Default::default()
+        let node = m.nodes()[0].id.0;
+        m.edit_loads(|d| {
+            d.masses.push(crate::loads::NodalMass {
+                node,
+                m: [1000.0; 6],
             });
         })
         .unwrap();
         let (_, w) = export_mgt(&m);
-        assert!(w.iter().any(|x| x.contains("seismic device")), "{w:?}");
+        assert!(w.iter().any(|x| x.contains("nodal mass")), "{w:?}");
     }
 
     #[test]
     fn merge_warns_source_boundary_not_merged() {
+        // X1b true merge: source boundary lands renumbered above
+        // the destination, destination data kept, name clashes
+        // renamed, counters above every merged id.
         let src = boundary_model();
         let mut dst = PresetModel::Portal.build_edit();
-        let dst_boundary_before = dst.boundary().clone();
+        let (dst_nodes, dst_members, dst_plates) = (
+            dst.nodes().len(),
+            dst.members().len(),
+            dst.plates().plates.len(),
+        );
+        // Destination already owns a "raft" surface spring so the
+        // source one must rename.
+        let dst_plate = {
+            let nodes: Vec<u32> = dst.nodes().iter().take(4).map(|n| n.id.0).collect();
+            let mut plates = dst.plates().clone();
+            plates.plates.push(EditPlate {
+                id: 1,
+                nodes,
+                thickness: 0.3,
+                material: None,
+                kind: PlateKind::Thin,
+                edge_releases: [false; 4],
+            });
+            plates.next_id = 2;
+            dst.set_plates(plates).unwrap();
+            1
+        };
+        dst.edit_boundary(|d| {
+            d.surface_springs.push(crate::boundary::SurfaceSpringDef {
+                id: 3,
+                name: "raft".into(),
+                plates: vec![dst_plate],
+                ks: 1.0e7,
+                direction: Default::default(),
+                flip: false,
+                kind: Default::default(),
+            });
+            d.next_surface_spring_id = 4;
+        })
+        .unwrap();
         let report = merge_models(&mut dst, &src);
         assert!(
-            report
+            !report
                 .warnings
                 .iter()
-                .any(|w| w.contains("source boundary data not merged")),
+                .any(|w| w.contains("boundary") && w.contains("not merged")),
             "{:?}",
             report.warnings
         );
-        assert_eq!(dst.boundary(), &dst_boundary_before);
+        let b = dst.boundary();
+        // Both surface springs present; source renamed, ids above.
+        assert_eq!(b.surface_springs.len(), 2);
+        assert_eq!(b.surface_springs[0].name, "raft");
+        assert_eq!(b.surface_springs[1].name, "raft-IMP1");
+        assert!(b.surface_springs[1].id > 3);
+        assert_eq!(b.surface_springs[1].plates.len(), 1);
+        assert!(b.surface_springs[1].plates[0] > dst_plate);
+        assert!(b.next_surface_spring_id > b.surface_springs[1].id);
+        // Every source class arrived exactly once.
+        assert_eq!(b.point_springs.len(), 1);
+        assert_eq!(b.general_springs.len(), 1);
+        assert_eq!(b.soil_springs.len(), 1);
+        assert_eq!(b.elastic_links.len(), 1);
+        assert_eq!(b.rigid_links.len(), 1);
+        assert_eq!(b.general_link_properties.len(), 1);
+        assert_eq!(b.general_links.len(), 1);
+        assert_eq!(
+            b.general_links[0].property_id,
+            b.general_link_properties[0].id
+        );
+        assert_eq!(b.node_axes.len(), 1);
+        assert_eq!(b.linear_constraints.len(), 1);
+        assert_eq!(b.end_offsets.len(), 1);
+        assert_eq!(b.seismic_devices.len(), 1);
+        // References point at merged entities, not destination ones.
+        assert!(b.point_springs[0].node as usize >= dst_nodes);
+        assert!(b.end_offsets[0].member as usize >= dst_members);
+        assert!(b.linear_constraints[0].slave_node as usize >= dst_nodes);
+        assert!(dst.plates().plates.len() > dst_plates);
+        // Counters above merged ids; one-way control adopted (dst
+        // was default, src non-default).
+        assert!(b.next_linear_constraint_id > b.linear_constraints[0].id);
+        assert!(!b.one_way_control.enabled);
+        assert_eq!(b.one_way_control.max_iterations, 33);
     }
 
     #[test]
@@ -4324,6 +5247,15 @@ mod tests {
         assert!(e.contains("line 4"), "{e}");
         let text2 = "*NODE\n   1, 0, 0, 0\n*APUS-RIGID-LINK\n   1, 11111, 1\n*ENDDATA\n";
         assert!(import_mgt(text2).is_err());
+        // X1b sections: bad DOF token / bad plate mask / bad coord.
+        for bad in [
+            "*NODE\n   1, 0, 0, 0\n*APUS-LINEAR-CONSTRAINT\n   1, 1, DZ, 1, XX, 1\n*ENDDATA\n",
+            "*NODE\n   1, 0, 0, 0\n*APUS-PLATE-RELEASE\n   1, 101, THICK\n*ENDDATA\n",
+            "*NODE\n   1, 0, 0, 0\n*APUS-END-OFFSET\n   1, SIDEWAYS, 0, 0, 0, 0, 0, 0\n*ENDDATA\n",
+            "*NODE\n   1, 0, 0, 0\n*APUS-SUPPORT-VALUE\n   1, 000000, 0, 0, 0, 0, 0, 0\n*ENDDATA\n",
+        ] {
+            assert!(import_mgt(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

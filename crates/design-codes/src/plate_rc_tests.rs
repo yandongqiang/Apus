@@ -138,17 +138,23 @@ fn punching_hand_check() {
         fl: 600e3,
         moment: 0.0,
         asv: 0.0,
+        sigma_pc_m: 0.0,
     };
     let r = punching(&i, &m, &coef);
-    // η = min(0.4+1.2/1, 0.5+40·210/(4·2440)) = min(1.6, 1.361).
-    let eta = 0.5 + 40.0 * 210.0 / (4.0 * 2440.0);
+    // §6.5.1 (verified printed p. 73): βs = 1 clamped to 2, so
+    // η1 = 0.4+1.2/2 = 1.0; η2 = 0.5+40·210/(4·2440) = 1.361;
+    // η = min = 1.0.
+    let eta = 1.0;
     close(r.eta, eta, 1e-12);
     close(r.beta_h, 1.0, 1e-12);
     close(r.capacity, 0.7 * 1.43 * eta * 2440.0 * 210.0, 1.0);
     close(r.ratio, 600e3 / r.capacity, 1e-12);
-    assert!(r.ratio < 1.0, "{r:?}");
-    // With stirrups (§6.5.3): 0.5·βh·ft·η·um·h0 + 0.8·fyv·Asv,
-    // capped by 1.05·βh·ft·η·um·h0, never below no-stirrup capacity.
+    // With the section 6.5.1 beta-s clamp the capacity is
+    // 512.9 kN, so Fl = 600 kN no longer passes.
+    assert!(r.ratio > 1.0, "{r:?}");
+    // With stirrups (§6.5.3-2, verified p. 75): 0.5·ft·η·um·h0
+    // (no βh) + 0.8·fyv·Asv, capped by the §6.5.3-1 section limit
+    // 1.2·ft·η·um·h0 (no βh).
     let i2 = PunchingInput {
         asv: 1000.0,
         fl: 900e3,
@@ -158,10 +164,28 @@ fn punching_hand_check() {
     close(
         r2.capacity_with_stirrups,
         (0.5 * 1.43 * eta * 2440.0 * 210.0 + 0.8 * 270.0 * 1000.0)
-            .min(1.05 * 1.43 * eta * 2440.0 * 210.0)
-            .max(r.capacity),
+            .min(1.2 * 1.43 * eta * 2440.0 * 210.0),
         1.0,
     );
+    close(r2.section_limit, 1.2 * 1.43 * eta * 2440.0 * 210.0, 1.0);
+    // σpc,m term (§6.5.1-1): +0.25·σpc,m·η·um·h0.
+    let i_pc = PunchingInput {
+        sigma_pc_m: 2.0,
+        ..i
+    };
+    close(
+        punching(&i_pc, &m, &coef).capacity - r.capacity,
+        0.25 * 2.0 * eta * 2440.0 * 210.0,
+        1.0,
+    );
+    // βs upper clamp: 1600×200 loaded area → βs = 8 → 4,
+    // η1 = 0.4+1.2/4 = 0.7 governs over η2.
+    let i_long = PunchingInput {
+        cx: 1600.0,
+        cy: 200.0,
+        ..i
+    };
+    close(punching(&i_long, &m, &coef).eta, 0.7, 1e-12);
     // Thick slab βh interpolation at h = 1400: 1.0 − 0.5·0.1.
     let i3 = PunchingInput {
         thickness: 1400.0,
@@ -238,8 +262,19 @@ fn plate_point_and_wall_strip() {
 #[test]
 fn provenance_all_partial() {
     let prov = Coefficients::provenance();
-    assert_eq!(prov.len(), 25);
-    assert!(prov.iter().all(|q| q.status == VerificationStatus::Partial));
+    assert_eq!(prov.len(), 28);
+    // Punching coefficients verified 2026-12-24 (printed pp. 73-75);
+    // the rest stay partial.
+    assert!(
+        prov.iter()
+            .filter(|q| q.key.starts_with("punching_") && q.key != "punching_moment_k")
+            .all(|q| q.status == VerificationStatus::Verified)
+    );
+    assert!(
+        prov.iter()
+            .filter(|q| !q.key.starts_with("punching_") || q.key == "punching_moment_k")
+            .all(|q| q.status == VerificationStatus::Partial)
+    );
     let mut keys: Vec<_> = prov.iter().map(|q| q.key).collect();
     keys.sort_unstable();
     keys.dedup();

@@ -3,6 +3,119 @@
 
 pub(super) static ZH: &[(&str, &str)] = &[
     (
+        "Punching capacity (k*beta-h*ft + k2*sigma-pc,m)*eta*um*h0, k",
+        "冲切承载力 (k·βh·ft+k2·σpc,m)·η·um·h0 之 k",
+    ),
+    (
+        "Punching prestress term k*sigma-pc,m",
+        "冲切预压应力项 k·σpc,m",
+    ),
+    ("Punching beta-s lower bound", "冲切 βs 下限"),
+    ("Punching beta-s upper bound", "冲切 βs 上限"),
+    (
+        "Punching concrete term with stirrups (k*ft + k2*sigma-pc,m)*eta*um*h0, k",
+        "冲切配箍混凝土项 (k·ft+k2·σpc,m)·η·um·h0 之 k",
+    ),
+    (
+        "Punching section limit k*ft*eta*um*h0",
+        "冲切截面限制 k·ft·η·um·h0",
+    ),
+    ("GB 50010 §6.5.1/§6.5.3", "GB 50010 §6.5.1/§6.5.3"),
+    (
+        "Steel lz cube-root k·cbrt((IR+If)/tw) (§6.1.4-2)",
+        "钢 lz 立方根式 k·cbrt((IR+If)/tw)（§6.1.4-2）",
+    ),
+    (
+        "RC local α at ≤ C50 (§6.2.16, partial)",
+        "RC 局压 α（≤C50，§6.2.16，partial）",
+    ),
+    (
+        "RC local α at C80 (§6.2.16, partial)",
+        "RC 局压 α（C80，§6.2.16，partial）",
+    ),
+    (
+        "Punching capacity (k·βh·ft + k2·σpc,m)·η·um·h0, k (§6.5.1)",
+        "冲切承载力 (k·βh·ft+k2·σpc,m)·η·um·h0 之 k（§6.5.1）",
+    ),
+    (
+        "Punching prestress term k·σpc,m (§6.5.1)",
+        "冲切预压应力项 k·σpc,m（§6.5.1）",
+    ),
+    ("Punching βs lower bound (§6.5.1)", "冲切 βs 下限（§6.5.1）"),
+    ("Punching βs upper bound (§6.5.1)", "冲切 βs 上限（§6.5.1）"),
+    (
+        "Punching concrete term with stirrups (k·ft + k2·σpc,m)·η·um·h0, k (§6.5.3)",
+        "冲切配箍混凝土项 (k·ft+k2·σpc,m)·η·um·h0 之 k（§6.5.3）",
+    ),
+    (
+        "Punching section limit k·ft·η·um·h0 (§6.5.3)",
+        "冲切截面限制 k·ft·η·um·h0（§6.5.3）",
+    ),
+    (
+        "βt concentrated-load coefficient k·(λ+1) (§6.4.8-5)",
+        "剪扭 βt 集中荷载系数 k·(λ+1)（§6.4.8-5）",
+    ),
+    (
+        "Torsion axial-tension cap k·ft·A (§6.4.11)",
+        "拉扭轴拉上限 k·ft·A（§6.4.11）",
+    ),
+    (
+        "Torsion axial-tension term (0.35ft−k·Nt/A)·Wt, k (§6.4.11)",
+        "拉扭混凝土项 (0.35ft−k·Nt/A)·Wt 之 k（§6.4.11）",
+    ),
+    (
+        "MIDAS Civil text command subset: units, nodes, materials, VALUE sections, thickness, beam/truss/plate elements, constraints, end releases, static load cases with nodal/beam loads and self weight, load combinations. Import is calibrated against a real Civil NX 9.6.5 export for the core tables (GBK/JSON too, with a per-section coverage report). Boundary springs/links travel in Apus extension sections (*APUS-*, not Civil dialect — other software should skip them; how Civil NX reacts is unverified). Partial: linear constraints, end offsets, seismic devices, plate releases, thick plates, prescribed support values, semi-rigid springs, stages/tendons and design settings are not carried and are counted in the export warnings.",
+        "MIDAS Civil 文本命令子集：单位、节点、材料、VALUE 截面、厚度、梁/桁架/板单元、约束、杆端释放、静力工况（节点/梁荷载与自重）、荷载组合。导入核心表已用真实 Civil NX 9.6.5 导出校准（GBK/JSON 亦然，逐段覆盖报告）。边界弹簧/连接以 Apus 扩展段（*APUS-*，非 Civil 方言——其他软件应跳过；Civil NX 的反应未验证）携带。partial：线性约束、端偏心、隔震装置、板端释放、厚板、强迫位移、半刚性弹簧值、阶段/预应力与设计设置不携带，导出警告逐类计数。",
+    ),
+    (
+        "Paste MCT commands and execute them on the current model (same parser as Import; later records override earlier supports/loads). The whole execution is one undo step. Boundary springs/links survive via the Apus extension sections; if anything else would be lost on re-import, the list is shown and execution needs your confirmation first. Partial: same subset as MGT import.",
+        "粘贴 MCT 命令并在当前模型上执行（与导入同一解析器；后记录覆盖先前支座/荷载）。整批执行为一步撤销。边界弹簧/连接经 Apus 扩展段保留；若有其他数据在往返中丢失，将列明清单并需先确认才执行。partial：与 MGT 导入同一子集。",
+    ),
+    (
+        "Executing would lose data that the MGT subset cannot carry:",
+        "执行将丢失 MGT 子集无法携带的数据：",
+    ),
+    (
+        "I confirm — execute and lose the data above (one undo step restores)",
+        "我确认——执行并丢失上述数据（一步撤销可恢复）",
+    ),
+    (
+        "Execution would lose data — review the list and tick the confirmation",
+        "执行将丢失数据——请查看清单并勾选确认",
+    ),
+    (
+        "Rail inertia IR (mm⁴, 0 = none)",
+        "轨道惯性矩 IR（mm⁴，0=无）",
+    ),
+    (
+        "Flange inertia If (mm⁴, 0 = b·tf³/12)",
+        "翼缘惯性矩 If（mm⁴，0=b·tf³/12）",
+    ),
+    ("lz method (§6.1.4)", "lz 计算方法（§6.1.4）"),
+    ("Cube-root (6.1.4-2)", "立方根式（6.1.4-2）"),
+    ("Simplified (6.1.4-3)", "简化式（6.1.4-3）"),
+    ("Torsion / local bearing (T2)", "扭转 / 局压（T2）"),
+    (
+        "web local compression §6.1.4/§6.1.5 (lz cube-root default)",
+        "腹板局压 §6.1.4/§6.1.5（lz 默认立方根式）",
+    ),
+    (
+        "bending-shear-torsion superposition §6.4.13 (flange split partial)",
+        "弯剪扭叠加 §6.4.13（翼缘分担 partial）",
+    ),
+    (
+        "shear-torsion βt §6.4.8 verified; stirrup superposition §6.4.13",
+        "剪扭 βt §6.4.8 已核实；箍筋叠加 §6.4.13",
+    ),
+    (
+        "punching §6.5.1/§6.5.3 verified; moment transfer partial",
+        "冲切 §6.5.1/§6.5.3 已核实；弯矩传递 partial",
+    ),
+    (
+        "local bearing §6.6.1/§6.6.3 verified; α/ρv input partial",
+        "局压 §6.6.1/§6.6.3 已核实；α/ρv 输入 partial",
+    ),
+    (
         "Punching concrete term with stirrups k*beta-h*ft*eta*um*h0",
         "冲切配箍混凝土项 k·βh·ft·η·um·h0",
     ),
@@ -676,7 +789,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ),
     ("Length unit scale", "长度单位比例"),
     (
-        "MGT/MCT text command subset (units/nodes/materials/VALUE sections/elements/constraints/loads/combinations), DXF drawing import (LINE/LWPOLYLINE/POLYLINE bulge/ARC/CIRCLE/INSERT one level, $INSUNITS conversion, preview report with explicit skipped list, layer mapping to beam/column/truss/ignore with section/material names, GUI-editable merge tolerance and arc segments), CSV/TSV table batch import (nodes/elements/sections/materials/nodal-loads templates, column mapping, error-row report) and IFC import (bounded axis/profile subset, skipped report); replace or merge with confirmation, one undo step. Partial: MGT dialect not yet calibrated against a real Civil NX export, DXF/IFC import not yet calibrated against a real PKPM/YJK/AutoCAD/Revit sample, nested blocks and OCS-extruded entities skipped and reported, DWG/xlsx not read (save as DXF/CSV); MXT and other Civil import formats not supported",
+        "MGT/MCT text command subset (units/nodes/materials/VALUE sections/elements/constraints/loads/combinations), DXF drawing import (LINE/LWPOLYLINE/POLYLINE bulge/ARC/CIRCLE/INSERT one level, $INSUNITS conversion, preview report with explicit skipped list, layer mapping to beam/column/truss/ignore with section/material names, GUI-editable merge tolerance and arc segments), CSV/TSV table batch import (nodes/elements/sections/materials/nodal-loads templates, column mapping, error-row report) and IFC import (bounded axis/profile subset, skipped report); replace or merge with confirmation, one undo step. MGT core tables calibrated on a real Civil NX 9.6.5 sample (PP4b); boundary springs/links travel in Apus extension sections (*APUS-*, X1a — not Civil dialect, real Civil spring/link sections have no sample and are skipped with a coverage warning, never guessed); partial: DXF/IFC import not yet calibrated against a real PKPM/YJK/AutoCAD/Revit sample, nested blocks and OCS-extruded entities skipped and reported, DWG/xlsx not read (save as DXF/CSV); MXT and other Civil import formats not supported",
         "MGT/MCT 文本命令子集（单位/节点/材料/VALUE 截面/单元/约束/荷载/组合）、DXF 图纸导入（LINE/LWPOLYLINE/POLYLINE bulge/ARC/CIRCLE/INSERT 一层、$INSUNITS 换算、预览报告明示跳过清单、图层映射梁/柱/桁架/忽略+截面材料名称、合并容差与弧段数 GUI 可编辑）、CSV/TSV 表格批量导入（节点/单元/截面/材料/节点荷载模板、列映射、错误行报告）与 IFC 导入（划界轴线/型材子集、跳过报告）；替换或合并需确认、一步撤销。Partial：MGT 方言未用真实 Civil NX 导出校准，DXF/IFC 导入未用真实 PKPM/YJK/AutoCAD/Revit 样本校准，嵌套块与 OCS 拉伸实体跳过并报告，DWG/xlsx 不读取（另存 DXF/CSV）；MXT 等其他 Civil 导入格式不支持",
     ),
     ("No header row", "无表头行"),
@@ -1146,7 +1259,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "MGT/MCT 文本命令子集（单位/节点/材料/VALUE 截面/单元/约束/荷载/组合）与线框 DXF；替换或合并需确认，一步撤销。部分实现：MGT 方言尚未用真实 Civil NX 导出文件校准；不支持 MXT 等其他 Civil 导入格式",
     ),
     (
-        "Gen MGT (subset, partial dialect), whole-model wireframe DXF with optional deformed layer, IFC4 STEP (rectangular profiles, no property sets, no external validator). MXT and Frame Section for Solid/Plate not supported",
+        "Gen MGT (calibrated core subset + *APUS-* boundary extension sections X1a; uncarried classes counted in export warnings, never silently dropped), whole-model wireframe DXF with optional deformed layer, IFC4 STEP (rectangular profiles, no property sets, no external validator). MXT and Frame Section for Solid/Plate not supported",
         "生成 MGT（子集，方言部分实现）、整模型线框 DXF（可选变形图层）、IFC4 STEP（矩形截面，无属性集，未经外部校验）。不支持 MXT 与实体/板框架截面",
     ),
     (
@@ -1158,7 +1271,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "钢/混凝土/AISC-EC3/木/连接设计结果表（表格窗口虚拟滚动）+ CSV/TSV 导出；PSC 设计表另行提供",
     ),
     (
-        "paste-and-execute MCT commands on the current model (same parser as MGT import, later records win, one undo step); partial subset",
+        "paste-and-execute MCT commands on the current model (same parser as MGT import, later records win, one undo step); boundary springs/links survive via *APUS-* extension sections, and data the subset cannot carry is listed with an explicit confirm before execution (X1a stop-loss); partial subset",
         "粘贴 MCT 命令并在当前模型上执行（与 MGT 导入同一解析器，后记录覆盖，一步撤销）；部分子集",
     ),
     (
@@ -3071,7 +3184,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("General Link Properties Table", "一般连接特性值表格"),
     ("General link", "一般连接"),
     (
-        "B2b named property layer: General / Rigid / Comp.-only / Tens.-only types truly effective (comp./tens. iterated per component on \u{3b4} since B2a, rigid = exact master\u{2013}slave); bulk assign pairs selected nodes in order, editing a property changes every link, referenced-property and duplicate-name deletes hard-rejected; partial: Hook / Cable types not offered (gap needs the nonlinear dialog), existing elastic / rigid links not migrated, MGT export does not carry general links",
+        "B2b named property layer: General / Rigid / Comp.-only / Tens.-only types truly effective (comp./tens. iterated per component on \u{3b4} since B2a, rigid = exact master\u{2013}slave); bulk assign pairs selected nodes in order, editing a property changes every link, referenced-property and duplicate-name deletes hard-rejected; partial: Hook / Cable types not offered (gap needs the nonlinear dialog), existing elastic / rigid links not migrated; MGT carries general links in *APUS-* extension sections (X1a, not Civil dialect)",
         "B2b 命名属性层：General / Rigid / 仅受压 / 仅受拉四类型真生效（仅受压/仅受拉自 B2a 起按 \u{3b4} 逐分量迭代，Rigid 为精确主从约束）；批量赋予按所选节点顺序两两配对，改属性全部连接同步，被引用属性删除与同名硬拒绝；partial：Hook / Cable 类型不提供（间隙需非线性对话框），现有弹性/刚性连接不迁移，MGT 导出不携带一般连接",
     ),
     (
@@ -12488,7 +12601,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "底图端点/中点/交点捕捉在捕捉设置中开关（F9 总开关）。大图纸整图绘制；真机帧率未验证（partial）。",
     ),
     (
-        "MGT/MCT text command subset (units/nodes/materials/VALUE sections/elements/constraints/loads/combinations) and DXF drawing import (LINE/LWPOLYLINE/POLYLINE bulge/ARC/CIRCLE/INSERT one level, $INSUNITS conversion, preview report with explicit skipped list, layer mapping to beam/column/truss/ignore with section/material names, GUI-editable merge tolerance and arc segments); replace or merge with confirmation, one undo step. Partial: MGT dialect not yet calibrated against a real Civil NX export, DXF import not yet calibrated against a real PKPM/YJK/AutoCAD sample, nested blocks and OCS-extruded entities skipped and reported, DWG not read (save as DXF); MXT and other Civil import formats not supported",
+        "MGT/MCT text command subset (units/nodes/materials/VALUE sections/elements/constraints/loads/combinations) and DXF drawing import (LINE/LWPOLYLINE/POLYLINE bulge/ARC/CIRCLE/INSERT one level, $INSUNITS conversion, preview report with explicit skipped list, layer mapping to beam/column/truss/ignore with section/material names, GUI-editable merge tolerance and arc segments); replace or merge with confirmation, one undo step. MGT core tables calibrated on a real Civil NX 9.6.5 sample (PP4b); boundary springs/links travel in Apus extension sections (*APUS-*, X1a — not Civil dialect, real Civil spring/link sections have no sample and are skipped with a coverage warning, never guessed); partial: DXF import not yet calibrated against a real PKPM/YJK/AutoCAD sample, nested blocks and OCS-extruded entities skipped and reported, DWG not read (save as DXF); MXT and other Civil import formats not supported",
         "MGT/MCT 文本命令子集（单位/节点/材料/VALUE 截面/单元/约束/荷载/组合）与 DXF 图纸导入（LINE/LWPOLYLINE/POLYLINE bulge/ARC/CIRCLE/INSERT 一层、$INSUNITS 换算、预览报告明示跳过清单、图层映射梁/柱/桁架/忽略+截面材料名称、合并容差与弧段数 GUI 可编辑）；替换或合并需确认、一步撤销。Partial：MGT 方言未用真实 Civil NX 导出校准，DXF 导入未用真实 PKPM/YJK/AutoCAD 样本校准，嵌套块与 OCS 拉伸实体跳过并报告，DWG 不读取（另存 DXF）；MXT 等其他 Civil 导入格式不支持",
     ),
     (

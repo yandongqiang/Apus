@@ -34,14 +34,30 @@
 //! mapped to the same-index local axis (exact only for horizontal
 //! members under `GZ`), trapezoidal loads use the mean intensity and
 //! partial-span loads are applied over the full length, all warned;
-//! self-weight factors other than −1 warn (the model stores a bool);
 //! groups, design overrides (`*DGN-*`), plane-load types, load-to-mass
 //! and member grouping are reported in coverage but not applied;
-//! tapered/PSC/user-dimension sections, springs/links, stages,
-//! tendons and design data are not imported.  Export still writes the
-//! documented subset below (not the full real dialect); export →
-//! import round-trips losslessly for everything in the subset
-//! (tested), and the importer keeps reading that subset.
+//! tapered/PSC/user-dimension sections, stages, tendons and design
+//! data are not imported (export counts them in its warnings).
+//!
+//! Boundary springs/links (X1a): the real Civil dialect's spring /
+//! link / constraint sections have **no sample calibration** (the
+//! 9.6.5 sample has none), so point / general / surface / soil
+//! springs, elastic / rigid / general links, node local axes and
+//! the one-way iteration control travel in clearly marked **Apus
+//! extension sections** (`*APUS-*`, not Civil NX dialect — other
+//! software should skip them; how Civil NX reacts to unknown
+//! sections is unverified).  That keeps Apus export → import
+//! lossless for those classes; a real Civil file's own spring/link
+//! sections are still unknown sections here and are reported
+//! skipped-unsupported in coverage, never guessed.  Linear
+//! constraints, end offsets, seismic devices, plate edge releases,
+//! thick-plate kind, prescribed support values and semi-rigid end
+//! springs are not carried yet (X1b) and are counted per class in
+//! the export warnings — nothing is dropped silently.  Export
+//! still writes the documented subset below plus the extension
+//! sections (not the full real dialect); export → import
+//! round-trips losslessly for everything written (tested), and the
+//! importer keeps reading that subset.
 //!
 //! Export subset records (comma separated, `;` starts a comment,
 //! keywords and type tokens are case-insensitive):
@@ -67,6 +83,19 @@
 //!                  ;   CONLOAD: point load p1 at ratio x1 (0..1)
 //! *LOADCOMB        ; name, GEN, ACTIVE, 0, description
 //!    ST, case_name, factor        (one term per line)
+//! *APUS-POINT-SPRING    ; node, kind, SDx..SRz (extension, see above)
+//! *APUS-GENERAL-SPRING  ; node, kind, 21 upper-triangular k values
+//! *APUS-SURFACE-SPRING  ; id, name, ks, direction, flip, kind, plates...
+//! *APUS-SOIL-SPRING     ; id, name, m, b0x, b0y, b0_factor, ground_z,
+//!                       ;   kind, members...
+//! *APUS-ELASTIC-LINK    ; id, node_i, node_j, kind, SDx..SRz, ref x,y,z
+//! *APUS-RIGID-LINK      ; master, mask(6), slaves...
+//! *APUS-GENERAL-LINK-PROPERTY ; id, name, kind, SDx..SRz, mask(6)
+//! *APUS-GENERAL-LINK    ; id, node_i, node_j, property_id, ref x,y,z
+//! *APUS-NODE-AXES       ; node, alpha_x, alpha_y, alpha_z (degrees)
+//! *APUS-ONE-WAY-CONTROL ; enabled, max_iterations, tolerance,
+//!                       ;   slack_factor, disp_band (non-default only)
+//! *APUS-BOUNDARY-NEXT   ; next surface/soil/GL-property/GL numbers
 //! ```
 //!
 //! Node / element numbers are exported as `id + 1` (Civil numbers from
@@ -78,12 +107,17 @@ use std::collections::HashMap;
 
 use structural_analysis::FrameSection3D;
 
+use crate::boundary::{
+    BoundaryData, ElasticLink, GeneralLink, GeneralLinkKind, GeneralLinkProperty, GeneralSpring,
+    NodeAxes, OneWayControl, PointSpring, RigidLink, SoilSpringDef, SpringKind, SurfaceSpringDef,
+    SurfaceSpringDirection,
+};
 use crate::edit_model::{
     ComboTerm, EditLoadCase, EditLoadCombination, EditMember, EditModel, EditNode, LoadCaseId,
     MemberId, MemberPointLoad3D, MemberUniformLoad3D, NodalLoadSpec, NodeId, SupportSpec,
     civil_nx_beta, civil_nx_ref_vec,
 };
-use crate::plate::{EditPlate, PlateData, PlatePressure, PressureDir};
+use crate::plate::{EditPlate, PlateData, PlateKind, PlatePressure, PressureDir};
 use crate::properties::{
     DbFamily, MATERIAL_DB, MaterialId, MaterialProp, MaterialType, SectionId, SectionProp,
     SectionShape, UserShape, ValueSection,
@@ -266,6 +300,156 @@ fn clean_name(name: &str, fallback: &str) -> String {
     }
 }
 
+fn spring_kind_token(k: SpringKind) -> &'static str {
+    match k {
+        SpringKind::Linear => "LINEAR",
+        SpringKind::CompressionOnly => "COMP-ONLY",
+        SpringKind::TensionOnly => "TENS-ONLY",
+    }
+}
+
+fn parse_spring_kind(tok: &str) -> Option<SpringKind> {
+    match tok.trim().to_ascii_uppercase().as_str() {
+        "LINEAR" => Some(SpringKind::Linear),
+        "COMP-ONLY" | "COMPRESSION-ONLY" => Some(SpringKind::CompressionOnly),
+        "TENS-ONLY" | "TENSION-ONLY" => Some(SpringKind::TensionOnly),
+        _ => None,
+    }
+}
+
+fn general_link_kind_token(k: GeneralLinkKind) -> &'static str {
+    match k {
+        GeneralLinkKind::General => "GENERAL",
+        GeneralLinkKind::Rigid => "RIGID",
+        GeneralLinkKind::CompressionOnly => "COMP-ONLY",
+        GeneralLinkKind::TensionOnly => "TENS-ONLY",
+    }
+}
+
+fn parse_general_link_kind(tok: &str) -> Option<GeneralLinkKind> {
+    match tok.trim().to_ascii_uppercase().as_str() {
+        "GENERAL" => Some(GeneralLinkKind::General),
+        "RIGID" => Some(GeneralLinkKind::Rigid),
+        "COMP-ONLY" | "COMPRESSION-ONLY" => Some(GeneralLinkKind::CompressionOnly),
+        "TENS-ONLY" | "TENSION-ONLY" => Some(GeneralLinkKind::TensionOnly),
+        _ => None,
+    }
+}
+
+fn mask6(dofs: &[bool; 6]) -> String {
+    dofs.iter().map(|d| if *d { '1' } else { '0' }).collect()
+}
+
+fn parse_mask6(tok: &str) -> Option<[bool; 6]> {
+    let t = tok.trim();
+    if t.len() != 6 || !t.chars().all(|c| c == '0' || c == '1') {
+        return None;
+    }
+    let mut out = [false; 6];
+    for (i, c) in t.chars().enumerate() {
+        out[i] = c == '1';
+    }
+    Some(out)
+}
+
+/// Warnings for model data the MGT subset + extension sections do
+/// not carry, counted per class (X1a: no silent loss — surface/soil
+/// springs, general-link properties, one-way control and thick
+/// plates used to vanish uncounted; the first four now travel in
+/// `*APUS-*` sections, thick plates are counted here).  Shared by
+/// export and by merge (source data merge does not bring over).
+fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let b = model.boundary();
+    let mut boundary = |n: usize, what: &str| {
+        if n > 0 {
+            warnings.push(format!("{n} {what} not {verb} (partial)"));
+        }
+    };
+    boundary(b.linear_constraints.len(), "linear constraint(s)");
+    boundary(b.end_offsets.len(), "beam end offset(s)");
+    boundary(b.seismic_devices.len(), "seismic device(s)");
+    let thick = model
+        .plates()
+        .plates
+        .iter()
+        .filter(|p| p.kind == PlateKind::Thick)
+        .count();
+    if thick > 0 {
+        warnings.push(format!(
+            "{thick} thick (Mindlin) plate(s) {verb} as thin (subset carries no plate kind; partial)"
+        ));
+    }
+    let l = model.loads();
+    let n_loads = l.trapezoids.len()
+        + l.system_temps.len()
+        + l.element_temps.len()
+        + l.gradients.len()
+        + l.section_temps.len()
+        + l.plate_temps.len()
+        + l.nodal_temps.len()
+        + l.body_forces.len()
+        + l.moment_loads.len()
+        + l.settlements.len();
+    if n_loads > 0 {
+        warnings.push(format!(
+            "{n_loads} temperature / trapezoidal / beam-moment / body-force / settlement load(s) not {verb} (subset has no record for them)"
+        ));
+    }
+    if !l.masses.is_empty() {
+        warnings.push(format!(
+            "{} nodal mass(es) not {verb} (subset has no mass record)",
+            l.masses.len()
+        ));
+    }
+    if !l.combos.is_empty() {
+        warnings.push(format!(
+            "{} extended combination definition(s) (type / sub-combinations) not {verb}; plain terms only",
+            l.combos.len()
+        ));
+    }
+    // Analysis / stage / design setting blocks: counted by name so
+    // the export note can honestly say they are reported.
+    let mut blocks: Vec<&str> = Vec::new();
+    macro_rules! block {
+        ($field:ident, $name:expr) => {
+            if !l.$field.is_default() {
+                blocks.push($name);
+            }
+        };
+    }
+    block!(analysis, "analysis control");
+    block!(moving, "moving load");
+    block!(stage, "construction stages/tendons");
+    block!(psc, "PSC design");
+    block!(cable, "cable/nonlinear control");
+    block!(steel, "steel design");
+    block!(concrete, "RC design");
+    block!(steel_intl, "AISC/EC3 design");
+    block!(timber, "timber design");
+    block!(connections, "connection design");
+    block!(analysis_round, "time-history/pushover settings");
+    block!(seismic, "seismic design");
+    block!(composite, "composite design");
+    block!(bridge, "bridge wizard inputs");
+    block!(wizards, "wizard inputs");
+    block!(optimize, "section optimisation");
+    block!(precamber, "precamber");
+    block!(storey, "storey/grid/floor loads");
+    block!(building, "building design");
+    block!(bridge_design, "bridge design");
+    block!(nonlinear, "nonlinear settings");
+    block!(isolation, "isolation design");
+    if !blocks.is_empty() {
+        warnings.push(format!(
+            "{} analysis/stage/design setting block(s) not {verb}: {}",
+            blocks.len(),
+            blocks.join(", ")
+        ));
+    }
+    warnings
+}
+
 /// Export the model as MGT text (subset documented above).
 ///
 /// Returns the text plus warnings for data the subset cannot carry
@@ -278,7 +462,10 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
     out.push_str(
         "; Subset: UNIT NODE MATERIAL SECTION THICKNESS ELEMENT CONSTRAINT FRAME-RLS\n\
          ; STLDCASE USE-STLD SELFWEIGHT CONLOAD BEAMLOAD LOADCOMB (export subset;\n\
-         ; the importer also reads the real Civil NX 9.6.5 dialect).\n",
+         ; the importer also reads the real Civil NX 9.6.5 dialect).\n\
+         ; *APUS-* sections are Apus extensions (not Civil NX dialect): boundary\n\
+         ; springs/links with no calibrated real-format record; other software\n\
+         ; should skip them.\n",
     );
     out.push_str("*VERSION\n   1.0\n");
     out.push_str("*UNIT    ; Force, Length, Heat, Temperature\n   N, M, KJ, C\n");
@@ -685,43 +872,179 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
             }
         }
     }
+    // ── Boundary springs/links: Apus extension sections (X1a).
+    // Node/member/plate references follow the +1 export numbering;
+    // definition ids are already Civil-style (from 1) and go raw.
+    let b = model.boundary();
+    if !b.point_springs.is_empty() {
+        out.push_str("*APUS-POINT-SPRING    ; node, kind, SDx, SDy, SDz, SRx, SRy, SRz\n");
+        for s in &b.point_springs {
+            out.push_str(&format!(
+                "   {}, {}, {}\n",
+                s.node + 1,
+                spring_kind_token(s.kind),
+                s.k.iter().map(|v| num(*v)).collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    if !b.general_springs.is_empty() {
+        out.push_str(
+            "*APUS-GENERAL-SPRING    ; node, kind, k11, k12, .. k66 (upper triangle, row-major)\n",
+        );
+        for s in &b.general_springs {
+            let vals: Vec<String> = (0..6)
+                .flat_map(|a| (a..6).map(move |c| num(s.k[a][c])))
+                .collect();
+            out.push_str(&format!(
+                "   {}, {}, {}\n",
+                s.node + 1,
+                spring_kind_token(s.kind),
+                vals.join(", ")
+            ));
+        }
+    }
+    if !b.surface_springs.is_empty() {
+        out.push_str("*APUS-SURFACE-SPRING    ; id, name, ks, direction, flip, kind, plates...\n");
+        for d in &b.surface_springs {
+            let dir = match d.direction {
+                SurfaceSpringDirection::GlobalZ => "GLOBAL-Z",
+                SurfaceSpringDirection::PlateNormal => "PLATE-NORMAL",
+            };
+            let plates: Vec<String> = d.plates.iter().map(|p| (p + 1).to_string()).collect();
+            out.push_str(&format!(
+                "   {}, {}, {}, {dir}, {}, {}, {}\n",
+                d.id,
+                clean_name(&d.name, "SURFACE-SPRING"),
+                num(d.ks),
+                u8::from(d.flip),
+                spring_kind_token(d.kind),
+                plates.join(", ")
+            ));
+        }
+    }
+    if !b.soil_springs.is_empty() {
+        out.push_str(
+            "*APUS-SOIL-SPRING    ; id, name, m, b0x, b0y, b0_factor, ground_z, kind, members...\n",
+        );
+        for d in &b.soil_springs {
+            let members: Vec<String> = d.members.iter().map(|m| (m + 1).to_string()).collect();
+            out.push_str(&format!(
+                "   {}, {}, {}, {}, {}, {}, {}, {}, {}\n",
+                d.id,
+                clean_name(&d.name, "SOIL-SPRING"),
+                num(d.m),
+                num(d.b0_x),
+                num(d.b0_y),
+                num(d.b0_factor),
+                num(d.ground_z),
+                spring_kind_token(d.kind),
+                members.join(", ")
+            ));
+        }
+    }
+    if !b.elastic_links.is_empty() {
+        out.push_str(
+            "*APUS-ELASTIC-LINK    ; id, node_i, node_j, kind, SDx..SRz, ref_x, ref_y, ref_z\n",
+        );
+        for l in &b.elastic_links {
+            out.push_str(&format!(
+                "   {}, {}, {}, {}, {}, {}, {}, {}\n",
+                l.id,
+                l.node_i + 1,
+                l.node_j + 1,
+                spring_kind_token(l.kind),
+                l.k.iter().map(|v| num(*v)).collect::<Vec<_>>().join(", "),
+                num(l.ref_vec[0]),
+                num(l.ref_vec[1]),
+                num(l.ref_vec[2])
+            ));
+        }
+    }
+    if !b.rigid_links.is_empty() {
+        out.push_str("*APUS-RIGID-LINK    ; master, mask(Dx Dy Dz Rx Ry Rz), slaves...\n");
+        for r in &b.rigid_links {
+            let slaves: Vec<String> = r.slaves.iter().map(|n| (n + 1).to_string()).collect();
+            out.push_str(&format!(
+                "   {}, {}, {}\n",
+                r.master + 1,
+                mask6(&r.dofs),
+                slaves.join(", ")
+            ));
+        }
+    }
+    if !b.general_link_properties.is_empty() {
+        out.push_str("*APUS-GENERAL-LINK-PROPERTY    ; id, name, kind, SDx..SRz, mask\n");
+        for p in &b.general_link_properties {
+            out.push_str(&format!(
+                "   {}, {}, {}, {}, {}\n",
+                p.id,
+                clean_name(&p.name, "GENERAL-LINK"),
+                general_link_kind_token(p.kind),
+                p.k.iter().map(|v| num(*v)).collect::<Vec<_>>().join(", "),
+                mask6(&p.dofs)
+            ));
+        }
+    }
+    if !b.general_links.is_empty() {
+        out.push_str(
+            "*APUS-GENERAL-LINK    ; id, node_i, node_j, property_id, ref_x, ref_y, ref_z\n",
+        );
+        for l in &b.general_links {
+            out.push_str(&format!(
+                "   {}, {}, {}, {}, {}, {}, {}\n",
+                l.id,
+                l.node_i + 1,
+                l.node_j + 1,
+                l.property_id,
+                num(l.ref_vec[0]),
+                num(l.ref_vec[1]),
+                num(l.ref_vec[2])
+            ));
+        }
+    }
+    if !b.node_axes.is_empty() {
+        out.push_str("*APUS-NODE-AXES    ; node, alpha_x, alpha_y, alpha_z (degrees)\n");
+        for a in &b.node_axes {
+            out.push_str(&format!(
+                "   {}, {}, {}, {}\n",
+                a.node + 1,
+                num(a.angles_deg[0]),
+                num(a.angles_deg[1]),
+                num(a.angles_deg[2])
+            ));
+        }
+    }
+    if !b.one_way_control.is_default() {
+        let c = &b.one_way_control;
+        out.push_str("*APUS-ONE-WAY-CONTROL    ; enabled, max_iterations, tolerance, slack_factor, disp_band\n");
+        out.push_str(&format!(
+            "   {}, {}, {}, {}, {}\n",
+            u8::from(c.enabled),
+            c.max_iterations,
+            num(c.tolerance),
+            num(c.slack_factor),
+            num(c.disp_band)
+        ));
+    }
+    if b.next_surface_spring_id != 0
+        || b.next_soil_spring_id != 0
+        || b.next_general_link_property_id != 0
+        || b.next_general_link_id != 0
+    {
+        out.push_str("*APUS-BOUNDARY-NEXT    ; next surface, soil, GL-property, GL numbers\n");
+        out.push_str(&format!(
+            "   {}, {}, {}, {}\n",
+            b.next_surface_spring_id,
+            b.next_soil_spring_id,
+            b.next_general_link_property_id,
+            b.next_general_link_id
+        ));
+    }
     out.push_str("*ENDDATA\n");
 
-    // Data the subset does not carry — say so instead of dropping silently.
-    let b = model.boundary();
-    let n_boundary = b.point_springs.len()
-        + b.general_springs.len()
-        + b.elastic_links.len()
-        + b.seismic_devices.len()
-        + b.rigid_links.len()
-        + b.general_links.len()
-        + b.linear_constraints.len()
-        + b.end_offsets.len()
-        + b.node_axes.len();
-    if n_boundary > 0 {
-        warnings.push(format!(
-            "{n_boundary} boundary item(s) (springs / links / linear constraints / offsets / node axes) not exported"
-        ));
-    }
-    // L2 (+ P5): temperature / trapezoid / moment / body-force loads
-    // have no record in the exported subset — count them in the
-    // warning instead of dropping silently.
-    let l = model.loads();
-    let n_loads = l.trapezoids.len()
-        + l.system_temps.len()
-        + l.element_temps.len()
-        + l.gradients.len()
-        + l.section_temps.len()
-        + l.plate_temps.len()
-        + l.nodal_temps.len()
-        + l.body_forces.len()
-        + l.moment_loads.len()
-        + l.settlements.len();
-    if n_loads > 0 {
-        warnings.push(format!(
-            "{n_loads} temperature / trapezoidal / beam-moment / body-force / settlement load(s) not exported (subset has no record for them)"
-        ));
-    }
+    // Data the subset does not carry — counted per class instead of
+    // dropping silently (X1a).
+    warnings.extend(uncarried_warnings(model, "exported"));
     if !model.tapered_groups().is_empty() {
         warnings.push("tapered section groups exported as plain VALUE sections".into());
     }
@@ -948,6 +1271,8 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     let mut point: Vec<(MemberId, MemberPointLoad3D, LoadCaseId)> = Vec::new();
     let mut combos: Vec<EditLoadCombination> = Vec::new();
     let mut pressures: Vec<PlatePressure> = Vec::new();
+    // X1a Apus extension sections (boundary springs/links).
+    let mut boundary = BoundaryData::default();
     let mut warned: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Two-line *FRAME-RLS: (elem, FLAG_I) awaiting the FLAG_J line.
     let mut pending_release: Option<(u32, String, bool)> = None;
@@ -1011,9 +1336,33 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     let name = if arg.is_empty() { "DL" } else { &arg };
                     current_case = Some(ensure_case(name, &mut cases, &mut case_by_name));
                 }
-                "VERSION" | "UNIT" | "NODE" | "MATERIAL" | "SECTION" | "THICKNESS" | "ELEMENT"
-                | "CONSTRAINT" | "FRAME-RLS" | "STLDCASE" | "SELFWEIGHT" | "CONLOAD"
-                | "BEAMLOAD" | "PRESSURE" | "LOADCOMB" | "ENDDATA" => {}
+                "VERSION"
+                | "UNIT"
+                | "NODE"
+                | "MATERIAL"
+                | "SECTION"
+                | "THICKNESS"
+                | "ELEMENT"
+                | "CONSTRAINT"
+                | "FRAME-RLS"
+                | "STLDCASE"
+                | "SELFWEIGHT"
+                | "CONLOAD"
+                | "BEAMLOAD"
+                | "PRESSURE"
+                | "LOADCOMB"
+                | "ENDDATA"
+                | "APUS-POINT-SPRING"
+                | "APUS-GENERAL-SPRING"
+                | "APUS-SURFACE-SPRING"
+                | "APUS-SOIL-SPRING"
+                | "APUS-ELASTIC-LINK"
+                | "APUS-RIGID-LINK"
+                | "APUS-GENERAL-LINK-PROPERTY"
+                | "APUS-GENERAL-LINK"
+                | "APUS-NODE-AXES"
+                | "APUS-ONE-WAY-CONTROL"
+                | "APUS-BOUNDARY-NEXT" => {}
                 _ if metadata_note(&kw).is_some() || partial_note(&kw).is_some() => {}
                 _ => {
                     if !unknown_sections.contains(&kw) {
@@ -1760,6 +2109,325 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     pending_combo = Some(combos.len() - 1);
                 }
             }
+
+            // ── Apus extension sections (X1a): boundary springs/links.
+            // Self-invented format, so malformed records are hard
+            // errors with line numbers, never silently dropped.
+            // Stiffness scaling: translational F/L, rotational F·L,
+            // ks F/L³, m F/L⁴, lengths L (export is always N/M).
+            "APUS-POINT-SPRING" => {
+                let node = inum(&f, 0)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-POINT-SPRING"))?;
+                let kind = f
+                    .get(1)
+                    .and_then(|t| parse_spring_kind(t))
+                    .ok_or_else(|| err("*APUS-POINT-SPRING kind"))?;
+                let mut k = [0.0; 6];
+                for i in 0..6 {
+                    let v = fnum(&f, 2 + i).ok_or_else(|| err("*APUS-POINT-SPRING"))?;
+                    k[i] = v * if i < 3 {
+                        scales.force / scales.length
+                    } else {
+                        scales.force * scales.length
+                    };
+                }
+                boundary.point_springs.push(PointSpring {
+                    node: node as u32,
+                    k,
+                    kind,
+                });
+            }
+            "APUS-GENERAL-SPRING" => {
+                let node = inum(&f, 0)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-GENERAL-SPRING"))?;
+                let kind = f
+                    .get(1)
+                    .and_then(|t| parse_spring_kind(t))
+                    .ok_or_else(|| err("*APUS-GENERAL-SPRING kind"))?;
+                let mut k = [[0.0; 6]; 6];
+                let mut idx = 2;
+                for a in 0..6 {
+                    for c in a..6 {
+                        let v = fnum(&f, idx).ok_or_else(|| err("*APUS-GENERAL-SPRING"))?;
+                        idx += 1;
+                        let scale = match (a < 3, c < 3) {
+                            (true, true) => scales.force / scales.length,
+                            (false, false) => scales.force * scales.length,
+                            _ => scales.force,
+                        };
+                        k[a][c] = v * scale;
+                        k[c][a] = k[a][c];
+                    }
+                }
+                boundary.general_springs.push(GeneralSpring {
+                    node: node as u32,
+                    k,
+                    kind,
+                });
+            }
+            "APUS-SURFACE-SPRING" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-SURFACE-SPRING"))?;
+                let name = f
+                    .get(1)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| err("*APUS-SURFACE-SPRING name"))?;
+                let ks = fnum(&f, 2).ok_or_else(|| err("*APUS-SURFACE-SPRING"))? * scales.force
+                    / scales.length.powi(3);
+                let direction = match f.get(3).map(|t| t.trim().to_ascii_uppercase()).as_deref() {
+                    Some("GLOBAL-Z") => SurfaceSpringDirection::GlobalZ,
+                    Some("PLATE-NORMAL") => SurfaceSpringDirection::PlateNormal,
+                    _ => return Err(err("*APUS-SURFACE-SPRING direction")),
+                };
+                let flip = match f.get(4).map(|t| t.trim()) {
+                    Some("0") => false,
+                    Some("1") => true,
+                    _ => return Err(err("*APUS-SURFACE-SPRING flip")),
+                };
+                let kind = f
+                    .get(5)
+                    .and_then(|t| parse_spring_kind(t))
+                    .ok_or_else(|| err("*APUS-SURFACE-SPRING kind"))?;
+                let mut plates = Vec::new();
+                for t in f.iter().skip(6) {
+                    if t.trim().is_empty() {
+                        continue;
+                    }
+                    let n: i64 = t
+                        .trim()
+                        .parse()
+                        .map_err(|_| err("*APUS-SURFACE-SPRING plates"))?;
+                    if n < 0 {
+                        return Err(err("*APUS-SURFACE-SPRING plates"));
+                    }
+                    plates.push(n as u32);
+                }
+                boundary.surface_springs.push(SurfaceSpringDef {
+                    id: id as u32,
+                    name,
+                    plates,
+                    ks,
+                    direction,
+                    flip,
+                    kind,
+                });
+            }
+            "APUS-SOIL-SPRING" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-SOIL-SPRING"))?;
+                let name = f
+                    .get(1)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| err("*APUS-SOIL-SPRING name"))?;
+                let m = fnum(&f, 2).ok_or_else(|| err("*APUS-SOIL-SPRING"))? * scales.force
+                    / scales.length.powi(4);
+                let b0_x = fnum(&f, 3).ok_or_else(|| err("*APUS-SOIL-SPRING"))? * scales.length;
+                let b0_y = fnum(&f, 4).ok_or_else(|| err("*APUS-SOIL-SPRING"))? * scales.length;
+                let b0_factor = fnum(&f, 5).ok_or_else(|| err("*APUS-SOIL-SPRING"))?;
+                let ground_z = fnum(&f, 6).ok_or_else(|| err("*APUS-SOIL-SPRING"))? * scales.length;
+                let kind = f
+                    .get(7)
+                    .and_then(|t| parse_spring_kind(t))
+                    .ok_or_else(|| err("*APUS-SOIL-SPRING kind"))?;
+                let mut members = Vec::new();
+                for t in f.iter().skip(8) {
+                    if t.trim().is_empty() {
+                        continue;
+                    }
+                    let n: i64 = t
+                        .trim()
+                        .parse()
+                        .map_err(|_| err("*APUS-SOIL-SPRING members"))?;
+                    if n < 0 {
+                        return Err(err("*APUS-SOIL-SPRING members"));
+                    }
+                    members.push(n as u32);
+                }
+                boundary.soil_springs.push(SoilSpringDef {
+                    id: id as u32,
+                    name,
+                    members,
+                    m,
+                    b0_x,
+                    b0_y,
+                    b0_factor,
+                    ground_z,
+                    kind,
+                });
+            }
+            "APUS-ELASTIC-LINK" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-ELASTIC-LINK"))?;
+                let ni = inum(&f, 1)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-ELASTIC-LINK"))?;
+                let nj = inum(&f, 2)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-ELASTIC-LINK"))?;
+                let kind = f
+                    .get(3)
+                    .and_then(|t| parse_spring_kind(t))
+                    .ok_or_else(|| err("*APUS-ELASTIC-LINK kind"))?;
+                let mut k = [0.0; 6];
+                for i in 0..6 {
+                    let v = fnum(&f, 4 + i).ok_or_else(|| err("*APUS-ELASTIC-LINK"))?;
+                    k[i] = v * if i < 3 {
+                        scales.force / scales.length
+                    } else {
+                        scales.force * scales.length
+                    };
+                }
+                let ref_vec = [
+                    fnum(&f, 10).ok_or_else(|| err("*APUS-ELASTIC-LINK ref"))?,
+                    fnum(&f, 11).ok_or_else(|| err("*APUS-ELASTIC-LINK ref"))?,
+                    fnum(&f, 12).ok_or_else(|| err("*APUS-ELASTIC-LINK ref"))?,
+                ];
+                boundary.elastic_links.push(ElasticLink {
+                    id: id as u32,
+                    node_i: ni as u32,
+                    node_j: nj as u32,
+                    k,
+                    ref_vec,
+                    kind,
+                });
+            }
+            "APUS-RIGID-LINK" => {
+                let master = inum(&f, 0)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-RIGID-LINK"))?;
+                let dofs = f
+                    .get(1)
+                    .and_then(|t| parse_mask6(t))
+                    .ok_or_else(|| err("*APUS-RIGID-LINK mask"))?;
+                let mut slaves = Vec::new();
+                for t in f.iter().skip(2) {
+                    if t.trim().is_empty() {
+                        continue;
+                    }
+                    let n: i64 = t
+                        .trim()
+                        .parse()
+                        .map_err(|_| err("*APUS-RIGID-LINK slaves"))?;
+                    if n < 0 {
+                        return Err(err("*APUS-RIGID-LINK slaves"));
+                    }
+                    slaves.push(n as u32);
+                }
+                boundary.rigid_links.push(RigidLink {
+                    master: master as u32,
+                    slaves,
+                    dofs,
+                });
+            }
+            "APUS-GENERAL-LINK-PROPERTY" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-GENERAL-LINK-PROPERTY"))?;
+                let name = f
+                    .get(1)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| err("*APUS-GENERAL-LINK-PROPERTY name"))?;
+                let kind = f
+                    .get(2)
+                    .and_then(|t| parse_general_link_kind(t))
+                    .ok_or_else(|| err("*APUS-GENERAL-LINK-PROPERTY kind"))?;
+                let mut k = [0.0; 6];
+                for i in 0..6 {
+                    let v = fnum(&f, 3 + i).ok_or_else(|| err("*APUS-GENERAL-LINK-PROPERTY"))?;
+                    k[i] = v * if i < 3 {
+                        scales.force / scales.length
+                    } else {
+                        scales.force * scales.length
+                    };
+                }
+                let dofs = f
+                    .get(9)
+                    .and_then(|t| parse_mask6(t))
+                    .ok_or_else(|| err("*APUS-GENERAL-LINK-PROPERTY mask"))?;
+                boundary.general_link_properties.push(GeneralLinkProperty {
+                    id: id as u32,
+                    name,
+                    kind,
+                    k,
+                    dofs,
+                });
+            }
+            "APUS-GENERAL-LINK" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-GENERAL-LINK"))?;
+                let ni = inum(&f, 1)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-GENERAL-LINK"))?;
+                let nj = inum(&f, 2)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-GENERAL-LINK"))?;
+                let property_id = inum(&f, 3)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-GENERAL-LINK property"))?;
+                let ref_vec = [
+                    fnum(&f, 4).ok_or_else(|| err("*APUS-GENERAL-LINK ref"))?,
+                    fnum(&f, 5).ok_or_else(|| err("*APUS-GENERAL-LINK ref"))?,
+                    fnum(&f, 6).ok_or_else(|| err("*APUS-GENERAL-LINK ref"))?,
+                ];
+                boundary.general_links.push(GeneralLink {
+                    id: id as u32,
+                    node_i: ni as u32,
+                    node_j: nj as u32,
+                    property_id: property_id as u32,
+                    ref_vec,
+                });
+            }
+            "APUS-NODE-AXES" => {
+                let node = inum(&f, 0)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-NODE-AXES"))?;
+                let angles_deg = [
+                    fnum(&f, 1).ok_or_else(|| err("*APUS-NODE-AXES"))?,
+                    fnum(&f, 2).ok_or_else(|| err("*APUS-NODE-AXES"))?,
+                    fnum(&f, 3).ok_or_else(|| err("*APUS-NODE-AXES"))?,
+                ];
+                boundary.node_axes.push(NodeAxes {
+                    node: node as u32,
+                    angles_deg,
+                });
+            }
+            "APUS-ONE-WAY-CONTROL" => {
+                let enabled = match f.first().map(|t| t.trim()) {
+                    Some("0") => false,
+                    Some("1") => true,
+                    _ => return Err(err("*APUS-ONE-WAY-CONTROL enabled")),
+                };
+                let max_iterations = inum(&f, 1)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-ONE-WAY-CONTROL"))?
+                    as usize;
+                boundary.one_way_control = OneWayControl {
+                    enabled,
+                    max_iterations,
+                    tolerance: fnum(&f, 2).ok_or_else(|| err("*APUS-ONE-WAY-CONTROL"))?,
+                    slack_factor: fnum(&f, 3).ok_or_else(|| err("*APUS-ONE-WAY-CONTROL"))?,
+                    disp_band: fnum(&f, 4).ok_or_else(|| err("*APUS-ONE-WAY-CONTROL"))?
+                        * scales.length,
+                };
+            }
+            "APUS-BOUNDARY-NEXT" => {
+                let get = |i: usize| inum(&f, i).filter(|n| *n >= 0).map(|n| n as u32);
+                boundary.next_surface_spring_id =
+                    get(0).ok_or_else(|| err("*APUS-BOUNDARY-NEXT"))?;
+                boundary.next_soil_spring_id = get(1).ok_or_else(|| err("*APUS-BOUNDARY-NEXT"))?;
+                boundary.next_general_link_property_id =
+                    get(2).ok_or_else(|| err("*APUS-BOUNDARY-NEXT"))?;
+                boundary.next_general_link_id = get(3).ok_or_else(|| err("*APUS-BOUNDARY-NEXT"))?;
+            }
             _ => {} // unknown section: skipped, warned once below
         }
     }
@@ -1962,6 +2630,34 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
         pressures,
         next_id: next_plate,
     });
+    // X1a boundary extension data: later records win on duplicate
+    // keys (MCT shell append semantics, as for nodes/supports), then
+    // the whole block is validated — references, overlap, duplicate
+    // ids/names are hard errors, never silently dropped items.
+    fn dedup<T>(v: &mut Vec<T>, key: impl Fn(&T) -> u32) {
+        let mut seen = std::collections::HashSet::new();
+        v.reverse();
+        v.retain(|x| seen.insert(key(x)));
+        v.reverse();
+    }
+    dedup(&mut boundary.point_springs, |s| s.node);
+    dedup(&mut boundary.general_springs, |s| s.node);
+    dedup(&mut boundary.node_axes, |a| a.node);
+    dedup(&mut boundary.rigid_links, |r| r.master);
+    dedup(&mut boundary.elastic_links, |l| l.id);
+    dedup(&mut boundary.surface_springs, |d| d.id);
+    dedup(&mut boundary.soil_springs, |d| d.id);
+    dedup(&mut boundary.general_link_properties, |p| p.id);
+    dedup(&mut boundary.general_links, |l| l.id);
+    if !boundary.is_empty() {
+        let node_ids: Vec<u32> = model.nodes().iter().map(|n| n.id.0).collect();
+        let member_ids: Vec<u32> = model.members().iter().map(|m| m.id.0).collect();
+        let plate_ids: Vec<u32> = model.plates().plates.iter().map(|p| p.id).collect();
+        boundary
+            .validate(&node_ids, &member_ids, &plate_ids)
+            .map_err(|e| format!("boundary extension data: {e}"))?;
+        model.set_boundary_parts(boundary);
+    }
     Ok((model, report))
 }
 
@@ -2589,6 +3285,51 @@ pub fn merge_models(dst: &mut EditModel, src: &EditModel) -> ImportReport {
     merged.set_loads_parts(loads);
     merged.set_plates_parts(plates);
     merged.ensure_revision_at_least(dst.revision() + 1);
+    // X1a: merge does not bring the source boundary / loads-setting
+    // blocks / tapered groups / solids over yet (true boundary
+    // merge is X1b) — count them in the report instead of dropping
+    // silently.  Now that import can carry boundary data, this is
+    // the difference between a warned partial merge and data loss.
+    {
+        let b = src.boundary();
+        let mut items: Vec<String> = Vec::new();
+        let mut add = |n: usize, what: &str| {
+            if n > 0 {
+                items.push(format!("{n} {what}"));
+            }
+        };
+        add(b.point_springs.len(), "point spring(s)");
+        add(b.general_springs.len(), "general spring(s)");
+        add(b.surface_springs.len(), "surface spring(s)");
+        add(b.soil_springs.len(), "soil spring(s)");
+        add(b.elastic_links.len(), "elastic link(s)");
+        add(b.rigid_links.len(), "rigid link(s)");
+        add(b.general_link_properties.len(), "general-link propertie(s)");
+        add(b.general_links.len(), "general link(s)");
+        add(b.node_axes.len(), "node local axes");
+        if !b.one_way_control.is_default() {
+            items.push("non-default one-way iteration control".into());
+        }
+        if !items.is_empty() {
+            report.warnings.push(format!(
+                "merge: source boundary data not merged ({}); destination boundary kept (partial, X1b)",
+                items.join(", ")
+            ));
+        }
+        report.warnings.extend(uncarried_warnings(src, "merged"));
+        if !src.tapered_groups().is_empty() {
+            report.warnings.push(format!(
+                "merge: {} tapered section group(s) not merged (partial)",
+                src.tapered_groups().len()
+            ));
+        }
+        if !src.solids().solids.is_empty() {
+            report.warnings.push(format!(
+                "merge: {} solid element(s) not merged (partial)",
+                src.solids().solids.len()
+            ));
+        }
+    }
     report.nodes = src.n_nodes();
     report.members = src.n_members();
     report.plates = src.plates().plates.len();
@@ -2689,7 +3430,7 @@ mod tests {
         assert!(
             warnings
                 .iter()
-                .any(|w| w.contains("linear constraints") && w.contains("not exported")),
+                .any(|w| w.contains("linear constraint") && w.contains("not exported")),
             "{warnings:?}"
         );
     }
@@ -3278,5 +4019,325 @@ mod tests {
         );
         assert!(import_civil_json("{}").is_err());
         assert!(import_civil_json("not json").is_err());
+    }
+
+    fn boundary_model() -> EditModel {
+        use crate::boundary::{
+            ElasticLink, GeneralLink, GeneralLinkKind, GeneralLinkProperty, GeneralSpring,
+            NodeAxes, OneWayControl, PointSpring, RigidLink, SoilSpringDef, SpringKind,
+            SurfaceSpringDef, SurfaceSpringDirection,
+        };
+        let mut m = EditModel::new();
+        let n0 = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let n1 = m.add_node(6.0, 0.0, 0.0).unwrap();
+        let n2 = m.add_node(6.0, 4.0, 0.0).unwrap();
+        let n3 = m.add_node(0.0, 4.0, 0.0).unwrap();
+        let beam = m.add_member(n0, n1).unwrap();
+        let _col = m.add_member(n1, n2).unwrap();
+        let mut plates = m.plates().clone();
+        plates.plates.push(EditPlate {
+            id: 7,
+            nodes: vec![n0.0, n1.0, n2.0, n3.0],
+            thickness: 0.25,
+            material: None,
+            kind: Default::default(),
+            edge_releases: [false; 4],
+        });
+        plates.next_id = 8;
+        m.set_plates(plates).unwrap();
+        let mut k = [[0.0; 6]; 6];
+        for a in 0..6 {
+            for c in 0..6 {
+                k[a][c] = (a.min(c) + 1) as f64 * 1.0e5 + (a.max(c)) as f64;
+            }
+        }
+        m.edit_boundary(|d| {
+            d.point_springs.push(PointSpring {
+                node: n0.0,
+                k: [1e7, 2e7, 3e7, 4e5, 5e5, 6e5],
+                kind: SpringKind::CompressionOnly,
+            });
+            d.general_springs.push(GeneralSpring {
+                node: n1.0,
+                k,
+                kind: SpringKind::TensionOnly,
+            });
+            d.surface_springs.push(SurfaceSpringDef {
+                id: 3,
+                name: "raft".into(),
+                plates: vec![7],
+                ks: 2.5e7,
+                direction: SurfaceSpringDirection::PlateNormal,
+                flip: true,
+                kind: SpringKind::CompressionOnly,
+            });
+            d.next_surface_spring_id = 9;
+            d.soil_springs.push(SoilSpringDef {
+                id: 2,
+                name: "pile".into(),
+                members: vec![beam.0],
+                m: 1.2e7,
+                b0_x: 0.9,
+                b0_y: 1.1,
+                b0_factor: 1.3,
+                ground_z: -0.5,
+                kind: SpringKind::Linear,
+            });
+            d.next_soil_spring_id = 6;
+            d.elastic_links.push(ElasticLink {
+                id: 4,
+                node_i: n0.0,
+                node_j: n2.0,
+                k: [7e6, 8e6, 9e6, 1e5, 2e5, 3e5],
+                ref_vec: [0.0, 1.0, 0.0],
+                kind: SpringKind::TensionOnly,
+            });
+            d.rigid_links.push(RigidLink {
+                master: n1.0,
+                slaves: vec![n2.0, n3.0],
+                dofs: [true, true, false, false, false, true],
+            });
+            d.general_link_properties.push(GeneralLinkProperty {
+                id: 5,
+                name: "gap-link".into(),
+                kind: GeneralLinkKind::CompressionOnly,
+                k: [1e7, 1e7, 2e7, 3e5, 3e5, 3e5],
+                dofs: [true; 6],
+            });
+            d.next_general_link_property_id = 11;
+            d.general_links.push(GeneralLink {
+                id: 6,
+                node_i: n0.0,
+                node_j: n3.0,
+                property_id: 5,
+                ref_vec: [1.0, 0.0, 0.0],
+            });
+            d.next_general_link_id = 12;
+            d.node_axes.push(NodeAxes {
+                node: n2.0,
+                angles_deg: [10.0, -20.0, 30.0],
+            });
+            d.one_way_control = OneWayControl {
+                enabled: false,
+                max_iterations: 33,
+                tolerance: 2e-6,
+                slack_factor: 3e-6,
+                disp_band: 4e-9,
+            };
+        })
+        .unwrap();
+        m
+    }
+
+    #[test]
+    fn boundary_extension_round_trip_field_by_field() {
+        // X1a: every carried boundary class survives export->import
+        // exactly (node/member/plate refs shift by the +1 export
+        // numbering, definition ids and counters raw), and carried
+        // classes produce no export warning.
+        let m = boundary_model();
+        let (text, warnings) = export_mgt(&m);
+        assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+        for sec in [
+            "*APUS-POINT-SPRING",
+            "*APUS-GENERAL-SPRING",
+            "*APUS-SURFACE-SPRING",
+            "*APUS-SOIL-SPRING",
+            "*APUS-ELASTIC-LINK",
+            "*APUS-RIGID-LINK",
+            "*APUS-GENERAL-LINK-PROPERTY",
+            "*APUS-GENERAL-LINK",
+            "*APUS-NODE-AXES",
+            "*APUS-ONE-WAY-CONTROL",
+            "*APUS-BOUNDARY-NEXT",
+        ] {
+            assert!(text.contains(sec), "missing {sec}");
+        }
+        let (back, report) = import_mgt(&text).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let b = back.boundary();
+        assert_eq!(b.point_springs.len(), 1);
+        assert_eq!(b.point_springs[0].node, 1);
+        assert_eq!(b.point_springs[0].k, [1e7, 2e7, 3e7, 4e5, 5e5, 6e5]);
+        assert_eq!(
+            b.point_springs[0].kind,
+            crate::boundary::SpringKind::CompressionOnly
+        );
+        assert_eq!(b.general_springs.len(), 1);
+        assert_eq!(b.general_springs[0].node, 2);
+        for a in 0..6 {
+            for c in 0..6 {
+                assert!(close(
+                    b.general_springs[0].k[a][c],
+                    (a.min(c) + 1) as f64 * 1e5 + a.max(c) as f64
+                ));
+            }
+        }
+        assert_eq!(b.surface_springs.len(), 1);
+        assert_eq!(b.surface_springs[0].id, 3);
+        assert_eq!(b.surface_springs[0].name, "raft");
+        assert_eq!(b.surface_springs[0].plates, vec![8]);
+        assert!(close(b.surface_springs[0].ks, 2.5e7));
+        assert!(b.surface_springs[0].flip);
+        assert_eq!(b.next_surface_spring_id, 9);
+        assert_eq!(b.soil_springs.len(), 1);
+        assert_eq!(b.soil_springs[0].members, vec![1]);
+        assert!(close(b.soil_springs[0].m, 1.2e7));
+        assert!(close(b.soil_springs[0].b0_x, 0.9));
+        assert!(close(b.soil_springs[0].b0_factor, 1.3));
+        assert!(close(b.soil_springs[0].ground_z, -0.5));
+        assert_eq!(b.next_soil_spring_id, 6);
+        assert_eq!(b.elastic_links.len(), 1);
+        assert_eq!(b.elastic_links[0].id, 4);
+        assert_eq!(
+            (b.elastic_links[0].node_i, b.elastic_links[0].node_j),
+            (1, 3)
+        );
+        assert_eq!(b.elastic_links[0].ref_vec, [0.0, 1.0, 0.0]);
+        assert_eq!(b.rigid_links.len(), 1);
+        assert_eq!(b.rigid_links[0].master, 2);
+        assert_eq!(b.rigid_links[0].slaves, vec![3, 4]);
+        assert_eq!(
+            b.rigid_links[0].dofs,
+            [true, true, false, false, false, true]
+        );
+        assert_eq!(b.general_link_properties.len(), 1);
+        assert_eq!(b.general_link_properties[0].name, "gap-link");
+        assert_eq!(b.next_general_link_property_id, 11);
+        assert_eq!(b.general_links.len(), 1);
+        assert_eq!(b.general_links[0].property_id, 5);
+        assert_eq!(b.next_general_link_id, 12);
+        assert_eq!(b.node_axes.len(), 1);
+        assert_eq!(b.node_axes[0].node, 3);
+        assert_eq!(b.node_axes[0].angles_deg, [10.0, -20.0, 30.0]);
+        assert!(!b.one_way_control.enabled);
+        assert_eq!(b.one_way_control.max_iterations, 33);
+        assert!(close(b.one_way_control.tolerance, 2e-6));
+        assert!(close(b.one_way_control.disp_band, 4e-9));
+        // Second round trip is stable.
+        let (text2, w2) = export_mgt(&back);
+        assert!(w2.is_empty(), "{w2:?}");
+        let (back2, _) = import_mgt(&text2).unwrap();
+        assert_eq!(back2.boundary().point_springs[0].node, 2);
+        assert_eq!(back2.boundary().surface_springs[0].plates, vec![9]);
+    }
+
+    #[test]
+    fn boundary_extension_unit_scaling_kn_mm() {
+        // Export is always N/M; relabelling the same numbers KN/MM
+        // must scale translational stiffness F/L = 1e6, rotational
+        // F*L = 1, ks F/L^3 = 1e12, m F/L^4 = 1e15, lengths L =
+        // 1e-3 (synthetic scaling check).
+        let (text, _) = export_mgt(&boundary_model());
+        let text = text.replacen("N, M", "KN, MM", 1);
+        assert!(text.contains("KN, MM"), "{text}");
+        let (m, _) = import_mgt(&text).unwrap();
+        let b = m.boundary();
+        assert!(close(b.point_springs[0].k[0], 1e7 * 1e6));
+        assert!(close(b.point_springs[0].k[3], 4e5));
+        assert!(close(b.surface_springs[0].ks, 2.5e7 * 1e12));
+        assert!(close(b.soil_springs[0].m, 1.2e7 * 1e15));
+        assert!(close(b.soil_springs[0].b0_x, 0.9e-3));
+        assert!(close(b.soil_springs[0].ground_z, -0.5e-3));
+        assert!(close(b.one_way_control.disp_band, 4e-12));
+        // General-spring coupling block scales by F alone.
+        assert!(close(b.general_springs[0].k[0][3], (1.0e5 + 3.0) * 1e3));
+    }
+
+    #[test]
+    fn uncarried_classes_warn_per_class() {
+        // X1a stop-loss: each uncarried class alone produces a
+        // counted export warning (surface/soil springs used to
+        // vanish uncounted before they were carried).
+        use crate::boundary::{EndOffset, SeismicDevice};
+        let base = || PresetModel::Portal.build_edit();
+        // Thick plate.
+        let mut m = base();
+        let nodes: Vec<u32> = m.nodes().iter().take(4).map(|n| n.id.0).collect();
+        let mut plates = m.plates().clone();
+        plates.plates.push(EditPlate {
+            id: 1,
+            nodes,
+            thickness: 0.3,
+            material: None,
+            kind: PlateKind::Thick,
+            edge_releases: [false; 4],
+        });
+        plates.next_id = 2;
+        m.set_plates(plates).unwrap();
+        let (_, w) = export_mgt(&m);
+        assert!(w.iter().any(|x| x.contains("thick")), "{w:?}");
+        // End offset.
+        let mut m = base();
+        let (a, b) = (m.nodes()[0].id.0, m.nodes()[1].id.0);
+        let mid = m.members()[0].id.0;
+        m.edit_boundary(|d| {
+            d.end_offsets.push(EndOffset {
+                member: mid,
+                coord: Default::default(),
+                i: [0.1, 0.0, 0.0],
+                j: [0.0; 3],
+            });
+            let _ = (a, b);
+        })
+        .unwrap();
+        let (_, w) = export_mgt(&m);
+        assert!(w.iter().any(|x| x.contains("end offset")), "{w:?}");
+        // Seismic device.
+        let mut m = base();
+        let (a, b) = (m.nodes()[0].id.0, m.nodes()[1].id.0);
+        m.edit_boundary(|d| {
+            d.seismic_devices.push(SeismicDevice {
+                id: 1,
+                node_i: a,
+                node_j: b,
+                ..Default::default()
+            });
+        })
+        .unwrap();
+        let (_, w) = export_mgt(&m);
+        assert!(w.iter().any(|x| x.contains("seismic device")), "{w:?}");
+    }
+
+    #[test]
+    fn merge_warns_source_boundary_not_merged() {
+        let src = boundary_model();
+        let mut dst = PresetModel::Portal.build_edit();
+        let dst_boundary_before = dst.boundary().clone();
+        let report = merge_models(&mut dst, &src);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("source boundary data not merged")),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(dst.boundary(), &dst_boundary_before);
+    }
+
+    #[test]
+    fn malformed_extension_record_is_hard_error() {
+        let text =
+            "*NODE\n   1, 0, 0, 0\n*APUS-POINT-SPRING\n   1, BOGUS, 1, 2, 3, 4, 5, 6\n*ENDDATA\n";
+        let e = import_mgt(text).unwrap_err();
+        assert!(e.contains("line 4"), "{e}");
+        let text2 = "*NODE\n   1, 0, 0, 0\n*APUS-RIGID-LINK\n   1, 11111, 1\n*ENDDATA\n";
+        assert!(import_mgt(text2).is_err());
+    }
+
+    #[test]
+    fn unknown_real_section_coverage_skipped() {
+        // A real-Civil-looking spring section we have no sample for
+        // is never guessed: coverage skipped-unsupported + warning.
+        let text = "*NODE\n   1, 0, 0, 0\n*SPRING\n   1, 1000\n*ENDDATA\n";
+        let (_m, report) = import_mgt(text).unwrap();
+        let cov = coverage_of(&report, "SPRING");
+        assert_eq!(cov.status, CoverageStatus::SkippedUnsupported);
+        assert!(
+            report.warnings.iter().any(|w| w.contains("SPRING")),
+            "{:?}",
+            report.warnings
+        );
     }
 }

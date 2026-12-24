@@ -510,7 +510,7 @@ fn circular_and_detailing() {
     close(minr.ratio, 3.0, 1e-9);
     // Provenance covers every coefficient field exactly once.
     let prov = Coefficients::provenance();
-    assert_eq!(prov.len(), 51);
+    assert_eq!(prov.len(), 53);
     let mut keys: Vec<_> = prov.iter().map(|p| p.key).collect();
     keys.sort();
     keys.dedup();
@@ -654,8 +654,8 @@ fn shear_torsion_beta_t_hand_check() {
         0.07 * 500e3 * 22.5e6 / 180000.0,
         1e-9,
     );
-    // Axial tension reduces the concrete term (§6.4.11 partial):
-    // factor 1 − 0.2·Nt/(ft·A), Nt = 200 kN.
+    // Axial tension reduces the concrete term (§6.4.11 verified
+    // printed p. 71): (0.35*ft - 0.2*Nt/A)*Wt, Nt = 200 kN.
     let t_tens = get(
         &run(Forces {
             n: 200e3,
@@ -667,7 +667,102 @@ fn shear_torsion_beta_t_hand_check() {
     );
     close(
         t_only.capacity - t_tens.capacity,
-        0.35 * 1.43 * 22.5e6 * 0.2 * 200e3 / (1.43 * 180000.0),
+        0.2 * 200e3 / 180000.0 * 22.5e6,
+        1e-9,
+    );
+}
+
+#[test]
+fn torsion_axial_and_concentrated_beta_t_verified() {
+    // Verified 2026-12-24 against printed GB 50010 pp. 68-72.
+    // 300x600 C30: Wt = 22.5e6, A = 180000, ft = 1.43, fc = 14.3.
+    let c = Coefficients::default();
+    let sec = Section::rect(300.0, 600.0);
+    let run = |f: Forces, conc: bool| {
+        let mut p = par(1500.0, 1500.0);
+        p.concentrated_shear = conc;
+        check_member(&sec, &mat_c30(), &p, &f, None, None, &c)
+    };
+    let tcap = |r: &MemberResult| {
+        r.checks
+            .iter()
+            .find(|x| x.kind == CheckKind::Torsion)
+            .unwrap()
+            .capacity
+    };
+    let pure = tcap(&run(
+        Forces {
+            n: 0.0,
+            m: 0.0,
+            v: 0.0,
+            t: 20e6,
+        },
+        false,
+    ));
+    // §6.4.7 compression gain: +(0.07*N/A)*Wt, N = 500 kN (below
+    // the 0.3*fc*A cap).  N tension-positive: n = -500e3.
+    let comp = tcap(&run(
+        Forces {
+            n: -500e3,
+            m: 0.0,
+            v: 0.0,
+            t: 20e6,
+        },
+        false,
+    ));
+    close(comp - pure, 0.07 * 500e3 / 180000.0 * 22.5e6, 1e-9);
+    // §6.4.11 tension: (0.35*ft - 0.2*N/A)*Wt, i.e. the concrete
+    // term drops by 0.2*N/A*Wt (not 0.35*0.2*N/(ft*A) of it).
+    let tens = tcap(&run(
+        Forces {
+            n: 200e3,
+            m: 0.0,
+            v: 0.0,
+            t: 20e6,
+        },
+        false,
+    ));
+    close(pure - tens, 0.2 * 200e3 / 180000.0 * 22.5e6, 1e-9);
+    // Tension cap N <= 1.75*ft*A: huge tension floors the concrete
+    // term at (0.35 - 0.2*1.75)*ft*Wt = 0, steel term alone.
+    let tens_big = tcap(&run(
+        Forces {
+            n: 5.0e6,
+            m: 0.0,
+            v: 0.0,
+            t: 20e6,
+        },
+        false,
+    ));
+    close(pure - tens_big, 0.35 * 1.43 * 22.5e6, 1e-9);
+    // §6.4.8-5 concentrated-load beta-t: b = 0.2*(lambda+1),
+    // lambda = M/(V*h0) = 168e6/(150e3*560) = 2.0 -> b = 0.6.
+    let bt_conc = beta_t_k(150e3, 20e6, 22.5e6, 300.0, 560.0, 0.2 * 3.0, &c);
+    close(
+        bt_conc,
+        1.5 / (1.0 + 0.6 * 150e3 * 22.5e6 / (20e6 * 300.0 * 560.0)),
+        1e-12,
+    );
+    let both_conc = run(
+        Forces {
+            n: 0.0,
+            m: 168e6,
+            v: 150e3,
+            t: 20e6,
+        },
+        true,
+    );
+    let v_conc = both_conc
+        .checks
+        .iter()
+        .find(|x| x.kind == CheckKind::Shear)
+        .unwrap()
+        .capacity;
+    // Concentrated shear concrete 1.75/(lambda+1)*ft*b*h0 scaled
+    // by (1.5-beta-t), stirrup term unscaled.
+    close(
+        v_conc,
+        (1.5 - bt_conc) * (1.75 / 3.0) * 1.43 * 300.0 * 560.0 + 270.0 * 0.67 * 560.0,
         1e-9,
     );
 }

@@ -290,13 +290,15 @@ fn rc_en_label(key: &str) -> &str {
         "cover_min" => "Minimum cover, beam/column, mm (Table 8.2.1)",
         "lambda_limit_l0b" => "Column slenderness limit l0/b",
         "biaxial_alpha" => "Biaxial contour exponent α (§6.2.21, partial)",
-        "beta_t_num" => "βt numerator a (§6.4.8, partial)",
-        "beta_t_k" => "βt denominator coefficient b (§6.4.8, partial)",
-        "beta_t_min" => "βt lower bound (§6.4.8, partial)",
-        "beta_t_max" => "βt upper bound (§6.4.8, partial)",
-        "torsion_axial_comp_k" => "Torsion axial-compression gain k·N·Wt/A (§6.4.7, partial)",
-        "torsion_axial_comp_cap" => "Torsion axial-compression cap k·fc·A (§6.4.7, partial)",
-        "torsion_axial_tens_k" => "Torsion axial-tension reduction k (§6.4.11, partial)",
+        "beta_t_num" => "βt numerator a (§6.4.8)",
+        "beta_t_k" => "βt denominator coefficient b (§6.4.8-2)",
+        "beta_t_k_conc" => "βt concentrated-load coefficient k·(λ+1) (§6.4.8-5)",
+        "beta_t_min" => "βt lower bound (§6.4.8)",
+        "beta_t_max" => "βt upper bound (§6.4.8)",
+        "torsion_axial_comp_k" => "Torsion axial-compression gain k·N·Wt/A (§6.4.7)",
+        "torsion_axial_comp_cap" => "Torsion axial-compression cap k·fc·A (§6.4.7)",
+        "torsion_axial_tens_k" => "Torsion axial-tension term (0.35ft−k·Nt/A)·Wt, k (§6.4.11)",
+        "torsion_axial_tens_cap" => "Torsion axial-tension cap k·ft·A (§6.4.11)",
         k => k,
     }
 }
@@ -304,37 +306,42 @@ fn rc_en_label(key: &str) -> &str {
 fn t2_en_label(key: &str) -> &str {
     match key {
         "steel_torsion_k" => "Steel elastic torsion τ ≤ k·fv (partial)",
-        "steel_eq_beta1_same" => "Steel converted-stress β1, same sign (§6.1.5, partial)",
-        "steel_eq_beta1_opp" => "Steel converted-stress β1, opposite signs (§6.1.5, partial)",
-        "steel_local_psi" => "Steel web local compression ψ (§6.1.4, partial)",
-        "steel_local_lz_hy" => "Steel lz = a + k·hy + k2·hR, k (§6.1.4, partial)",
-        "steel_local_lz_hr" => "Steel lz simplified form k2 (§6.1.4, partial)",
-        "rc_local_section_k" => "RC local section limit k·βc·βl·fc·Aln (§6.6.1, partial)",
-        "rc_local_k" => "RC local bearing factor k (§6.6.3, partial)",
-        "rc_local_indirect_k" => "RC local indirect term k·α·ρv·βcor·fy (§6.6.3, partial)",
-        "rc_local_alpha" => "RC local α, indirect reinforcement (§6.6.3, partial)",
-        "rc_local_beta_cor_ratio" => "βcor = 1 limit Acor/Al (§6.6.3, partial)",
+        "steel_eq_beta1_same" => "Steel converted-stress β1, same sign or σc = 0 (§6.1.5)",
+        "steel_eq_beta1_opp" => "Steel converted-stress β1, opposite signs (§6.1.5)",
+        "steel_local_psi" => "Steel web local compression ψ (§6.1.4)",
+        "steel_local_lz_hy" => "Steel lz = a + k·hy + k2·hR, k (§6.1.4-3)",
+        "steel_local_lz_hr" => "Steel lz simplified form k2 (§6.1.4-3)",
+        "steel_local_lz_k" => "Steel lz cube-root k·cbrt((IR+If)/tw) (§6.1.4-2)",
+        "rc_local_section_k" => "RC local section limit k·βc·βl·fc·Aln (§6.6.1)",
+        "rc_local_k" => "RC local bearing factor k (§6.6.3)",
+        "rc_local_indirect_k" => "RC local indirect term k·α·ρv·βcor·fy (§6.6.3)",
+        "rc_local_alpha" => "RC local α at ≤ C50 (§6.2.16, partial)",
+        "rc_local_alpha_80" => "RC local α at C80 (§6.2.16, partial)",
+        "rc_local_beta_cor_ratio" => "βcor = 1 limit Acor/Al (§6.6.3)",
         k => k,
     }
 }
 
 fn punching_en_label(key: &str) -> &str {
     match key {
-        "punching_k" => "Punching capacity k·βh·ft·η·um·h0 (§6.5.1, partial)",
-        "punching_eta1_a" => "Punching η1 = a + b/βs, a (§6.5.1, partial)",
-        "punching_eta1_b" => "Punching η1 coefficient b (§6.5.1, partial)",
-        "punching_eta2_a" => "Punching η2 = a + αs·h0/(b·um), a (§6.5.1, partial)",
-        "punching_eta2_b" => "Punching η2 denominator factor b (§6.5.1, partial)",
-        "punching_alpha_interior" => "Punching αs, interior column (§6.5.1, partial)",
-        "punching_alpha_edge" => "Punching αs, edge column (§6.5.1, partial)",
-        "punching_alpha_corner" => "Punching αs, corner column (§6.5.1, partial)",
-        "punching_beta_h_800" => "Punching βh at h ≤ 800 mm (§6.5.1, partial)",
-        "punching_beta_h_2000" => "Punching βh at h ≥ 2000 mm (§6.5.1, partial)",
-        "punching_stirrup_k" => "Punching stirrup term k·fyv·Asv (§6.5.3, partial)",
+        "punching_k" => "Punching capacity (k·βh·ft + k2·σpc,m)·η·um·h0, k (§6.5.1)",
+        "punching_sigma_k" => "Punching prestress term k·σpc,m (§6.5.1)",
+        "punching_beta_s_min" => "Punching βs lower bound (§6.5.1)",
+        "punching_beta_s_max" => "Punching βs upper bound (§6.5.1)",
+        "punching_eta1_a" => "Punching η1 = a + b/βs, a (§6.5.1)",
+        "punching_eta1_b" => "Punching η1 coefficient b (§6.5.1)",
+        "punching_eta2_a" => "Punching η2 = a + αs·h0/(b·um), a (§6.5.1)",
+        "punching_eta2_b" => "Punching η2 denominator factor b (§6.5.1)",
+        "punching_alpha_interior" => "Punching αs, interior column (§6.5.1)",
+        "punching_alpha_edge" => "Punching αs, edge column (§6.5.1)",
+        "punching_alpha_corner" => "Punching αs, corner column (§6.5.1)",
+        "punching_beta_h_800" => "Punching βh at h ≤ 800 mm (§6.5.1)",
+        "punching_beta_h_2000" => "Punching βh at h ≥ 2000 mm (§6.5.1)",
+        "punching_stirrup_k" => "Punching stirrup term k·fyv·Asv (§6.5.3)",
         "punching_stirrup_conc_k" => {
-            "Punching concrete term with stirrups k·βh·ft·η·um·h0 (§6.5.3, partial)"
+            "Punching concrete term with stirrups (k·ft + k2·σpc,m)·η·um·h0, k (§6.5.3)"
         }
-        "punching_section_k" => "Punching section limit k·βh·ft·η·um·h0 (§6.5.3, partial)",
+        "punching_section_k" => "Punching section limit k·ft·η·um·h0 (§6.5.3)",
         "punching_moment_k" => "Punching unbalanced-moment factor (0 = off, partial)",
         k => k,
     }
@@ -538,7 +545,7 @@ fn steel_ui(ui: &mut egui::Ui, st: &mut ToolboxState) {
     theme::form_row(ui, lw, tr("Deflection δ/L = 1/n (0 = skip)"), |ui| {
         num(ui, &mut s.defl_den, 10.0);
     });
-    theme::section_head(ui, "Torsion / local bearing (T2, partial)");
+    theme::section_head(ui, "Torsion / local bearing (T2)");
     row2(
         ui,
         lw,
@@ -569,6 +576,20 @@ fn steel_ui(ui: &mut egui::Ui, st: &mut ToolboxState) {
         &mut s.local_hr_mm,
         1.0,
     );
+    row2(
+        ui,
+        lw,
+        "Rail inertia IR (mm⁴, 0 = none)",
+        &mut s.local_ir_mm4,
+        1e4,
+        "Flange inertia If (mm⁴, 0 = b·tf³/12)",
+        &mut s.local_if_mm4,
+        1e4,
+    );
+    theme::form_row(ui, lw, tr("lz method (§6.1.4)"), |ui| {
+        ui.radio_value(&mut s.local_lz_cube, true, tr("Cube-root (6.1.4-2)"));
+        ui.radio_value(&mut s.local_lz_cube, false, tr("Simplified (6.1.4-3)"));
+    });
     ui.collapsing(tr("T2 coefficients (GUI-editable)"), |ui| {
         let rows = T2Coefficients::provenance();
         theme::coeff_grid(
@@ -790,6 +811,8 @@ fn rc_ui(ui: &mut egui::Ui, st: &mut ToolboxState) {
         ui.radio_value(&mut s.punch_pos, 2, tr("Corner"));
         ui.label(theme::small(tr("Asv (mm²)")));
         num(ui, &mut s.punch_asv, 10.0);
+        ui.label(theme::small(tr("σpc,m (MPa)")));
+        num(ui, &mut s.punch_sigma_pc_m, 0.1);
     });
     row2(
         ui,

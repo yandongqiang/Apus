@@ -129,6 +129,29 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("System", "系统"),
     ("Search commands…  Ctrl+K", "搜索命令…  Ctrl+K"),
     ("Hide Selected", "隐藏所选"),
+    ("Single Viewport", "单视口"),
+    ("Two Viewports", "双视口"),
+    ("Four Viewports", "四视口"),
+    (
+        "Reduce quality in inactive viewports",
+        "非活动视口降低渲染质量",
+    ),
+    (
+        "Multi-viewport layouts: inactive viewports render without MSAA / SSAO (default on)",
+        "多视口布局：非活动视口不使用 MSAA / SSAO 渲染（默认开）",
+    ),
+    (
+        "extra (U4c1 multi-viewport preset layouts; per-viewport camera/display, global selection, drawing in the active viewport only)",
+        "extra（U4c1 多视口预设布局；每视口独立相机/显示，选择集全局同步，绘制只在活动视口）",
+    ),
+    (
+        "extra (U4c1: side-by-side, draggable splitter, Iso | Top seed)",
+        "extra（U4c1：左右并排，分隔条可拖，初始等轴测 | 顶视图）",
+    ),
+    (
+        "extra (U4c1: 2x2 grid, draggable splitters; per-view result comparison and layout save are U4c2, floating windows deferred)",
+        "extra（U4c1：2x2 网格，分隔条可拖；每视口结果对比与布局保存属 U4c2，浮动窗口延后）",
+    ),
     ("Hide Others", "隐藏其他"),
     (
         "Hide Selected / Hide Others (extra entry below) / Show All (Activations) + status-line hidden count (click to unhide); view-only, hidden entities skipped by pick/box/select-all; no per-group hide (partial)",

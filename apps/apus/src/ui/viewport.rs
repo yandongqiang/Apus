@@ -211,6 +211,12 @@ fn id_label_strings(scene_gen: u64, scene: &ViewportScene) -> std::rc::Rc<IdLabe
 }
 
 pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
+    // U4c1: only the active viewport takes input (drawing / picking /
+    // box select / camera gestures); inactive viewports render their
+    // own camera + display state and a click activates them (handled
+    // by `ui::multiview` before this call).
+    let interactive = app.view_interactive;
+    let view_id = app.view_render_id;
     // Surface any one-shot GPU-renderer message (e.g. a runtime fallback).
     if let Some(msg) = gl_renderer::take_message() {
         app.messages.push(AppMessage::warning(msg));
@@ -290,7 +296,9 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
 
         painter.rect_filled(rect, 0.0, pal.bg);
         // Capture crop source (tail round H).
-        app.capture.viewport = Some((rect, ctx.pixels_per_point()));
+        if interactive {
+            app.capture.viewport = Some((rect, ctx.pixels_per_point()));
+        }
 
         // Camera / selection / section-cut gestures — none of these trigger a
         // solve.  The binding table is the pure [`drag_action`] function, so
@@ -311,14 +319,16 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         // Snap & views round: point picking / Zoom Window own the left
         // button while active; the view history is fed here.
         let sv_was_modal = app.snapview.modal();
-        super::nx::snapview::viewport_input(app, &ctx, &response, rect);
+        if interactive {
+            super::nx::snapview::viewport_input(app, &ctx, &response, rect);
+        }
         // A click that ends a pick / zoom window must not also select.
         let sv_modal = sv_was_modal || app.snapview.modal();
         // M1 direct modeling owns the left button / Esc / Enter while
         // modeling mode is on (camera gestures untouched).
-        let draw_modal = super::draw::viewport_input(app, &ctx, &response, rect);
+        let draw_modal = interactive && super::draw::viewport_input(app, &ctx, &response, rect);
 
-        if response.drag_started_by(egui::PointerButton::Primary) {
+        if interactive && response.drag_started_by(egui::PointerButton::Primary) {
             // Only a plain (non-Alt) left drag is a box select.  The band
             // origin is the press origin, so the rubber band starts exactly
             // where the button went down (not where the drag was detected).
@@ -331,7 +341,7 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 None
             };
         }
-        if response.dragged_by(egui::PointerButton::Primary) {
+        if interactive && response.dragged_by(egui::PointerButton::Primary) {
             match primary_action {
                 // Alt + left drag slides the section-cut plane along its normal
                 // (meaningful only once the cut is enabled — otherwise the drag
@@ -346,7 +356,8 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 _ => {}
             }
         }
-        if response.drag_stopped_by(egui::PointerButton::Primary)
+        if interactive
+            && response.drag_stopped_by(egui::PointerButton::Primary)
             && let Some(start) = app.box_select_start.take()
         {
             app.box_live.set(None);
@@ -380,7 +391,7 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
             }
         }
         // Middle drag: pan, or orbit with Shift held.
-        if response.dragged_by(egui::PointerButton::Middle) {
+        if interactive && response.dragged_by(egui::PointerButton::Middle) {
             let d = response.drag_delta();
             match drag_action(egui::PointerButton::Middle, mods) {
                 Some(DragAction::Orbit) => app.camera.orbit(d.x as f64 * 0.01, d.y as f64 * 0.01),
@@ -392,18 +403,18 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
             }
         }
         // Right drag: pan.
-        if response.dragged_by(egui::PointerButton::Secondary) {
+        if interactive && response.dragged_by(egui::PointerButton::Secondary) {
             let d = response.drag_delta();
             let s = app.camera.distance * 0.0015;
             app.camera.pan(d.x as f64 * s, d.y as f64 * s);
         }
-        if response.hovered() {
+        if interactive && response.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 app.camera.zoom(2.0_f64.powf(-scroll as f64 * 0.01));
             }
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::R)) {
+        if interactive && ctx.input(|i| i.key_pressed(egui::Key::R)) {
             app.camera.reset();
         }
         // While picking / zooming, the viewport's own click handling (select,
@@ -413,7 +424,7 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         // ── Polygon select mode (interaction & selection round) ──
         // While a polygon is being drawn, clicks add vertices instead of
         // picking; Esc cancels it before anything else.
-        let polygon_mode = app.select_ui.polygon.is_some();
+        let polygon_mode = interactive && app.select_ui.polygon.is_some();
         if polygon_mode {
             let local = |p: egui::Pos2| {
                 [
@@ -453,7 +464,8 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         }
         // Escape closes the quick-edit / boundary popups first; only clears the
         // selection when nothing else is open.
-        if !polygon_mode
+        if interactive
+            && !polygon_mode
             && !sv_block
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
             && app.quick_edit.is_none()
@@ -466,7 +478,8 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         // also dismisses the quick-edit popup ("click away to close").
         //
         // Phase P6 modifiers: plain = replace, Shift = toggle, Ctrl/Cmd = add.
-        if !polygon_mode
+        if interactive
+            && !polygon_mode
             && !sv_block
             && response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
@@ -496,7 +509,8 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
 
         // Double-click opens the quick-edit popup for the entity under the
         // cursor (Ctrl is not needed; a plain double-click).
-        if !polygon_mode
+        if interactive
+            && !polygon_mode
             && !sv_block
             && response.double_clicked()
             && let Some(pos) = response.interact_pointer_pos()
@@ -507,7 +521,8 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
 
         // Remember what was under the cursor when the context menu opens, so
         // its items stay stable while the menu is up, then draw the menu.
-        if !polygon_mode
+        if interactive
+            && !polygon_mode
             && !sv_block
             && response.secondary_clicked()
             && let Some(pos) = response.interact_pointer_pos()
@@ -516,7 +531,7 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
             app.ctx_menu_target = hit;
         }
         let menu_target = app.ctx_menu_target;
-        if !polygon_mode && !sv_block {
+        if interactive && !polygon_mode && !sv_block {
             response.context_menu(|ui| {
                 viewport_context_menu(app, ui, menu_target);
             });
@@ -573,6 +588,15 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 frame_geometry(&mut cache, app, scene, w / h, ctx.pixels_per_point(), pal)
             });
             app.geom_cache = cache;
+            // U4c1: inactive viewports degrade (no MSAA / SSAO) when
+            // the View preference is on — per-view GPU cost otherwise
+            // multiplies with the viewport count.
+            let degrade = !interactive && app.view_prefs.inactive_view_degrade;
+            let mut quality = apus::display::quality();
+            if degrade {
+                quality.msaa = 1;
+                quality.ssao = false;
+            }
             if gl_renderer::backend() == Some(gl_renderer::GpuBackend::Wgpu) {
                 let ppp = ctx.pixels_per_point();
                 painter.add(eframe::egui_wgpu::Callback::new_paint_callback(
@@ -580,15 +604,16 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                     super::wgpu_renderer::SceneCallback {
                         geom: std::sync::Arc::new(geom),
                         size_px: super::wgpu_renderer::size_px(rect, ppp),
-                        msaa: apus::display::quality().msaa,
+                        msaa: quality.msaa,
                         shade: gl_renderer::shading_enabled(),
-                        quality: apus::display::quality(),
+                        quality,
                         ppp,
+                        view_id,
                     },
                 ));
             } else {
                 let callback = egui_glow::CallbackFn::new(move |info, painter| {
-                    gl_renderer::paint(painter, &info, &geom);
+                    gl_renderer::paint(painter, &info, &geom, view_id, degrade);
                 });
                 painter.add(egui::PaintCallback {
                     rect,
@@ -1672,12 +1697,13 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         lap("vp_label_flush");
 
         // ── Polygon being drawn ──
-        if let Some(poly) = &app.select_ui.polygon {
+        if interactive && let Some(poly) = &app.select_ui.polygon {
             draw_polygon_pick(&poly.pts, response.hover_pos(), rect, &painter, &pal);
         }
 
         // ── Box-select rubber band (drawn over the scene) ──
-        if let Some(start) = app.box_select_start
+        if interactive
+            && let Some(start) = app.box_select_start
             && response.dragged_by(egui::PointerButton::Primary)
             && let Some(cur) = response.interact_pointer_pos()
         {
@@ -1725,11 +1751,13 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         // ── Snap marker / zoom-window rectangle (snap & views round) ──
         if !clean {
             super::nx::io::draw_underlays(app, rect, &painter, w, h);
-            super::nx::snapview::viewport_overlay(app, &response, rect, &painter, &pal);
-            // M1: work plane / rubber band / readout + modeling panel.
-            super::draw::viewport_overlay(app, rect, &painter, &pal);
-            // M2: ghost preview of array / mirror / transform copies.
-            super::nx::p2::viewport_overlay(app, rect, &painter, &pal);
+            if interactive {
+                super::nx::snapview::viewport_overlay(app, &response, rect, &painter, &pal);
+                // M1: work plane / rubber band / readout + modeling panel.
+                super::draw::viewport_overlay(app, rect, &painter, &pal);
+                // M2: ghost preview of array / mirror / transform copies.
+                super::nx::p2::viewport_overlay(app, rect, &painter, &pal);
+            }
             // The modeling panel needs &mut app (scene is borrowed
             // here); main.rs draws it after the dock from the stored
             // viewport rect.
@@ -1739,7 +1767,7 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         draw_section_cut_plane(app, scene, rect, &painter, w, h, pal);
 
         // ── Construction-stage slider + hover values (results round) ──
-        let strip = if clean {
+        let strip = if clean || !interactive {
             None
         } else {
             let lift = if app.view_prefs.corner_triad {
@@ -1755,12 +1783,15 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 rect.max.x - 10.0,
             )
         };
-        super::nx::results_view::stage_keys(app, &ctx, response.hovered());
+        if interactive {
+            super::nx::results_view::stage_keys(app, &ctx, response.hovered());
+        }
         {
             let over_overlay = response
                 .hover_pos()
                 .is_some_and(|p| strip.is_some_and(|s| s.contains(p)));
             let blocked = clean
+                || !interactive
                 || app.capture.anim_active()
                 || over_overlay
                 || sv_block
@@ -1770,7 +1801,7 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 || app.quick_edit.is_some();
             super::nx::results_view::hover_tooltip(app, &ctx, &response, rect, blocked);
         }
-        if !clean {
+        if !clean && interactive {
             draw_hover_highlight(app, rect, &painter, pal);
             draw_filter_indicator(app, ui, rect);
             set_viewport_cursor(
@@ -1780,9 +1811,12 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 polygon_mode || sv_block || app.draw.modeling,
             );
         }
-        // Capture title block + animation transport overlay (round H).
-        app.draw_capture_title(rect, &painter);
-        super::nx::capture::anim_overlay(app, ui, rect);
+        // Capture title block + animation transport overlay (round H):
+        // active viewport only — capture takes that viewport's rect.
+        if interactive {
+            app.draw_capture_title(rect, &painter);
+            super::nx::capture::anim_overlay(app, ui, rect);
+        }
     }
 }
 
@@ -3405,6 +3439,24 @@ mod geom_cache_tests {
         (app.geom_cache.mesh_builds, app.geom_cache.overlay_builds)
     }
 
+    /// U4c1: two viewports alternating display modes must not
+    /// rebuild geometry every frame (keyed cache entries coexist).
+    #[test]
+    fn alternating_display_modes_do_not_rebuild() {
+        let mut app = app();
+        let _ = frame(&mut app);
+        app.display.show_diagrams = true;
+        let _ = frame(&mut app);
+        let before = builds(&app);
+        for _ in 0..3 {
+            app.display.show_diagrams = true;
+            let _ = frame(&mut app);
+            app.display.show_diagrams = false;
+            let _ = frame(&mut app);
+        }
+        assert_eq!(builds(&app), before, "alternating views hit the cache");
+    }
+
     #[test]
     fn camera_only_changes_rebuild_nothing() {
         let mut app = app();
@@ -3452,7 +3504,8 @@ mod geom_cache_tests {
         assert_eq!(builds(&app), (1, 3));
         app.clear_selection();
         let g3 = frame(&mut app);
-        assert_eq!(builds(&app), (1, 4));
+        // U4c1 keyed cache: back to the initial overlay key = hit.
+        assert_eq!(builds(&app), (1, 3));
         assert!(g3.overlay.is_empty());
     }
 
@@ -3572,10 +3625,11 @@ mod geom_cache_tests {
             g1.mesh.points, g2.mesh.points,
             "deformed markers follow the new result"
         );
-        // 4. A failed solve hides the result → rebuild (base geometry only).
+        // 4. A failed solve hides the result → base geometry only
+        //    (U4c1 keyed cache: the pre-solve key is still resident).
         app.project.mark_solve_failed("x".into());
         frame(&mut app);
-        assert_eq!(app.geom_cache.mesh_builds, b0 + 3);
+        assert_eq!(app.geom_cache.mesh_builds, b0 + 2);
     }
 
     #[test]

@@ -877,6 +877,9 @@ pub struct ViewPrefs {
     /// this; above it only the window/crossing label shows and the
     /// count appears on release.  Default 20 000.
     pub box_live_limit: u32,
+    /// U4c1 multi-viewport: render inactive viewports without MSAA /
+    /// SSAO (default on; per-view GPU cost otherwise multiplies).
+    pub inactive_view_degrade: bool,
 }
 
 impl ViewPrefs {
@@ -939,6 +942,7 @@ impl Default for ViewPrefs {
             pick_radius_px: Self::DEFAULT_PICK_RADIUS_PX,
             hover_info: true,
             box_live_limit: Self::DEFAULT_BOX_LIVE_LIMIT,
+            inactive_view_degrade: true,
         }
     }
 }

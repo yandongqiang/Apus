@@ -178,6 +178,9 @@ pub enum Command {
     RenderQuality,
     /// Dock tool dialogs into the Dialogs pane instead of floating windows.
     ToggleDockDialogs,
+    /// Preset multi-viewport layout: 1 / 2 / 4 viewports (U4c1;
+    /// view toolbar + palette + Ribbon View tab).
+    ViewLayout(u8),
 
     // ── Project / coordinate system (Civil NX P2) ──
     /// Open the *Unit System* dialog.
@@ -347,7 +350,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 350] = [
+    pub const ALL: [Command; 353] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -414,6 +417,9 @@ impl Command {
         Command::ResetLayout,
         Command::RenderQuality,
         Command::ToggleDockDialogs,
+        Command::ViewLayout(1),
+        Command::ViewLayout(2),
+        Command::ViewLayout(4),
         // Project / coordinate system
         Command::UnitSystem,
         Command::DefineUcs,
@@ -758,6 +764,7 @@ impl Command {
             Command::ResetLayout => "view.reset_layout".into(),
             Command::RenderQuality => "view.render_quality".into(),
             Command::ToggleDockDialogs => "view.dock_dialogs".into(),
+            Command::ViewLayout(n) => format!("view.layout.{n}"),
             Command::UnitSystem => "project.unit_system".into(),
             Command::DefineUcs => "project.define_ucs".into(),
             Command::ToggleCoordSystem => "project.gcs_ucs".into(),
@@ -885,6 +892,9 @@ impl Command {
             Command::ResetLayout => "Reset Layout".into(),
             Command::RenderQuality => "Render Quality".into(),
             Command::ToggleDockDialogs => "Dock Dialogs".into(),
+            Command::ViewLayout(2) => "Two Viewports".into(),
+            Command::ViewLayout(4) => "Four Viewports".into(),
+            Command::ViewLayout(_) => "Single Viewport".into(),
             Command::UnitSystem => "Unit System".into(),
             Command::DefineUcs => "Define UCS".into(),
             Command::ToggleCoordSystem => "GCS / UCS".into(),
@@ -998,7 +1008,8 @@ impl Command {
             | Command::ToggleFullScreen
             | Command::ResetLayout
             | Command::RenderQuality
-            | Command::ToggleDockDialogs => CommandCategory::View,
+            | Command::ToggleDockDialogs
+            | Command::ViewLayout(_) => CommandCategory::View,
             Command::UnitSystem
             | Command::DefineUcs
             | Command::ToggleCoordSystem
@@ -1496,6 +1507,9 @@ impl ViewportApp {
                 self.bottom_dock_collapsed = false;
             }
             Command::ToggleDockDialogs => self.dock.dock_dialogs = !self.dock.dock_dialogs,
+            Command::ViewLayout(n) => {
+                self.set_view_layout(super::multiview::ViewLayout::from_count(n))
+            }
             Command::RenderQuality => {
                 self.open_preferences(super::preferences::PrefSection::Render)
             }
@@ -1723,13 +1737,13 @@ mod tests {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 350);
+        assert_eq!(out.len(), 353);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 350, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 353, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);

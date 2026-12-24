@@ -14,5 +14,5 @@ use crate::ViewportApp;
 
 /// Draw the centre workspace (the viewport).
 pub fn show_center_workspace(app: &mut ViewportApp, ui: &mut egui::Ui) {
-    super::frametime::timed("viewport", || super::viewport::show_viewport(app, ui));
+    super::multiview::show(app, ui);
 }

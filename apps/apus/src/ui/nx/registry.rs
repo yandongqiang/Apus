@@ -1027,13 +1027,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 350 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 350);
+        // All 353 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 353);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/350");
+        println!("commands with a Ribbon location: {located}/353");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1301,11 +1301,11 @@ mod tests {
         // U4b: Display / Display Option / Project Information /
         // Project Status todo -> partial (Inspector layer 2 /
         // no-selection summary, single homes); -> 136/280/144
-        // (560), commands 350.
+        // (563), commands 353.
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.
-        assert_eq!((d, p, t), (136, 280, 144), "registry status counts");
+        assert_eq!((d, p, t), (139, 280, 144), "registry status counts");
     }
 
     #[test]

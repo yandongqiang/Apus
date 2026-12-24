@@ -72,6 +72,19 @@ struct ViewportApp {
     /// Viewport geometry cache (scene mesh + selection overlay).
     geom_cache: ui::gl_renderer::GeomCache,
     camera: Camera3D,
+    /// Multi-viewport layout (U4c1): preset 1 / 2 / 4 split of the
+    /// centre workspace; session-only (layout save is U4c2).
+    view_layout: ui::multiview::ViewLayout,
+    /// Per-viewport snapshots; `views[active_view]` mirrors the live
+    /// `camera` / `display` fields (the active viewport).
+    views: Vec<ui::multiview::ViewState>,
+    active_view: usize,
+    /// Splitter fractions (x, y) of the preset split.
+    view_split: (f32, f32),
+    /// Viewport currently being drawn (renderer resource key) and
+    /// whether it takes input (only the active viewport does).
+    view_render_id: u32,
+    view_interactive: bool,
     /// Authoritative multi-selection (Phase P6).
     selected: SelectionSet,
     /// Single-entity projection of [`selected`](Self::selected): the
@@ -1253,6 +1266,18 @@ fn main() -> eframe::Result {
                     app.connections.draft = None;
                     app.p10.draft = None;
                     app.display.show_diagrams = false;
+                }
+                // U4c1 screenshot hook: NX_VIEWS=2|4 preset layout;
+                // NX_VIEWS_MODE=deformed sets viewport 2 to the
+                // deformed mode (per-view display proof).
+                if let Ok(v) = std::env::var("NX_VIEWS") {
+                    let n: u8 = v.parse().unwrap_or(1);
+                    app.set_view_layout(ui::multiview::ViewLayout::from_count(n));
+                    if std::env::var("NX_VIEWS_MODE").as_deref() == Ok("deformed")
+                        && app.views.len() > 1
+                    {
+                        app.views[1].display.mode = apus::display::ResultViewMode::Deformed;
+                    }
                 }
                 if std::env::var("NX_NODOCK").as_deref() == Ok("1") {
                     app.bottom_dock_collapsed = true;

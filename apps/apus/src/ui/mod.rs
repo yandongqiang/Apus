@@ -35,6 +35,7 @@ pub mod labels;
 pub mod layout;
 pub mod lucide;
 pub mod module;
+pub mod multiview;
 pub mod nx;
 pub mod palette;
 pub mod preferences;

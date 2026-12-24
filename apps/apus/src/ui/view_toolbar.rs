@@ -108,6 +108,26 @@ pub fn show_view_toolbar(app: &mut ViewportApp, root: &mut egui::Ui) {
                 app.execute_command(Command::ZoomSelection, ui.ctx());
             }
             ui.separator();
+            ui.separator();
+            // U4c1 preset multi-viewport layouts (1 / 2 / 4).
+            for (n, icon) in [(1u8, "square"), (2, "panel-left"), (4, "layout-grid")] {
+                let label = n.to_string();
+                if tool_button(
+                    ui,
+                    icon,
+                    &label,
+                    app.view_layout.count() == n as usize,
+                    true,
+                    tr(match n {
+                        2 => "Two Viewports",
+                        4 => "Four Viewports",
+                        _ => "Single Viewport",
+                    }),
+                ) {
+                    app.execute_command(Command::ViewLayout(n), ui.ctx());
+                }
+            }
+            ui.separator();
             if tool_button(
                 ui,
                 "rotate-3d",

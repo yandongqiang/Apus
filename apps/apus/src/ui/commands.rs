@@ -181,6 +181,23 @@ pub enum Command {
     /// Preset multi-viewport layout: 1 / 2 / 4 viewports (U4c1;
     /// view toolbar + palette + Ribbon View tab).
     ViewLayout(u8),
+    /// Link viewport cameras: inactive viewports follow the
+    /// active camera (U4c2; view toolbar + View Options).
+    ToggleCameraLink,
+    /// Link legend colour ranges across viewports (U4c2,
+    /// decision 10 default on).
+    ToggleLegendLink,
+    /// Free-split the active viewport side by side (U4c2).
+    SplitViewportRight,
+    /// Free-split the active viewport stacked (U4c2).
+    SplitViewportDown,
+    /// Close the active viewport (U4c2).
+    CloseViewport,
+    /// Activate the next viewport (U4c2).
+    CycleViewport,
+    /// Workspace preset: 1 modeling / 2 analysis / 3 design /
+    /// 4 results (U4c2).
+    WorkspacePreset(u8),
 
     // ── Project / coordinate system (Civil NX P2) ──
     /// Open the *Unit System* dialog.
@@ -350,7 +367,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 353] = [
+    pub const ALL: [Command; 363] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -420,6 +437,16 @@ impl Command {
         Command::ViewLayout(1),
         Command::ViewLayout(2),
         Command::ViewLayout(4),
+        Command::ToggleCameraLink,
+        Command::ToggleLegendLink,
+        Command::SplitViewportRight,
+        Command::SplitViewportDown,
+        Command::CloseViewport,
+        Command::CycleViewport,
+        Command::WorkspacePreset(1),
+        Command::WorkspacePreset(2),
+        Command::WorkspacePreset(3),
+        Command::WorkspacePreset(4),
         // Project / coordinate system
         Command::UnitSystem,
         Command::DefineUcs,
@@ -765,6 +792,13 @@ impl Command {
             Command::RenderQuality => "view.render_quality".into(),
             Command::ToggleDockDialogs => "view.dock_dialogs".into(),
             Command::ViewLayout(n) => format!("view.layout.{n}"),
+            Command::ToggleCameraLink => "view.camera_link".into(),
+            Command::ToggleLegendLink => "view.legend_link".into(),
+            Command::SplitViewportRight => "view.split_right".into(),
+            Command::SplitViewportDown => "view.split_down".into(),
+            Command::CloseViewport => "view.close_viewport".into(),
+            Command::CycleViewport => "view.cycle_viewport".into(),
+            Command::WorkspacePreset(n) => format!("view.workspace_preset.{n}"),
             Command::UnitSystem => "project.unit_system".into(),
             Command::DefineUcs => "project.define_ucs".into(),
             Command::ToggleCoordSystem => "project.gcs_ucs".into(),
@@ -895,6 +929,16 @@ impl Command {
             Command::ViewLayout(2) => "Two Viewports".into(),
             Command::ViewLayout(4) => "Four Viewports".into(),
             Command::ViewLayout(_) => "Single Viewport".into(),
+            Command::ToggleCameraLink => "Link Viewport Cameras".into(),
+            Command::ToggleLegendLink => "Link Legend Ranges".into(),
+            Command::SplitViewportRight => "Split Viewport Right".into(),
+            Command::SplitViewportDown => "Split Viewport Down".into(),
+            Command::CloseViewport => "Close Viewport".into(),
+            Command::CycleViewport => "Next Viewport".into(),
+            Command::WorkspacePreset(2) => "Workspace: Analysis".into(),
+            Command::WorkspacePreset(3) => "Workspace: Design".into(),
+            Command::WorkspacePreset(4) => "Workspace: Results".into(),
+            Command::WorkspacePreset(_) => "Workspace: Modeling".into(),
             Command::UnitSystem => "Unit System".into(),
             Command::DefineUcs => "Define UCS".into(),
             Command::ToggleCoordSystem => "GCS / UCS".into(),
@@ -1009,7 +1053,14 @@ impl Command {
             | Command::ResetLayout
             | Command::RenderQuality
             | Command::ToggleDockDialogs
-            | Command::ViewLayout(_) => CommandCategory::View,
+            | Command::ViewLayout(_)
+            | Command::ToggleCameraLink
+            | Command::ToggleLegendLink
+            | Command::SplitViewportRight
+            | Command::SplitViewportDown
+            | Command::CloseViewport
+            | Command::CycleViewport
+            | Command::WorkspacePreset(_) => CommandCategory::View,
             Command::UnitSystem
             | Command::DefineUcs
             | Command::ToggleCoordSystem
@@ -1369,6 +1420,12 @@ impl ViewportApp {
                 .node_id()
                 .is_none()
                 .then_some("Select a node first"),
+            Command::SplitViewportRight | Command::SplitViewportDown => (self.view_count()
+                >= self.view_prefs.max_viewports.max(1) as usize)
+                .then_some("Viewport limit reached (View Options)"),
+            Command::CloseViewport | Command::CycleViewport => {
+                (self.view_count() < 2).then_some("Only one viewport")
+            }
             Command::AddMemberLoad => self
                 .selected
                 .primary()
@@ -1502,6 +1559,9 @@ impl ViewportApp {
             }
             Command::ResetLayout => {
                 self.dock.reset();
+                // U4c2: also back to a single viewport (the saved
+                // multi-viewport layout is cleared on persist).
+                self.set_view_layout(super::multiview::ViewLayout::Single);
                 self.left_panel_collapsed = false;
                 self.inspector_collapsed = false;
                 self.bottom_dock_collapsed = false;
@@ -1510,6 +1570,26 @@ impl ViewportApp {
             Command::ViewLayout(n) => {
                 self.set_view_layout(super::multiview::ViewLayout::from_count(n))
             }
+            Command::ToggleCameraLink => {
+                self.view_prefs.camera_link = !self.view_prefs.camera_link;
+                self.persist_settings();
+            }
+            Command::ToggleLegendLink => {
+                self.view_prefs.legend_link = !self.view_prefs.legend_link;
+                self.legend_link_key = 0;
+                self.persist_settings();
+            }
+            Command::SplitViewportRight => {
+                self.split_active_view(true);
+            }
+            Command::SplitViewportDown => {
+                self.split_active_view(false);
+            }
+            Command::CloseViewport => {
+                self.close_active_view();
+            }
+            Command::CycleViewport => self.cycle_view(),
+            Command::WorkspacePreset(n) => self.apply_workspace_preset(n),
             Command::RenderQuality => {
                 self.open_preferences(super::preferences::PrefSection::Render)
             }
@@ -1737,13 +1817,13 @@ mod tests {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 353);
+        assert_eq!(out.len(), 363);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 353, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 363, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);

@@ -402,7 +402,16 @@ impl ViewportApp {
                 ..Default::default()
             };
         }
-        self.snapview.named.legend(key)
+        let mut l = self.snapview.named.legend(key);
+        // U4c2 legend linkage: inject the cross-viewport union
+        // range (transient, never persisted; a user-locked manual
+        // range still wins in `LegendSettings::range`).
+        if l.linked_range.is_none()
+            && let Some(&range) = self.legend_link_ranges.get(key)
+        {
+            l.linked_range = Some(range);
+        }
+        l
     }
 
     pub(crate) fn cs_view_options(&self) -> CsViewOptions {

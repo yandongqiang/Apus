@@ -109,14 +109,15 @@ pub fn show_view_toolbar(app: &mut ViewportApp, root: &mut egui::Ui) {
             }
             ui.separator();
             ui.separator();
-            // U4c1 preset multi-viewport layouts (1 / 2 / 4).
+            // U4c1 preset multi-viewport layouts (1 / 2 / 4);
+            // free splits highlight none of them.
             for (n, icon) in [(1u8, "square"), (2, "panel-left"), (4, "layout-grid")] {
                 let label = n.to_string();
                 if tool_button(
                     ui,
                     icon,
                     &label,
-                    app.view_layout.count() == n as usize,
+                    app.view_tree.preset() == Some(super::multiview::ViewLayout::from_count(n)),
                     true,
                     tr(match n {
                         2 => "Two Viewports",
@@ -126,6 +127,27 @@ pub fn show_view_toolbar(app: &mut ViewportApp, root: &mut egui::Ui) {
                 ) {
                     app.execute_command(Command::ViewLayout(n), ui.ctx());
                 }
+            }
+            // U4c2 linkage toggles (multi-viewport only).
+            if tool_button(
+                ui,
+                "link",
+                tr("Camera Link"),
+                app.view_prefs.camera_link,
+                app.view_count() > 1,
+                tr("Link viewport cameras (all viewports follow the active one)"),
+            ) {
+                app.execute_command(Command::ToggleCameraLink, ui.ctx());
+            }
+            if tool_button(
+                ui,
+                "palette",
+                tr("Legend Link"),
+                app.view_prefs.legend_link,
+                app.view_count() > 1,
+                tr("Link legend ranges across viewports (shared colour scale)"),
+            ) {
+                app.execute_command(Command::ToggleLegendLink, ui.ctx());
             }
             ui.separator();
             if tool_button(

@@ -112,6 +112,56 @@ pub fn settings_ui(app: &mut ViewportApp, ui: &mut egui::Ui) -> bool {
     .on_hover_text(tr(
         "Multi-viewport layouts: inactive viewports render without MSAA / SSAO (default on)",
     ));
+    // U4c2 multi-viewport linkage + free-split cap.
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut v.camera_link, tr("Link viewport cameras"))
+            .on_hover_text(tr(
+                "Inactive viewports follow the active camera (default off)",
+            ));
+        if ui
+            .add_enabled(
+                v.camera_link != apus::display::ViewPrefs::DEFAULT_CAMERA_LINK,
+                egui::Button::new(tr("Reset")).small(),
+            )
+            .clicked()
+        {
+            v.camera_link = apus::display::ViewPrefs::DEFAULT_CAMERA_LINK;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut v.legend_link, tr("Link legend ranges across viewports"))
+            .on_hover_text(tr(
+                "Viewports showing the same field share one colour range (default on); a locked manual range still wins",
+            ));
+        if ui
+            .add_enabled(
+                v.legend_link != apus::display::ViewPrefs::DEFAULT_LEGEND_LINK,
+                egui::Button::new(tr("Reset")).small(),
+            )
+            .clicked()
+        {
+            v.legend_link = apus::display::ViewPrefs::DEFAULT_LEGEND_LINK;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(tr("Maximum viewports"));
+        ui.add(
+            egui::Slider::new(
+                &mut v.max_viewports,
+                apus::display::ViewPrefs::MAX_VIEWPORTS_RANGE,
+            )
+            .fixed_decimals(0),
+        );
+        if ui
+            .add_enabled(
+                v.max_viewports != apus::display::ViewPrefs::DEFAULT_MAX_VIEWPORTS,
+                egui::Button::new(tr("Reset")).small(),
+            )
+            .clicked()
+        {
+            v.max_viewports = apus::display::ViewPrefs::DEFAULT_MAX_VIEWPORTS;
+        }
+    });
     ui.checkbox(&mut v.stage_slider, tr("Stage Slider"))
         .on_hover_text(tr(
             "Construction-stage slider at the viewport bottom (only with construction stages)",

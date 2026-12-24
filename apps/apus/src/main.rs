@@ -72,15 +72,21 @@ struct ViewportApp {
     /// Viewport geometry cache (scene mesh + selection overlay).
     geom_cache: ui::gl_renderer::GeomCache,
     camera: Camera3D,
-    /// Multi-viewport layout (U4c1): preset 1 / 2 / 4 split of the
-    /// centre workspace; session-only (layout save is U4c2).
-    view_layout: ui::multiview::ViewLayout,
+    /// Multi-viewport split tree (U4c1 presets + U4c2 free
+    /// splitting); persisted in the settings file (`multiview`
+    /// key) and restored on startup.
+    view_tree: ui::multiview::SplitNode,
     /// Per-viewport snapshots; `views[active_view]` mirrors the live
-    /// `camera` / `display` fields (the active viewport).
+    /// `camera` / `display` fields (the active viewport).  May hold
+    /// parked snapshots beyond the tree's leaves (shrink / close).
     views: Vec<ui::multiview::ViewState>,
     active_view: usize,
-    /// Splitter fractions (x, y) of the preset split.
-    view_split: (f32, f32),
+    /// U4c2 legend linkage: union colour ranges per legend key
+    /// across viewports (empty when single-view or linkage off),
+    /// injected by `legend_for`; `legend_link_key` caches the
+    /// inputs they were computed from.
+    legend_link_ranges: std::collections::HashMap<String, (f64, f64)>,
+    legend_link_key: u64,
     /// Viewport currently being drawn (renderer resource key) and
     /// whether it takes input (only the active viewport does).
     view_render_id: u32,
@@ -1267,18 +1273,6 @@ fn main() -> eframe::Result {
                     app.p10.draft = None;
                     app.display.show_diagrams = false;
                 }
-                // U4c1 screenshot hook: NX_VIEWS=2|4 preset layout;
-                // NX_VIEWS_MODE=deformed sets viewport 2 to the
-                // deformed mode (per-view display proof).
-                if let Ok(v) = std::env::var("NX_VIEWS") {
-                    let n: u8 = v.parse().unwrap_or(1);
-                    app.set_view_layout(ui::multiview::ViewLayout::from_count(n));
-                    if std::env::var("NX_VIEWS_MODE").as_deref() == Ok("deformed")
-                        && app.views.len() > 1
-                    {
-                        app.views[1].display.mode = apus::display::ResultViewMode::Deformed;
-                    }
-                }
                 if std::env::var("NX_NODOCK").as_deref() == Ok("1") {
                     app.bottom_dock_collapsed = true;
                 }
@@ -1347,6 +1341,52 @@ fn main() -> eframe::Result {
                 Ok("bridgedesign") => app.load_preset(apus::model::PresetModel::BridgeDesign),
                 Ok("nonlinear") => app.load_preset(apus::model::PresetModel::NonlinearDemo),
                 _ => {}
+            }
+            #[cfg(debug_assertions)]
+            {
+                // U4c1 screenshot hook: NX_VIEWS=2|4 preset layout;
+                // NX_VIEWS_MODE=deformed sets viewport 2 to the
+                // deformed mode (per-view display proof).
+                // U4c2: NX_VIEWS_COMPARE=1 puts viewport 2 on the
+                // second solved case (or first combination), both
+                // displacement mode with linked camera + legends
+                // (result-comparison proof); NX_CAMERA_LINK=1 turns
+                // camera linkage on; NX_WORKSPACE_PRESET=1..4 applies
+                // a workspace preset.
+                if let Ok(v) = std::env::var("NX_VIEWS") {
+                    let n: u8 = v.parse().unwrap_or(1);
+                    app.set_view_layout(ui::multiview::ViewLayout::from_count(n));
+                    if std::env::var("NX_VIEWS_MODE").as_deref() == Ok("deformed")
+                        && app.views.len() > 1
+                    {
+                        app.views[1].display.mode = apus::display::ResultViewMode::Deformed;
+                    }
+                    if std::env::var("NX_VIEWS_COMPARE").as_deref() == Ok("1")
+                        && app.views.len() > 1
+                    {
+                        app.display.mode = apus::display::ResultViewMode::Displacement;
+                        app.views[1].display.mode = apus::display::ResultViewMode::Displacement;
+                        app.view_prefs.camera_link = true;
+                        app.view_prefs.legend_link = true;
+                        if let Some(a) = &app.project.analysis {
+                            if a.cases.len() > 1 {
+                                app.views[1].result =
+                                    (apus::app_state::ActiveResult::Case, a.cases[1].case.0);
+                            } else if let Some(c) = a.combinations.first() {
+                                app.views[1].result =
+                                    (apus::app_state::ActiveResult::Combination, c.combination.0);
+                            }
+                        }
+                    }
+                }
+                if std::env::var("NX_CAMERA_LINK").as_deref() == Ok("1") {
+                    app.view_prefs.camera_link = true;
+                }
+                if let Ok(v) = std::env::var("NX_WORKSPACE_PRESET")
+                    && let Ok(n) = v.parse::<u8>()
+                {
+                    app.apply_workspace_preset(n);
+                }
             }
             #[cfg(debug_assertions)]
             ui::inspector::apply_demo(&mut app);

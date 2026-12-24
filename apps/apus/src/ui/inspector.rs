@@ -717,6 +717,40 @@ pub(crate) fn show_result_selector(app: &mut ViewportApp, ui: &mut egui::Ui) {
 fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
     let text = TextPalette::for_theme(app.dark_mode);
     {
+        // U4c2: with several viewports, the result selector and
+        // display controls apply to the active viewport (accent
+        // frame); each viewport keeps its own result for
+        // comparison.  Linkage toggles mirror View Options.
+        if app.view_count() > 1 {
+            let pos = app
+                .view_tree
+                .leaves()
+                .iter()
+                .position(|&i| i == app.active_view)
+                .unwrap_or(0)
+                + 1;
+            ui.label(super::theme::small(trf!(
+                "Viewport {}/{} (active): result and display apply here; click another viewport to edit it.",
+                "视口 {}/{}（活动）：结果与显示作用于此视口；点击其他视口切换编辑。",
+                pos,
+                app.view_count()
+            )));
+            let mut cam = app.view_prefs.camera_link;
+            if ui.checkbox(&mut cam, tr("Link viewport cameras")).changed() {
+                app.view_prefs.camera_link = cam;
+                app.persist_settings();
+            }
+            let mut leg = app.view_prefs.legend_link;
+            if ui
+                .checkbox(&mut leg, tr("Link legend ranges across viewports"))
+                .changed()
+            {
+                app.view_prefs.legend_link = leg;
+                app.legend_link_key = 0;
+                app.persist_settings();
+            }
+            ui.separator();
+        }
         show_result_selector(app, ui);
         ui.label(tr("Result view mode:"));
         ui.horizontal_wrapped(|ui| {

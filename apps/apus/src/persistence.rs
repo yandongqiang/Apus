@@ -477,6 +477,12 @@ pub struct AppSettings {
     /// counts are unchanged).  Additive: absent → hidden.
     #[serde(default, skip_serializing_if = "is_false")]
     pub show_unimplemented: bool,
+    /// Multi-viewport layout (U4c2): split tree + per-viewport
+    /// camera / display / result selection, restored on startup.
+    /// Additive: absent → single viewport (pre-U4c2 behaviour);
+    /// written only when more than one viewport is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiview: Option<crate::multiview::SavedMultiView>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -549,6 +555,7 @@ impl Default for AppSettings {
             beam_load_templates: Vec::new(),
             autosave: Default::default(),
             show_unimplemented: false,
+            multiview: None,
         }
     }
 }
@@ -873,12 +880,52 @@ mod tests {
             beam_load_templates: Vec::new(),
             autosave: Default::default(),
             show_unimplemented: false,
+            multiview: None,
         };
         save_settings(&path, &settings).unwrap();
         let (loaded, warning) = load_settings_or_default(&path);
         assert!(warning.is_none());
         assert_eq!(loaded, settings);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// U4c2: the `multiview` settings key and the new view
+    /// linkage prefs are additive — a pre-U4c2 file loads as
+    /// single-viewport with linkage defaults, a saved layout
+    /// round-trips, and `None` writes no key.
+    #[test]
+    fn multiview_settings_additive() {
+        let old: AppSettings =
+            serde_json::from_str(r#"{"dark_mode":true,"view":{"perspective":true}}"#).unwrap();
+        assert!(old.multiview.is_none());
+        assert!(!old.view.camera_link);
+        assert!(old.view.legend_link);
+        assert_eq!(old.view.max_viewports, 8);
+        let mut settings = AppSettings::default();
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(!json.contains("multiview"), "single view writes no key");
+        settings.multiview = Some(crate::multiview::SavedMultiView {
+            tree: crate::multiview::SplitNode::split(
+                true,
+                0.4,
+                crate::multiview::SplitNode::Leaf(0),
+                crate::multiview::SplitNode::Leaf(1),
+            ),
+            active: 1,
+            views: vec![
+                crate::multiview::SavedView::default(),
+                crate::multiview::SavedView {
+                    mode: "Displacement".into(),
+                    result_kind: "combination".into(),
+                    result_id: 3,
+                    ..Default::default()
+                },
+            ],
+        });
+        let json = serde_json::to_string(&settings).unwrap();
+        let back: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+        assert!(back.multiview.unwrap().sanitized().is_some());
     }
 
     #[test]
@@ -1013,6 +1060,7 @@ mod tests {
             beam_load_templates: Vec::new(),
             autosave: Default::default(),
             show_unimplemented: false,
+            multiview: None,
         };
         save_settings(&path, &settings).unwrap();
         let (loaded, warning) = load_settings_or_default(&path);
@@ -1184,6 +1232,7 @@ mod tests {
                 beam_load_templates: Vec::new(),
                 autosave: Default::default(),
                 show_unimplemented: false,
+                multiview: None,
             },
         )
         .unwrap();
@@ -1359,6 +1408,7 @@ mod tests {
                 beam_load_templates: Vec::new(),
                 autosave: Default::default(),
                 show_unimplemented: false,
+                multiview: None,
             },
         )
         .unwrap();

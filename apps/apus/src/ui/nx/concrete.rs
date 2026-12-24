@@ -142,6 +142,13 @@ fn en_label(key: &str) -> &str {
         "cover_min" => "Minimum cover, beam/column, mm (Table 8.2.1)",
         "lambda_limit_l0b" => "Column slenderness limit l0/b",
         "biaxial_alpha" => "Biaxial contour exponent α (§6.2.21, partial)",
+        "beta_t_num" => "βt numerator a (§6.4.8, partial)",
+        "beta_t_k" => "βt denominator coefficient b (§6.4.8, partial)",
+        "beta_t_min" => "βt lower bound (§6.4.8, partial)",
+        "beta_t_max" => "βt upper bound (§6.4.8, partial)",
+        "torsion_axial_comp_k" => "Torsion axial-compression gain k·N·Wt/A (§6.4.7, partial)",
+        "torsion_axial_comp_cap" => "Torsion axial-compression cap k·fc·A (§6.4.7, partial)",
+        "torsion_axial_tens_k" => "Torsion axial-tension reduction k (§6.4.11, partial)",
         k => k,
     }
 }

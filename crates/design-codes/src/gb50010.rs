@@ -33,8 +33,10 @@
 //! stability φ (§6.2.15), eccentric compression large/small with Cm·ηns
 //! second-order magnification and ea (§6.2.3–§6.2.5, §6.2.17), axial and
 //! eccentric tension (§6.2.22/§6.2.23), shear with stirrups and the
-//! section limit (§6.3.1/§6.3.4/§6.3.12/§6.3.14), pure torsion and the
-//! shear–torsion section limit (§6.4.1/§6.4.4, rectangular only), crack
+//! section limit (§6.3.1/§6.3.4/§6.3.12/§6.3.14), pure torsion, shear–torsion interaction βt (§6.4.8, concrete terms
+//! scaled, stirrup superposition allocation check §6.4.13), axial
+//! compression/tension + torsion (§6.4.7/§6.4.11, coefficients
+//! partial) and the shear–torsion section limit (§6.4.1), crack
 //! width (§7.1.2, quasi-permanent), deflection stiffness Bs/B/θ
 //! (§7.2.2/§7.2.3/§7.2.5), minimum reinforcement (§8.5.1), cover and
 //! slenderness detailing.  Circular sections: axial + shear by the
@@ -42,8 +44,8 @@
 //! integration with point rebar (Appendix E uniform-perimeter rebar is
 //! **partial**).  Not modelled (deferred): biaxial eccentric compression
 //! (§6.2.21), web-uniform rebar (§6.2.19), spiral confinement (§6.2.16),
-//! shear–torsion interaction βt (§6.4.8 — pure torsion + section limit
-//! only), punching / local bearing, fatigue, seismic detailing
+//! punching / local bearing in the member module (toolbox T2 covers
+//! them standalone), fatigue, seismic detailing
 //! (Chapter 11), frame effective-length computation (§6.2.20 tables —
 //! the user enters K / l0 per member), anchorage / lap lengths.
 
@@ -294,6 +296,20 @@ pub struct Coefficients {
     pub zeta_min: f64,
     /// ζ upper bound (§6.4.4).
     pub zeta_max: f64,
+    /// Shear–torsion βt numerator (§6.4.8-2/-5: βt = a/(1+b·V·Wt/(T·b·h0))).
+    pub beta_t_num: f64,
+    /// Shear–torsion βt denominator coefficient b (§6.4.8).
+    pub beta_t_k: f64,
+    /// βt lower bound (§6.4.8).
+    pub beta_t_min: f64,
+    /// βt upper bound (§6.4.8).
+    pub beta_t_max: f64,
+    /// Axial-compression torsion gain +k·N·Wt/A (§6.4.7, partial).
+    pub torsion_axial_comp_k: f64,
+    /// Axial compression cap for the torsion gain, k·fc·A (§6.4.7).
+    pub torsion_axial_comp_cap: f64,
+    /// Axial-tension torsion concrete reduction k·Nt/(ft·A) (§6.4.11, partial).
+    pub torsion_axial_tens_k: f64,
     /// αcr, flexure / eccentric compression (Table 7.1.2-1).
     pub crack_alpha_flex: f64,
     /// αcr, axial tension.
@@ -368,6 +384,13 @@ impl Default for Coefficients {
             torsion_steel: 1.2,
             zeta_min: 0.6,
             zeta_max: 1.7,
+            beta_t_num: 1.5,
+            beta_t_k: 0.5,
+            beta_t_min: 0.5,
+            beta_t_max: 1.0,
+            torsion_axial_comp_k: 0.07,
+            torsion_axial_comp_cap: 0.3,
+            torsion_axial_tens_k: 0.2,
             crack_alpha_flex: 1.9,
             crack_alpha_axial: 2.1,
             crack_alpha_ecc_tens: 2.4,
@@ -568,6 +591,62 @@ impl Coefficients {
                 d.zeta_max,
                 VerifiedSecondary,
                 "GB 50010-2010 §6.4.4",
+            ),
+            p(
+                "beta_t_num",
+                "剪扭 βt 分子",
+                "",
+                d.beta_t_num,
+                Partial,
+                "GB 50010-2010 Eq. (6.4.8-2/-5) (secondary; verify against printed §6.4.8)",
+            ),
+            p(
+                "beta_t_k",
+                "剪扭 βt 分母系数",
+                "",
+                d.beta_t_k,
+                Partial,
+                "GB 50010-2010 Eq. (6.4.8-2/-5) (secondary; verify against printed §6.4.8)",
+            ),
+            p(
+                "beta_t_min",
+                "βt 下限",
+                "",
+                d.beta_t_min,
+                Partial,
+                "GB 50010-2010 §6.4.8 (secondary)",
+            ),
+            p(
+                "beta_t_max",
+                "βt 上限",
+                "",
+                d.beta_t_max,
+                Partial,
+                "GB 50010-2010 §6.4.8 (secondary)",
+            ),
+            p(
+                "torsion_axial_comp_k",
+                "压扭提高项 +k·N·Wt/A",
+                "",
+                d.torsion_axial_comp_k,
+                Partial,
+                "GB 50010-2010 §6.4.7 commentary 0.07·N·Wt/A (secondary; verify printed §6.4.7)",
+            ),
+            p(
+                "torsion_axial_comp_cap",
+                "压扭轴压上限 k·fc·A",
+                "",
+                d.torsion_axial_comp_cap,
+                Partial,
+                "GB 50010-2010 §6.4.7 (secondary)",
+            ),
+            p(
+                "torsion_axial_tens_k",
+                "拉扭混凝土折减 k·Nt/(ft·A)",
+                "",
+                d.torsion_axial_tens_k,
+                Partial,
+                "GB 50010-2010 §6.4.11 (secondary; verify printed §6.4.11)",
             ),
             p(
                 "crack_alpha_flex",
@@ -953,6 +1032,7 @@ pub enum CheckKind {
     Shear,
     ShearSection,
     Torsion,
+    ShearTorsion,
     CrackWidth,
     Deflection,
     MinReinforcement,
@@ -960,7 +1040,7 @@ pub enum CheckKind {
 }
 
 impl CheckKind {
-    pub const ALL: [CheckKind; 13] = [
+    pub const ALL: [CheckKind; 14] = [
         CheckKind::Flexure,
         CheckKind::AxialCompression,
         CheckKind::EccentricCompression,
@@ -970,6 +1050,7 @@ impl CheckKind {
         CheckKind::Shear,
         CheckKind::ShearSection,
         CheckKind::Torsion,
+        CheckKind::ShearTorsion,
         CheckKind::CrackWidth,
         CheckKind::Deflection,
         CheckKind::MinReinforcement,
@@ -986,6 +1067,7 @@ impl CheckKind {
             CheckKind::Shear => "Shear (inclined section)",
             CheckKind::ShearSection => "Shear section limit",
             CheckKind::Torsion => "Torsion",
+            CheckKind::ShearTorsion => "Shear-torsion interaction (beta-t)",
             CheckKind::CrackWidth => "Crack width",
             CheckKind::Deflection => "Deflection",
             CheckKind::MinReinforcement => "Minimum reinforcement",
@@ -1002,7 +1084,8 @@ impl CheckKind {
             CheckKind::EccentricTension => "6.2.23",
             CheckKind::Shear => "6.3.4/6.3.12",
             CheckKind::ShearSection => "6.3.1",
-            CheckKind::Torsion => "6.4.4",
+            CheckKind::Torsion => "6.4.4/6.4.7/6.4.11",
+            CheckKind::ShearTorsion => "6.4.8/6.4.13",
             CheckKind::CrackWidth => "7.1.2",
             CheckKind::Deflection => "7.2.2",
             CheckKind::MinReinforcement => "8.5.1",
@@ -1016,7 +1099,10 @@ impl CheckKind {
             | CheckKind::EccentricCompression
             | CheckKind::BiaxialCompression => 1,
             CheckKind::AxialTension | CheckKind::EccentricTension => 2,
-            CheckKind::Shear | CheckKind::ShearSection | CheckKind::Torsion => 3,
+            CheckKind::Shear
+            | CheckKind::ShearSection
+            | CheckKind::Torsion
+            | CheckKind::ShearTorsion => 3,
             CheckKind::CrackWidth | CheckKind::Deflection => 4,
             CheckKind::MinReinforcement | CheckKind::Detailing => 5,
         }
@@ -1220,7 +1306,10 @@ pub fn magnified_moment(
 
 // ── Shear / torsion capacities ───────────────────────────────────────────
 
-/// Shear capacity Vcs (N) and λ used.  `nc` compression-positive.
+/// Shear capacity parts (N): `(total, λ, b_eff, concrete, axial,
+/// stirrup)`.  The split lets §6.4.8 scale only the concrete term
+/// by (1.5−βt) under shear–torsion (steel terms do not interact).
+/// `nc` compression-positive.
 #[allow(clippy::too_many_arguments)]
 fn shear_capacity(
     sec: &Section,
@@ -1231,7 +1320,7 @@ fn shear_capacity(
     m_abs: f64,
     v_abs: f64,
     h0: f64,
-) -> (f64, f64, f64) {
+) -> (f64, f64, f64, f64, f64, f64) {
     // Circular: equivalent rectangle b = 1.76r, h0 = 1.6r (§6.3.15).
     let (b, h0e) = if sec.kind == ShapeKind::Circular {
         (1.76 * sec.h / 2.0, 1.6 * sec.h / 2.0)
@@ -1248,15 +1337,23 @@ fn shear_capacity(
         // §6.3.12 eccentric compression.
         let lambda = lambda_raw.clamp(1.0, 3.0);
         let n_cap = nc.min(0.3 * mat.fc * sec.area());
-        let v =
-            c.shear_conc_ecc / (lambda + 1.0) * mat.ft * b * h0e + stirrup + c.shear_n_comp * n_cap;
-        (v, lambda, b)
+        let conc = c.shear_conc_ecc / (lambda + 1.0) * mat.ft * b * h0e;
+        let axial = c.shear_n_comp * n_cap;
+        (conc + stirrup + axial, lambda, b, conc, axial, stirrup)
     } else if nc < 0.0 {
         // §6.3.14 eccentric tension.
         let lambda = lambda_raw.clamp(1.5, 2.2);
-        let v =
-            c.shear_conc_ecc / (lambda + 1.0) * mat.ft * b * h0e + stirrup - c.shear_n_tens * (-nc);
-        (v.max(stirrup).max(0.36 * mat.ft * b * h0e), lambda, b)
+        let conc = c.shear_conc_ecc / (lambda + 1.0) * mat.ft * b * h0e;
+        let axial = -c.shear_n_tens * (-nc);
+        let v = conc + stirrup + axial;
+        (
+            v.max(stirrup).max(0.36 * mat.ft * b * h0e),
+            lambda,
+            b,
+            conc,
+            axial,
+            stirrup,
+        )
     } else {
         // §6.3.4 flexure.
         let (alpha_cv, lambda) = if par.concentrated_shear {
@@ -1265,8 +1362,20 @@ fn shear_capacity(
         } else {
             (c.alpha_cv_flex, lambda_raw)
         };
-        (alpha_cv * mat.ft * b * h0e + stirrup, lambda, b)
+        let conc = alpha_cv * mat.ft * b * h0e;
+        (conc + stirrup, lambda, b, conc, 0.0, stirrup)
     }
+}
+
+/// Shear–torsion concrete reduction βt (§6.4.8-2/-5, partial):
+/// βt = a/(1+b·V·Wt/(T·b·h0)) clamped [min, max].  Pure torsion
+/// (V = 0) gives the upper bound; shear-dominated gives the lower.
+pub fn beta_t(v: f64, t: f64, wt: f64, b: f64, h0: f64, c: &Coefficients) -> f64 {
+    if t <= 0.0 || b <= 0.0 || h0 <= 0.0 {
+        return c.beta_t_max;
+    }
+    (c.beta_t_num / (1.0 + c.beta_t_k * v.abs() * wt / (t.abs() * b * h0)))
+        .clamp(c.beta_t_min, c.beta_t_max)
 }
 
 /// Required Av/s (mm²/mm) for shear demand `v` (design mode).
@@ -1283,7 +1392,7 @@ fn shear_required_av_s(
 ) -> f64 {
     let mut p0 = *par;
     p0.av_s = 0.0;
-    let (v_conc, _, _) = shear_capacity(sec, mat, &p0, c, nc, m_abs, v_abs, h0);
+    let (v_conc, _, _, _, _, _) = shear_capacity(sec, mat, &p0, c, nc, m_abs, v_abs, h0);
     let h0e = if sec.kind == ShapeKind::Circular {
         1.6 * sec.h / 2.0
     } else {
@@ -1598,10 +1707,34 @@ pub fn check_member(
         }
     }
 
-    // ── Shear (§6.3) ──────────────────────────────────────────────────
+    // ── Shear (§6.3) + torsion (§6.4) with βt interaction (§6.4.8) ──
     let v_abs = f.v.abs() * g0;
+    let t_abs = f.t.abs() * g0;
+    let wt = sec.wt();
+    // βt only for non-circular sections with both V and T; pure
+    // torsion keeps βt = upper bound (no concrete reduction).
+    let bt = if t_abs > 0.0 && sec.kind != ShapeKind::Circular {
+        beta_t(v_abs, t_abs, wt, sec.b, h0, c)
+    } else {
+        c.beta_t_max
+    };
+    let mut shear_parts: Option<(f64, f64, f64)> = None; // (conc, axial, h0e)
     if v_abs > 0.0 {
-        let (v_cap, lambda, b_eff) = shear_capacity(sec, mat, par, c, nc, m_abs, v_abs, h0);
+        let (v_cap0, lambda, b_eff, conc, axial, _stirrup) =
+            shear_capacity(sec, mat, par, c, nc, m_abs, v_abs, h0);
+        // §6.4.8-1/-4: concrete term scaled by (1.5−βt), steel and
+        // axial terms unscaled (concrete interacts, steel does not).
+        let v_cap = if t_abs > 0.0 && sec.kind != ShapeKind::Circular {
+            v_cap0 - conc + (c.beta_t_num - bt) * conc
+        } else {
+            v_cap0
+        };
+        let h0e = if sec.kind == ShapeKind::Circular {
+            1.6 * sec.h / 2.0
+        } else {
+            h0
+        };
+        shear_parts = Some((conc, axial, h0e));
         checks.push(Check {
             kind: CheckKind::Shear,
             ratio: v_abs / v_cap.max(1.0),
@@ -1611,15 +1744,11 @@ pub fn check_member(
                 ("V(kN)", v_abs / 1e3),
                 ("λ", lambda),
                 ("Av/s(mm2/mm)", par.av_s),
+                ("beta-t", bt),
             ],
         });
         // Section limit (§6.3.1).
         let hw = sec.hw(h0);
-        let h0e = if sec.kind == ShapeKind::Circular {
-            1.6 * sec.h / 2.0
-        } else {
-            h0
-        };
         let k_sec = if hw / b_eff <= 4.0 {
             c.shear_section_4
         } else if hw / b_eff >= 6.0 {
@@ -1640,13 +1769,10 @@ pub fn check_member(
         }
     }
 
-    // ── Torsion (§6.4.4 pure torsion + §6.4.1 section limit) ─────────
-    let t_abs = f.t.abs() * g0;
     if t_abs > 0.0 {
         if sec.kind == ShapeKind::Circular {
             warnings.push("circular-section torsion not modelled (deferred)");
         } else {
-            let wt = sec.wt();
             let bcor = (sec.b - 2.0 * par.cover).max(1.0);
             let hcor = (sec.h - 2.0 * par.cover).max(1.0);
             let acor = bcor * hcor;
@@ -1661,8 +1787,21 @@ pub fn check_member(
             } else {
                 c.zeta_min
             };
-            let t_cap = c.torsion_conc * mat.ft * wt
-                + c.torsion_steel * zeta.sqrt() * mat.fyv * par.ast1_s * acor;
+            // Concrete term with axial adjustment: compression gain
+            // §6.4.7 (+k·N·Wt/A, N capped), tension reduction
+            // §6.4.11 (partial coefficients, GUI-editable).
+            let conc0 = c.torsion_conc * mat.ft * wt;
+            let conc = if nc > 0.0 {
+                let n_cap = nc.min(c.torsion_axial_comp_cap * mat.fc * area);
+                conc0 + c.torsion_axial_comp_k * n_cap * wt / area.max(1.0)
+            } else if nt > 0.0 {
+                (conc0 * (1.0 - c.torsion_axial_tens_k * nt / (mat.ft * area).max(1.0))).max(0.0)
+            } else {
+                conc0
+            };
+            let steel = c.torsion_steel * zeta.sqrt() * mat.fyv * par.ast1_s * acor;
+            // §6.4.8-3: concrete term scaled by βt, steel unscaled.
+            let t_cap = bt * conc + steel;
             // §6.4.1 section limit (form partial): V/(b·h0)+T/(0.8Wt).
             let hw = sec.hw(h0);
             let k_sec = if hw / sec.b <= 4.0 {
@@ -1685,10 +1824,52 @@ pub fn check_member(
                     ("T(kN·m)", t_abs / 1e6),
                     ("Wt(mm3)", wt),
                     ("ζ", zeta),
+                    ("beta-t", bt),
                     ("section stress ratio", stress / stress_lim),
                 ],
             });
-            warnings.push("shear–torsion interaction βt (§6.4.8) not modelled; pure torsion + section limit only");
+            if matches!(sec.kind, ShapeKind::Tee | ShapeKind::I) {
+                warnings.push(
+                    "T/I torsion: web rectangle only, flange torsion not split (partial, conservative)",
+                );
+            }
+            // §6.4.13 superposition: stirrups for shear and torsion
+            // are determined separately and summed.  Invert both
+            // formulas for the required portions and compare with
+            // the provided total Av/s (ζ from provided Ast1/s).
+            if v_abs > 0.0 {
+                if let Some((conc_v, axial_v, h0e)) = shear_parts {
+                    let req_shear = ((v_abs - (c.beta_t_num - bt) * conc_v - axial_v)
+                        / (mat.fyv * h0e).max(1.0))
+                    .max(0.0);
+                    let req_torsion_leg = ((t_abs - bt * conc)
+                        / (c.torsion_steel * zeta.sqrt() * mat.fyv * acor).max(1.0))
+                    .max(0.0);
+                    let req_total = req_shear + 2.0 * req_torsion_leg;
+                    checks.push(Check {
+                        kind: CheckKind::ShearTorsion,
+                        ratio: if par.av_s > 0.0 {
+                            req_total / par.av_s
+                        } else if req_total > 0.0 {
+                            f64::INFINITY
+                        } else {
+                            0.0
+                        },
+                        demand: req_total,
+                        capacity: par.av_s,
+                        detail: vec![
+                            ("beta-t", bt),
+                            ("req shear Av/s", req_shear),
+                            ("req torsion Ast1/s", req_torsion_leg),
+                            ("req total Av/s", req_total),
+                            ("provided Av/s", par.av_s),
+                        ],
+                    });
+                    if par.design_mode {
+                        required.av_s = required.av_s.max(req_total);
+                    }
+                }
+            }
         }
     }
 

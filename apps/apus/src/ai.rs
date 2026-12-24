@@ -2461,7 +2461,7 @@ pub enum AiCommand {
         #[serde(default)]
         strength_mpa: Option<f64>,
     },
-    /// Structural toolbox check (T1, auto-run query): standalone
+    /// Structural toolbox check (T1/T2, auto-run query): standalone
     /// steel GB 50017 / RC GB 50010 section check in mm / kN / kN·m,
     /// independent of the model.  Omitted fields take the toolbox
     /// dialog defaults; the answer is the clause-referenced report.
@@ -2538,6 +2538,53 @@ pub enum AiCommand {
         mk_knm: Option<f64>,
         #[serde(default)]
         defl_den: Option<f64>,
+        #[serde(default)]
+        t_knm: Option<f64>,
+        #[serde(default)]
+        j_mm4: Option<f64>,
+        #[serde(default)]
+        steel_local_f_kn: Option<f64>,
+        #[serde(default)]
+        steel_local_a_mm: Option<f64>,
+        #[serde(default)]
+        steel_local_hy_mm: Option<f64>,
+        #[serde(default)]
+        steel_local_hr_mm: Option<f64>,
+        #[serde(default)]
+        astl_mm2: Option<f64>,
+        #[serde(default)]
+        ast1_s: Option<f64>,
+        #[serde(default)]
+        punch_fl_kn: Option<f64>,
+        #[serde(default)]
+        punch_cx_mm: Option<f64>,
+        #[serde(default)]
+        punch_cy_mm: Option<f64>,
+        #[serde(default)]
+        punch_h_mm: Option<f64>,
+        #[serde(default)]
+        punch_h0_mm: Option<f64>,
+        #[serde(default)]
+        punch_asv_mm2: Option<f64>,
+        #[serde(default)]
+        punch_m_knm: Option<f64>,
+        #[serde(default)]
+        local_fl_kn: Option<f64>,
+        #[serde(default)]
+        local_al_mm2: Option<f64>,
+        #[serde(default)]
+        local_aln_mm2: Option<f64>,
+        #[serde(default)]
+        local_ab_mm2: Option<f64>,
+        #[serde(default)]
+        local_acor_mm2: Option<f64>,
+        #[serde(default)]
+        local_rho_v: Option<f64>,
+        #[serde(default)]
+        local_fy_mpa: Option<f64>,
+        /// Punching column position: interior/edge/corner.
+        #[serde(default)]
+        punch_pos: Option<String>,
     },
     /// Result sanity summary (PP4b, auto-run, read-only): equilibrium
     /// balance + magnitude outliers + adjacency jumps of the current
@@ -2936,6 +2983,29 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "mq_knm",
             "mk_knm",
             "defl_den",
+            "t_knm",
+            "j_mm4",
+            "steel_local_f_kn",
+            "steel_local_a_mm",
+            "steel_local_hy_mm",
+            "steel_local_hr_mm",
+            "astl_mm2",
+            "ast1_s",
+            "punch_fl_kn",
+            "punch_cx_mm",
+            "punch_cy_mm",
+            "punch_h_mm",
+            "punch_h0_mm",
+            "punch_asv_mm2",
+            "punch_m_knm",
+            "local_fl_kn",
+            "local_al_mm2",
+            "local_aln_mm2",
+            "local_ab_mm2",
+            "local_acor_mm2",
+            "local_rho_v",
+            "local_fy_mpa",
+            "punch_pos",
         ],
         _ => return None,
     })
@@ -8498,7 +8568,7 @@ fn apply_create_material(m: &mut EditModel, cmd: &AiCommand) -> Result<String, S
     ))
 }
 
-/// `toolbox_check` (T1): assemble the toolbox input (dialog defaults
+/// `toolbox_check` (T1/T2): assemble the toolbox input (dialog defaults
 /// for omitted fields) and return the Markdown report.
 fn toolbox_report(cmd: &AiCommand) -> Result<String, String> {
     use design_codes::toolbox::{RcInput, SteelInput, check_rc, check_steel};
@@ -8539,6 +8609,29 @@ fn toolbox_report(cmd: &AiCommand) -> Result<String, String> {
         mq_knm,
         mk_knm,
         defl_den,
+        t_knm,
+        j_mm4,
+        steel_local_f_kn,
+        steel_local_a_mm,
+        steel_local_hy_mm,
+        steel_local_hr_mm,
+        astl_mm2,
+        ast1_s,
+        punch_fl_kn,
+        punch_cx_mm,
+        punch_cy_mm,
+        punch_h_mm,
+        punch_h0_mm,
+        punch_asv_mm2,
+        punch_m_knm,
+        local_fl_kn,
+        local_al_mm2,
+        local_aln_mm2,
+        local_ab_mm2,
+        local_acor_mm2,
+        local_rho_v,
+        local_fy_mpa,
+        punch_pos,
     } = cmd
     else {
         return Err(tr("not a toolbox_check command").to_string());
@@ -8590,6 +8683,12 @@ fn toolbox_report(cmd: &AiCommand) -> Result<String, String> {
         set(&mut inp.my_knm, my_knm);
         set(&mut inp.v_kn, v_kn);
         set(&mut inp.defl_den, defl_den);
+        set(&mut inp.t_knm, t_knm);
+        set(&mut inp.j_mm4, j_mm4);
+        set(&mut inp.local_f_kn, steel_local_f_kn);
+        set(&mut inp.local_a_mm, steel_local_a_mm);
+        set(&mut inp.local_hy_mm, steel_local_hy_mm);
+        set(&mut inp.local_hr_mm, steel_local_hr_mm);
         check_steel(&inp)?
     } else {
         use design_codes::gb50010::ShapeKind as K;
@@ -8629,6 +8728,36 @@ fn toolbox_report(cmd: &AiCommand) -> Result<String, String> {
         set(&mut inp.mq_knm, mq_knm);
         set(&mut inp.mk_knm, mk_knm);
         set(&mut inp.defl_den, defl_den);
+        set(&mut inp.t_knm, t_knm);
+        set(&mut inp.astl, astl_mm2);
+        set(&mut inp.ast1_s, ast1_s);
+        set(&mut inp.punch_fl_kn, punch_fl_kn);
+        set(&mut inp.punch_cx, punch_cx_mm);
+        set(&mut inp.punch_cy, punch_cy_mm);
+        set(&mut inp.punch_h, punch_h_mm);
+        set(&mut inp.punch_h0, punch_h0_mm);
+        set(&mut inp.punch_asv, punch_asv_mm2);
+        set(&mut inp.punch_m_knm, punch_m_knm);
+        if let Some(pos) = punch_pos {
+            inp.punch_pos = match pos.as_str() {
+                "interior" => 0,
+                "edge" => 1,
+                "corner" => 2,
+                other => {
+                    return Err(trf!(
+                        "unknown punch_pos \"{other}\" (interior/edge/corner)",
+                        "未知 punch_pos“{other}”（interior/edge/corner）"
+                    ));
+                }
+            };
+        }
+        set(&mut inp.local_fl_kn, local_fl_kn);
+        set(&mut inp.local_al, local_al_mm2);
+        set(&mut inp.local_aln, local_aln_mm2);
+        set(&mut inp.local_ab, local_ab_mm2);
+        set(&mut inp.local_acor, local_acor_mm2);
+        set(&mut inp.local_rho_v, local_rho_v);
+        set(&mut inp.local_fy, local_fy_mpa);
         check_rc(&inp)?
     };
     Ok(result.report_markdown())
@@ -9271,7 +9400,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - create_template {{template: \"frame\"|\"continuous_bridge\"|\"truss\"|\"bent\", origin?: [x,y,z], replace?, section_id?, material_id?, x_bays_m?: [..], storeys_m?: [..], y_bays_m?: [..], spans_m?: [..], pier_height_m?, divisions_per_span?, span_m?, height_m?, panels?, truss_kind?: \"pratt\"|\"howe\"|\"warren\"|\"k\", spacing_m?, frames?, base?: \"fixed\"|\"pinned\"|\"free\"}} (only fields of the template; frame/truss/bent/bridge defaults apply when omitted)\n\
 - create_section {{name, shape: \"i\"|\"box\"|\"channel\"|\"angle\"|\"tee\"|\"pipe\"|\"rect\"|\"circle\"|\"db\", h_mm?, b_mm?, tw_mm?, tf_mm?, d_mm?, t_mm?, family?: \"gb_h\"|\"gb_i\"|\"gb_channel\"|\"gb_angle\"|\"en_i\"|\"uk_i\"|\"en_channel\"|\"angle\", designation?}} (new section definition, dimensions mm; db = library designation; duplicate names rejected; the new id appears in the preview line and model summary)\n\
 - create_material {{name, standard? + grade? (material database, e.g. standard \"GB 50017-2017\" grade \"Q355\", \"GB 50010-2010\" grade \"C30\") or e_gpa? + nu? + density_kg_m3? (user material), alpha_per_k?, strength_mpa?}} (duplicate names rejected)\n\
-- toolbox_check {{system: \"steel\"|\"rc\", shape?, h_mm?, b_mm?, tw_mm?, tf_mm?, bf_top_mm?, hf_top_mm?, bf_bot_mm?, hf_bot_mm?, a_mm2?, ix_mm4?, iy_mm4?, wx_mm3?, wy_mm3?, grade? (steel, e.g. \"Q355\"), concrete? (e.g. \"C30\"), rebar? (e.g. \"HRB400\"), as_bot_mm2?, as_top_mm2?, av_s?, cover_mm?, bar_dia_mm?, l0x_mm?, l0y_mm?, l1_mm?, length_mm?, n_kn? (tension +), mx_knm?, my_knm?, m_knm? (RC sagging +), v_kn?, nq_kn?, mq_knm?, mk_knm?, defl_den?}} (standalone section check, mm/kN/kN·m, independent of the model, auto-run query; omitted fields take toolbox defaults; torsion/punching/local bearing not implemented yet — never present them as checked)\n\
+- toolbox_check {{system: \"steel\"|\"rc\", shape?, h_mm?, b_mm?, tw_mm?, tf_mm?, bf_top_mm?, hf_top_mm?, bf_bot_mm?, hf_bot_mm?, a_mm2?, ix_mm4?, iy_mm4?, wx_mm3?, wy_mm3?, grade? (steel, e.g. \"Q355\"), concrete? (e.g. \"C30\"), rebar? (e.g. \"HRB400\"), as_bot_mm2?, as_top_mm2?, av_s?, cover_mm?, bar_dia_mm?, l0x_mm?, l0y_mm?, l1_mm?, length_mm?, n_kn? (tension +), mx_knm?, my_knm?, m_knm? (RC sagging +), v_kn?, nq_kn?, mq_knm?, mk_knm?, t_knm?, j_mm4?, steel_local_f_kn?, steel_local_a_mm?, steel_local_hy_mm?, steel_local_hr_mm?, astl_mm2?, ast1_s?, punch_fl_kn?, punch_cx_mm?, punch_cy_mm?, punch_h_mm?, punch_h0_mm?, punch_pos? (\"interior\"|\"edge\"|\"corner\"), punch_asv_mm2?, punch_m_knm?, local_fl_kn?, local_al_mm2?, local_aln_mm2?, local_ab_mm2?, local_acor_mm2?, local_rho_v?, local_fy_mpa?, defl_den?}} (standalone section check incl. torsion, bending-shear-torsion, punching and local bearing, mm/kN/kN·m, independent of the model, auto-run query; omitted fields take toolbox defaults; torsion/punching/local coefficients are partial-labelled — relay that labelling)\n\
 - model_summary {{}}\n\
 - query_sanity {{top_n?}} (equilibrium balance + magnitude outliers + adjacency jumps of current result, read-only)\n\
 \n\
@@ -11108,11 +11237,38 @@ mod tests {
             report.contains("GB 50010") && report.contains("Crack width"),
             "{report}"
         );
+        // T2: torsion / punching / local bearing via toolbox_check.
+        let batch = parse_batch_json(
+            r#"{"commands":[{"op":"toolbox_check","system":"rc","m_knm":200,"v_kn":150,"t_knm":20,"punch_fl_kn":600,"punch_asv_mm2":1000,"local_fl_kn":1500,"local_rho_v":0.01,"local_acor_mm2":180000}]}"#,
+        )
+        .unwrap();
+        assert!(!batch.has_mutations(), "query auto-runs");
+        let (_m5, outcome) = apply_batch(&model, &batch).unwrap();
+        let report = run_query(&model, None, &[], &outcome.queries[0]);
+        assert!(
+            report.contains("Torsion")
+                && report.contains("Punching shear")
+                && report.contains("Local bearing"),
+            "{report}"
+        );
+        let batch = parse_batch_json(
+            r#"{"commands":[{"op":"toolbox_check","system":"steel","t_knm":5,"steel_local_f_kn":500}]}"#,
+        )
+        .unwrap();
+        let (_m6, outcome) = apply_batch(&model, &batch).unwrap();
+        let report = run_query(&model, None, &[], &outcome.queries[0]);
+        assert!(
+            report.contains("Steel torsion shear stress")
+                && report.contains("Web local compression"),
+            "{report}"
+        );
         let p = system_prompt();
         assert!(
             p.contains("toolbox_check")
                 && p.contains("create_section")
                 && p.contains("create_material")
+                && p.contains("t_knm?")
+                && p.contains("punch_fl_kn?")
         );
     }
 

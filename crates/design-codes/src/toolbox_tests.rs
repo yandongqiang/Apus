@@ -179,9 +179,10 @@ fn steel_rows_hand_checked() {
         1e-9,
         "axial compression strength ratio",
     );
-    // Report carries clauses and the T2 placeholder note.
+    // Report carries clauses and the partial-coefficient note.
     let md = r.report_markdown();
-    assert!(md.contains("7.2.1") && md.contains("not implemented yet (T2"));
+    assert!(md.contains("7.2.1") && md.contains("Partial-labelled coefficients"));
+    assert_eq!(r.rows.len(), 11);
     // Bad grade / partial properties are errors, never silent.
     inp.grade = "Q999".into();
     assert!(check_steel(&inp).is_err());
@@ -278,4 +279,180 @@ fn rc_rows_hand_checked() {
     // Unknown grades are errors.
     inp.concrete = "C999".into();
     assert!(check_rc(&inp).is_err());
+}
+
+#[test]
+fn steel_torsion_local_hand_checked() {
+    // Box 300×200, tw=8, tf=12: Bredt Am=(200−8)(300−12)=55296 mm²,
+    // τ = T/(2·Am·tmin) = 20e6/(2·55296·8) = 22.606 MPa.
+    let (tau, _j) = steel_torsion_shear(
+        gb50017::ShapeKind::Box,
+        &gb50017::PlateDims {
+            h: 300.0,
+            b: 200.0,
+            tw: 8.0,
+            tf: 12.0,
+        },
+        20e6,
+        0.0,
+    )
+    .unwrap();
+    close(tau, 20e6 / (2.0 * 55296.0 * 8.0), 1e-12, "box Bredt tau");
+    // I 300×200×8×12 open section: J = Σl·t³/3
+    // = 2·200·12³/3 + 276·8³/3 = 277504 mm⁴, τ = T·tmax/J.
+    let (tau_i, j_i) = steel_torsion_shear(
+        gb50017::ShapeKind::I,
+        &gb50017::PlateDims {
+            h: 300.0,
+            b: 200.0,
+            tw: 8.0,
+            tf: 12.0,
+        },
+        5e6,
+        0.0,
+    )
+    .unwrap();
+    close(j_i, 277504.0, 1e-12, "I-section J");
+    close(tau_i, 5e6 * 12.0 / 277504.0, 1e-12, "I-section tau");
+    // Pipe D=200 t=8: J = π/32·(200⁴−184⁴), τ = T·100/J.
+    let (tau_p, j_p) = steel_torsion_shear(
+        gb50017::ShapeKind::Pipe,
+        &gb50017::PlateDims {
+            h: 200.0,
+            b: 200.0,
+            tw: 8.0,
+            tf: 8.0,
+        },
+        10e6,
+        0.0,
+    )
+    .unwrap();
+    let j_exp = std::f64::consts::PI / 32.0 * (200f64.powi(4) - 184f64.powi(4));
+    close(j_p, j_exp, 1e-12, "pipe J");
+    close(tau_p, 10e6 * 100.0 / j_exp, 1e-12, "pipe tau");
+
+    // Full steel check: torsion + bending/shear combined row and
+    // web local compression σc = ψF/(tw·lz), lz = 100+5·12 = 160,
+    // F = 500 kN → σc = 500e3/(8·160) = 390.625 MPa.
+    let inp = SteelInput {
+        t_knm: 5.0,
+        local_f_kn: 500.0,
+        local_a_mm: 100.0,
+        ..SteelInput::default()
+    };
+    let r = check_steel(&inp).unwrap();
+    assert_eq!(r.rows.len(), 11);
+    let tor = row(&r, ToolboxRow::Torsion).governing.as_ref().unwrap();
+    close(tor.demand, tau_i, 1e-9, "steel torsion demand");
+    assert!(row(&r, ToolboxRow::Combined).governing.is_some());
+    assert!(
+        r.checks
+            .iter()
+            .any(|c| c.label.starts_with("Combined bending-shear-torsion")),
+        "combined von Mises check present"
+    );
+    let loc = r
+        .checks
+        .iter()
+        .find(|c| c.label == "Web local compression")
+        .unwrap();
+    close(loc.demand, 390.625, 1e-12, "web local sigma_c");
+    assert!(
+        r.checks
+            .iter()
+            .any(|c| c.label.starts_with("Converted stress")),
+        "converted stress present"
+    );
+    // Punching does not apply to steel.
+    assert!(row(&r, ToolboxRow::Punching).governing.is_none());
+}
+
+#[test]
+fn rc_torsion_punching_local_hand_checked() {
+    // Bending–shear–torsion: M=200, V=150, T=20 on 300×600 C30.
+    let mut inp = RcInput {
+        t_knm: 20.0,
+        ..RcInput::default()
+    };
+    let r = check_rc(&inp).unwrap();
+    assert_eq!(r.rows.len(), 11);
+    assert!(row(&r, ToolboxRow::Torsion).governing.is_some());
+    assert!(row(&r, ToolboxRow::Combined).governing.is_some());
+    assert!(
+        r.checks
+            .iter()
+            .any(|c| c.label.starts_with("Shear-torsion interaction")),
+        "beta-t allocation check present"
+    );
+    // Punching: interior 400×400, h=250, h0=210, um=2440,
+    // η=min(1.6, 0.5+40·210/(4·2440))=1.36066, ft=1.43:
+    // cap = 0.7·1.43·η·2440·210 N.
+    let eta = 0.5 + 40.0 * 210.0 / (4.0 * 2440.0);
+    let cap_kn = 0.7 * 1.43 * eta * 2440.0 * 210.0 / 1e3;
+    inp.t_knm = 0.0;
+    inp.punch_fl_kn = cap_kn;
+    let r = check_rc(&inp).unwrap();
+    close(
+        row(&r, ToolboxRow::Punching)
+            .governing
+            .as_ref()
+            .unwrap()
+            .ratio,
+        1.0,
+        1e-9,
+        "punching ratio at capacity",
+    );
+    // With Asv=1000 mm², fyv=360: cap = min(1.05·base,
+    // 0.5·base+0.8·360·1000) where base=1.43·η·2440·210.
+    inp.punch_asv = 1000.0;
+    let r = check_rc(&inp).unwrap();
+    let base = 1.43 * eta * 2440.0 * 210.0;
+    let cap2 = (0.5 * base + 0.8 * 360.0 * 1000.0).min(1.05 * base);
+    close(
+        row(&r, ToolboxRow::Punching)
+            .governing
+            .as_ref()
+            .unwrap()
+            .capacity,
+        cap2,
+        1e-9,
+        "punching capacity with stirrups",
+    );
+    // Local bearing: Al=90000, Ab=360000 → βl=2, βc=1 (C30),
+    // fc=14.3: cap=0.9·2·14.3·90000=2316.6 kN,
+    // section limit=1.35·2·14.3·90000=3474.9 kN.
+    inp.punch_fl_kn = 0.0;
+    inp.local_fl_kn = 2316.6;
+    let r = check_rc(&inp).unwrap();
+    let loc = r
+        .checks
+        .iter()
+        .find(|c| c.label == "Local bearing")
+        .unwrap();
+    close(loc.ratio, 1.0, 1e-9, "local bearing ratio at capacity");
+    let sec_lim = r
+        .checks
+        .iter()
+        .find(|c| c.label == "Local bearing section limit")
+        .unwrap();
+    close(sec_lim.capacity, 3474.9e3, 1e-9, "local section limit");
+    // Indirect reinforcement ρv=1%, Acor=180000 → βcor=√2:
+    // cap=0.9·(28.6+2·0.01·√2·360)·90000.
+    inp.local_rho_v = 0.01;
+    inp.local_acor = 180000.0;
+    let r = check_rc(&inp).unwrap();
+    let loc = r
+        .checks
+        .iter()
+        .find(|c| c.label == "Local bearing")
+        .unwrap();
+    close(
+        loc.capacity,
+        0.9 * (28.6 + 2.0 * 0.01 * 2f64.sqrt() * 360.0) * 90000.0,
+        1e-9,
+        "local bearing with indirect reinforcement",
+    );
+    // T2 coefficient provenance covers every field once.
+    let prov = T2Coefficients::provenance();
+    assert_eq!(prov.len(), T2Coefficients::default().fields_mut().len());
 }

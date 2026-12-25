@@ -92,6 +92,8 @@ impl ViewportApp {
             legend_link_key: 0,
             view_render_id: 0,
             view_interactive: true,
+            suppress_next_pick_until_release: false,
+            pending_gpu_prune: None,
             selected: SelectionSet::default(),
             selection: SelectionState::None,
             display: ResultDisplayState {

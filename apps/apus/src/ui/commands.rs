@@ -1571,6 +1571,7 @@ impl ViewportApp {
                 // U4c2: also back to a single viewport (the saved
                 // multi-viewport layout is cleared on persist).
                 self.set_view_layout(super::multiview::ViewLayout::Single);
+                self.schedule_gpu_prune();
                 self.left_panel_collapsed = false;
                 self.inspector_collapsed = false;
                 self.bottom_dock_collapsed = false;

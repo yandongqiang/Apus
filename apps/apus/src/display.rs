@@ -350,6 +350,34 @@ pub fn shrink_points(pts: &[[f64; 3]], coeff: f64) -> Vec<[f64; 3]> {
         .collect()
 }
 
+// ── Transparency (V1b, Civil NX *Transparency*) ───────────────────────
+
+/// Default alpha of members / plates / solids: fully opaque (1.0 =
+/// the unchanged opaque render path).  A GUI default (editable in
+/// the Inspector Display group with Reset), not a code value.
+pub const DEFAULT_ALPHA: f64 = 1.0;
+/// GUI range of the three category alphas.  The floor keeps an
+/// entity faintly visible (alpha 0 would be "hidden", which is the
+/// separate Hide command).
+pub const ALPHA_RANGE: (f64, f64) = (0.1, 1.0);
+
+/// Sanitise an alpha (saved layout / hand-edited settings):
+/// non-finite → [`DEFAULT_ALPHA`], else clamped to [`ALPHA_RANGE`].
+pub fn sanitized_alpha(v: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(ALPHA_RANGE.0, ALPHA_RANGE.1)
+    } else {
+        DEFAULT_ALPHA
+    }
+}
+
+/// Whether an (already sanitised) alpha routes geometry to the
+/// transparent batch.  Exactly 1.0 stays on the opaque path, so the
+/// default render is bit-identical to the pre-V1b renderer.
+pub fn is_transparent(alpha: f64) -> bool {
+    sanitized_alpha(alpha) < 1.0
+}
+
 // ── Display state ─────────────────────────────────────────────────────
 
 /// Viewport display state: primary mode + independent overlays.
@@ -395,6 +423,14 @@ pub struct ResultDisplayState {
     /// Shrink coefficient (drawn fraction of the true size);
     /// GUI-editable 0.5–1.0 with Reset, default [`DEFAULT_SHRINK`].
     pub shrink_coeff: f64,
+    /// Civil NX *Transparency* (V1b): global alpha of members,
+    /// plates and solids (default 1.0 = opaque, GUI-editable
+    /// [`ALPHA_RANGE`] with Reset in the Inspector Display group).
+    /// View-only and per-viewport (rides the layout save).  Per-group
+    /// transparency is not implemented (partial, registry note).
+    pub member_alpha: f64,
+    pub plate_alpha: f64,
+    pub solid_alpha: f64,
     /// **View-only** hidden node IDs.  Never touches the model, the solve, or
     /// the saved file — default is empty (nothing hidden).
     ///
@@ -446,6 +482,9 @@ impl Default for ResultDisplayState {
             diagram_all_members: false,
             shrink: false,
             shrink_coeff: DEFAULT_SHRINK,
+            member_alpha: DEFAULT_ALPHA,
+            plate_alpha: DEFAULT_ALPHA,
+            solid_alpha: DEFAULT_ALPHA,
             hidden_nodes: HashSet::new(),
             hidden_members: HashSet::new(),
             hidden_plates: HashSet::new(),
@@ -476,6 +515,29 @@ impl ResultDisplayState {
         } else {
             1.0
         }
+    }
+
+    /// Sanitised `(member, plate, solid)` alphas — what the mesh
+    /// builders and the cache key use.
+    pub fn effective_alphas(&self) -> (f64, f64, f64) {
+        (
+            sanitized_alpha(self.member_alpha),
+            sanitized_alpha(self.plate_alpha),
+            sanitized_alpha(self.solid_alpha),
+        )
+    }
+
+    /// Whether any category is drawn transparent.
+    pub fn any_transparent(&self) -> bool {
+        let (m, p, s) = self.effective_alphas();
+        m < 1.0 || p < 1.0 || s < 1.0
+    }
+
+    /// Reset the three alphas to [`DEFAULT_ALPHA`] (Inspector Reset).
+    pub fn reset_alphas(&mut self) {
+        self.member_alpha = DEFAULT_ALPHA;
+        self.plate_alpha = DEFAULT_ALPHA;
+        self.solid_alpha = DEFAULT_ALPHA;
     }
 
     /// Reset to defaults (keeps the construction-stage sets, which follow
@@ -1840,6 +1902,27 @@ mod tests {
         assert_eq!(c, vec![0.5, 0.5, 0.0]);
         assert_eq!(shrink_points(&sq, 1.0), sq.to_vec());
         assert!(shrink_points(&[], 0.5).is_empty());
+    }
+
+    // ── Transparency (V1b) ──
+
+    #[test]
+    fn alpha_defaults_opaque_and_sanitises() {
+        let mut d = ResultDisplayState::default();
+        assert_eq!(d.effective_alphas(), (1.0, 1.0, 1.0));
+        assert!(!d.any_transparent(), "default = opaque path");
+        d.plate_alpha = 0.5;
+        assert!(d.any_transparent());
+        assert_eq!(d.effective_alphas(), (1.0, 0.5, 1.0));
+        d.member_alpha = 0.0; // below the GUI floor (hand-edited)
+        d.solid_alpha = f64::NAN;
+        assert_eq!(d.effective_alphas(), (ALPHA_RANGE.0, 0.5, DEFAULT_ALPHA));
+        assert!(is_transparent(0.99) && !is_transparent(1.0) && !is_transparent(7.0));
+        d.reset_alphas();
+        assert!(!d.any_transparent());
+        d.plate_alpha = 0.3;
+        d.reset();
+        assert_eq!(d.plate_alpha, DEFAULT_ALPHA, "full reset restores opaque");
     }
 
     #[test]

@@ -14127,10 +14127,6 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ),
     // V1a Shrink / Select Volume / Change Group notes.
     (
-        "Inspector Display group (U4b, single home; no standalone dialog): result selector, result view mode, deformed scale with reset, local axes / grid / node + element labels, plate + solid show/contour/free-edge switches, internal-force diagrams; partial: Civil NX Display dialog content not verified, V1a added Shrink to the same group; transparency / per-group display stay in V1b",
-        "检查器显示组（U4b，唯一入口；无独立对话框）：结果选择、结果视图模式、变形比例带重置、局部轴/网格/节点+单元标签、板+实体显示/云图/自由边开关、内力图；partial：Civil NX Display 对话框内容未核实，V1a 在同组增加 Shrink；透明度/按组显示留 V1b",
-    ),
-    (
         "V1a: axis-aligned box, min / max single x,y,z fields (min>max auto-swaps and refills), window / crossing toggle default crossing, tolerance editable with Reset, hidden / type-filter / section-cut filtering shared with box select, replace / add / remove",
         "V1a：轴对齐盒选择，min/max 各一个 x,y,z 单框（min>max 自动交换回填），window/crossing 开关默认 crossing，容差可调带重置，隐藏/类型过滤/剖切过滤与框选共用，替换/添加/移除",
     ),
@@ -14145,5 +14141,14 @@ pub(super) static ZH: &[(&str, &str)] = &[
     (
         "V1a: members / plates / solids shrink toward centroid / centreline, selection overlay same coefficient, per-end inset clamped to 40% of member length, coefficient default 0.85 GUI-editable 0.5-1.0 with Reset in the Inspector Display group, per-viewport (layout save); deformed shape / diagrams / load arrows and picking never shrink; partial: contour colours stay keyed to original nodes while positions move, node markers / support glyphs unshrunk, free-edge lines shrink per segment",
         "V1a：构件/板/实体向形心/中心线收缩，选择高亮同系数，每端内缩钳制为构件长度 40%，系数默认 0.85、检查器显示组 0.5–1.0 可调带重置，每视口独立（随布局保存）；变形形状/内力图/荷载箭头与拾取不收缩；partial：云图颜色按原节点值但位置移动，节点标记/支座符号不收缩，自由边按段收缩",
+    ),
+    // V1b Transparency notes.
+    (
+        "Inspector Display group (U4b, single home; no standalone dialog): result selector, result view mode, deformed scale with reset, local axes / grid / node + element labels, plate + solid show/contour/free-edge switches, internal-force diagrams; partial: Civil NX Display dialog content not verified, V1a added Shrink and V1b the member / plate / solid alpha sliders to the same group; per-group display / per-group transparency not done (deferred, needs its own decision)",
+        "检查器显示组（U4b，唯一入口；无独立对话框）：结果选择、结果视图模式、变形比例带重置、局部轴/网格/节点+单元标签、板+实体显示/云图/自由边开关、内力图；partial：Civil NX Display 对话框内容未核实，V1a 在同组增加 Shrink、V1b 增加构件/板/实体透明度滑杆；按组显示/按组透明未做（延后，须另拍板）",
+    ),
+    (
+        "V1b: three global alpha sliders (members / plates / solids, default 1.0, GUI 0.1-1.0 with Reset) in the Inspector Display group, per-viewport (layout save / presets); alpha 1.0 keeps the unchanged opaque path; alpha < 1 goes to a single-sided transparent batch (each plate / solid face emitted once, no culling, lit from the facing side) drawn after all opaque geometry with blending on, depth test on and depth write off; excluded from the SSAO / edge prepass and the section-cut cap; transparent entities stay pickable (visible = selectable; no pick-through toggle); not in the AI command surface; partial: no depth sorting, so overlapping transparent surfaces can composite in the wrong order; per-group transparency not done (deferred); deformed shape stays opaque; selection highlight drawn opaque; software renderer only fades member lines",
+        "V1b：构件/板/实体三类全局透明度滑杆（默认 1.0，检查器显示组 0.1–1.0 可调带重置），每视口独立（随布局保存/预设）；透明度 1.0 走原不透明路径不变；<1 进入单面透明批（板/实体每面只发一次、不剔除、按朝向面光照），在全部不透明几何之后绘制，开混合、开深度测试、关深度写入；不进入 SSAO/边缘预通道与剖切封口；透明实体仍可拾取（可见即可选，无穿透开关）；不进 AI 指令面；partial：不做深度排序，重叠透明面可能叠加顺序错误；按组透明未做（延后）；变形形状保持不透明；选择高亮不透明绘制；软件渲染器仅构件线变淡",
     ),
 ];

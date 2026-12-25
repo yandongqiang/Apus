@@ -179,7 +179,8 @@ fn group_focus(
 ) {
     let header = egui::CollapsingHeader::new(theme::body(tr(label)).strong())
         .id_salt(id)
-        .default_open(default_open || focus);
+        .default_open(default_open || focus)
+        .open(focus.then_some(true));
     let resp = header.show(ui, body);
     if focus {
         resp.header_response.scroll_to_me(Some(egui::Align::TOP));
@@ -776,7 +777,7 @@ fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
             ui.checkbox(&mut app.display.show_undeformed, tr("Undeformed reference"));
             ui.add(
                 egui::Slider::new(&mut app.display.deformation_scale, 0.0..=2000.0)
-                    .text("Deform scale")
+                    .text(tr("Deform scale"))
                     .logarithmic(true),
             );
             ui.label(trf!(
@@ -819,6 +820,36 @@ fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 }
             });
         });
+        // V1b Transparency: three global category alphas (Inspector
+        // Display group is the single home, no dialog).  1.0 keeps the
+        // unchanged opaque render path; per-group alpha is not done.
+        ui.label(theme::body(tr("Transparency")).strong());
+        let range = apus::display::ALPHA_RANGE.0..=apus::display::ALPHA_RANGE.1;
+        for (val, label) in [
+            (
+                &mut app.display.member_alpha,
+                trf!("Member alpha", "构件透明度"),
+            ),
+            (
+                &mut app.display.plate_alpha,
+                trf!("Plate alpha", "板透明度"),
+            ),
+            (
+                &mut app.display.solid_alpha,
+                trf!("Solid alpha", "实体透明度"),
+            ),
+        ] {
+            ui.add(egui::Slider::new(val, range.clone()).text(label));
+        }
+        if ui
+            .add_enabled(
+                app.display.any_transparent(),
+                egui::Button::new(tr("Reset")),
+            )
+            .clicked()
+        {
+            app.display.reset_alphas();
+        }
         ui.separator();
         ui.label(theme::body(tr("Plate display")).strong());
         ui.checkbox(&mut app.plate_display.show, tr("Show plates"));
@@ -847,7 +878,7 @@ fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
             ui.checkbox(&mut app.display.diagram_shear, tr("Shear (V)"));
             ui.checkbox(&mut app.display.diagram_axial, tr("Axial (N)"));
             ui.checkbox(&mut app.display.diagram_all_members, tr("All members"));
-            ui.add(egui::Slider::new(&mut app.display.diagram_scale, 0.1..=5.0).text("Scale"));
+            ui.add(egui::Slider::new(&mut app.display.diagram_scale, 0.1..=5.0).text(tr("Scale")));
         });
         ui.separator();
         if ui.button(tr("Display Option…")).clicked() {

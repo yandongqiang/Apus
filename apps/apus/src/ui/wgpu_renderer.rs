@@ -242,6 +242,35 @@ fn fs_scene(i: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(i.color.rgb * lit, i.color.a);
 }
 
+// V1b transparent batch: single-sided geometry drawn without culling,
+// lit from the facing side (a back-facing fragment flips its normal), so
+// a plate looks the same from either side and no surface blends over
+// itself.  Kept separate so the opaque `fs_scene` is untouched.
+@fragment
+fn fs_scene_trans(i: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
+    if (clipped(i.world)) {
+        discard;
+    }
+    if (u.flags.x < 0.5) {
+        return i.color;
+    }
+    var n = normalize(i.normal);
+    if (!ff) {
+        n = -n;
+    }
+    let l = normalize(u.light_dir.xyz);
+    if (u.params.x > 0.5) {
+        let hemi = mix(0.30, 0.52, 0.5 + 0.5 * n.z);
+        let key = 0.62 * max(dot(n, l), 0.0);
+        let fill = 0.12 * max(dot(n, -vec3<f32>(l.x, 0.0, l.z)), 0.0);
+        let lit = min(hemi + key + fill, 1.15);
+        return vec4<f32>(i.color.rgb * lit, i.color.a);
+    }
+    let diff = max(dot(n, l), 0.0);
+    let lit = 0.35 + 0.65 * diff;
+    return vec4<f32>(i.color.rgb * lit, i.color.a);
+}
+
 // ── Node markers: screen-space discs (point sprites) ────────────────────
 
 struct POut {
@@ -524,6 +553,9 @@ struct ScenePipelines {
     /// Selection overlay solids (`LessEqual` over identical geometry).
     solid_over: wgpu::RenderPipeline,
     cap: wgpu::RenderPipeline,
+    /// V1b transparent batch: alpha blending, depth test `Less`, depth
+    /// **write off**, no culling (single-sided geometry).
+    trans: wgpu::RenderPipeline,
     /// Node-marker sprites.
     point: wgpu::RenderPipeline,
 }
@@ -532,6 +564,7 @@ struct ScenePipelines {
 struct Targets {
     size: [u32; 2],
     samples: u32,
+    post_on: bool,
     msaa_view: Option<wgpu::TextureView>,
     resolve_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
@@ -568,6 +601,13 @@ pub struct WgpuResources {
     views: std::collections::HashMap<u32, ViewGpu>,
     /// Highest MSAA sample count usable for both attachment formats.
     max_samples: u32,
+}
+
+impl WgpuResources {
+    /// Drop cached per-viewport GPU targets for closed viewports.
+    pub fn retain_views(&mut self, live: &[u32]) {
+        self.views.retain(|id, _| live.contains(id));
+    }
 }
 
 /// GPU state owned by one viewport (U4c1).
@@ -733,7 +773,7 @@ fn scene_pipeline(
     format: wgpu::TextureFormat,
     samples: u32,
 ) -> wgpu::RenderPipeline {
-    scene_pipeline_depth(
+    scene_pipeline_depth_write(
         device,
         shader,
         layout,
@@ -746,6 +786,7 @@ fn scene_pipeline(
         format,
         samples,
         wgpu::CompareFunction::Less,
+        true,
     )
 }
 
@@ -764,6 +805,27 @@ fn scene_pipeline_depth(
     samples: u32,
     depth: wgpu::CompareFunction,
 ) -> wgpu::RenderPipeline {
+    scene_pipeline_depth_write(
+        device, shader, layout, label, vs, fs, buffer, cull, blend, format, samples, depth, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scene_pipeline_depth_write(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    label: &str,
+    vs: &str,
+    fs: &str,
+    buffer: wgpu::VertexBufferLayout<'_>,
+    cull: Option<wgpu::Face>,
+    blend: Option<wgpu::BlendState>,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    depth: wgpu::CompareFunction,
+    depth_write: bool,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -781,7 +843,7 @@ fn scene_pipeline_depth(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(depth_write),
             depth_compare: Some(depth),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
@@ -964,7 +1026,8 @@ fn make_uniform_bg(
     })
 }
 
-/// One cached [`SceneMesh`] in a GPU buffer: `[lines | solids | points]`.
+/// One cached [`SceneMesh`] in a GPU buffer:
+/// `[lines | solids | trans | points]` (V1b added the transparent batch).
 struct MeshGpu {
     label: &'static str,
     buf: wgpu::Buffer,
@@ -972,6 +1035,7 @@ struct MeshGpu {
     id: u64,
     lines: (u64, u64),
     solids: (u64, u64),
+    trans: (u64, u64),
     points: (u64, u64),
 }
 
@@ -983,6 +1047,7 @@ impl MeshGpu {
             id: 0,
             lines: (0, 0),
             solids: (0, 0),
+            trans: (0, 0),
             points: (0, 0),
         }
     }
@@ -996,18 +1061,26 @@ impl MeshGpu {
         let seg = 2 * FLOATS_PER_VERTEX;
         let lines = &mesh.lines.verts[..mesh.lines.verts.len() / seg * seg];
         let solids = &mesh.solids[..mesh.solids.len() / FLOATS_PER_VERTEX * FLOATS_PER_VERTEX];
+        let trans = &mesh.trans[..mesh.trans.len() / FLOATS_PER_VERTEX * FLOATS_PER_VERTEX];
         let points = &mesh.points[..mesh.points.len() / FLOATS_PER_POINT * FLOATS_PER_POINT];
         let lb = std::mem::size_of_val(lines) as u64;
         let sb = std::mem::size_of_val(solids) as u64;
+        let tb = std::mem::size_of_val(trans) as u64;
         let pb = std::mem::size_of_val(points) as u64;
-        let total = lb + sb + pb;
+        let total = lb + sb + tb + pb;
         if total > self.buf.size() {
             self.buf = make_vertex_buf_labeled(device, total.next_power_of_two(), self.label);
         }
         self.lines = (0, lb);
         self.solids = (lb, sb);
-        self.points = (lb + sb, pb);
-        for (off, data) in [(0, lines), (lb, solids), (lb + sb, points)] {
+        self.trans = (lb + sb, tb);
+        self.points = (lb + sb + tb, pb);
+        for (off, data) in [
+            (0, lines),
+            (lb, solids),
+            (lb + sb, trans),
+            (lb + sb + tb, points),
+        ] {
             if !data.is_empty() {
                 queue.write_buffer(&self.buf, off, f32_bytes(data));
             }
@@ -1146,6 +1219,21 @@ impl WgpuResources {
                     COLOR_FORMAT,
                     samples,
                 ),
+                trans: scene_pipeline_depth_write(
+                    device,
+                    sh,
+                    lay,
+                    "viewport transparent solids",
+                    "vs_solid",
+                    "fs_scene_trans",
+                    solid_layout(),
+                    None,
+                    Some(wgpu::BlendState::ALPHA_BLENDING),
+                    COLOR_FORMAT,
+                    samples,
+                    wgpu::CompareFunction::Less,
+                    false,
+                ),
                 point: scene_pipeline(
                     device,
                     sh,
@@ -1170,11 +1258,12 @@ impl WgpuResources {
         queue: &wgpu::Queue,
         size: [u32; 2],
         samples: u32,
+        post_on: bool,
     ) {
         if vg
             .targets
             .as_ref()
-            .is_some_and(|t| t.size == size && t.samples == samples)
+            .is_some_and(|t| t.size == size && t.samples == samples && t.post_on == post_on)
         {
             return;
         }
@@ -1214,15 +1303,20 @@ impl WgpuResources {
             samples,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
-        let normal_view = tex("viewport normal+w", size, NORMAL_FORMAT, 1, rt_tex);
+        let post_size = if post_on { size } else { [1, 1] };
+        let normal_view = tex("viewport normal+w", post_size, NORMAL_FORMAT, 1, rt_tex);
         let pre_depth_view = tex(
             "viewport prepass depth",
-            size,
+            post_size,
             DEPTH_FORMAT,
             1,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
-        let half = [size[0].div_ceil(2).max(1), size[1].div_ceil(2).max(1)];
+        let half = if post_on {
+            [size[0].div_ceil(2).max(1), size[1].div_ceil(2).max(1)]
+        } else {
+            [1, 1]
+        };
         let ao_raw_view = tex("viewport ao raw", half, AO_FORMAT, 1, rt_tex);
         let ao_view = tex("viewport ao", half, AO_FORMAT, 1, rt_tex);
         // AO starts white (unused when SSAO is off, but sampled by the blit).
@@ -1308,6 +1402,7 @@ impl WgpuResources {
         vg.targets = Some(Targets {
             size,
             samples,
+            post_on,
             msaa_view,
             resolve_view,
             depth_view,
@@ -1336,6 +1431,8 @@ pub struct SceneCallback {
     pub ppp: f32,
     /// Viewport id (U4c1): keys the per-viewport GPU state.
     pub view_id: u32,
+    /// Optional live viewport list to prune closed GPU targets.
+    pub prune_views: Option<Vec<u32>>,
 }
 
 /// One recorded draw: which pipeline, uniform slot, buffer byte range, and
@@ -1377,11 +1474,24 @@ enum Buf {
     Overlay,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SolidKind {
     Scene,
     Cap,
     Overlay,
+    /// V1b transparent batch.
+    Trans,
+}
+
+impl SolidKind {
+    /// Whether this draw feeds the normal / depth prepass behind the
+    /// edge and SSAO post passes.  The selection overlay never did;
+    /// the transparent batch must not either (V1b pitfall 3: it would
+    /// write an opaque surface into the AO / edge depth and darken or
+    /// outline what is seen *through* it).
+    fn in_prepass(self) -> bool {
+        matches!(self, SolidKind::Scene | SolidKind::Cap)
+    }
 }
 
 /// Clamp a requested sample count to 1 / 4 / 8 within `max`.
@@ -1432,6 +1542,9 @@ impl CallbackTrait for SceneCallback {
         let Some(res) = resources.get_mut::<WgpuResources>() else {
             return Vec::new();
         };
+        if let Some(live) = &self.prune_views {
+            res.retain_views(live);
+        }
         // U4c1: take this viewport's GPU state out (reinserted at
         // the end) so shared pipelines/layouts stay borrowable.
         let mut vg = res
@@ -1445,10 +1558,10 @@ impl CallbackTrait for SceneCallback {
             self.size_px[1].clamp(1, max_dim),
         ];
         let samples = effective_samples(self.msaa, res.max_samples);
-        res.ensure_pipelines(device, samples);
-        res.ensure_targets(&mut vg, device, queue, size, samples);
         let q = self.quality;
         let post_on = q.edges || q.ssao;
+        res.ensure_pipelines(device, samples);
+        res.ensure_targets(&mut vg, device, queue, size, samples, post_on);
 
         let geom = &*self.geom;
         // Orthographic (view-options round): linear depth from clip z
@@ -1599,8 +1712,28 @@ impl CallbackTrait for SceneCallback {
             });
         }
         // Node markers last (depth-tested against the solids; the selected
-        // ones are forced on top in the shader).
+        // ones are forced on top in the shader).  V1b: the transparent
+        // batch goes between the scene markers (so markers behind a
+        // transparent surface show through it) and the on-top selected
+        // markers.  It is never in the cap list — the cap pass reads
+        // `mesh_gpu.solids` only (pitfall 3).
         for (which, gpu) in [(Buf::Mesh, &vg.mesh_gpu), (Buf::Overlay, &vg.overlay_gpu)] {
+            if matches!(which, Buf::Overlay) {
+                let (t_off, t_bytes) = vg.mesh_gpu.trans;
+                if t_bytes > 0 {
+                    let mut u = base;
+                    u.flags = solid_flags;
+                    uniforms.push(u);
+                    draws.push(Draw::Solids {
+                        buf: Buf::Mesh,
+                        kind: SolidKind::Trans,
+                        slot: (uniforms.len() - 1) as u64,
+                        offset: t_off,
+                        bytes: t_bytes,
+                        vertices: (t_bytes / VERTEX_BYTES) as u32,
+                    });
+                }
+            }
             let (offset, bytes) = gpu.points;
             if bytes > 0 {
                 let mut u = base;
@@ -1728,6 +1861,7 @@ impl CallbackTrait for SceneCallback {
                             SolidKind::Scene => &pipes.solid,
                             SolidKind::Cap => &pipes.cap,
                             SolidKind::Overlay => &pipes.solid_over,
+                            SolidKind::Trans => &pipes.trans,
                         });
                         pass.set_bind_group(0, &vg.uniform_bg, &[(slot * UNIFORM_STRIDE) as u32]);
                         pass.set_vertex_buffer(0, buf_of(buf).slice(offset..offset + bytes));
@@ -1785,7 +1919,7 @@ impl CallbackTrait for SceneCallback {
                         vertices,
                     } = *d
                     {
-                        if kind == SolidKind::Overlay {
+                        if !kind.in_prepass() {
                             continue;
                         }
                         pass.set_pipeline(if kind == SolidKind::Cap {
@@ -1890,6 +2024,7 @@ mod tests {
             "vs_line",
             "fs_line",
             "fs_scene",
+            "fs_scene_trans",
             "fs_prepass",
             "vs_point",
             "fs_point",
@@ -1903,6 +2038,46 @@ mod tests {
                 "missing entry point {ep}"
             );
         }
+    }
+
+    /// V1b pitfall 3: only the opaque scene and the cap feed the
+    /// edge / SSAO prepass — never the selection overlay or the
+    /// transparent batch.
+    #[test]
+    fn transparent_batch_is_excluded_from_the_prepass() {
+        assert!(SolidKind::Scene.in_prepass());
+        assert!(SolidKind::Cap.in_prepass());
+        assert!(!SolidKind::Overlay.in_prepass());
+        assert!(!SolidKind::Trans.in_prepass());
+    }
+
+    /// V1b: the transparent fragment entry point takes the facing
+    /// flag (two-sided lighting for the single-sided batch); the
+    /// opaque `fs_scene` keeps its pre-V1b signature.
+    #[test]
+    fn transparent_fragment_uses_front_facing() {
+        let module = naga::front::wgsl::parse_str(SHADER).expect("WGSL parses");
+        let arity = |name: &str| {
+            module
+                .entry_points
+                .iter()
+                .find(|e| e.name == name)
+                .map(|e| e.function.arguments.len())
+                .unwrap()
+        };
+        assert_eq!(arity("fs_scene"), 1);
+        assert_eq!(arity("fs_scene_trans"), 2);
+        assert!(
+            module
+                .entry_points
+                .iter()
+                .find(|e| e.name == "fs_scene_trans")
+                .unwrap()
+                .function
+                .arguments
+                .iter()
+                .any(|a| a.binding == Some(naga::Binding::BuiltIn(naga::BuiltIn::FrontFacing)))
+        );
     }
 
     #[test]

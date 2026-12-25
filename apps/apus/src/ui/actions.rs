@@ -49,10 +49,34 @@ impl ViewportApp {
     ) -> Self {
         // U4c2: saved multi-viewport layout (sanitised; invalid
         // data starts single-viewport instead of guessing).
+        // P3b: the additive `floating_views` key reopens floating
+        // windows; invalid data is refused with a hint, never
+        // silently dropped.
         let saved_multiview = settings.multiview.clone().and_then(|m| m.sanitized());
+        let saved_floating = if settings.floating_views.is_empty() {
+            Some(Vec::new())
+        } else {
+            saved_multiview.as_ref().and_then(|m| {
+                super::multiview::sanitized_floating_views(
+                    settings.floating_views.clone(),
+                    &m.tree,
+                    m.views.len(),
+                )
+            })
+        };
         let mut messages = vec![AppMessage::info(tr(
             "Application started. Select a model from the browser.",
         ))];
+        if settings.multiview.is_some() && saved_multiview.is_none() {
+            messages.push(AppMessage::warning(
+                tr("Saved viewport layout was invalid and was not restored.").to_string(),
+            ));
+        }
+        if saved_floating.is_none() {
+            messages.push(AppMessage::warning(
+                tr("Saved floating-window layout was invalid and was not restored.").to_string(),
+            ));
+        }
         if let Some(warning) = settings_warning {
             messages.push(AppMessage::warning(trf!(
                 "Settings: {warning}",
@@ -242,6 +266,18 @@ impl ViewportApp {
         };
         if let Some(saved) = saved_multiview {
             app.restore_multiview(saved);
+            if let Some(floating) = saved_floating
+                && !floating.is_empty()
+            {
+                let cap = app.view_prefs.max_viewports.max(1);
+                let truncated = app.restore_floating_views(floating);
+                if truncated > 0 {
+                    app.messages.push(AppMessage::warning(trf!(
+                        "Floating windows were restored up to the viewport limit ({cap}, View Options); {truncated} saved floating window(s) were not reopened.",
+                        "浮动窗口已恢复至视口上限（{cap}，视图选项）；{truncated} 个已保存的浮动窗口未重新打开。"
+                    )));
+                }
+            }
         }
         app
     }
@@ -279,6 +315,7 @@ impl ViewportApp {
             autosave: self.autosave_prefs,
             show_unimplemented: self.show_unimplemented,
             multiview: self.saved_multiview(),
+            floating_views: self.saved_floating_views(),
         };
         if let Err(e) = persistence::save_settings(&self.settings_path, &settings) {
             self.messages.push(AppMessage::warning(trf!(

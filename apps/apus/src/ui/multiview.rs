@@ -32,13 +32,15 @@
 //! in-viewport text come for free); native OS decorations
 //! (partial: the root window keeps its custom title bar).
 //! Floating views occupy `views` indices and share the
-//! GUI-editable `max_viewports` cap with the tree.  Camera /
-//! legend linkage, result reconcile, Next/Previous cycling and
-//! layout persistence including floating views land in P3b —
-//! `all_view_indices` is the traversal domain P3b extends to
-//! (partial until then, labelled in the registry).  Immediate
-//! hosting couples repaint: orbiting a floating window repaints
-//! the root UI too (partial, not independent rendering).
+//! GUI-editable `max_viewports` cap with the tree.  P3b extends
+//! camera / legend linkage, result reconcile and Next/Previous
+//! cycling over `all_view_indices` (tree leaves + floating), and
+//! persists floating windows in the additive `floating_views`
+//! settings key (geometry + active mark; viewport state lives in
+//! the `multiview` key's views), reopening them on startup with
+//! per-window off-screen rescue.  Immediate hosting couples
+//! repaint: orbiting a floating window repaints the root UI too
+//! (partial, not independent rendering).
 //!
 //! Result-state audit (U4c2): legend ranges read the drawn
 //! viewport's mesh (plus the linked union range when on); the
@@ -65,7 +67,9 @@ use crate::ViewportApp;
 #[cfg(test)]
 use apus::multiview::MIN_VIEW;
 use apus::multiview::{SPLITTER, clamp_frac};
-pub use apus::multiview::{SavedMultiView, SavedView, SplitNode, ViewLayout};
+pub use apus::multiview::{
+    SavedFloatingView, SavedMultiView, SavedView, SplitNode, ViewLayout, sanitized_floating_views,
+};
 
 /// Rects of the viewports inside `rect` for a preset `layout`
 /// (kept for the U4c1 tests / callers).
@@ -171,8 +175,21 @@ pub struct FloatingView {
     /// is not fought.
     pub initial_size: [f32; 2],
     /// Initial position, resolved on first show from the root
-    /// window position plus a cascade offset.
+    /// window position plus a cascade offset (or the saved
+    /// position when restored, P3b).
     pub initial_pos: Option<egui::Pos2>,
+    /// Last observed inner-window position / size (P3b geometry
+    /// capture for layout persistence).  The builder keeps
+    /// repeating `initial_*` (eframe applies only builder
+    /// *changes*, so OS drag / resize is never fought); these
+    /// fields only record where the OS window actually is.
+    pub last_pos: Option<egui::Pos2>,
+    pub last_size: [f32; 2],
+    /// One-shot off-screen rescue done (P3b pitfall 9, G4
+    /// heuristic per window).  New windows start done (cascade
+    /// position is on-screen by construction); restored windows
+    /// check their saved position on the first frames.
+    pub rescue_done: bool,
 }
 
 impl FloatingView {
@@ -225,9 +242,10 @@ impl ViewportApp {
     }
 
     /// Every live viewport index: tree leaves in draw order,
-    /// then floating views.  This is the traversal domain P3b
-    /// extends camera / legend linkage and result reconcile to
-    /// (they still walk tree leaves only in P3a — partial).
+    /// then floating views.  This is the traversal domain for
+    /// camera / legend linkage, result reconcile and
+    /// Next/Previous cycling (P3b pitfall 1: walking tree leaves
+    /// only would silently skip floating viewports).
     pub fn all_view_indices(&self) -> Vec<usize> {
         let mut out = self.view_tree.leaves();
         out.extend(self.floating_views.iter().map(|f| f.view_idx));
@@ -460,6 +478,10 @@ impl ViewportApp {
     /// drawing and capture act on it from the next frame).  Its
     /// result selection becomes the project's displayed result.
     pub fn activate_view(&mut self, idx: usize) {
+        self.activate_view_inner(idx, true);
+    }
+
+    fn activate_view_inner(&mut self, idx: usize, persist: bool) {
         if idx == self.active_view
             || !(self.view_tree.leaves().contains(&idx) || self.is_floating_view(idx))
         {
@@ -483,20 +505,60 @@ impl ViewportApp {
         // Transient interaction state belongs to the old viewport.
         self.box_select_start = None;
         self.hover_target = apus::selection::SelectionState::None;
-        self.persist_settings();
+        if persist {
+            self.persist_settings();
+        }
     }
 
-    /// Activate the next viewport in draw order (wraps).
-    pub fn cycle_view(&mut self) {
-        let leaves = self.view_tree.leaves();
-        if leaves.len() < 2 {
+    /// Activate the next viewport in draw order (tree leaves,
+    /// then floating windows; wraps).  Window Next and the
+    /// existing Next Viewport are this one command (P3b, no
+    /// second Next).  Returns the newly active index so the
+    /// command layer can Focus-raise it when it is floating.
+    pub fn cycle_view(&mut self) -> Option<usize> {
+        self.cycle_view_dir(1)
+    }
+
+    /// Activate the previous viewport (Window Previous, P3b):
+    /// the same cycle in reverse, floating windows included.
+    pub fn cycle_view_prev(&mut self) -> Option<usize> {
+        self.cycle_view_dir(-1)
+    }
+
+    fn cycle_view_dir(&mut self, dir: isize) -> Option<usize> {
+        let all = self.all_view_indices();
+        if all.len() < 2 {
+            return None;
+        }
+        let pos = all.iter().position(|&i| i == self.active_view).unwrap_or(0);
+        let next = (pos as isize + dir).rem_euclid(all.len() as isize) as usize;
+        let target = all[next];
+        self.activate_view(target);
+        Some(target)
+    }
+
+    /// The egui viewport id of a floating view, for Focus raise.
+    pub fn floating_viewport_id(&self, idx: usize) -> Option<egui::ViewportId> {
+        self.floating_views
+            .iter()
+            .find(|f| f.view_idx == idx)
+            .map(|f| f.viewport_id())
+    }
+
+    /// Camera linkage (P3b): every inactive viewport — tree leaf
+    /// or floating — follows the active camera.  Called before
+    /// drawing each surface and after the active viewport's
+    /// gesture, so a floating orbit propagates the same frame to
+    /// surfaces drawn after it and next frame to the rest.
+    pub fn propagate_camera_link(&mut self) {
+        if !self.view_prefs.camera_link {
             return;
         }
-        let pos = leaves
-            .iter()
-            .position(|&i| i == self.active_view)
-            .unwrap_or(0);
-        self.activate_view(leaves[(pos + 1) % leaves.len()]);
+        for idx in self.all_view_indices() {
+            if idx != self.active_view {
+                self.views[idx].camera = self.camera.clone();
+            }
+        }
     }
 
     /// Free-split the active viewport (`vertical` = side by side).
@@ -600,6 +662,9 @@ impl ViewportApp {
             pending_close: false,
             initial_size,
             initial_pos: None,
+            last_pos: None,
+            last_size: initial_size,
+            rescue_done: true,
         });
         self.activate_view(idx);
         self.persist_settings();
@@ -744,14 +809,16 @@ impl ViewportApp {
 
     /// The persistable multi-viewport layout, or `None` for the
     /// plain single viewport (settings key then absent, so a
-    /// single-view user's file stays as before).
+    /// single-view user's file stays as before).  P3b: a single
+    /// tree leaf plus floating windows also saves (the floating
+    /// windows' viewport state lives in `views`), while the
+    /// saved active stays a tree leaf — the floating active mark
+    /// rides the additive `floating_views` key, so the
+    /// `multiview` key's semantics are unchanged.
     pub fn saved_multiview(&self) -> Option<SavedMultiView> {
-        if self.view_count() < 2 {
+        if self.total_view_count() < 2 {
             return None;
         }
-        // P3a: floating windows are not persisted yet (P3b), so
-        // the saved active must be a tree leaf or the sanitiser
-        // would reject the whole layout on the next launch.
         let saved_active = if self.active_is_floating() {
             self.view_tree.leaves()[0]
         } else {
@@ -769,13 +836,32 @@ impl ViewportApp {
         })
     }
 
+    /// The persistable floating-window set (P3b additive
+    /// `floating_views` key): geometry + active mark per window;
+    /// viewport state is in [`Self::saved_multiview`]'s views at
+    /// `view_idx`.  Empty (key absent) when no floating window
+    /// is open, so pre-P3b files stay byte-identical.
+    pub fn saved_floating_views(&self) -> Vec<SavedFloatingView> {
+        self.floating_views
+            .iter()
+            .filter(|f| !f.pending_close)
+            .map(|f| SavedFloatingView {
+                view_idx: f.view_idx,
+                position: f.last_pos.or(f.initial_pos).map(|p| [p.x, p.y]),
+                size: f.last_size,
+                active: f.view_idx == self.active_view,
+            })
+            .collect()
+    }
+
     /// Restore a saved layout at startup (already sanitised).
     /// Live fields take the active viewport's state; its result
     /// selection becomes the project's (validated again once a
     /// model is solved — a missing result falls back on draw).
     pub fn restore_multiview(&mut self, saved: SavedMultiView) {
-        // Floating windows do not restore in P3a (P3b additive
-        // key); render ids stay monotonic across the restore.
+        // Floating windows restore separately from the additive
+        // key (`restore_floating_views`); render ids stay
+        // monotonic across the restore.
         self.floating_views.clear();
         self.view_render_ids = vec![None; saved.views.len()];
         self.views = saved.views.iter().map(view_state_from).collect();
@@ -792,6 +878,49 @@ impl ViewportApp {
         let mut slot = None;
         self.project
             .exchange_result_selection(st.result.0, LoadCaseId(st.result.1), &mut slot);
+    }
+
+    /// Reopen saved floating windows at startup (P3b, already
+    /// validated by `sanitized_floating_views` against the
+    /// restored tree).  Truncates to the shared GUI-editable
+    /// `max_viewports` cap — the user may have lowered it since
+    /// saving — and returns how many were not reopened so the
+    /// caller can hint (pitfall 9: never a silent drop).  The
+    /// saved-active window becomes active again; each restored
+    /// window runs its own off-screen rescue on first show.
+    pub fn restore_floating_views(&mut self, saved: Vec<SavedFloatingView>) -> usize {
+        let cap = self.view_prefs.max_viewports.max(1) as usize;
+        let allowed = cap.saturating_sub(self.view_count());
+        let truncated = saved.len().saturating_sub(allowed);
+        let mut active_idx = None;
+        for entry in saved.into_iter().take(allowed) {
+            self.clear_render_id(entry.view_idx);
+            let render_id = self.render_id_for(entry.view_idx);
+            let seq = self.next_floating_seq;
+            self.next_floating_seq += 1;
+            let pos = entry.position.map(|[x, y]| egui::pos2(x, y));
+            if entry.active {
+                active_idx = Some(entry.view_idx);
+            }
+            self.floating_views.push(FloatingView {
+                view_idx: entry.view_idx,
+                render_id,
+                seq,
+                pending_close: false,
+                initial_size: entry.size,
+                initial_pos: pos,
+                last_pos: pos,
+                last_size: entry.size,
+                // No saved position: cascade from the root,
+                // on-screen by construction, nothing to rescue.
+                rescue_done: pos.is_none(),
+            });
+        }
+        if let Some(idx) = active_idx {
+            // No persist during startup construction.
+            self.activate_view_inner(idx, false);
+        }
+        truncated
     }
 }
 
@@ -911,7 +1040,9 @@ fn view_result<'a>(
 /// changed (cached by a key hash; plate / solid nodal averaging
 /// is the expensive part and must not run per frame).
 fn refresh_legend_links(app: &mut ViewportApp) {
-    if app.view_count() < 2 || !app.view_prefs.legend_link {
+    // P3b pitfall 1: the union domain is tree leaves + floating
+    // windows (`all_view_indices`), not tree leaves only.
+    if app.total_view_count() < 2 || !app.view_prefs.legend_link {
         if !app.legend_link_ranges.is_empty() {
             app.legend_link_ranges.clear();
             app.legend_link_key = 0;
@@ -924,7 +1055,7 @@ fn refresh_legend_links(app: &mut ViewportApp) {
     app.project.result_gen().hash(&mut hasher);
     app.scene_gen.hash(&mut hasher);
     (app.project.analysis_status() as u8).hash(&mut hasher);
-    let leaves = app.view_tree.leaves();
+    let leaves = app.all_view_indices();
     leaves.len().hash(&mut hasher);
     for &idx in &leaves {
         let (sel, mode, pc, sc) = if idx == app.active_view {
@@ -1043,7 +1174,9 @@ fn reconcile_view_results(app: &mut ViewportApp) {
         app.project.active_result_kind(),
         app.project.active_result_id(),
     );
-    for &idx in &app.view_tree.leaves() {
+    // P3b pitfall 1: floating viewports fall back too, never a
+    // silent blank floating window.
+    for idx in app.all_view_indices() {
         if idx != app.active_view {
             let sel = app.views[idx].result;
             if !app.project.has_result_selection(sel.0, LoadCaseId(sel.1)) {
@@ -1080,6 +1213,10 @@ pub fn show(app: &mut ViewportApp, ui: &mut egui::Ui) {
         let active = idx == app.active_view;
         app.view_render_id = app.render_id_for(idx);
         app.view_interactive = active;
+        // P3b: with floating windows open this leaf is one of
+        // several viewports — reconcile + linkage include it.
+        reconcile_view_results(app);
+        app.propagate_camera_link();
         if !active {
             let mut v = std::mem::replace(&mut app.views[idx], ViewState::placeholder());
             v.swap_with_app(app);
@@ -1093,20 +1230,17 @@ pub fn show(app: &mut ViewportApp, ui: &mut egui::Ui) {
             app.views[idx] = v;
         }
         app.view_interactive = true;
+        if active {
+            app.propagate_camera_link();
+        }
         let active_idx = app.active_view;
         app.view_render_id = app.render_id_for(active_idx);
         return;
     }
     reconcile_view_results(app);
-    // Camera linkage: inactive viewports follow the active camera.
-    // (Tree leaves only in P3a; floating joins in P3b — partial.)
-    if app.view_prefs.camera_link {
-        for &idx in &app.view_tree.leaves() {
-            if idx != app.active_view {
-                app.views[idx].camera = app.camera.clone();
-            }
-        }
-    }
+    // Camera linkage: inactive viewports (tree + floating, P3b)
+    // follow the active camera.
+    app.propagate_camera_link();
     refresh_legend_links(app);
     let rect = ui.available_rect_before_wrap();
     let mut rects = Vec::new();
@@ -1152,13 +1286,10 @@ pub fn show(app: &mut ViewportApp, ui: &mut egui::Ui) {
             let mut v = std::mem::replace(&mut app.views[idx], ViewState::placeholder());
             v.swap_with_app(app);
             app.views[idx] = v;
-        } else if app.view_prefs.camera_link {
-            // Propagate this frame's gesture to views drawn later.
-            for &other in &app.view_tree.leaves() {
-                if other != idx {
-                    app.views[other].camera = app.camera.clone();
-                }
-            }
+        } else {
+            // Propagate this frame's gesture to views drawn later
+            // (floating windows draw after the centre, P3b).
+            app.propagate_camera_link();
         }
         // Active viewport marker: a thin accent frame.  No titles or
         // counts inside viewports (U1 simplification stands).
@@ -1196,6 +1327,12 @@ pub fn show_floating_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     if app.floating_views.is_empty() {
         return;
     }
+    // P3b linkage: reconcile + camera / legend linkage cover
+    // floating viewports even when the centre shows a table
+    // instead of the workspace this frame.
+    reconcile_view_results(app);
+    app.propagate_camera_link();
+    refresh_legend_links(app);
     // Snapshot the index list: a child callback may close or
     // open windows (context-menu commands), so look each entry
     // up again instead of holding the vec across callbacks.
@@ -1235,6 +1372,11 @@ pub fn show_floating_windows(app: &mut ViewportApp, ctx: &egui::Context) {
         ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
             show_floating_child(app, ui, idx);
         });
+        // A gesture in the active floating window propagates to
+        // floating windows drawn after it this frame (P3b).
+        if app.active_view == idx {
+            app.propagate_camera_link();
+        }
     }
     app.reclaim_pending_floating();
     app.view_interactive = true;
@@ -1252,6 +1394,58 @@ fn show_floating_child(app: &mut ViewportApp, ui: &mut egui::Ui, idx: usize) {
     let ctx = ui.ctx().clone();
     if ctx.input(|i| i.viewport().close_requested()) {
         app.request_close_floating(idx);
+    }
+    // P3b geometry capture + per-window off-screen rescue
+    // (pitfall 9): record where the OS window actually is for
+    // layout persistence; a restored position that is clearly
+    // unreachable (G4 `WindowPrefs::restore_position` heuristic,
+    // e.g. its monitor was unplugged) is pulled back with a
+    // hint instead of leaving an invisible window.
+    {
+        let zoom = app.font_scale.max(0.1);
+        let (inner, monitor, minimized) = ctx.input(|i| {
+            let vp = i.viewport();
+            (
+                vp.inner_rect,
+                vp.monitor_size,
+                vp.minimized.unwrap_or(false),
+            )
+        });
+        if let Some(rect) = inner
+            && !minimized
+            && let Some(f) = app.floating_views.iter_mut().find(|f| f.view_idx == idx)
+        {
+            f.last_pos = Some(rect.min);
+            f.last_size = [rect.width(), rect.height()];
+            if !f.rescue_done
+                && let Some(mon) = monitor
+            {
+                f.rescue_done = true;
+                let probe = apus::persistence::WindowPrefs {
+                    width: rect.width() * zoom,
+                    height: rect.height() * zoom,
+                    x: Some(rect.min.x * zoom),
+                    y: Some(rect.min.y * zoom),
+                    maximized: false,
+                };
+                if probe
+                    .restore_position(Some([mon.x * zoom, mon.y * zoom]))
+                    .is_none()
+                {
+                    let offset = 60.0 + 32.0 * ((f.seq - 1) % 6) as f32;
+                    ctx.send_viewport_cmd_to(
+                        ctx.viewport_id(),
+                        egui::ViewportCommand::OuterPosition(egui::pos2(offset, offset) / zoom),
+                    );
+                    app.messages.push(AppMessage::warning(
+                        apus::i18n::tr(
+                            "A saved floating-window position was off-screen; the window was moved back.",
+                        )
+                        .to_string(),
+                    ));
+                }
+            }
+        }
     }
     app.update_pick_suppression(&ctx);
     // Clicking an inactive floating viewport activates it and
@@ -1658,6 +1852,177 @@ mod tests {
             egui::ViewportId::from_hash_of(("apus-floating-view", first)),
             "OS window identity not reused either"
         );
+    }
+
+    /// P3b: Next/Previous cycle over tree leaves + floating
+    /// windows (one Next command), wrapping both ways; the
+    /// returned target identifies the floating window the
+    /// command layer Focus-raises.
+    #[test]
+    fn floating_cycle_next_previous_includes_floating() {
+        let mut app = empty_app();
+        assert_eq!(app.cycle_view(), None, "single viewport does not cycle");
+        assert!(app.new_floating_window());
+        let floating_idx = app.floating_views[0].view_idx;
+        assert_eq!(app.active_view, floating_idx);
+        // Next from floating wraps to the tree leaf; next again
+        // lands back on the floating window.
+        assert_eq!(app.cycle_view(), Some(0));
+        assert_eq!(app.cycle_view(), Some(floating_idx));
+        assert!(app.floating_viewport_id(floating_idx).is_some());
+        assert!(app.floating_viewport_id(0).is_none());
+        // Previous reverses the same cycle.
+        assert_eq!(app.cycle_view_prev(), Some(0));
+        assert_eq!(app.cycle_view_prev(), Some(floating_idx));
+        // Split tree + floating: order is leaves, then floating.
+        app.activate_view(0);
+        assert!(app.split_active_view(true));
+        let order = app.all_view_indices();
+        assert_eq!(order.len(), 3);
+        assert_eq!(*order.last().unwrap(), floating_idx);
+        app.activate_view(order[0]);
+        assert_eq!(app.cycle_view(), Some(order[1]));
+        assert_eq!(app.cycle_view(), Some(floating_idx));
+        assert_eq!(app.cycle_view(), Some(order[0]), "wraps");
+        assert_eq!(app.cycle_view_prev(), Some(floating_idx));
+    }
+
+    /// P3b pitfall 1 regression: camera linkage, legend linkage
+    /// and result reconcile all include floating viewports — a
+    /// floating view whose result vanished in a re-solve falls
+    /// back to the active selection instead of blanking.
+    #[test]
+    fn floating_linkage_and_result_reconcile() {
+        let mut app = empty_app();
+        app.load_preset(apus::model::PresetModel::BuildingDesign);
+        app.run_solve();
+        let a = app.project.analysis.as_ref().expect("solved");
+        let second = if a.cases.len() > 1 {
+            (ActiveResult::Case, a.cases[1].case.0)
+        } else {
+            (ActiveResult::Combination, a.combinations[0].combination.0)
+        };
+        let first = (
+            app.project.active_result_kind(),
+            app.project.active_result_id().0,
+        );
+        assert_ne!(first, second);
+        // Tree single + one floating window on the second result.
+        app.display.mode = ResultViewMode::Displacement;
+        assert!(app.new_floating_window());
+        let floating_idx = app.floating_views[0].view_idx;
+        app.display.mode = ResultViewMode::Displacement;
+        app.views[floating_idx].result = second;
+        app.activate_view(0);
+        // Legend linkage unions tree + floating ranges even with
+        // a single tree leaf.
+        app.view_prefs.legend_link = true;
+        refresh_legend_links(&mut app);
+        let linked = app
+            .legend_link_ranges
+            .get(apus::result_view::LEGEND_DISPLACEMENT)
+            .copied()
+            .expect("linked range includes the floating view");
+        assert!(linked.1 > 0.0);
+        // Camera linkage propagates the active camera into the
+        // inactive floating snapshot.
+        app.view_prefs.camera_link = true;
+        app.camera.set_view(StandardView::Right);
+        app.propagate_camera_link();
+        assert!(app.views[floating_idx].camera.is_view(StandardView::Right));
+        // Vanished floating result falls back to the active one.
+        app.views[floating_idx].result = (ActiveResult::Case, 999_999);
+        reconcile_view_results(&mut app);
+        assert_eq!(app.views[floating_idx].result, first);
+    }
+
+    /// P3b persistence: floating geometry + active mark + view
+    /// state round-trip through the additive key (tree single
+    /// included), reopen on startup, truncate over the
+    /// GUI-editable cap with a count for the hint, and clear
+    /// both keys when no floating window is open.
+    #[test]
+    fn floating_layout_persistence_round_trip_and_truncate() {
+        let mut app = empty_app();
+        app.camera.set_view(StandardView::Front);
+        assert!(app.new_floating_window());
+        let floating_idx = app.floating_views[0].view_idx;
+        app.camera.set_view(StandardView::Top);
+        app.display.show_grid = false;
+        app.floating_views[0].last_pos = Some(egui::pos2(1500.0, 120.0));
+        app.floating_views[0].last_size = [760.0, 540.0];
+        // Single tree leaf + floating still saves the layout.
+        let saved = app.saved_multiview().expect("floating layout saves");
+        assert_eq!(saved.tree, SplitNode::Leaf(0));
+        assert_eq!(saved.active, 0, "multiview active stays a tree leaf");
+        let floating = app.saved_floating_views();
+        assert_eq!(floating.len(), 1);
+        assert_eq!(floating[0].view_idx, floating_idx);
+        assert_eq!(floating[0].position, Some([1500.0, 120.0]));
+        assert_eq!(floating[0].size, [760.0, 540.0]);
+        assert!(floating[0].active);
+        // Serde round-trip, then reopen in a fresh app.
+        let saved: SavedMultiView =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        let floating: Vec<SavedFloatingView> =
+            serde_json::from_str(&serde_json::to_string(&floating).unwrap()).unwrap();
+        let clean = sanitized_floating_views(floating, &saved.tree, saved.views.len())
+            .expect("valid floating set");
+        let mut app2 = empty_app();
+        app2.restore_multiview(saved.sanitized().unwrap());
+        assert_eq!(app2.restore_floating_views(clean), 0, "nothing truncated");
+        assert_eq!(app2.floating_views.len(), 1);
+        assert_eq!(
+            app2.active_view, floating_idx,
+            "active window reopens active"
+        );
+        assert!(
+            app2.camera.is_view(StandardView::Top),
+            "view state restored"
+        );
+        assert!(!app2.display.show_grid);
+        assert_eq!(
+            app2.floating_views[0].initial_pos,
+            Some(egui::pos2(1500.0, 120.0))
+        );
+        assert_eq!(app2.floating_views[0].initial_size, [760.0, 540.0]);
+        assert!(
+            !app2.floating_views[0].rescue_done,
+            "restored window rescues"
+        );
+        // Over the (lowered) cap: truncate + report the count.
+        let mut app3 = empty_app();
+        assert!(app3.new_floating_window());
+        assert!(app3.new_floating_window());
+        let saved3 = app3.saved_multiview().unwrap();
+        let floating3 = app3.saved_floating_views();
+        assert_eq!(floating3.len(), 2);
+        let mut app4 = empty_app();
+        app4.view_prefs.max_viewports = 2;
+        app4.restore_multiview(saved3.sanitized().unwrap());
+        let clean3 =
+            sanitized_floating_views(floating3, &app4.view_tree.clone(), app4.views.len()).unwrap();
+        assert_eq!(app4.restore_floating_views(clean3), 1, "one over cap");
+        assert_eq!(app4.total_view_count(), 2, "cap respected");
+        // Closing every floating window clears both keys.
+        app2.close_all_floating();
+        assert!(app2.saved_floating_views().is_empty());
+        assert!(app2.saved_multiview().is_none());
+    }
+
+    /// P3b: Reset Layout closes floating windows too.
+    #[test]
+    fn reset_layout_closes_floating() {
+        let mut app = empty_app();
+        assert!(app.new_floating_window());
+        assert!(app.active_is_floating());
+        let ctx = egui::Context::default();
+        app.execute_command(crate::ui::commands::Command::ResetLayout, &ctx);
+        assert!(app.floating_views.is_empty());
+        assert_eq!(app.view_count(), 1);
+        assert_eq!(app.active_view, 0);
+        assert!(app.saved_multiview().is_none());
+        assert!(app.saved_floating_views().is_empty());
     }
 
     /// P3a pitfall 7: capture routing names the floating child

@@ -146,6 +146,9 @@ pub enum Command {
     ToggleSectionCut,
     /// Toggle the solid cap over the section cut (GPU renderer only).
     ToggleCap,
+    /// Toggle Shrink display (V1a; coefficient in the Inspector
+    /// Display group, Ribbon + palette only).
+    ToggleShrink,
     /// Hide the current selection (U4a XS; view-only).
     HideSelected,
     /// Hide everything except the current selection (U4a XS).
@@ -367,7 +370,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 363] = [
+    pub const ALL: [Command; 365] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -414,6 +417,7 @@ impl Command {
         Command::ToggleDiagrams,
         Command::ToggleSectionCut,
         Command::ToggleCap,
+        Command::ToggleShrink,
         Command::HideSelected,
         Command::HideOthers,
         Command::ShowAll,
@@ -677,6 +681,7 @@ impl Command {
         Command::Select(super::nx::select::SelectTool::ByProperty),
         Command::Select(super::nx::select::SelectTool::ByPlane),
         Command::Select(super::nx::select::SelectTool::ByRule),
+        Command::Select(super::nx::select::SelectTool::ByVolume),
         Command::Select(super::nx::select::SelectTool::Invert),
         Command::SnapView(super::nx::snapview::SvCmd::ToggleSnap),
         Command::SnapView(super::nx::snapview::SvCmd::SnapSettings),
@@ -775,6 +780,7 @@ impl Command {
             Command::ToggleDiagrams => "view.diagrams".into(),
             Command::ToggleSectionCut => "view.section_cut".into(),
             Command::ToggleCap => "view.cap".into(),
+            Command::ToggleShrink => "view.shrink".into(),
             Command::HideSelected => "view.hide_selected".into(),
             Command::HideOthers => "view.hide_others".into(),
             Command::ShowAll => "view.show_all".into(),
@@ -904,6 +910,7 @@ impl Command {
             Command::ToggleDiagrams => "Toggle Internal-Force Diagrams".into(),
             Command::ToggleSectionCut => "Toggle Section Cut".into(),
             Command::ToggleCap => "Toggle Cut-Face Cap".into(),
+            Command::ToggleShrink => "Shrink".into(),
             Command::HideSelected => "Hide Selected".into(),
             Command::HideOthers => "Hide Others".into(),
             Command::ShowAll => "Show All (Unhide)".into(),
@@ -1037,6 +1044,7 @@ impl Command {
             | Command::ToggleDiagrams
             | Command::ToggleSectionCut
             | Command::ToggleCap
+            | Command::ToggleShrink
             | Command::HideSelected
             | Command::HideOthers
             | Command::ShowAll
@@ -1523,6 +1531,7 @@ impl ViewportApp {
                 self.set_cut_enabled(on);
             }
             Command::ToggleCap => self.display.section_cut.cap = !self.display.section_cut.cap,
+            Command::ToggleShrink => self.display.shrink = !self.display.shrink,
             Command::HideSelected => self.hide_selected(),
             Command::HideOthers => self.hide_others_for_selection(),
             Command::ShowAll => self.show_all_hidden(),
@@ -1817,13 +1826,13 @@ mod tests {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 363);
+        assert_eq!(out.len(), 365);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 363, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 365, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);

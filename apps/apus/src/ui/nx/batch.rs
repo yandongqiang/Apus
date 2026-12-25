@@ -204,6 +204,7 @@ pub fn matched_of(set: &SelectionSet) -> Matched {
         nodes: set.nodes().to_vec(),
         members: set.members().to_vec(),
         plates: set.plates().iter().map(|p| p.0).collect(),
+        solids: set.solids().iter().map(|p| p.0).collect(),
     }
 }
 
@@ -213,6 +214,7 @@ fn key_of(t: &Matched, rev: u64) -> u64 {
     t.nodes.hash(&mut h);
     t.members.hash(&mut h);
     t.plates.hash(&mut h);
+    t.solids.hash(&mut h);
     h.finish()
 }
 
@@ -1361,6 +1363,7 @@ mod tests {
             members,
             nodes,
             plates: vec![],
+            solids: vec![],
         };
         let d = BatchDraft {
             beta: Some(45.0),
@@ -1434,6 +1437,7 @@ mod tests {
             members: m.members().iter().map(|e| e.id).collect(),
             nodes: m.nodes().iter().map(|n| n.id).collect(),
             plates: vec![],
+            solids: vec![],
         };
         let t0 = std::time::Instant::now();
         let s = app.batch_summary(&t).unwrap();

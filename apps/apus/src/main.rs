@@ -1281,6 +1281,11 @@ fn main() -> eframe::Result {
                 if std::env::var("NX_CUT").as_deref() == Ok("1") {
                     app.set_cut_enabled(true);
                 }
+                // V1a screenshot hook: NX_SHRINK=1 turns Shrink on
+                // (default coefficient) for on/off comparison.
+                if std::env::var("NX_SHRINK").as_deref() == Ok("1") {
+                    app.display.shrink = true;
+                }
                 if std::env::var("NX_OPEN").as_deref() == Ok("moving_code") {
                     app.open_moving_tool(ui::nx::p7::MovingTool::Code);
                 }

@@ -20,7 +20,8 @@ use apus::trf;
 use apus::units::{Quantity, UnitSystem};
 use egui;
 use structural_model::select::{
-    self as sel, CoordPlane, Matched, MemberOrientation, Plane, PropertyFilter, RuleFilter,
+    self as sel, Aabb, CoordPlane, Matched, MemberOrientation, Plane, PropertyFilter, RegionRule,
+    RuleFilter,
 };
 
 use super::super::theme;
@@ -48,18 +49,21 @@ pub enum SelectTool {
     /// Select by rule: storey / grid line / orientation / length
     /// (MODELING M3; feeds Batch Modify and the M2 edit operations).
     ByRule,
+    /// Select everything in an axis-aligned volume (V1a).
+    ByVolume,
     /// Invert the selection among the visible entities.
     Invert,
 }
 
 impl SelectTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [SelectTool; 6] = [
+    pub const ALL: [SelectTool; 7] = [
         SelectTool::Polygon,
         SelectTool::ById,
         SelectTool::ByProperty,
         SelectTool::ByPlane,
         SelectTool::ByRule,
+        SelectTool::ByVolume,
         SelectTool::Invert,
     ];
     pub const fn label(self) -> &'static str {
@@ -69,6 +73,7 @@ impl SelectTool {
             SelectTool::ByProperty => "Select by Property",
             SelectTool::ByPlane => "Select Plane",
             SelectTool::ByRule => "Select by Rule",
+            SelectTool::ByVolume => "Select Volume",
             SelectTool::Invert => "Invert Selection",
         }
     }
@@ -205,6 +210,67 @@ impl ByRuleDraft {
     }
 }
 
+/// Select Volume draft (V1a): min / max corners as single
+/// `x, y, z` fields (U2 rule), window / crossing rule (default
+/// crossing, matching the right-to-left box rule), tolerance.
+#[derive(Debug, Clone)]
+pub struct ByVolumeDraft {
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+    pub rule: RegionRule,
+    pub tol: f64,
+    pub want_nodes: bool,
+    pub want_members: bool,
+    pub want_plates: bool,
+    pub want_solids: bool,
+    pub mode: CombineMode,
+    pub report: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Default for ByVolumeDraft {
+    fn default() -> Self {
+        Self {
+            min: [0.0; 3],
+            max: [1.0; 3],
+            rule: RegionRule::Crossing,
+            tol: sel::DEFAULT_VOLUME_TOL,
+            want_nodes: true,
+            want_members: true,
+            want_plates: true,
+            want_solids: true,
+            mode: CombineMode::Replace,
+            report: None,
+            error: None,
+        }
+    }
+}
+
+impl ByVolumeDraft {
+    /// Normalise min / max per axis in place (pitfall 8): the
+    /// fields refill with the swapped values instead of silently
+    /// selecting an empty volume.  Returns true when swapped.
+    pub fn normalize(&mut self) -> bool {
+        let (min, max) = Aabb::normalized_pair(self.min, self.max);
+        let swapped = min != self.min || max != self.max;
+        self.min = min;
+        self.max = max;
+        swapped
+    }
+    fn aabb(&self) -> Aabb {
+        Aabb::new(self.min, self.max)
+    }
+    fn keep(&self, h: &SelectionState) -> bool {
+        match h {
+            SelectionState::Node(_) => self.want_nodes,
+            SelectionState::Member(_) => self.want_members,
+            SelectionState::Plate(_) => self.want_plates,
+            SelectionState::Solid(_) => self.want_solids,
+            SelectionState::None => false,
+        }
+    }
+}
+
 /// Inspector edit buffer for a single selected plate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlateEdit {
@@ -221,6 +287,7 @@ pub struct SelectUi {
     pub by_prop: Option<ByPropDraft>,
     pub by_plane: Option<ByPlaneDraft>,
     pub by_rule: Option<ByRuleDraft>,
+    pub by_volume: Option<ByVolumeDraft>,
     pub plate_edit: Option<PlateEdit>,
     /// U4b revision stamp for the plate edit buffer: snapshot the
     /// buffer was read from + model revision at read time.
@@ -235,12 +302,14 @@ impl SelectUi {
             || self.by_prop.is_some()
             || self.by_plane.is_some()
             || self.by_rule.is_some()
+            || self.by_volume.is_some()
     }
     pub fn close_dialogs(&mut self) {
         self.by_id = None;
         self.by_prop = None;
         self.by_plane = None;
         self.by_rule = None;
+        self.by_volume = None;
     }
 }
 
@@ -252,17 +321,35 @@ fn matched_states(m: Matched) -> Vec<SelectionState> {
             .into_iter()
             .map(|p| SelectionState::Plate(PlateId(p))),
     );
+    v.extend(
+        m.solids
+            .into_iter()
+            .map(|p| SelectionState::Solid(SolidId(p))),
+    );
     v
 }
 
 fn summary(m: &Matched) -> String {
-    trf!(
-        "Matched {} node(s), {} member(s), {} plate(s)",
-        "匹配 {} 个节点、{} 个构件、{} 个板单元",
+    summary_counts(
         m.nodes.len(),
         m.members.len(),
-        m.plates.len()
+        m.plates.len(),
+        m.solids.len(),
     )
+}
+
+fn summary_counts(n: usize, e: usize, p: usize, so: usize) -> String {
+    let mut s = trf!(
+        "Matched {} node(s), {} member(s), {} plate(s)",
+        "匹配 {} 个节点、{} 个构件、{} 个板单元",
+        n,
+        e,
+        p
+    );
+    if so > 0 {
+        s.push_str(&trf!(", {} solid(s)", "、{} 个实体单元", so));
+    }
+    s
 }
 
 impl ViewportApp {
@@ -340,6 +427,30 @@ impl ViewportApp {
                         min_length: 0.0,
                         max_length: 10.0,
                         tol: self.param_prefs.drive_tol,
+                        mode: CombineMode::Replace,
+                        report: None,
+                        error: None,
+                    });
+                }
+            }
+            SelectTool::ByVolume => {
+                if self.select_ui.by_volume.is_none() {
+                    // Seed with the model bounding box so the first
+                    // Select is meaningful; falls back to a unit box.
+                    let (min, max) = self
+                        .scene
+                        .as_ref()
+                        .map(|s| s.bounding_box())
+                        .unwrap_or(([0.0; 3], [1.0; 3]));
+                    self.select_ui.by_volume = Some(ByVolumeDraft {
+                        min,
+                        max,
+                        rule: RegionRule::Crossing,
+                        tol: sel::DEFAULT_VOLUME_TOL,
+                        want_nodes: true,
+                        want_members: true,
+                        want_plates: true,
+                        want_solids: true,
                         mode: CombineMode::Replace,
                         report: None,
                         error: None,
@@ -478,6 +589,44 @@ impl ViewportApp {
         let r = sel::by_rule(m, &d.filter())?;
         let msg = summary(&r);
         self.apply_selection_hits(d.mode, matched_states(r));
+        Ok(msg)
+    }
+
+    fn apply_by_volume(&mut self, d: &ByVolumeDraft) -> Result<String, String> {
+        if self.project.model.is_none() {
+            return Err(tr("No model loaded").to_string());
+        }
+        if !(d.tol.is_finite() && (0.0..=1e3).contains(&d.tol)) {
+            return Err(trf!(
+                "volume tolerance must be within 0–1000 m",
+                "体积选择容差必须在 0–1000 m 内"
+            ));
+        }
+        if d.min.iter().chain(&d.max).any(|v| !v.is_finite()) {
+            return Err(trf!(
+                "volume corners must be finite",
+                "体积选择角点必须为有限值"
+            ));
+        }
+        // Aabb::new normalises min > max per axis (pitfall 8);
+        // the dialog already refilled the fields on edit.
+        let hits: Vec<SelectionState> = self
+            .volume_hits(&d.aabb(), d.rule, d.tol)
+            .into_iter()
+            .filter(|h| d.keep(h))
+            .collect();
+        let (mut n, mut e, mut p, mut so) = (0, 0, 0, 0);
+        for h in &hits {
+            match h {
+                SelectionState::Node(_) => n += 1,
+                SelectionState::Member(_) => e += 1,
+                SelectionState::Plate(_) => p += 1,
+                SelectionState::Solid(_) => so += 1,
+                SelectionState::None => {}
+            }
+        }
+        let msg = summary_counts(n, e, p, so);
+        self.apply_selection_hits(d.mode, hits);
         Ok(msg)
     }
 
@@ -909,6 +1058,85 @@ fn by_rule_ui(ui: &mut egui::Ui, d: &mut ByRuleDraft, app: &ViewportApp, units: 
     mode_row(ui, &mut d.mode);
 }
 
+fn by_volume_ui(ui: &mut egui::Ui, d: &mut ByVolumeDraft, app: &ViewportApp, units: UnitSystem) {
+    if app.project.model.is_none() {
+        ui.label(tr("No model loaded"));
+        return;
+    }
+    let factor = units.factor(Quantity::Length);
+    egui::Grid::new("sel_by_volume")
+        .num_columns(3)
+        .striped(true)
+        .show(ui, |ui| {
+            // Single `x, y, z` field per corner (U2 rule), in
+            // display length units; storage stays SI.
+            ui.label(trf!("Min corner", "最小角点"));
+            let changed_min =
+                crate::ui::coord::vec3_field_scaled(ui, "sel_volume_min", &mut d.min, factor);
+            ui.label(units.label(Quantity::Length));
+            ui.end_row();
+            ui.label(trf!("Max corner", "最大角点"));
+            let changed_max =
+                crate::ui::coord::vec3_field_scaled(ui, "sel_volume_max", &mut d.max, factor);
+            ui.label(units.label(Quantity::Length));
+            ui.end_row();
+            if changed_min || changed_max {
+                // Pitfall 8: min > max swaps and the fields refill
+                // with the ordered corners (never an empty volume).
+                d.normalize();
+            }
+            ui.label(tr("Tolerance"));
+            ui.add(
+                unit_drag(&mut d.tol, units, Quantity::Length)
+                    .speed(1e-4 * factor)
+                    .range(0.0..=1e3),
+            );
+            if theme::reset_button(ui, d.tol != sel::DEFAULT_VOLUME_TOL) {
+                d.tol = sel::DEFAULT_VOLUME_TOL;
+            }
+            ui.end_row();
+        });
+    ui.horizontal_wrapped(|ui| {
+        ui.radio_value(
+            &mut d.rule,
+            RegionRule::Crossing,
+            trf!("Crossing (intersecting)", "交叉（相交即选）"),
+        );
+        ui.radio_value(
+            &mut d.rule,
+            RegionRule::Window,
+            trf!("Window (wholly inside)", "窗口（完全在内）"),
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Select:"));
+        ui.checkbox(&mut d.want_nodes, tr("Nodes"));
+        ui.checkbox(&mut d.want_members, tr("Elements"));
+        ui.checkbox(&mut d.want_plates, tr("Plates"));
+        ui.checkbox(&mut d.want_solids, trf!("Solids", "实体单元"));
+    });
+    // Live count through the same filtered path as Apply (hidden /
+    // type filter / section cut included), so the number shown is
+    // the number selected.
+    let hits: Vec<SelectionState> = app
+        .volume_hits(&d.aabb(), d.rule, d.tol)
+        .into_iter()
+        .filter(|h| d.keep(h))
+        .collect();
+    let (mut n, mut e, mut p, mut so) = (0, 0, 0, 0);
+    for h in &hits {
+        match h {
+            SelectionState::Node(_) => n += 1,
+            SelectionState::Member(_) => e += 1,
+            SelectionState::Plate(_) => p += 1,
+            SelectionState::Solid(_) => so += 1,
+            SelectionState::None => {}
+        }
+    }
+    ui.label(theme::small(summary_counts(n, e, p, so)));
+    mode_row(ui, &mut d.mode);
+}
+
 macro_rules! dialog {
     ($app:expr, $ctx:expr, $field:ident, $title:expr, $body:expr, $apply:ident) => {{
         if let Some(mut d) = $app.select_ui.$field.take() {
@@ -976,6 +1204,16 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             ui, d, a, u
         ),
         apply_by_rule
+    );
+    dialog!(
+        app,
+        ctx,
+        by_volume,
+        SelectTool::ByVolume.label(),
+        |ui: &mut egui::Ui, d: &mut ByVolumeDraft, a: &ViewportApp, u: UnitSystem| by_volume_ui(
+            ui, d, a, u
+        ),
+        apply_by_volume
     );
     dialog!(
         app,
@@ -2188,5 +2426,21 @@ mod u4b_plate_buffer_tests {
             plate_buffer_decision(&edit(0.3), &base, &base, 5, 6),
             (false, false)
         );
+    }
+
+    /// V1a Select Volume (pitfall 8): min > max swaps per axis
+    /// and refills the draft fields — never a silent empty set.
+    #[test]
+    fn v1a_by_volume_draft_normalize_swaps_and_refills() {
+        let mut d = ByVolumeDraft {
+            min: [5.0, -1.0, 2.0],
+            max: [1.0, 3.0, -2.0],
+            ..Default::default()
+        };
+        assert_eq!(d.rule, RegionRule::Crossing, "crossing is the default");
+        assert!(d.normalize(), "swap reported");
+        assert_eq!(d.min, [1.0, -1.0, -2.0]);
+        assert_eq!(d.max, [5.0, 3.0, 2.0]);
+        assert!(!d.normalize(), "already ordered: no swap");
     }
 }

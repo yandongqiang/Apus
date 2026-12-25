@@ -951,10 +951,115 @@ impl ViewportApp {
                 hits.push(SelectionState::Solid(SolidId(id)));
             }
         }
-        if !self.sel_filter.is_default() {
-            hits.retain(|h| self.filter_allows(*h));
-        }
-        hits
+        // Shared with Select Volume (V1a): hidden / type-filter /
+        // section-cut filtering in one application-layer path.
+        self.visible_selection_hits(hits)
+    }
+
+    /// Drop hits the user cannot see or may not select: hidden
+    /// entities, entities outside the G3 selection type filter,
+    /// and entities clipped away by the section cut (nodes by
+    /// position, members by clipped centreline, plates / solids
+    /// only when every corner is kept — the box-select rule).
+    /// Box / polygon select and Select Volume both end here, so
+    /// their counts agree (pitfall 8: hide half, count = visible
+    /// subset).
+    pub(crate) fn visible_selection_hits(&self, hits: Vec<SelectionState>) -> Vec<SelectionState> {
+        let Some(scene) = self.scene.as_ref() else {
+            return Vec::new();
+        };
+        let cut = &self.display.section_cut;
+        let node_pos = |id: NodeId| {
+            scene
+                .node_index(id)
+                .and_then(|i| scene.node_positions.get(i).copied())
+        };
+        hits.into_iter()
+            .filter(|h| self.filter_allows(*h))
+            .filter(|h| match *h {
+                SelectionState::Node(id) => {
+                    !self.display.is_node_hidden(id) && node_pos(id).is_some_and(|p| cut.keeps(p))
+                }
+                SelectionState::Member(id) => {
+                    if self.display.is_member_hidden(id) {
+                        return false;
+                    }
+                    match scene
+                        .member_index(id)
+                        .and_then(|mi| scene.member_nodes.get(mi))
+                    {
+                        Some(&(ni, nj)) => {
+                            let (Some(&pi), Some(&pj)) =
+                                (scene.node_positions.get(ni), scene.node_positions.get(nj))
+                            else {
+                                return false;
+                            };
+                            cut.clip_segment(pi, pj).is_some()
+                        }
+                        None => false,
+                    }
+                }
+                SelectionState::Plate(id) => {
+                    !self.display.is_plate_hidden(id.0)
+                        && (!cut.enabled
+                            || self
+                                .plate_scene
+                                .ids
+                                .iter()
+                                .position(|&x| x == id.0)
+                                .and_then(|k| self.plate_scene.plates.get(k))
+                                .is_some_and(|corners| {
+                                    corners.iter().all(|&n| {
+                                        scene.node_positions.get(n).is_some_and(|&p| cut.keeps(p))
+                                    })
+                                }))
+                }
+                SelectionState::Solid(id) => {
+                    !self.display.is_solid_hidden(id.0)
+                        && (!cut.enabled
+                            || self
+                                .solid_scene
+                                .ids
+                                .iter()
+                                .position(|&x| x == id.0)
+                                .and_then(|k| self.solid_scene.nodes.get(k))
+                                .is_some_and(|nodes| {
+                                    nodes.iter().all(|&n| {
+                                        scene.node_positions.get(n).is_some_and(|&p| cut.keeps(p))
+                                    })
+                                }))
+                }
+                SelectionState::None => false,
+            })
+            .collect()
+    }
+
+    /// Select Volume hits (V1a): pure AABB geometry from
+    /// `structural_model::select::in_volume`, then the same
+    /// hidden / type / clip filtering as box select.
+    pub(crate) fn volume_hits(
+        &self,
+        aabb: &structural_model::select::Aabb,
+        rule: structural_model::select::RegionRule,
+        tol: f64,
+    ) -> Vec<SelectionState> {
+        let Some(model) = self.project.model.as_ref() else {
+            return Vec::new();
+        };
+        let m = structural_model::select::in_volume(model, aabb, rule, tol);
+        let mut hits: Vec<SelectionState> = m.nodes.into_iter().map(SelectionState::Node).collect();
+        hits.extend(m.members.into_iter().map(SelectionState::Member));
+        hits.extend(
+            m.plates
+                .into_iter()
+                .map(|p| SelectionState::Plate(PlateId(p))),
+        );
+        hits.extend(
+            m.solids
+                .into_iter()
+                .map(|p| SelectionState::Solid(SolidId(p))),
+        );
+        self.visible_selection_hits(hits)
     }
 
     /// Does the G3 selection type filter allow `state`?
@@ -2881,6 +2986,44 @@ mod tests {
         let mid = m.add_member(a, b).unwrap();
         app.project.load_model("test".to_string(), m);
         (app, a, mid)
+    }
+
+    /// V1a pitfall 8: Select Volume shares box select's hidden /
+    /// type / clip filtering — hide half the model and the count
+    /// is the visible subset, not the raw AABB count.
+    #[test]
+    fn volume_hits_count_visible_subset_after_hiding_half() {
+        use structural_model::select::{Aabb, RegionRule};
+        let mut app = empty_app();
+        let mut m = EditModel::new();
+        let mut members = Vec::new();
+        for k in 0..4 {
+            let a = m.add_node(k as f64 * 2.0, 0.0, 0.0).unwrap();
+            let b = m.add_node(k as f64 * 2.0, 0.0, 3.0).unwrap();
+            members.push(m.add_member(a, b).unwrap());
+        }
+        app.project.load_model("test".to_string(), m);
+        app.rebuild_scene();
+        let all = Aabb::new([-1.0, -1.0, -1.0], [10.0, 1.0, 4.0]);
+        let hits = app.volume_hits(&all, RegionRule::Crossing, 0.0);
+        assert_eq!(hits.len(), 8 + 4, "8 nodes + 4 members");
+        // Hide half the members.
+        for id in &members[..2] {
+            app.display.hide_member(*id);
+        }
+        let hits = app.volume_hits(&all, RegionRule::Crossing, 0.0);
+        assert_eq!(hits.len(), 8 + 2, "visible subset only");
+        assert!(
+            hits.iter()
+                .all(|h| !matches!(h, SelectionState::Member(id) if members[..2].contains(id)))
+        );
+        // Type filter shares the same path: members only.
+        app.sel_filter = apus::selection::SelectionFilter {
+            nodes: false,
+            ..Default::default()
+        };
+        let hits = app.volume_hits(&all, RegionRule::Crossing, 0.0);
+        assert_eq!(hits.len(), 2);
     }
 
     fn last_message(app: &ViewportApp) -> &str {

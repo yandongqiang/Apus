@@ -11,6 +11,30 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### V1a 显示/选择/组（Shrink / Select Volume / Change Group）
+
+- **Shrink（收缩，partial）**：构件、板、实体向形心/中心线
+  收缩，选择高亮同系数；系数默认 0.85、Inspector 显示组
+  0.5–1.0 可调带 Reset，每视口独立并随布局保存；每端内缩
+  钳制 ≤40% 构件长度防短构件塌陷；变形形状、内力图、
+  荷载箭头与拾取中心线不收缩。partial：云图颜色仍按原
+  节点值但位置移动，节点标记/支座符号不收缩，自由边按
+  段收缩。
+- **Select Volume（体积选择）**：轴对齐盒选择，min/max 各
+  一个 x,y,z 单框（min>max 逐轴自动交换并回填），
+  window/crossing 开关默认 crossing，容差可调带 Reset；
+  隐藏/类型过滤/剖切过滤与框选共用同一过滤路径，替换/
+  添加/移除与既有选择一致。
+- **Change Boundary/Load Group（修改边界/荷载组）**：在既有
+  组对话框内批量把选中节点/勾选荷载工况移入目标组，
+  应用前预览引用受影响组的施工阶段与移动后各组计数；
+  默认独占移动（先移出所有同类组），仅添加为显式选项；
+  对话框 Apply 整批一步撤销。AI 新增 `change_group`
+  （预览确认/一步撤销，预览含阶段引用与计数）；
+  Shrink/Transparency/Select Volume 不进 AI 指令面。
+- 注册表 149/280/144 → 152/281/140（573），命令
+  363 → 365。Transparency 为 V1b，未做。
+
 ## [0.8.0] - 2026-12-24
 
 ### U4c2 多视口交互（P2：结果对比 / 相机联动 / 布局保存 / 自由拆分）

@@ -348,6 +348,10 @@ impl SavedMultiView {
     }
 }
 
+fn default_shrink_coeff() -> f64 {
+    crate::display::DEFAULT_SHRINK
+}
+
 /// One viewport's persisted state (camera / display subset /
 /// result selection; see [`SavedMultiView`] for exclusions).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -367,6 +371,12 @@ pub struct SavedView {
     pub diagram_moment: bool,
     pub diagram_scale: f64,
     pub diagram_all_members: bool,
+    /// V1a Shrink toggle + coefficient (serde default: layouts
+    /// saved before V1a load with shrink off at the GUI default).
+    #[serde(default)]
+    pub shrink: bool,
+    #[serde(default = "default_shrink_coeff")]
+    pub shrink_coeff: f64,
     pub plate_show: bool,
     /// Plate contour component by label, if on.
     pub plate_contour: Option<String>,
@@ -395,6 +405,8 @@ impl Default for SavedView {
             diagram_moment: true,
             diagram_scale: 1.0,
             diagram_all_members: false,
+            shrink: false,
+            shrink_coeff: crate::display::DEFAULT_SHRINK,
             plate_show: true,
             plate_contour: None,
             plate_free_edges: false,
@@ -418,6 +430,36 @@ impl SavedView {
         if !self.diagram_scale.is_finite() || self.diagram_scale <= 0.0 {
             self.diagram_scale = 1.0;
         }
+        self.shrink_coeff = crate::display::sanitized_shrink(self.shrink_coeff);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// V1a: a layout saved before Shrink existed loads with shrink
+    /// off at the GUI-default coefficient (serde default), and a
+    /// saved shrink state round-trips; out-of-range coefficients
+    /// are sanitised on load.
+    #[test]
+    fn saved_view_shrink_defaults_and_round_trips() {
+        let old: SavedView = serde_json::from_str("{}").unwrap();
+        assert!(!old.shrink);
+        assert_eq!(old.shrink_coeff, crate::display::DEFAULT_SHRINK);
+        let mut v = SavedView {
+            shrink: true,
+            shrink_coeff: 0.7,
+            ..Default::default()
+        };
+        let back: SavedView = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert!(back.shrink && back.shrink_coeff == 0.7);
+        v.shrink_coeff = 0.05;
+        assert_eq!(
+            v.sanitized().shrink_coeff,
+            crate::display::SHRINK_RANGE.0,
+            "hand-edited coefficient clamped to the GUI range"
+        );
     }
 }

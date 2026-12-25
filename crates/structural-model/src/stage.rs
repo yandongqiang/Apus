@@ -292,6 +292,204 @@ impl ConstructionData {
     }
 }
 
+/// Which group kind a Change Group operation reassigns (V1a,
+/// Civil NX *Change Boundary Group* / *Change Load Group*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeGroupKind {
+    /// Node ids into a boundary group.
+    Boundary,
+    /// Load-case ids into a load group.
+    Load,
+}
+
+impl ChangeGroupKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            ChangeGroupKind::Boundary => "boundary",
+            ChangeGroupKind::Load => "load",
+        }
+    }
+
+    const fn label_zh(self) -> &'static str {
+        match self {
+            ChangeGroupKind::Boundary => "边界",
+            ChangeGroupKind::Load => "荷载",
+        }
+    }
+}
+
+/// How a Change Group batch treats the ids' existing memberships
+/// (pitfall 7).  The default is the exclusive move; add-only is an
+/// explicit option, never the silent behaviour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChangeGroupMode {
+    /// Remove the ids from every same-kind group, then add them
+    /// to the target group.
+    #[default]
+    Exclusive,
+    /// Only add the ids to the target group; other memberships
+    /// are kept.
+    AddOnly,
+}
+
+/// Preview of a Change Group batch, computed before anything is
+/// applied (pitfall 7): the construction stages referencing any
+/// affected group (target plus groups losing members) and the
+/// post-move member count of every same-kind group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeGroupPreview {
+    pub kind: ChangeGroupKind,
+    pub target: String,
+    pub mode: ChangeGroupMode,
+    /// Ids being moved (sorted, deduplicated).
+    pub ids: Vec<u32>,
+    /// `(stage name, group name)` for every stage referencing an
+    /// affected group, in stage order.
+    pub stage_refs: Vec<(String, String)>,
+    /// `(group name, count before, count after)` for every
+    /// same-kind group, in definition order.
+    pub counts: Vec<(String, usize, usize)>,
+}
+
+impl ConstructionData {
+    /// Preview a Change Group batch without mutating `self`.
+    /// Errors when the target group does not exist or `ids` is
+    /// empty.  Id existence (nodes / cases) is the caller's check
+    /// via [`validate`](Self::validate) on the applied result.
+    pub fn change_group_preview(
+        &self,
+        kind: ChangeGroupKind,
+        ids: &[u32],
+        target: &str,
+        mode: ChangeGroupMode,
+    ) -> Result<ChangeGroupPreview, String> {
+        let mut next = self.clone();
+        let preview = next.apply_change_group_inner(kind, ids, target, mode)?;
+        Ok(preview)
+    }
+
+    /// Apply a Change Group batch in place, returning its preview
+    /// (stage references + before/after counts).  One call is the
+    /// whole batch, so the GUI / AI commit it as one undo step.
+    pub fn apply_change_group(
+        &mut self,
+        kind: ChangeGroupKind,
+        ids: &[u32],
+        target: &str,
+        mode: ChangeGroupMode,
+    ) -> Result<ChangeGroupPreview, String> {
+        self.apply_change_group_inner(kind, ids, target, mode)
+    }
+
+    fn apply_change_group_inner(
+        &mut self,
+        kind: ChangeGroupKind,
+        ids: &[u32],
+        target: &str,
+        mode: ChangeGroupMode,
+    ) -> Result<ChangeGroupPreview, String> {
+        let target = target.trim();
+        let mut ids: Vec<u32> = ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Err(trf!(
+                "change {} group: nothing selected to move",
+                "修改{}组：没有选中要移动的对象",
+                if nx_i18n::is_zh() {
+                    kind.label_zh()
+                } else {
+                    kind.label()
+                }
+            ));
+        }
+        // Uniform (name, members) view over the two group kinds.
+        let groups: Vec<(String, Vec<u32>)> = match kind {
+            ChangeGroupKind::Boundary => self
+                .boundary_groups
+                .iter()
+                .map(|g| (g.name.clone(), g.ids.clone()))
+                .collect(),
+            ChangeGroupKind::Load => self
+                .load_groups
+                .iter()
+                .map(|g| (g.name.clone(), g.cases.clone()))
+                .collect(),
+        };
+        if !groups.iter().any(|(n, _)| n == target) {
+            return Err(trf!(
+                "{} group \"{target}\" does not exist",
+                "{}组“{target}”不存在",
+                if nx_i18n::is_zh() {
+                    kind.label_zh()
+                } else {
+                    kind.label()
+                }
+            ));
+        }
+        let id_set: std::collections::HashSet<u32> = ids.iter().copied().collect();
+        let mut affected: Vec<String> = vec![target.to_string()];
+        let mut counts = Vec::new();
+        let mut new_groups: Vec<(String, Vec<u32>)> = Vec::new();
+        for (name, members) in &groups {
+            let before = members.len();
+            let mut after: Vec<u32> = members.clone();
+            if mode == ChangeGroupMode::Exclusive && name != target {
+                after.retain(|i| !id_set.contains(i));
+                if after.len() != before {
+                    affected.push(name.clone());
+                }
+            }
+            if name == target {
+                for id in &ids {
+                    if !after.contains(id) {
+                        after.push(*id);
+                    }
+                }
+                after.sort_unstable();
+            }
+            counts.push((name.clone(), before, after.len()));
+            new_groups.push((name.clone(), after));
+        }
+        // Stages referencing any affected group (pitfall 7: the
+        // user sees the stage impact before confirming).
+        let mut stage_refs = Vec::new();
+        for st in &self.stages {
+            let names: Vec<&String> = match kind {
+                ChangeGroupKind::Boundary => {
+                    st.boundaries_on.iter().chain(&st.boundaries_off).collect()
+                }
+                ChangeGroupKind::Load => st.loads_on.iter().chain(&st.loads_off).collect(),
+            };
+            for n in names {
+                if affected.contains(n) {
+                    stage_refs.push((st.name.clone(), n.clone()));
+                }
+            }
+        }
+        match kind {
+            ChangeGroupKind::Boundary => {
+                for (g, (_, members)) in self.boundary_groups.iter_mut().zip(&new_groups) {
+                    g.ids = members.clone();
+                }
+            }
+            ChangeGroupKind::Load => {
+                for (g, (_, members)) in self.load_groups.iter_mut().zip(&new_groups) {
+                    g.cases = members.clone();
+                }
+            }
+        }
+        Ok(ChangeGroupPreview {
+            kind,
+            target: target.to_string(),
+            mode,
+            ids,
+            stage_refs,
+            counts,
+        })
+    }
+}
+
 /// Construction-stage results kept with the analysis.
 #[derive(Clone)]
 pub struct StageResults {
@@ -1082,5 +1280,148 @@ mod tests {
         let mut c = m.construction().clone();
         c.tendons.properties[0].con_ratio = 0.9;
         assert!(c.validate(&m).is_err());
+    }
+
+    /// V1a Change Group (pitfall 7): exclusive move is the
+    /// default, add-only is explicit, the preview lists stages
+    /// referencing affected groups plus before/after counts, and
+    /// the whole batch is one undo step.
+    #[test]
+    fn change_group_exclusive_add_only_preview_and_undo() {
+        let mut data = ConstructionData {
+            boundary_groups: vec![
+                NamedGroup {
+                    name: "B1".into(),
+                    ids: vec![1, 2, 3],
+                },
+                NamedGroup {
+                    name: "B2".into(),
+                    ids: vec![3, 4],
+                },
+                NamedGroup {
+                    name: "B3".into(),
+                    ids: vec![],
+                },
+            ],
+            load_groups: vec![
+                LoadGroup {
+                    name: "L1".into(),
+                    cases: vec![0, 1],
+                },
+                LoadGroup {
+                    name: "L2".into(),
+                    cases: vec![1],
+                },
+            ],
+            stages: vec![
+                StageDef {
+                    name: "CS1".into(),
+                    boundaries_on: vec!["B1".into()],
+                    loads_on: vec!["L1".into()],
+                    ..Default::default()
+                },
+                StageDef {
+                    name: "CS2".into(),
+                    boundaries_on: vec!["B3".into()],
+                    boundaries_off: vec!["B2".into()],
+                    loads_on: vec!["L2".into()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        // Preview (exclusive, move nodes 3,4 into B3): B1/B2 lose
+        // members, so CS1 (B1) and CS2 (B3 on, B2 off) are listed.
+        let pv = data
+            .change_group_preview(
+                ChangeGroupKind::Boundary,
+                &[4, 3, 3],
+                "B3",
+                ChangeGroupMode::Exclusive,
+            )
+            .unwrap();
+        assert_eq!(pv.ids, vec![3, 4], "sorted + deduplicated");
+        assert_eq!(
+            pv.counts,
+            vec![
+                ("B1".to_string(), 3, 2),
+                ("B2".to_string(), 2, 0),
+                ("B3".to_string(), 0, 2),
+            ]
+        );
+        assert_eq!(
+            pv.stage_refs,
+            vec![
+                ("CS1".to_string(), "B1".to_string()),
+                ("CS2".to_string(), "B3".to_string()),
+                ("CS2".to_string(), "B2".to_string()),
+            ]
+        );
+        assert_eq!(
+            data.boundary_groups[0].ids,
+            vec![1, 2, 3],
+            "preview is pure"
+        );
+
+        // Apply exclusively through the model edit path and undo
+        // the whole batch in one step.
+        let mut m = EditModel::new();
+        for k in 0..5 {
+            m.add_node(k as f64, 0.0, 0.0).unwrap();
+        }
+        // Node ids 1..=4 exist (fresh models number from 0).
+        let mut d0 = data.clone();
+        d0.load_groups.clear();
+        d0.stages.iter_mut().for_each(|st| st.loads_on.clear());
+        m.edit_loads(|l| l.stage = d0).unwrap();
+        let mut history = crate::edit_history::EditHistory::default();
+        history.record_labeled(m.clone(), "Change Boundary Group");
+        let mut next = m.clone();
+        let mut nd = next.construction().clone();
+        nd.apply_change_group(
+            ChangeGroupKind::Boundary,
+            &[3, 4],
+            "B3",
+            ChangeGroupMode::Exclusive,
+        )
+        .unwrap();
+        nd.validate(&next).unwrap();
+        next.edit_loads(|l| l.stage = nd).unwrap();
+        let g = &next.construction().boundary_groups;
+        assert_eq!(g[0].ids, vec![1, 2]);
+        assert_eq!(g[1].ids, Vec::<u32>::new());
+        assert_eq!(g[2].ids, vec![3, 4]);
+        let restored = history.undo(next).unwrap();
+        assert_eq!(
+            restored.construction().boundary_groups,
+            m.construction().boundary_groups,
+            "one undo restores every group"
+        );
+
+        // Add-only keeps the other memberships.
+        let pv = data
+            .apply_change_group(ChangeGroupKind::Load, &[1], "L2", ChangeGroupMode::AddOnly)
+            .unwrap();
+        assert_eq!(data.load_groups[0].cases, vec![0, 1], "L1 kept");
+        assert_eq!(data.load_groups[1].cases, vec![1], "already present");
+        assert_eq!(
+            pv.stage_refs,
+            vec![("CS2".to_string(), "L2".to_string())],
+            "only the target is affected in add-only"
+        );
+        // Errors: unknown target, empty selection.
+        assert!(
+            data.change_group_preview(
+                ChangeGroupKind::Load,
+                &[0],
+                "nope",
+                ChangeGroupMode::Exclusive
+            )
+            .is_err()
+        );
+        assert!(
+            data.change_group_preview(ChangeGroupKind::Load, &[], "L1", ChangeGroupMode::Exclusive)
+                .is_err()
+        );
     }
 }

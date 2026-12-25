@@ -768,6 +768,7 @@ mod tests {
             name: "RS1".into(),
             result: result(4.0, 40.0),
             sa: vec![],
+            per_mode: vec![],
         });
         let mut mv = crate::moving::MovingResults::default();
         mv.cases.push(crate::moving::MovingCaseResult {

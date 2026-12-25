@@ -450,21 +450,46 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
             blocks.join(", ")
         ));
     }
+    // X2 data classes named explicitly: concurrent groups and creep
+    // overrides sit inside the moving / stage blocks above (so the
+    // block warning fires), but the pushover increment function is a
+    // top-level LoadsData field no block covers — without this it
+    // would leave silently. Name all three with counts.
+    if !l.moving.concurrent_groups.is_empty() {
+        warnings.push(format!(
+            "{} concurrent reaction/joint-force group(s) not {verb} (subset has no record for them)",
+            l.moving.concurrent_groups.len()
+        ));
+    }
+    if !l.stage.creep_overrides.is_empty() {
+        warnings.push(format!(
+            "{} creep-coefficient override(s) not {verb} (subset has no record for them)",
+            l.stage.creep_overrides.len()
+        ));
+    }
+    if !l.pushover_increment.is_default() {
+        warnings.push(format!(
+            "pushover increment function ({} point(s)) not {verb} (subset has no record for it)",
+            l.pushover_increment.points.len()
+        ));
+    }
     warnings
 }
 
 /// Export the model as MGT text (subset documented above).
 ///
 /// Returns the text plus warnings for data the subset cannot carry
-/// (prescribed support displacements, plate pressure loads, boundary
-/// springs/links, stages, tendons, design data, …).
+/// (stages, tendons, design data, …).  Plate pressure loads are
+/// written as real `*PRESSURE` records (X2; the importer has read
+/// them since PP4b) under their load case's `*USE-STLD`.
 pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
     let mut warnings = Vec::new();
     let mut out = String::new();
     out.push_str("; MGT text command file (SectionProperties export)\n");
     out.push_str(
         "; Subset: UNIT NODE MATERIAL SECTION THICKNESS ELEMENT CONSTRAINT FRAME-RLS\n\
-         ; STLDCASE USE-STLD SELFWEIGHT CONLOAD BEAMLOAD LOADCOMB (export subset;\n\
+         ; STLDCASE USE-STLD SELFWEIGHT CONLOAD BEAMLOAD PRESSURE LOADCOMB\n\
+         ; (export subset;\n\
          ; the importer also reads the real Civil NX 9.6.5 dialect).\n\
          ; *APUS-* sections are Apus extensions (not Civil NX dialect): boundary\n\
          ; data with no calibrated real-format record; other software should\n\
@@ -709,13 +734,8 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
         ));
     }
     // X1b: plate edge releases + plate kind travel in
-    // *APUS-PLATE-RELEASE below.
-    if !model.plates().pressures.is_empty() {
-        warnings.push(format!(
-            "{} plate pressure load(s) not exported (subset has no pressure record)",
-            model.plates().pressures.len()
-        ));
-    }
+    // *APUS-PLATE-RELEASE below.  X2: plate pressures are written
+    // as *PRESSURE under their load case below.
 
     // ── Supports (mask here; prescribed values in
     // *APUS-SUPPORT-VALUE below, X1b).
@@ -867,6 +887,56 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
                 }
             }
         }
+        // X2: plate face pressures as real *PRESSURE records, in
+        // the exact field layout the importer parses (elem, PRES,
+        // PLATE, FACE, dir, ..., PU at field 9; calibrated shape
+        // from the Civil NX 9.6.5 sample).  Export units are N/m,
+        // so p goes out raw (Pa).  LocalZ has no calibrated Civil
+        // token; `LZ` mirrors the BEAMLOAD subset tokens and the
+        // importer maps anything but GX/GY/GZ back to LocalZ
+        // (partial: real Civil local-direction token unverified).
+        let pressures: Vec<&PlatePressure> = model
+            .plates()
+            .pressures
+            .iter()
+            .filter(|pr| {
+                pr.case == c.id.0 && model.plates().plates.iter().any(|pl| pl.id == pr.plate)
+            })
+            .collect();
+        if !pressures.is_empty() {
+            out.push_str(
+                "*PRESSURE    ; elem, PRES, PLATE, FACE, dir, 0, 0, 0, NO, p, 0, 0, 0, 0, ,0\n",
+            );
+            for pr in pressures {
+                let dir = match pr.dir {
+                    PressureDir::LocalZ => "LZ",
+                    PressureDir::GlobalX => "GX",
+                    PressureDir::GlobalY => "GY",
+                    PressureDir::GlobalZ => "GZ",
+                };
+                out.push_str(&format!(
+                    "   {}, PRES, PLATE, FACE, {dir}, 0, 0, 0, NO, {}, 0, 0, 0, 0, ,0\n",
+                    pr.plate + 1,
+                    num(pr.p)
+                ));
+            }
+        }
+    }
+    // Pressures pointing at a deleted case/plate cannot be placed
+    // under any *USE-STLD: counted, never silently dropped.
+    let orphan_pressures = model
+        .plates()
+        .pressures
+        .iter()
+        .filter(|pr| {
+            model.load_case(LoadCaseId(pr.case)).is_none()
+                || !model.plates().plates.iter().any(|pl| pl.id == pr.plate)
+        })
+        .count();
+    if orphan_pressures > 0 {
+        warnings.push(format!(
+            "{orphan_pressures} plate pressure load(s) not exported (load case or plate no longer exists)"
+        ));
     }
 
     // ── Combinations.
@@ -4022,6 +4092,75 @@ mod tests {
         (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
     }
 
+    /// X2: plate pressures export as real `*PRESSURE` records
+    /// (importer has read them since PP4b) and round-trip with
+    /// case, value and direction.  (Orphan pressures cannot be
+    /// built through `set_plates` validation; the exporter's
+    /// counted orphan warning is defensive for parts-level paths.)
+    #[test]
+    fn pressure_export_round_trip() {
+        let mut m = EditModel::new();
+        let n0 = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let n1 = m.add_node(6.0, 0.0, 0.0).unwrap();
+        let n2 = m.add_node(6.0, 4.0, 0.0).unwrap();
+        let n3 = m.add_node(0.0, 4.0, 0.0).unwrap();
+        let ll = m.add_load_case("LL").unwrap();
+        let mut plates = m.plates().clone();
+        plates.plates.push(EditPlate {
+            id: 7,
+            nodes: vec![n0.0, n1.0, n2.0, n3.0],
+            thickness: 0.25,
+            material: None,
+            kind: Default::default(),
+            edge_releases: [false; 4],
+        });
+        plates.next_id = 8;
+        plates.pressures.push(PlatePressure {
+            plate: 7,
+            case: LoadCaseId(0).0,
+            p: -3500.0,
+            dir: PressureDir::GlobalZ,
+        });
+        plates.pressures.push(PlatePressure {
+            plate: 7,
+            case: ll.0,
+            p: 1200.0,
+            dir: PressureDir::LocalZ,
+        });
+        m.set_plates(plates).unwrap();
+
+        let (text, warnings) = export_mgt(&m);
+        assert!(
+            !warnings.iter().any(|w| w.contains("pressure")),
+            "{warnings:?}\n{text}"
+        );
+        assert!(text.contains("*PRESSURE"), "{text}");
+        assert!(
+            text.contains("8, PRES, PLATE, FACE, GZ, 0, 0, 0, NO, -3.5e3,"),
+            "{text}"
+        );
+        assert!(
+            text.contains("8, PRES, PLATE, FACE, LZ, 0, 0, 0, NO, 1.2e3,"),
+            "{text}"
+        );
+
+        let (back, _report) = import_mgt(&text).unwrap();
+        let pr = &back.plates().pressures;
+        assert_eq!(pr.len(), 2, "{pr:?}");
+        // Export numbering is id+1 and import keeps raw ids, so the
+        // plate (and its pressures) come back as id 8 — consistent
+        // with members/nodes in the other round-trip tests.
+        assert_eq!(back.plates().plates[0].id, 8);
+        let gz = pr.iter().find(|p| p.dir == PressureDir::GlobalZ).unwrap();
+        assert_eq!(gz.plate, 8);
+        assert!(close(gz.p, -3500.0));
+        assert_eq!(gz.case, back.load_cases()[0].id.0);
+        let lz = pr.iter().find(|p| p.dir == PressureDir::LocalZ).unwrap();
+        assert_eq!(lz.plate, 8);
+        assert!(close(lz.p, 1200.0));
+        assert_eq!(back.load_case(LoadCaseId(lz.case)).unwrap().name, "LL");
+    }
+
     #[test]
     fn portal_round_trip() {
         let model = PresetModel::Portal.build_edit();
@@ -5149,6 +5288,65 @@ mod tests {
         .unwrap();
         let (_, w) = export_mgt(&m);
         assert!(w.iter().any(|x| x.contains("nodal mass")), "{w:?}");
+        // X2 classes: concurrent groups, creep overrides and the
+        // pushover increment function are named with counts, never
+        // dropped silently (the increment function is top-level, so
+        // no setting-block warning covers it).
+        let mut m = base();
+        let node = m.nodes()[0].id.0;
+        let member = m.members()[0].id.0;
+        m.edit_loads(|d| {
+            d.moving.lanes.push(crate::moving::TrafficLane {
+                id: 1,
+                name: "Lane 1".into(),
+                members: vec![member],
+                eccentricity: 0.0,
+                width: 3.5,
+                direction: crate::moving::LaneDirection::Both,
+                subdivisions: 4,
+            });
+            d.moving.cases.push(crate::moving::MovingLoadCase {
+                id: 1,
+                name: "MV".into(),
+                vehicle: 1,
+                lanes: vec![1],
+                min_lanes: 1,
+                max_lanes: 1,
+                scale: 1.0,
+                span: 0.0,
+                lane_factors: true,
+            });
+            d.moving.vehicles.push(crate::moving::Vehicle {
+                id: 1,
+                name: "V".into(),
+                kind: crate::moving::VehicleKind::JtgTruck,
+            });
+            d.moving
+                .concurrent_groups
+                .push(crate::x2cheap::ConcurrentGroup {
+                    governing_id: node,
+                    entity_ids: vec![node],
+                    ..Default::default()
+                });
+            d.stage.creep_overrides.push(crate::stage::CreepOverride {
+                group: "G1".into(),
+                mode: 0,
+                value: 1.2,
+            });
+            d.pushover_increment.enabled = true;
+            d.pushover_increment.points = vec![[0.0, 0.0], [0.5, 0.8], [1.0, 1.0]];
+        })
+        .unwrap();
+        let (_, w) = export_mgt(&m);
+        assert!(w.iter().any(|x| x.contains("concurrent reaction")), "{w:?}");
+        assert!(
+            w.iter().any(|x| x.contains("creep-coefficient override")),
+            "{w:?}"
+        );
+        assert!(
+            w.iter().any(|x| x.contains("pushover increment function")),
+            "{w:?}"
+        );
     }
 
     #[test]

@@ -15,15 +15,15 @@
 
 use serde::{Deserialize, Serialize};
 use structural_analysis::{
-    EigenOptions, FrameSolver3D, HarmonicResult, PushoverOptions, PushoverResult, ThExcitation,
-    TimeHistoryOptions, TimeHistoryResult, capacity_spectrum, harmonic_response,
-    modal_analysis_with, performance_point, pushover, rayleigh_from_freqs, time_history_direct,
+    EigenOptions, FrameSolver3D, HarmonicResult, PushoverHingeSpec, PushoverOptions,
+    PushoverResult, ThExcitation, TimeHistoryOptions, TimeHistoryResult, capacity_spectrum,
+    harmonic_response, modal_analysis_with, performance_point, pushover, time_history_direct,
     time_history_modal,
 };
 
 use crate::edit_model::{ComboTerm, EditModel, LoadCaseId, NodalLoadSpec, NodeId};
 use crate::moving::{Vehicle, VehicleKind};
-use crate::nonlinear::{NonlinearOutput, NonlinearThOutput, run_nonlinear_th};
+use crate::nonlinear::{NonlinearOutput, NonlinearThOutput, rayleigh_anchored, run_nonlinear_th};
 use nx_i18n::trf;
 
 // ---------------------------------------------------------------------------
@@ -187,13 +187,36 @@ pub struct PushoverSettings {
     /// Control node id (0 = highest node).
     pub control_node: u32,
     /// Demand spectrum for the performance point: Ca / Cv (ATC-40,
-    /// partial defaults) and effective weight factor α.
+    /// partial defaults).
     pub demand_ca: f64,
     pub demand_cv: f64,
+    /// Capacity-spectrum conversion (ATC-40 style, partial):
+    /// Sd = Δ_roof / (Γ·φ_roof), Sa = V / (α·W).  GUI-editable
+    /// (X2: these were hard-coded 1.3 / 0.8 and invisible in the
+    /// report); defaults are the ATC-40 typical values.
+    #[serde(default = "default_capacity_gamma_phi")]
+    pub capacity_gamma_phi: f64,
+    #[serde(default = "default_capacity_alpha")]
+    pub capacity_alpha: f64,
     /// F2: run the pushover with fibre elements (section +
     /// assignment from the Nonlinear dialog settings) instead of
     /// lumped hinges, via the nonlinear solver.
     pub use_fibre: bool,
+    /// X2: when the Nonlinear dialog hinge assignment is in
+    /// selected-members mode, pushover hinges only at the assigned
+    /// member ends/axes with the Nonlinear backbone (per-hinge My
+    /// override honoured) instead of hinging every end.  Default
+    /// on; turning it off restores all-ends hinging and the run
+    /// warns that the assignment is being ignored.
+    #[serde(default = "yes")]
+    pub use_nonlinear_hinges: bool,
+}
+
+fn default_capacity_gamma_phi() -> f64 {
+    1.3
+}
+fn default_capacity_alpha() -> f64 {
+    0.8
 }
 
 impl Default for PushoverSettings {
@@ -211,7 +234,10 @@ impl Default for PushoverSettings {
             control_node: 0,
             demand_ca: 0.16,
             demand_cv: 0.24,
+            capacity_gamma_phi: default_capacity_gamma_phi(),
+            capacity_alpha: default_capacity_alpha(),
             use_fibre: false,
+            use_nonlinear_hinges: true,
         }
     }
 }
@@ -523,8 +549,8 @@ impl AnalysisRoundOutput {
     pub fn summary(&self) -> String {
         match self {
             AnalysisRoundOutput::TimeHistory { result, method, .. } => trf!(
-                "Time history ({}): {} steps, peak |u| = {:.4} m at t = {:.2} s",
-                "时程分析（{}）：{} 步，峰值 |u| = {:.4} m，t = {:.2} s",
+                "Time history ({}): {} steps, peak |u| = {:.4} m at t = {:.2} s{}",
+                "时程分析（{}）：{} 步，峰值 |u| = {:.4} m，t = {:.2} s{}",
                 if *method == 0 {
                     "Newmark direct"
                 } else {
@@ -532,7 +558,14 @@ impl AnalysisRoundOutput {
                 },
                 result.times.len(),
                 result.peak_disp,
-                result.peak_time
+                result.peak_time,
+                // X2: run warnings (e.g. Rayleigh anchoring failure)
+                // ride the summary, never silent.
+                if result.warnings.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — WARNING: {}", result.warnings.join("; "))
+                }
             ),
             AnalysisRoundOutput::Harmonic { result, .. } => trf!(
                 "Harmonic sweep: {} frequencies, resonances at {:?} Hz",
@@ -552,15 +585,17 @@ impl AnalysisRoundOutput {
                 performance,
                 ..
             } => trf!(
-                "Pushover: {} hinges, peak base shear {:.1} kN at {:.3} m{}",
-                "推覆分析：{} 个铰，峰值基底剪力 {:.1} kN，位移 {:.3} m{}",
+                "Pushover: {} hinges, peak base shear {:.1} kN at {:.3} m{} (capacity spectrum Γ·φ={:.3}, α={:.3})",
+                "推覆分析：{} 个铰，峰值基底剪力 {:.1} kN，位移 {:.3} m{}（能力谱 Γ·φ={:.3}，α={:.3}）",
                 result.hinges.len(),
                 result.peak_shear / 1000.0,
                 result.final_disp,
                 match performance {
                     Some(p) => format!(", performance point Sd={:.3} m Sa={:.3} g", p[0], p[1]),
                     None => String::new(),
-                }
+                },
+                result.capacity_gamma_phi,
+                result.capacity_alpha
             ),
         }
     }
@@ -613,13 +648,12 @@ pub fn run_time_history(
     let mut d = [0.0; 3];
     d[dir] = 1.0;
     let exc = ThExcitation::Ground { dir: d, accel };
-    // Rayleigh anchored at modes 1 and 2 (direct method).
+    // Rayleigh anchored at modes 1 and 2 (direct method); anchoring
+    // failure warns explicitly instead of silently using zero
+    // damping (X2).  Modal superposition applies ζ per mode and
+    // does not use these coefficients, so it does not warn.
     let solver = FrameSolver3D::from_model(&frame).map_err(|e| format!("{e}"))?;
-    let rayleigh = match modal_analysis_with(&solver, &mass, 2, EigenOptions::default()) {
-        Ok(m) if m.omega.len() >= 2 => rayleigh_from_freqs(s.zeta, m.omega[0], m.omega[1]),
-        Ok(m) if m.omega.len() == 1 => rayleigh_from_freqs(s.zeta, m.omega[0], m.omega[0]),
-        _ => [0.0, 0.0],
-    };
+    let (rayleigh, rayleigh_warning) = rayleigh_anchored(&solver, &mass, s.zeta);
     let opts = TimeHistoryOptions {
         dt,
         gamma: s.gamma,
@@ -628,12 +662,17 @@ pub fn run_time_history(
         zeta: s.zeta,
         ..Default::default()
     };
-    let result = if s.method == 0 {
+    let mut result = if s.method == 0 {
         time_history_direct(&frame, &mass, &exc, &opts)
     } else {
         time_history_modal(&frame, &mass, &exc, s.n_modes as usize, &opts)
     }
     .map_err(|e| format!("{e}"))?;
+    if s.method == 0
+        && let Some(w) = rayleigh_warning
+    {
+        result.warnings.push(w);
+    }
     Ok(AnalysisRoundOutput::TimeHistory {
         node: node_index(model, s.out_node),
         dir,
@@ -701,6 +740,14 @@ pub fn nodal_masses(model: &EditModel) -> Result<Vec<f64>, String> {
 /// Run the pushover analysis from the stored settings.
 pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
     let s = model.loads().analysis_round.pushover.clone();
+    if !(s.capacity_gamma_phi > 0.0) || !(s.capacity_alpha > 0.0) {
+        return Err(trf!(
+            "capacity-spectrum coefficients must be > 0 (Γ·φ = {}, α = {}) — edit them in the Pushover dialog (defaults 1.3 / 0.8)",
+            "能力谱系数必须 > 0（Γ·φ = {}，α = {}）——请在推覆对话框中修改（默认 1.3 / 0.8）",
+            s.capacity_gamma_phi,
+            s.capacity_alpha
+        ));
+    }
     let first = model
         .load_cases()
         .first()
@@ -810,6 +857,13 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
             "fibre pushover via the nonlinear solver (displacement-based fibre elements, partial); hinge sequence not reported",
             "纤维推覆经非线性求解器计算（位移型纤维单元，partial）；不报告铰序"
         ));
+        if nl.hinge_mode == 1 && !nl.assignments.is_empty() {
+            warnings.push(trf!(
+                "fibre pushover replaces lumped hinges: the {} assigned Nonlinear hinge(s) do not apply to this run",
+                "纤维推覆取代集中铰：指定的 {} 个非线性铰不适用于本次计算",
+                nl.assignments.len()
+            ));
+        }
         let result = PushoverResult {
             curve: r.curve.clone(),
             displacements: r.displacements.clone(),
@@ -818,9 +872,15 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
             peak_shear: r.curve.iter().map(|p| p[1].abs()).fold(0.0, f64::max),
             final_disp: r.final_disp,
             warnings,
+            capacity_gamma_phi: s.capacity_gamma_phi,
+            capacity_alpha: s.capacity_alpha,
         };
         let weight: f64 = masses.iter().sum::<f64>() * crate::edit_model::GRAVITY;
-        let capacity = capacity_spectrum(&result.curve, 1.3, 0.8 * weight);
+        let capacity = capacity_spectrum(
+            &result.curve,
+            s.capacity_gamma_phi,
+            s.capacity_alpha * weight,
+        );
         let demand: Vec<[f64; 2]> = (0..=40)
             .map(|i| {
                 let sd = 0.005 + i as f64 * 0.01;
@@ -839,6 +899,92 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
             performance,
         });
     }
+    // X2 hinge wiring: a selected-members assignment in the
+    // Nonlinear dialog now reaches the pushover solver (it used to
+    // be stored and ignored, pushover hinging every end).  The
+    // Nonlinear backbone applies (per-hinge My override, Mu scaled
+    // with it); the Pushover dialog backbone fields then do not.
+    let nl = model.loads().nonlinear.clone();
+    let mut hinge_warnings: Vec<String> = Vec::new();
+    let hinges: Option<Vec<PushoverHingeSpec>> = if nl.hinge_mode == 1 {
+        if !s.use_nonlinear_hinges {
+            if !nl.assignments.is_empty() {
+                hinge_warnings.push(trf!(
+                    "pushover is hinging every member end: the {} assigned Nonlinear hinge(s) are ignored because 'Use Nonlinear hinge assignments' is off in the Pushover dialog",
+                    "推覆在每个单元端设铰：指定的 {} 个非线性铰被忽略，因为推覆对话框中“使用非线性铰指定”已关闭",
+                    nl.assignments.len()
+                ));
+            }
+            None
+        } else if nl.assignments.is_empty() {
+            return Err(trf!(
+                "Nonlinear hinge assignment is 'Selected members' but no hinge is assigned — assign hinges in the Nonlinear dialog, switch it to 'All member ends', or turn off 'Use Nonlinear hinge assignments' in the Pushover dialog",
+                "非线性铰指定为“选定单元”但未指定任何铰——请在非线性对话框中指定铰、改回“全部单元端”，或在推覆对话框中关闭“使用非线性铰指定”"
+            ));
+        } else {
+            let mut specs: Vec<PushoverHingeSpec> = Vec::new();
+            for a in &nl.assignments {
+                let end = a.end.min(1) as usize;
+                let axis = a.axis.clamp(1, 2) as usize;
+                let Some(mi) = model.member_index(crate::edit_model::MemberId(a.member_id)) else {
+                    hinge_warnings.push(trf!(
+                        "pushover hinge assignment: member {} not found — skipped",
+                        "推覆铰指定：未找到单元 {}——已跳过",
+                        a.member_id
+                    ));
+                    continue;
+                };
+                if specs
+                    .iter()
+                    .any(|p| p.member == mi && p.end == end && p.axis == axis)
+                {
+                    hinge_warnings.push(trf!(
+                        "pushover hinge assignment: duplicate at member {} end {} axis {} — skipped",
+                        "推覆铰指定：单元 {} 端 {} 轴 {} 重复——已跳过",
+                        a.member_id,
+                        end,
+                        axis
+                    ));
+                    continue;
+                }
+                if model.members()[mi].releases[end * 3 + axis].is_pin() {
+                    hinge_warnings.push(trf!(
+                        "pushover hinge assignment: member {} end {} axis {} is released (pin) — skipped",
+                        "推覆铰指定：单元 {} 端 {} 轴 {} 已释放（铰接）——已跳过",
+                        a.member_id,
+                        end,
+                        axis
+                    ));
+                    continue;
+                }
+                let my_knm = if a.my_knm > 0.0 { a.my_knm } else { nl.my_knm };
+                let bb = nl.backbone(my_knm);
+                specs.push(PushoverHingeSpec {
+                    member: mi,
+                    end,
+                    axis,
+                    my: bb.my,
+                    mu: bb.mu,
+                    theta_y: bb.theta_y,
+                    theta_u: bb.theta_u,
+                });
+            }
+            if specs.is_empty() {
+                return Err(trf!(
+                    "none of the assigned Nonlinear hinges could be used for pushover (see warnings: not found / duplicate / pinned) — fix the assignment in the Nonlinear dialog",
+                    "指定的非线性铰均无法用于推覆（未找到/重复/铰接释放）——请在非线性对话框中修正指定"
+                ));
+            }
+            hinge_warnings.push(trf!(
+                "pushover hinges only at the {} assigned Nonlinear hinge location(s) with the Nonlinear backbone; the Pushover dialog My/Mu/θy/θu fields do not apply",
+                "推覆仅在指定的 {} 个非线性铰位置设铰，采用非线性骨架；推覆对话框的 My/Mu/θy/θu 不适用",
+                specs.len()
+            ));
+            Some(specs)
+        }
+    } else {
+        None
+    };
     let opts = PushoverOptions {
         pattern,
         gravity,
@@ -849,13 +995,22 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
         theta_y: s.theta_y,
         theta_u: s.theta_u,
         steps: s.steps.max(1) as usize,
+        hinges,
         ..Default::default()
     };
-    let result = pushover(&frame, &opts).map_err(|e| format!("{e}"))?;
-    // Capacity spectrum: Γ·φ_roof ≈ 1.3, α·W ≈ 0.8·W (ATC-40 typical,
-    // partial); demand from Ca/Cv.
+    let mut result = pushover(&frame, &opts).map_err(|e| format!("{e}"))?;
+    result.warnings.splice(0..0, hinge_warnings);
+    result.capacity_gamma_phi = s.capacity_gamma_phi;
+    result.capacity_alpha = s.capacity_alpha;
+    // Capacity spectrum with the GUI-editable coefficients (X2;
+    // defaults Γ·φ_roof = 1.3, α = 0.8, ATC-40 typical, partial);
+    // demand from Ca/Cv.
     let weight: f64 = masses.iter().sum::<f64>() * crate::edit_model::GRAVITY;
-    let capacity = capacity_spectrum(&result.curve, 1.3, 0.8 * weight);
+    let capacity = capacity_spectrum(
+        &result.curve,
+        s.capacity_gamma_phi,
+        s.capacity_alpha * weight,
+    );
     let demand: Vec<[f64; 2]> = (0..=40)
         .map(|i| {
             let sd = 0.005 + i as f64 * 0.01;
@@ -888,7 +1043,11 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
 /// ground excitation itself — the old single `accel_m_s2` column was
 /// relative acceleration and read as absolute.
 pub fn th_csv(result: &TimeHistoryResult, node: usize, dir: usize) -> String {
-    let mut out = String::from(
+    let mut out = String::new();
+    for w in &result.warnings {
+        out.push_str(&format!("# warning: {w}\n"));
+    }
+    out.push_str(
         "time_s,disp_m,vel_m_s,accel_rel_m_s2,accel_abs_m_s2,ground_accel_m_s2,base_shear_x_N,base_shear_y_N,base_shear_z_N\n",
     );
     for i in 0..result.times.len() {
@@ -914,7 +1073,11 @@ pub fn th_csv(result: &TimeHistoryResult, node: usize, dir: usize) -> String {
 /// CSV of a nonlinear time-history output (F4).
 pub fn nonlinear_th_csv(out: &NonlinearThOutput, node: usize, dir: usize) -> String {
     let r = &out.result;
-    let mut s = String::from(
+    let mut s = String::new();
+    for w in &out.warnings {
+        s.push_str(&format!("# warning: {w}\n"));
+    }
+    s.push_str(
         "time_s,disp_m,vel_m_s,accel_rel_m_s2,accel_abs_m_s2,ground_accel_m_s2,base_shear_x_N,base_shear_y_N,base_shear_z_N\n",
     );
     for i in 0..r.times.len() {
@@ -970,9 +1133,19 @@ pub fn harmonic_csv(result: &HarmonicResult, node: usize, dir: usize) -> String 
     out
 }
 
-/// CSV of a pushover capacity curve + hinge sequence.
+/// CSV of a pushover capacity curve + hinge sequence.  The header
+/// comments record the capacity-spectrum coefficients used and any
+/// run warnings (X2: coefficients/warnings must not be invisible in
+/// exported reports).
 pub fn pushover_csv(result: &PushoverResult) -> String {
-    let mut out = String::from("control_disp_m,base_shear_N\n");
+    let mut out = format!(
+        "# pushover capacity spectrum: Gamma*phi_roof = {}, alpha = {} (Sd = disp/(Gamma*phi), Sa = shear/(alpha*W))\n",
+        result.capacity_gamma_phi, result.capacity_alpha
+    );
+    for w in &result.warnings {
+        out.push_str(&format!("# warning: {w}\n"));
+    }
+    out.push_str("control_disp_m,base_shear_N\n");
     for p in &result.curve {
         out.push_str(&format!("{:.8e},{:.3}\n", p[0], p[1]));
     }

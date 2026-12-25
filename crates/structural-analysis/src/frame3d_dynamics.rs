@@ -1808,7 +1808,14 @@ pub fn combine_modal_values(v: &[f64], omega: &[f64], damping: f64, rule: ModalC
 ///
 /// `sa[i]` is the spectral acceleration (m/s², already scaled) of mode `i`;
 /// `dir` the global unit excitation direction.  Returns the combined
-/// (absolute) result and the per-mode responses.
+/// (absolute) result and the per-mode responses.  Every recovered
+/// component is combined with the same rule: displacements, reactions,
+/// member end forces, shell stress resultants (centroid and nodes) and
+/// solid stress/strain components (centroid and nodes).  Derived
+/// quantities (shell face stresses / von Mises, solid von Mises /
+/// principal / mean stress) are recomputed from the combined
+/// components, so they are the von Mises of the combined stress state,
+/// not a modal combination of per-mode von Mises values.
 ///
 /// # Errors
 ///
@@ -1860,6 +1867,83 @@ pub fn response_spectrum(
     for m in 0..out.member_end_forces.len() {
         for k in 0..12 {
             out.member_end_forces[m][k] = fold(&|r| r.member_end_forces[m][k]);
+        }
+    }
+    // Shell results: fold every stress-resultant component, then
+    // recompute the face stresses from the combined resultants (X2:
+    // these used to stay at the first mode's values, silently).
+    for e in 0..out.shell_results.len() {
+        let thickness = out.shell_results[e].thickness;
+        let fold_point = |get: &dyn Fn(&FrameAnalysisResult3D) -> [f64; 8],
+                          buf: &mut Vec<f64>|
+         -> crate::shell::ShellPointResult {
+            let mut comps = [0.0; 8];
+            for (k, c) in comps.iter_mut().enumerate() {
+                for (b, r) in buf.iter_mut().zip(&per_mode) {
+                    *b = get(r)[k];
+                }
+                *c = combine_modal_values(buf, omega, damping, rule);
+            }
+            crate::shell::ShellPointResult::from_resultants(
+                crate::shell::ShellStressResultants {
+                    nx: comps[0],
+                    ny: comps[1],
+                    nxy: comps[2],
+                    mx: comps[3],
+                    my: comps[4],
+                    mxy: comps[5],
+                    qx: comps[6],
+                    qy: comps[7],
+                },
+                thickness,
+            )
+        };
+        let res = |p: &crate::shell::ShellPointResult| {
+            let r = &p.resultants;
+            [r.nx, r.ny, r.nxy, r.mx, r.my, r.mxy, r.qx, r.qy]
+        };
+        out.shell_results[e].at_centroid =
+            fold_point(&|r| res(&r.shell_results[e].at_centroid), &mut buf);
+        for n in 0..out.shell_results[e].at_nodes.len() {
+            out.shell_results[e].at_nodes[n] =
+                fold_point(&|r| res(&r.shell_results[e].at_nodes[n]), &mut buf);
+        }
+    }
+    // Solid results: fold every stress/strain component, then
+    // recompute von Mises / principal / mean stress.
+    for e in 0..out.solid_results.len() {
+        let fold_point = |get: &dyn Fn(&FrameAnalysisResult3D) -> ([f64; 6], [f64; 6]),
+                          buf: &mut Vec<f64>|
+         -> crate::solid::SolidPointResult {
+            let mut stress = [0.0; 6];
+            let mut strain = [0.0; 6];
+            for k in 0..6 {
+                for (b, r) in buf.iter_mut().zip(&per_mode) {
+                    *b = get(r).0[k];
+                }
+                stress[k] = combine_modal_values(buf, omega, damping, rule);
+                for (b, r) in buf.iter_mut().zip(&per_mode) {
+                    *b = get(r).1[k];
+                }
+                strain[k] = combine_modal_values(buf, omega, damping, rule);
+            }
+            crate::solid::SolidPointResult::from_stress_strain(stress, strain)
+        };
+        out.solid_results[e].at_centroid = fold_point(
+            &|r| {
+                let p = &r.solid_results[e].at_centroid;
+                (p.stress, p.strain)
+            },
+            &mut buf,
+        );
+        for n in 0..out.solid_results[e].at_nodes.len() {
+            out.solid_results[e].at_nodes[n] = fold_point(
+                &|r| {
+                    let p = &r.solid_results[e].at_nodes[n];
+                    (p.stress, p.strain)
+                },
+                &mut buf,
+            );
         }
     }
     Ok((out, per_mode))

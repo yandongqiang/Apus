@@ -137,14 +137,19 @@ pub struct MaterialProp {
     /// Characteristic strength (Pa): yield fy for steel, fck for concrete;
     /// `0` when not applicable.
     pub strength: f64,
-    /// Placeholder for the creep / shrinkage phase (Civil NX *Time
-    /// Dependent Material*): stored and shown, not used by the solver.
-    #[serde(default)]
+    /// Legacy dead flag (X2): the material dialog used to store a
+    /// *Time Dependent Material* placeholder here that no solver
+    /// ever read — the real creep/shrinkage path is the
+    /// construction-stage `TdMaterial`.  The field is kept only so
+    /// old project files still load; the UI no longer offers it
+    /// and serialization drops it, and nothing may read it as
+    /// analysis input.
+    #[serde(default, skip_serializing)]
     pub time_dependent: Option<TimeDependentPlaceholder>,
 }
 
-/// Time-dependent material link (placeholder for the construction-stage /
-/// creep phase).  Only the chosen model and its basic inputs are stored.
+/// Legacy placeholder payload of [`MaterialProp::time_dependent`]
+/// (see there).  Kept for project-file compatibility only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimeDependentPlaceholder {
     /// Creep / shrinkage model name (e.g. `"JTG 3362-2018"`, `"CEB-FIP 1990"`).
@@ -396,5 +401,31 @@ mod tests {
         );
         let back: MaterialProp = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(back, m);
+    }
+
+    /// X2: the legacy dead `time_dependent` placeholder still loads
+    /// from old project JSON but is never written back.
+    #[test]
+    fn legacy_time_dependent_placeholder_loads_but_not_saved() {
+        let mut m = MaterialProp::user(MaterialId(1), "C50", 3.45e10, 0.2, 2500.0);
+        m.time_dependent = Some(TimeDependentPlaceholder {
+            model: "JTG 3362-2018".into(),
+            humidity: 70.0,
+            shrinkage_age: 3.0,
+        });
+        // Simulate an old project file carrying the field.
+        let mut v = serde_json::to_value(&m).unwrap();
+        assert!(v.get("time_dependent").is_none(), "must not be written");
+        v["time_dependent"] = serde_json::json!({
+            "model": "CEB-FIP 1990", "humidity": 80.0, "shrinkage_age": 7.0
+        });
+        let back: MaterialProp = serde_json::from_value(v).unwrap();
+        assert_eq!(
+            back.time_dependent.as_ref().map(|t| t.model.as_str()),
+            Some("CEB-FIP 1990")
+        );
+        // Re-saving drops it again.
+        let text = serde_json::to_string(&back).unwrap();
+        assert!(!text.contains("time_dependent"), "{text}");
     }
 }

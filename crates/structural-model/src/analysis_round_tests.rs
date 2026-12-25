@@ -172,8 +172,13 @@ fn runners_on_portal() {
         AnalysisRoundOutput::Pushover { result, .. } => {
             assert!(result.peak_shear > 0.0);
             assert!(!result.curve.is_empty());
+            assert_eq!(
+                (result.capacity_gamma_phi, result.capacity_alpha),
+                (1.3, 0.8)
+            );
             let csv = pushover_csv(&result);
             assert!(csv.contains("control_disp_m"));
+            assert!(csv.contains("Gamma*phi_roof = 1.3"));
         }
         _ => panic!("wrong output"),
     }
@@ -188,4 +193,151 @@ fn lateral_case_generation() {
     // Roof nodes carry the wind force in +X.
     let loads = m.nodal_loads();
     assert!(loads.iter().any(|(_, l)| l.fx > 0.0));
+}
+
+/// X2: the Nonlinear dialog's selected-members hinge assignment
+/// reaches pushover (only assigned ends hinge, with a warning
+/// saying so); turning the pushover switch off warns that the
+/// assignment is ignored; selected mode with no assignment errors
+/// instead of silently hinging everywhere.
+#[test]
+fn pushover_uses_nonlinear_hinge_assignment() {
+    use crate::nonlinear::HingeAssignDef;
+    let mut m = build_portal_edit();
+    // Members: 0 = left column, 1 = beam, 2 = right column.
+    let (c0, c2) = (m.members()[0].id.0, m.members()[2].id.0);
+    m.edit_loads(|d| {
+        d.analysis_round.pushover.target_disp = 0.05;
+        d.analysis_round.pushover.steps = 20;
+        d.nonlinear.hinge_mode = 1;
+        d.nonlinear.assignments = [c0, c2]
+            .iter()
+            .flat_map(|&id| {
+                [1u8, 2].map(|axis| HingeAssignDef {
+                    member_id: id,
+                    end: 0,
+                    axis,
+                    my_knm: 0.0,
+                })
+            })
+            .collect();
+    })
+    .unwrap();
+    let assigned_peak = match run_pushover(&m).unwrap() {
+        AnalysisRoundOutput::Pushover { result, .. } => {
+            assert!(
+                result
+                    .hinges
+                    .iter()
+                    .all(|h| (h.member == 0 || h.member == 2) && h.end == 0),
+                "hinges outside assignment: {:?}",
+                result
+                    .hinges
+                    .iter()
+                    .map(|h| (h.member, h.end, h.axis))
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                result
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("assigned Nonlinear hinge")),
+                "warnings {:?}",
+                result.warnings
+            );
+            result.peak_shear
+        }
+        _ => panic!("wrong output"),
+    };
+    // Switch off: all ends hinge again, assignment-ignored warning.
+    m.edit_loads(|d| d.analysis_round.pushover.use_nonlinear_hinges = false)
+        .unwrap();
+    match run_pushover(&m).unwrap() {
+        AnalysisRoundOutput::Pushover { result, .. } => {
+            assert!(
+                result.warnings.iter().any(|w| w.contains("ignored")),
+                "warnings {:?}",
+                result.warnings
+            );
+            assert!(
+                (result.peak_shear - assigned_peak).abs() > 1.0,
+                "all-ends peak {} vs assigned {assigned_peak}",
+                result.peak_shear
+            );
+        }
+        _ => panic!("wrong output"),
+    }
+    // Selected mode, no assignments, switch on: explicit error.
+    m.edit_loads(|d| {
+        d.analysis_round.pushover.use_nonlinear_hinges = true;
+        d.nonlinear.assignments.clear();
+    })
+    .unwrap();
+    let err = run_pushover(&m).unwrap_err();
+    assert!(err.contains("no hinge is assigned"), "{err}");
+}
+
+/// X2: capacity-spectrum coefficients are settings (defaults
+/// 1.3 / 0.8), drive the conversion, and are reported; invalid
+/// values error.  Old project JSON without the fields loads with
+/// the defaults.
+#[test]
+fn pushover_capacity_coefficients_editable() {
+    let mut m = build_portal_edit();
+    m.edit_loads(|d| {
+        d.analysis_round.pushover.target_disp = 0.05;
+        d.analysis_round.pushover.steps = 20;
+        d.analysis_round.pushover.capacity_gamma_phi = 2.6;
+        d.analysis_round.pushover.capacity_alpha = 0.4;
+    })
+    .unwrap();
+    match run_pushover(&m).unwrap() {
+        AnalysisRoundOutput::Pushover {
+            result, capacity, ..
+        } => {
+            assert_eq!(
+                (result.capacity_gamma_phi, result.capacity_alpha),
+                (2.6, 0.4)
+            );
+            let last = result.curve.last().unwrap();
+            let cap = capacity.last().unwrap();
+            assert!((cap[0] - last[0] / 2.6).abs() < 1e-12);
+            let csv = pushover_csv(&result);
+            assert!(csv.contains("Gamma*phi_roof = 2.6"), "{csv}");
+            assert!(csv.contains("alpha = 0.4"), "{csv}");
+        }
+        _ => panic!("wrong output"),
+    }
+    m.edit_loads(|d| d.analysis_round.pushover.capacity_gamma_phi = 0.0)
+        .unwrap();
+    assert!(run_pushover(&m).is_err());
+    // Serde: pre-X2 settings JSON (no new fields) → defaults.
+    let s: PushoverSettings = serde_json::from_str("{}").unwrap();
+    assert_eq!(s.capacity_gamma_phi, 1.3);
+    assert_eq!(s.capacity_alpha, 0.8);
+    assert!(s.use_nonlinear_hinges);
+}
+
+/// X2: Rayleigh anchoring failure warns (never silent zero
+/// damping); ζ = 0 is the user's choice and stays quiet.
+#[test]
+fn rayleigh_anchoring_failure_warns() {
+    use structural_analysis::{FrameSolver3D, MassInput};
+    let m = build_portal_edit();
+    let first = m.load_cases()[0].id;
+    let frame = m.to_frame_model_for_case(first).unwrap();
+    let solver = FrameSolver3D::from_model(&frame).unwrap();
+    // No mass at all: no modes to anchor at.
+    let (coef, warn) = crate::nonlinear::rayleigh_anchored(&solver, &MassInput::default(), 0.05);
+    assert_eq!(coef, [0.0, 0.0]);
+    let warn = warn.expect("anchoring failure must warn");
+    assert!(warn.contains("ZERO damping"), "{warn}");
+    let (coef, warn) = crate::nonlinear::rayleigh_anchored(&solver, &MassInput::default(), 0.0);
+    assert_eq!(coef, [0.0, 0.0]);
+    assert!(warn.is_none());
+    // With real masses anchoring succeeds quietly.
+    let mass = m.mass_input().unwrap();
+    let (coef, warn) = crate::nonlinear::rayleigh_anchored(&solver, &mass, 0.05);
+    assert!(coef[0] > 0.0 && coef[1] > 0.0, "{coef:?}");
+    assert!(warn.is_none(), "{warn:?}");
 }

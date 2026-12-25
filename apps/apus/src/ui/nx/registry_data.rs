@@ -166,7 +166,7 @@ pub const TABS: &[NxTab] = &[
                         &[
                             done("Initial View", C::ResetView),
                             done("Previous View", C::SnapView(Sv::PreviousView)).note("history of the last 20 camera states incl. projection (depth is a GUI choice); Shift+Z"),
-                            todo("Redraw", 2),
+                            done("Redraw", C::Redraw),
                             part("View Point", C::StandardView(StandardView::Iso), 2, "Iso here; Front/Top/Right/Back/Left/Bottom via the view toolbar and palette"),
                             builtin("Pan", 2, "middle-drag / Shift-drag in the viewport"),
                             part("Zoom", C::SnapView(Sv::ZoomWindow), 2, "Zoom Window (drag a rectangle or click two corners, Z; ortho + perspective) + Zoom Fit (F) + mouse wheel; no Zoom Dynamic / Zoom In-Out buttons"),
@@ -500,7 +500,7 @@ pub const TABS: &[NxTab] = &[
                         "Material Properties",
                         &[
                             part("Time Dependent Material", C::Stage(St::TdMaterial), 8, "JTG 3362-2018 App. C (tables or formula) and CEB-FIP 1990 creep / shrinkage, E(t) by βcc^0.5; every coefficient editable with reset + status; no user-defined φ(t) curves / fib 2010").sub(&["User Define", "Creep/Shrinkage", "Comp. Strength"]),
-                            part("Material Properties", C::Properties(Pt::Material), 3, "Steel / Concrete DB (GB 50017, JTG 3362 verified, EN 1993 / 1992, ASTM) + User; no SRC / plastic data / other national codes"),
+                            part("Material Properties", C::Properties(Pt::Material), 3, "Steel / Concrete DB (GB 50017, JTG 3362 verified, EN 1993 / 1992, ASTM) + User; no SRC / plastic data / other national codes; X2 removed the dead Time Dependent placeholder (old field still loads, never saved — real TD material lives under Time Dependent Material)"),
                             done("Change Property", C::Properties(Pt::Assign)).note("assign material / section to the selected elements; also drag & drop from Works > Properties"),
                             done("Material Link", C::Stage(St::TdLink)).note("time-dependent material ↔ model material (creep, shrinkage, comp. strength together)"),
                             todo("Plastic Material", 9),
@@ -519,10 +519,10 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Inelastic Properties",
                         &[
-                            todo("Inel. Control Data", 9).sub(&["Select Inelastic Hinge Result Output", "Inelastic Properties Control Data"]),
+                            part("Inel. Control Data", C::AnalysisRound(An::Nonlinear), 9, "re-homed (X2): hinge / fibre control data lives in the Nonlinear dialog; no separate inelastic-result output selector").sub(&["Select Inelastic Hinge Result Output", "Inelastic Properties Control Data"]),
                             todo("Inelastic Hinge", 9).sub(&["Inelastic Hinge Properties", "Assign Inelastic Hinge Properties"]),
                             todo("Inelastic Material", 9).sub(&["Fiber Division of Section", "Inelastic Material Properties"]),
-                            todo("Moment Curvature Curve", 9),
+                            part("Moment Curvature Curve", C::AnalysisRound(An::FibreSection), 9, "re-homed (X2): M-φ preview in the Fibre Section dialog"),
                         ],
                     ),
                     panel(
@@ -684,9 +684,9 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Prestress Loads",
                         &[
-                            part("Tendon Property", C::Stage(St::TendonProperty), 8, "internal post-tension strand: Ap, duct (Table 6.2.2 μ/κ), anchor (Table 6.2.3 slip), relaxation, σl6 and σl4 constants — all editable; no pretension / external / bars"),
+                            part("Tendon Property", C::Stage(St::TendonProperty), 8, "internal post-tension strand: Ap, duct (Table 6.2.2 μ/κ), anchor (Table 6.2.3 slip), relaxation, σl6 and σl4 constants — all editable; no pretension / bars; external duct (μ/κ rows ≥5) warns in the Tendon Property UI and stage warnings that it is computed as internal — bonded μ, σcon limit 0.75, no deviators (partial)"),
                             part("Tendon Profile", C::Stage(St::TendonProfile), 8, "2-D profile (x, e) along an element chain in local y or z, parabolic triples or straight; jacking begin / end / both; no 3-D spline / round / reference-line input"),
-                            todo("Change Tendon Profile", 8),
+                            part("Change Tendon Profile", C::X2(X2::ChangeTendonProfile), 8, "X2 batch transform e'=s·e+o, x'=x+Δ, all-or-nothing validation, one undo; Civil NX semantics unverified (partial)"),
                             todo("Tendon Location for Composite Section", 8),
                             part("Tendon Prestress Loads", C::Stage(St::Stages), 8, "tendons are stressed in the stage that lists them (σcon from the property); equivalent loads with friction, anchorage set, elastic shortening; time-dependent losses over the stages, station-varying per span since F4"),
                             todo("Prestress Beam Loads", 8),
@@ -730,8 +730,8 @@ pub const TABS: &[NxTab] = &[
                             todo("Lane Supports (Negative Moments at Interior Piers)", 8),
                             todo("Lane Supports (Reactions at Interior Piers)", 8),
                             todo("Plate Elements for Influence Surface", 8),
-                            todo("Concurrent Reaction Group", 8),
-                            todo("Concurrent Joint Force Group", 8),
+                            part("Concurrent Reaction Group", C::X2(X2::ConcurrentReaction), 8, "X2: moving-load cases only; critical arrangement re-traced, every row read from that one result (never splices envelope extremes); no combination / construction-stage concurrency (partial)"),
+                            part("Concurrent Joint Force Group", C::X2(X2::ConcurrentJointForce), 8, "X2: moving-load cases only; critical arrangement re-traced, no envelope splicing; no combination / construction-stage concurrency (partial)"),
                             todo("Vehicle Classes", 8),
                             todo("Railway Dynamic Factor", 8).note("deferred / not planned (yan decision 2026-12-21): railway cluster is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
                             todo("Railway Dynamic Factor by Element", 8).note("deferred / not planned (yan decision 2026-12-21): railway cluster is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
@@ -747,7 +747,7 @@ pub const TABS: &[NxTab] = &[
                         "Response Spectrum Data",
                         &[
                             part("Response Spectrum Functions", C::Dynamics(Dt::SpectrumFunctions), 9, "user T–Sa points + GB 50011-2010 generator (verified) + JTG/T 2231-01-2020 shape (Ci/Cs/Cd user input = partial); no file import / other codes"),
-                            part("Response Spectrum Load Cases", C::Dynamics(Dt::RsCases), 9, "SRSS / CQC, X/Y/Z factors with SRSS or 100/30/30 direction combination; absolute results; in load combinations as ±|R| (max / min results); no accidental eccentricity / sign restore"),
+                            part("Response Spectrum Load Cases", C::Dynamics(Dt::RsCases), 9, "SRSS / CQC, X/Y/Z factors with SRSS or 100/30/30 direction combination; absolute results; in load combinations as ±|R| (max / min results); X2: plate (8 resultants) and solid stress/strain combined by the same SRSS/CQC rule, von Mises / principal recomputed from combined absolute components (conservative convention, partial); no accidental eccentricity / sign restore"),
                         ],
                     ),
                     panel(
@@ -782,14 +782,14 @@ pub const TABS: &[NxTab] = &[
                             todo("Composite Section for Construction Stage", 7),
                             todo("Time Loads for Construction Stage", 7),
                             todo("Set-Back Loads for Nonlinear Construction Stage", 7),
-                            todo("Creep Coefficient for Construction Stage", 7),
+                            part("Creep Coefficient for Construction Stage", C::X2(X2::CreepCoefficient), 7, "X2: per structure group scale or constant φ override (0–10), validated at Apply; no per-element / per-stage table (partial)"),
                             part("Group Activation of Construction Stage", C::Stage(St::Stages), 8, "activation grid of the Define Construction Stage dialog (per stage)"),
                         ],
                     ),
                     panel(
                         "C.S Load Tables",
                         &[
-                            part("C.S Load Tables", C::OpenTable(TableKind::CsStage), 8, "construction stage and group tables; no time loads / creep coefficient tables").sub(&["Time Loads for Construction Stage Table", "Creep Coefficient for Construction Stage Table"]),
+                            part("C.S Load Tables", C::OpenTable(TableKind::CsStage), 8, "construction stage and group tables; no time loads table; creep coefficient editable via Creep Coefficient for Construction Stage (X2)").sub(&["Time Loads for Construction Stage Table", "Creep Coefficient for Construction Stage Table"]),
                         ],
                     ),
                 ],
@@ -871,7 +871,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Analysis Control",
                         &[
-                            todo("Main Control Data", 5),
+                            part("Main Control Data", C::X2(X2::MainControl), 5, "X2: read-only overview of every control block with jumps to the owning dialogs and Run (partial)"),
                             done("P-Delta Analysis Control", C::Dynamics(Dt::PDeltaControl)).note("iterative K + K_G(N) of a P-Δ combination; every static case solved with it"),
                             done("Buckling Analysis Control", C::Dynamics(Dt::BucklingControl)).note("variable / constant load cases, positive or both signs; shift-invert Lanczos with Sturm check (subspace fallback)"),
                             part("Eigenvalue Analysis Control", C::Dynamics(Dt::EigenControl), 9, "shift-invert block Lanczos (default, auto / user shift) or subspace iteration + Sturm sequence check with re-solve; no Ritz vectors or frequency range"),
@@ -888,7 +888,7 @@ pub const TABS: &[NxTab] = &[
                             part("Analysis Options", C::SolverBackend(SolverBackend::Auto), 5, "linear solver backend selection only").sub(&["Perform Batch Analysis", "Restart Construction Stage Analysis"]),
                             done("Perform Analysis", C::RunAnalysis).note("linear static (optional P-Δ), eigenvalue, buckling, response spectrum; all cases + combinations"),
                             todo("Import Analysis Result", 9),
-                            part("Time History Analysis", C::AnalysisRound(An::TimeHistory), 9, "analysis round: Newmark-β / modal / nonlinear direct (F4), synthetic or imported record, plot + CSV (partial: frame only)"),
+                            part("Time History Analysis", C::AnalysisRound(An::TimeHistory), 9, "analysis round: Newmark-β / modal / nonlinear direct (F4), synthetic or imported record, plot + CSV (partial: frame only); X2: Rayleigh anchoring failure warns (dialog, summary, CSV header) instead of silently using zero damping; results revision-checked, outdated hidden and export blocked"),
                             part("Nonlinear Time History (F4)", C::AnalysisRound(An::TimeHistory), 9, "F4 nonlinear time history: Newmark-beta + Newton with hinge hysteresis, fibre elements, gap links and isolation/damping device links (bilinear LRB/FPS/metallic, velocity-power viscous), gravity preload, adaptive sub-stepping, dissipated energy (extra, partial: frame only, small displacement, Rayleigh on initial tangent)"),
                             part("Section Optimization", C::AnalysisRound(An::SectionOptimize), 9, "F4 discrete section optimisation: steel members grouped by section resized from the section library by iterated analysis + GB 50017 check to a target ratio, proposal preview and one-undo apply (extra, partial: steel only, area power-law prediction)"),
                             part("Harmonic Response Analysis", C::AnalysisRound(An::Harmonic), 9, "analysis round: modal steady-state sweep, amplitude/phase, resonance detection, plot + CSV (extra)"),
@@ -959,8 +959,8 @@ pub const TABS: &[NxTab] = &[
                         &[
                             part("Local Direction Force Sum", C::Results(Rv::SectionResultant), 9, "PP1 section-cut resultant: N / V / T / M integrated where the cut plane crosses members (section forces at the crossing) and plates (membrane / bending / shear traction along the intersection), along-cut distribution curve + CSV (partial: solids excluded, nodal resultants interpolated, sign = traction on the +normal face)"),
                             todo("Reduction Moment at the Inner Pier", 5),
-                            todo("Beam Detail Analysis", 5),
-                            todo("Element Detail Results", 5),
+                            part("Beam Detail Analysis", C::X2(X2::BeamDetail), 5, "X2: section forces along one member at editable stations (default 11, Reset), min/max with location, CSV; no stress recovery (partial)"),
+                            part("Element Detail Results", C::X2(X2::ElementDetail), 5, "X2: stored member end forces / plate centroid+nodal resultants / solid centroid+nodal stresses; envelope, moving and RS combined plate/solid states not listed; no Gauss-point dump (partial)"),
                         ],
                     ),
                     panel(
@@ -994,14 +994,14 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Response Spectrum",
                         &[
-                            todo("Nodal Results of RS", 5),
+                            part("Nodal Results of RS", C::X2(X2::RsNodal), 5, "X2: per-mode signed + combined rows; combined values are all absolute (signs/equilibrium do not apply); nodal only, no per-mode member/plate table (partial)"),
                         ],
                     ),
                     panel(
                         "Analysis Result Tables",
                         &[
                             done("Results CSV Export", C::Io(Io::ResultsCsv)).note("extra (not a Civil NX command): displacements/reactions/beam forces/beam section + solid stresses/combination envelope/design results as CSV/TSV with UTF-8 BOM option; any Table-window table also exports its filtered view / all / selected rows"),
-                            part("Result Tables", C::OpenTable(TableKind::ResultBeamForce), 5, "reaction / displacement / beam force tables for every case, combination (max / min with RS / moving terms), RS and moving-load case (max / min) + eigenvalue (with Sturm check), participation mass, buckling, influence line and tracer tables; plate / solid / beam section stress tables via the sub-entries and the Results CSV export; per-column filter, header sort, column visibility/order and filtered CSV/TSV export on every table; no concurrent tables").sub(&["Reaction Result Table", "Concurrent (Max/Min) Reaction Result Table", "Concurrent (Max/Min) Joint Force Result Table", "Displacements Result Table", "Truss Force & Stress Result Table", "Cable Force Result Table (P10: Cable Force table)", "Cable Configuration Result Table", "Cable Efficiency Result Table", "Beam Force & Stress Result Table", "Beam Force Result Table", "Beam Forces(Static Prestress)", "Beam Stress (PSC)", "Plate Force & Stress Result Table", "Plane Stress Force & Stress Result Table", "Plane Strain Force & Stress Result Table", "Axisymmetric Force & Stress Result Table", "Solid Force & Stress Result Table", "Elastic Link Result Table", "General Link Result Table", "Vibration Mode Shape Result Table", "Buckling Mode Shape Result Table", "Effective Span Length Result Table", "Tendon Coordinates Result Table", "Tendon Elongation Result Table", "Tendon Arrangement Result Table", "Tendon Loss Result Table", "Tendon Weight Result Table", "Tendon Stress Limit Check Result Table", "Composite Section For C.S. - Beam Force & Stress Result Table", "Composite Section For C.S. - Self-Constraint Force & Stress Result Table"]),
+                            part("Result Tables", C::OpenTable(TableKind::ResultBeamForce), 5, "reaction / displacement / beam force tables for every case, combination (max / min with RS / moving terms), RS and moving-load case (max / min) + eigenvalue (with Sturm check), participation mass, buckling, influence line and tracer tables; plate / solid / beam section stress tables via the sub-entries and the Results CSV export; per-column filter, header sort, column visibility/order and filtered CSV/TSV export on every table; concurrent reaction / joint force tables for moving-load cases via the X2 concurrent groups (partial)").sub(&["Reaction Result Table", "Concurrent (Max/Min) Reaction Result Table", "Concurrent (Max/Min) Joint Force Result Table", "Displacements Result Table", "Truss Force & Stress Result Table", "Cable Force Result Table (P10: Cable Force table)", "Cable Configuration Result Table", "Cable Efficiency Result Table", "Beam Force & Stress Result Table", "Beam Force Result Table", "Beam Forces(Static Prestress)", "Beam Stress (PSC)", "Plate Force & Stress Result Table", "Plane Stress Force & Stress Result Table", "Plane Strain Force & Stress Result Table", "Axisymmetric Force & Stress Result Table", "Solid Force & Stress Result Table", "Elastic Link Result Table", "General Link Result Table", "Vibration Mode Shape Result Table", "Buckling Mode Shape Result Table", "Effective Span Length Result Table", "Tendon Coordinates Result Table", "Tendon Elongation Result Table", "Tendon Arrangement Result Table", "Tendon Loss Result Table", "Tendon Weight Result Table", "Tendon Stress Limit Check Result Table", "Composite Section For C.S. - Beam Force & Stress Result Table", "Composite Section For C.S. - Self-Constraint Force & Stress Result Table"]),
                         ],
                     ),
                 ],
@@ -1045,7 +1045,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Bridge Girder / Tendon",
                         &[
-                            todo("Bridge Girder Diagrams", 8),
+                            part("Bridge Girder Diagrams", C::X2(X2::BridgeGirder), 8, "X2: one member force component along a girder line (wizard metadata or selected nodes), table + CSV, local axes; no PSC / tendon stress diagram (partial)"),
                             part("Tendon Time-dependent Loss Graph", C::Stage(St::TendonProfile), 8, "final tendon stress along x drawn in the Tendon Profile dialog; loss table per station"),
                         ],
                     ),
@@ -1072,7 +1072,7 @@ pub const TABS: &[NxTab] = &[
                             part("Displ./Velo./Accel.", C::AnalysisRound(An::TimeHistory), 9, "output-node histories in the Time History dialog plot + CSV (partial)"),
                             todo("Force (Beam/Truss/General Link)", 6),
                             todo("Force Diagram (Beam/Truss/General Link)", 6),
-                            todo("Time History Text", 6),
+                            part("Time History Text", C::X2(X2::TimeHistoryText), 6, "X2: peaks with times and base shear for the current linear / nonlinear run, hidden when outdated; no member-force histories (partial)"),
                         ],
                     ),
                     panel(
@@ -1084,7 +1084,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Fiber Section",
                         &[
-                            todo("Analysis Results of Fiber Section", 6),
+                            part("Analysis Results of Fiber Section", C::X2(X2::FiberResults), 6, "X2: per-element maxima over Gauss–Lobatto integration points incl. member ends (curvature, moment, axial at max curvature, yielded/total fibres); no per-fibre stress/strain (partial)"),
                         ],
                     ),
                 ],
@@ -1131,20 +1131,20 @@ pub const TABS: &[NxTab] = &[
                         "Load Case",
                         &[
                             part("Pushover Load Case", C::AnalysisRound(An::Pushover), 9, "mass×height or uniform lateral pattern + gravity preload (partial)"),
-                            todo("Pushover Increment Functions", 9),
+                            part("Pushover Increment Functions", C::X2(X2::IncrementFunctions), 9, "X2: editable load-fraction points, Reset, one undo; applied by a synchronous repeated sub-run (≤200 steps) — the background Pushover job ignores it; Civil NX semantics unverified (partial)"),
                         ],
                     ),
                     panel(
                         "Properties",
                         &[
-                            part("Define Pushover Hinge Properties", C::AnalysisRound(An::Pushover), 9, "bilinear backbone My/Mu/θy/θu editable, partial defaults, no FEMA 356 table; F2 fibre-element pushover option (section from Fibre Section dialog)"),
-                            part("Assign Pushover Hinge Properties", C::AnalysisRound(An::Nonlinear), 9, "hinge assignment (all member ends, or selected member/end/axis with My override) in the Nonlinear dialog; pushover itself still hinges every end (partial)"),
+                            part("Define Pushover Hinge Properties", C::AnalysisRound(An::Pushover), 9, "bilinear backbone My/Mu/θy/θu editable, partial defaults, no FEMA 356 table; X2 capacity-spectrum Γ·φ_roof / α GUI-editable (default 1.3 / 0.8, ATC-40 typical, partial, Reset) and echoed in dialog, summary and CSV header; F2 fibre-element pushover option (section from Fibre Section dialog)"),
+                            part("Assign Pushover Hinge Properties", C::AnalysisRound(An::Nonlinear), 9, "hinge assignment (all member ends, or selected member/end/axis with My override) in the Nonlinear dialog; X2: selected-member assignments now reach pushover (Nonlinear backbone My/θy/θu + per-hinge My override, switch in the Pushover dialog, off/fibre/pinned/duplicate cases warn explicitly); residual ratio and hysteresis ignored by pushover (partial)"),
                         ],
                     ),
                     panel(
                         "Perform",
                         &[
-                            part("Perform Pushover Analysis(All)", C::AnalysisRound(An::Pushover), 9, "displacement-controlled lumped-hinge Newton, capacity curve, hinge sequence, ATC-40 style performance point (partial)"),
+                            part("Perform Pushover Analysis(All)", C::AnalysisRound(An::Pushover), 9, "displacement-controlled lumped-hinge Newton, capacity curve, hinge sequence, ATC-40 style performance point (partial; Γ·φ_roof / α editable, X2), hinge-assignment problems reported as explicit warnings"),
                             todo("Perform Pushover Analysis(Select)", 9),
                         ],
                     ),
@@ -1160,7 +1160,7 @@ pub const TABS: &[NxTab] = &[
                         "Pushover Diagram",
                         &[
                             todo("Reactions", 9),
-                            todo("Deformations", 9),
+                            part("Deformations", C::X2(X2::PushoverDeformations), 9, "X2: stored step displacements — step slider, table, drift profile, all-steps CSV; viewport playback via Deformation Animation (partial)"),
                             todo("Forces", 9),
                             todo("Stresses", 9),
                         ],
@@ -1169,14 +1169,14 @@ pub const TABS: &[NxTab] = &[
                         "Pushover Tables",
                         &[
                             part("Pushover Hinge Result Tables", C::AnalysisRound(An::Pushover), 9, "hinge sequence in the pushover CSV export (partial)"),
-                            todo("Pushover Hinge Properties Table", 9),
+                            part("Pushover Hinge Properties Table", C::X2(X2::HingeTable), 9, "X2: pushover / nonlinear global and per-member backbones with jumps to their dialogs; backbone defaults unverified (partial)"),
                             todo("Pushover Hinge Table", 9),
                         ],
                     ),
                     panel(
                         "Text",
                         &[
-                            todo("Pushover Text", 9),
+                            done("Pushover Text", C::X2(X2::PushoverText)),
                         ],
                     ),
                 ],
@@ -1202,7 +1202,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Common Parameter",
                         &[
-                            todo("General Design Table", 9),
+                            part("General Design Table", C::X2(X2::GeneralDesignTable), 9, "X2: one table over all design modules; every module keeps its partial flag, no verified pass (partial)"),
                             part("Definition of Frame", C::Building(Bd::Parameters), 9, "braced (no sway) / unbraced frame definition for frame effective-length K, global with per-member override; no frame grouping or storey assignment"),
                             todo("Load Contribution for Non Linear Load Case", 9),
                             part("Short/Long Term Load Case", C::Psc(Ps::Combinations), 9, "PSC design roles ULS / frequent / quasi-permanent / characteristic / deflection + JTG D60 §4.1 generator (factors editable, unverified)"),
@@ -1238,13 +1238,13 @@ pub const TABS: &[NxTab] = &[
                             part("Concrete Code Design", C::Concrete(Cd::Perform), 9, "GB 50010-2010 (2015 ed.) design mode: required As/As′ and Av/s per member (symmetric or given compression steel), minimum reinforcement applied; required values reported, not written back").sub(&["Concrete Design Table", "Concrete Design Result Table"]),
                             part("Concrete Code Check", C::Concrete(Cd::Perform), 9, "GB 50010-2010 (2015 ed.) member checks at i/mid/j: flexure 6.2.10/6.2.11 (rect/T/I/circular), axial compression 6.2.15 (φ), eccentric compression 6.2.17 with Cm·ηns and ea, biaxial eccentric compression 6.2.21 contour (partial), axial/eccentric tension 6.2.22/6.2.23, shear 6.3 with section limit 6.3.1, torsion 6.4.4, crack width 7.1.2, deflection 7.2, minimum reinforcement 8.5.1; punching in Plate/Wall RC, spiral confinement, shear-torsion βt, fatigue and seismic detailing not modelled"),
                             part("Meshed Design", C::Building(Bd::PlateWall), 9, "plate/shell mesh RC design: Wood-Armer design moments per element point (centroid + nodes), required Asx/Asy top/bottom, crack width and minimum reinforcement; membrane tension adds reinforcement, membrane-bending interaction beyond that not modelled (partial)"),
-                            todo("Response Modification Factor (R)", 9),
+                            todo("Response Modification Factor (R)", 9).note("deferred / not planned (yan decision 2026-12-25): US response modification factor R belongs to the US seismic system and conflicts with the implemented GB 50011/GB 50010 basis; kept as a placeholder so the ribbon shape matches Civil NX"),
                             part("Design Code", C::Concrete(Cd::Parameters), 9, "GB 50010-2010 (2015 edition) only; every coefficient editable with code default, reset and verification status").sub(&["Concrete Design Parameters", "Concrete Design Combinations"]),
-                            todo("Strength Reduction Factor/ Resistance / Partial Safety Factors", 9),
+                            todo("Strength Reduction Factor/ Resistance / Partial Safety Factors", 9).note("deferred / not planned (yan decision 2026-12-25): US strength reduction factor for RC belongs to the US system and conflicts with the implemented GB 50010 partial-factor basis (steel AISC phi / EC3 gamma are editable under Steel Design); kept as a placeholder so the ribbon shape matches Civil NX"),
                             part("Modify Concrete Materials", C::Concrete(Cd::Material), 9, "grade override C15–C80 and fc/ft/ftk/Ec overrides per material; Tables 4.1.4/4.1.5 and rebar Table 4.2.3 (HPB300/HRB400/HRB500)"),
                             part("Limiting Maximum Rebar Ratio", C::Concrete(Cd::Parameters), 9, "minimum/maximum reinforcement ratios 8.5.1 editable (table body partial) checked per member"),
                             todo("Scale Up Factor for Column", 9),
-                            todo("Special Provision 2.35.2(e)", 9),
+                            todo("Special Provision 2.35.2(e)", 9).note("deferred / not planned (yan decision 2026-12-25): clause source unverified (no sample or manual page); kept as a placeholder so the ribbon shape matches Civil NX"),
                             part("Beam Section Data for Design", C::Concrete(Cd::MemberParams), 9, "section type rect/T/I/circular with dimension overrides, As top/bottom, stirrup Av/s, cover, design/check mode per member").sub(&["Concrete Member Parameters"]),
                             part("Column Section Data for Design", C::Concrete(Cd::MemberParams), 9, "Kx/Ky and l0 both axes, symmetric reinforcement option, section/rebar input per member"),
                             part("Beam Section Data for Checking", C::Concrete(Cd::MemberParams), 9, "given reinforcement checked (utilization ratios) with governing combination per check"),
@@ -1349,8 +1349,8 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Batch / Section",
                         &[
-                            todo("Perform Batch Design", 9),
-                            todo("Section for Design", 9),
+                            part("Perform Batch Design", C::X2(X2::BatchDesign), 9, "X2: serial run of every configured module, unconfigured listed not dropped, per-module partial kept, no overall verdict, outdated flagged by revision (partial)"),
+                            part("Section for Design", C::X2(X2::SectionForDesign), 9, "X2: section list with member usage and A/Iy/Iz/J/depth/width + CSV; module parameters stay in their own dialogs (partial)"),
                         ],
                     ),
                 ],
@@ -1406,16 +1406,16 @@ pub const TABS: &[NxTab] = &[
                             part("MCT Command Shell", C::Io(Io::MctShell), 9, "paste-and-execute MCT commands on the current model (same parser as MGT import, later records win, one undo step); boundary data survives via *APUS-* extension sections + FRAME-RLS spring values, and data the subset cannot carry is listed with an explicit confirm before execution (X1a stop-loss); partial subset"),
                             part("General Section Designer", C::SwitchModule(M::Section), 3, "basic parametric shapes only"),
                             part("Sectional Property Calculator", C::SwitchModule(M::Section), 3, "section builder with FEM warping / torsion (section-properties crate)"),
-                            todo("Tendon Profile Generator", 9),
-                            todo("Dynamic Report", 9),
+                            part("Tendon Profile Generator", C::Stage(St::TendonProfile), 9, "mapped to the Tendon Profile dialog (2-D profile along an element chain) and the PSC wizard tendon templates; partial: no batch profile generator across members/groups"),
+                            part("Dynamic Report", C::Report(Rp::Report), 9, "mapped to Calculation Report (static generated Markdown/HTML, recomputed on demand); partial: no live/dynamic-linked report, Civil NX dynamic semantics unverified"),
                             part("Seismic Data Generator", C::AnalysisRound(An::Lateral), 9, "GB 50011 equivalent lateral force generator (αmax/Tg/ζ editable, partial); no full seismic data generation"),
-                            todo("Convert Meta Files to DXF Files", 9),
-                            todo("Text Editor", 9),
-                            todo("Graphic Editor", 9),
-                            todo("Customize", 9),
-                            todo("API Settings", 9),
-                            todo("Connect", 9),
-                            todo("Plug-in", 9),
+                            todo("Convert Meta Files to DXF Files", 9).note("deferred / not planned (yan decision 2026-12-25): meta-file format has no sample and its semantics are unverified; kept as a placeholder so the ribbon shape matches Civil NX, revisit if a sample is supplied"),
+                            part("Text Editor", C::Io(Io::MctShell), 9, "mapped to the MCT Command Shell (model command text, one undo step, uncarried data confirmed before execution); partial: no general-purpose text editor (use the OS editor), and re-saving a Civil file in another encoding is unverified (GBK/UTF-8 auto-detected on read)"),
+                            part("Graphic Editor", C::Capture(Cap::Capture), 9, "mapped to Capture (viewport PNG with legend/title options, preset-view batch); partial: no image annotation or editing"),
+                            part("Customize", C::Preferences, 9, "mapped to Preferences (general / view / render / snap / units / AI / updates in one dialog); partial: shortcut rebinding and Ribbon customisation not done"),
+                            part("API Settings", C::AiSettings, 9, "mapped to AI Settings (provider preset, base URL, model, masked key in the local settings file only); partial: no general API/plug-in settings, key plaintext in local settings (no OS keychain yet)"),
+                            part("Connect", C::Io(Io::ImportMgt), 9, "mapped to Import/Export file interchange (MGT/MCT, DXF, CSV/TSV, IFC); partial: no live connection or IPC to other software"),
+                            todo("Plug-in", 9).note("deferred / not planned (yan decision 2026-12-25): no plug-in infrastructure; extension is via templates and the MCT/AI command schema (preview-confirm, one undo step), never in-process native DLL plug-ins; kept as a placeholder so the ribbon shape matches Civil NX"),
                         ],
                     ),
                     panel(

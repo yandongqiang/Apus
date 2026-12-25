@@ -89,6 +89,7 @@ pub mod ucs;
 pub mod units;
 pub mod views;
 pub mod wizards;
+pub mod x2cheap;
 pub mod zup;
 
 /// UI language and string table (crate `nx-i18n`).

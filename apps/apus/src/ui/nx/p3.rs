@@ -18,8 +18,7 @@ use apus::app_state::AppMessage;
 use apus::edit_model::{EditModel, MemberId};
 use apus::properties::{
     self as props, DbFamily, JMethod, MaterialId, MaterialProp, MaterialType, PscKind, PscParams,
-    SectionId, SectionShape, SectionValues, TimeDependentPlaceholder, UserShape, ValueSection,
-    Variation,
+    SectionId, SectionShape, SectionValues, UserShape, ValueSection, Variation,
 };
 use apus::units::{Quantity, UnitSystem};
 
@@ -964,34 +963,17 @@ fn material_window(app: &mut ViewportApp, ctx: &egui::Context) {
                     ui.end_row();
                 });
             });
-            ui.separator();
-            let mut td = d.prop.time_dependent.is_some();
-            ui.checkbox(&mut td, tr("Time Dependent Material (creep / shrinkage) — placeholder"));
-            if td && d.prop.time_dependent.is_none() {
-                d.prop.time_dependent = Some(TimeDependentPlaceholder {
-                    model: "JTG 3362-2018".into(),
-                    humidity: 70.0,
-                    shrinkage_age: 3.0,
-                });
-            } else if !td {
-                d.prop.time_dependent = None;
-            }
-            if let Some(t) = d.prop.time_dependent.as_mut() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Code"));
-                    egui::ComboBox::from_id_salt("p3_td_code").selected_text(trs(t.model.clone())).show_ui(ui, |ui| {
-                        for c in ["JTG 3362-2018", "CEB-FIP 1990", "CEB-FIP 2010", "ACI 209"] {
-                            ui.selectable_value(&mut t.model, c.to_string(), trs(c));
-                        }
-                    });
-                    ui.label(tr("RH (%)"));
-                    ui.add(egui::DragValue::new(&mut t.humidity).range(20.0..=100.0));
-                    ui.label(tr("t_s (day)"));
-                    ui.add(egui::DragValue::new(&mut t.shrinkage_age).range(0.0..=365.0));
-                });
-                ui.label(
-                    theme::small(tr("Stored with the material; used by the construction-stage / creep phase (not yet implemented)."))
-                        .color(ui.visuals().weak_text_color()),
+            // X2: the old "Time Dependent Material — placeholder"
+            // flag here was stored but never read by any solver; the
+            // real creep/shrinkage input is the construction-stage
+            // Time Dependent Material.  The dead controls are gone;
+            // a legacy value loaded from an old project is flagged
+            // (and no longer saved) instead of silently kept.
+            if d.prop.time_dependent.is_some() {
+                ui.separator();
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    tr("This material carries a legacy Time Dependent Material placeholder that was never used by the solver; it is ignored and will not be saved. Define creep/shrinkage in the construction-stage Time Dependent Material instead."),
                 );
             }
             ui.separator();

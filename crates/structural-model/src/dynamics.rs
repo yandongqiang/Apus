@@ -757,6 +757,20 @@ pub struct DynamicResults {
     pub mass_summary: [f64; 3],
 }
 
+/// Per-mode nodal RS response (X2 Nodal Results of RS): signed
+/// displacements / reactions of one mode in one excited direction,
+/// retained from the solver instead of discarded.  The combined
+/// result remains all-absolute modal-combination magnitudes.
+#[derive(Debug, Clone)]
+pub struct RsModeNodal {
+    /// Excited direction 0/1/2 = X/Y/Z.
+    pub dir: usize,
+    /// Mode index (0-based).
+    pub mode: usize,
+    pub displacements: Vec<f64>,
+    pub reactions: Vec<f64>,
+}
+
 /// One RS load case's combined result.
 #[derive(Debug, Clone)]
 pub struct SpectrumResult {
@@ -765,6 +779,8 @@ pub struct SpectrumResult {
     pub result: FrameAnalysisResult3D,
     /// Sa (m/s², scaled) per mode, per excited direction.
     pub sa: Vec<f64>,
+    /// Per-mode nodal responses (signed), direction-major.
+    pub per_mode: Vec<RsModeNodal>,
 }
 
 impl EditModel {
@@ -964,6 +980,7 @@ impl EditModel {
                     .ok_or("missing spectrum function")?;
                 let mut dir_res: Vec<FrameAnalysisResult3D> = Vec::new();
                 let mut sa_all = Vec::new();
+                let mut per_mode: Vec<RsModeNodal> = Vec::new();
                 for d in 0..3 {
                     if r.dirs[d] == 0.0 {
                         continue;
@@ -975,7 +992,7 @@ impl EditModel {
                         .collect();
                     let mut dir = [0.0; 3];
                     dir[d] = 1.0;
-                    let (res, _) = response_spectrum(
+                    let (res, mode_res) = response_spectrum(
                         &solver,
                         &modal,
                         &sa,
@@ -985,6 +1002,14 @@ impl EditModel {
                     )
                     .map_err(|e| trf!("response spectrum '{}': {e}", "反应谱“{}”：{e}", r.name))?;
                     sa_all.extend(sa);
+                    for (mode, mr) in mode_res.iter().enumerate() {
+                        per_mode.push(RsModeNodal {
+                            dir: d,
+                            mode,
+                            displacements: mr.displacements.clone(),
+                            reactions: mr.reactions.clone(),
+                        });
+                    }
                     dir_res.push(res);
                 }
                 let result = combine_directions(&dir_res, r.dir_combination);
@@ -993,6 +1018,7 @@ impl EditModel {
                     name: r.name.clone(),
                     result,
                     sa: sa_all,
+                    per_mode,
                 });
             }
             out.modal = Some(modal);
@@ -1377,6 +1403,33 @@ mod demo_frame_tests {
             .map(|i| d.spectrum[0].result.reactions[6 * i])
             .sum();
         assert!(vb > 0.0);
+        // X2: per-mode results are retained (one per mode, signed)
+        // and the CQC/SRSS combined value is bounded by Σ|per-mode|
+        // and ≥ every |per-mode| at the governing dof (all-absolute).
+        let sp = &d.spectrum[0];
+        assert_eq!(sp.per_mode.len(), 12);
+        assert!(sp.per_mode.iter().all(|m| m.dir == 0));
+        let nn = p.model.as_ref().unwrap().nodes().len();
+        let (gi, _) = (0..nn * 6)
+            .map(|i| (i, sp.result.displacements[i].abs()))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        let comb = sp.result.displacements[gi];
+        assert!(comb >= 0.0, "combined RS values are magnitudes");
+        let abs_sum: f64 = sp.per_mode.iter().map(|m| m.displacements[gi].abs()).sum();
+        assert!(comb <= abs_sum * (1.0 + 1e-9) + 1e-15);
+        assert!(sp.per_mode.iter().any(|m| m.displacements[gi] != 0.0));
+        let ids: Vec<u32> = p
+            .model
+            .as_ref()
+            .unwrap()
+            .nodes()
+            .iter()
+            .map(|n| n.id.0)
+            .collect();
+        let rows = crate::x2cheap::rs_nodal_rows(sp, &ids);
+        assert_eq!(rows.len(), 12 * nn + nn);
+        assert_eq!(rows.iter().filter(|r| r.mode.is_none()).count(), nn);
         p.set_active_dynamic(crate::app_state::ActiveResult::Mode, 0);
         assert!(p.analysis_result().is_some());
     }

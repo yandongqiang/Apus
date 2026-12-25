@@ -120,15 +120,196 @@ pub struct AnalysisDraft {
     pub message: Option<String>,
 }
 
+/// Which analysis-round result slot an output belongs to (X2:
+/// results used to share one slot, so running a time history
+/// silently overwrote the pushover curve, and consumers discarded
+/// the stored revision, so curves stayed viewable/exportable after
+/// the model changed — 静默坑 2 of the post-V1 scope check).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalysisOutputKind {
+    TimeHistory,
+    NonlinearTimeHistory,
+    Harmonic,
+    Pushover,
+    Nonlinear,
+    Optimize,
+}
+
+impl AnalysisOutputKind {
+    pub const ALL: [AnalysisOutputKind; 6] = [
+        AnalysisOutputKind::TimeHistory,
+        AnalysisOutputKind::NonlinearTimeHistory,
+        AnalysisOutputKind::Harmonic,
+        AnalysisOutputKind::Pushover,
+        AnalysisOutputKind::Nonlinear,
+        AnalysisOutputKind::Optimize,
+    ];
+
+    pub fn of(output: &AnalysisRoundOutput) -> Self {
+        match output {
+            AnalysisRoundOutput::TimeHistory { .. } => AnalysisOutputKind::TimeHistory,
+            AnalysisRoundOutput::NonlinearTimeHistory { .. } => {
+                AnalysisOutputKind::NonlinearTimeHistory
+            }
+            AnalysisRoundOutput::Harmonic { .. } => AnalysisOutputKind::Harmonic,
+            AnalysisRoundOutput::Pushover { .. } => AnalysisOutputKind::Pushover,
+            AnalysisRoundOutput::Nonlinear { .. } => AnalysisOutputKind::Nonlinear,
+            AnalysisRoundOutput::Optimize { .. } => AnalysisOutputKind::Optimize,
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            AnalysisOutputKind::TimeHistory => 0,
+            AnalysisOutputKind::NonlinearTimeHistory => 1,
+            AnalysisOutputKind::Harmonic => 2,
+            AnalysisOutputKind::Pushover => 3,
+            AnalysisOutputKind::Nonlinear => 4,
+            AnalysisOutputKind::Optimize => 5,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AnalysisOutputKind::TimeHistory => "Time History Analysis",
+            AnalysisOutputKind::NonlinearTimeHistory => "Nonlinear Time History",
+            AnalysisOutputKind::Harmonic => "Harmonic Response",
+            AnalysisOutputKind::Pushover => "Pushover Analysis",
+            AnalysisOutputKind::Nonlinear => "Nonlinear (Hinge/Gap/Arc-Length)",
+            AnalysisOutputKind::Optimize => "Section Optimization",
+        }
+    }
+}
+
+/// Result slots a tool dialog displays / exports.  The time-history
+/// dialog and the spectrum view accept either the linear or the
+/// nonlinear time-history run (whichever ran last); every other
+/// tool reads exactly its own slot.
+fn tool_kinds(tool: AnalysisTool) -> &'static [AnalysisOutputKind] {
+    use AnalysisOutputKind as K;
+    match tool {
+        AnalysisTool::TimeHistory | AnalysisTool::Spectrum => {
+            &[K::TimeHistory, K::NonlinearTimeHistory]
+        }
+        AnalysisTool::Hysteresis => &[K::NonlinearTimeHistory],
+        AnalysisTool::Harmonic => &[K::Harmonic],
+        AnalysisTool::Pushover => &[K::Pushover],
+        AnalysisTool::Nonlinear => &[K::Nonlinear],
+        AnalysisTool::SectionOptimize => &[K::Optimize],
+        _ => &[],
+    }
+}
+
 #[derive(Default)]
 pub struct AnalysisState {
     pub draft: Option<AnalysisDraft>,
-    pub output: Option<(u64, AnalysisRoundOutput)>,
+    /// One slot per analysis type: `(model revision, store
+    /// sequence, output)`.  A slot is only *current* while its
+    /// revision equals the model's; after any model edit the old
+    /// result is stale — hidden from dialogs/animation and blocked
+    /// from export/apply, with an explicit outdated indication
+    /// (same revision-filter pattern as the design modules).
+    outputs: [Option<(u64, u64, AnalysisRoundOutput)>; 6],
+    output_seq: u64,
     pub request: Option<AnalysisRequest>,
     pub pin_right: bool,
     /// PP2a FFT / floor-spectrum cache (the dialog clones the output
     /// every frame, so the spectrum is computed once per key).
     pub spectrum_cache: Option<SpectrumCache>,
+}
+
+impl AnalysisState {
+    /// Store a finished run in its own slot; other types' results
+    /// are kept (no single-slot overwrite).
+    pub fn store_output(&mut self, revision: u64, output: AnalysisRoundOutput) {
+        self.output_seq += 1;
+        let kind = AnalysisOutputKind::of(&output);
+        self.outputs[kind.index()] = Some((revision, self.output_seq, output));
+    }
+
+    /// The slot's output, but only while it matches the current
+    /// model `revision` (`None` revision = no model = stale).
+    pub fn current_output(
+        &self,
+        kind: AnalysisOutputKind,
+        revision: Option<u64>,
+    ) -> Option<&AnalysisRoundOutput> {
+        self.outputs[kind.index()]
+            .as_ref()
+            .filter(|(rev, _, _)| Some(*rev) == revision)
+            .map(|(_, _, o)| o)
+    }
+
+    /// A result exists for `kind` but was run on another revision.
+    pub fn is_stale(&self, kind: AnalysisOutputKind, revision: Option<u64>) -> bool {
+        self.outputs[kind.index()]
+            .as_ref()
+            .is_some_and(|(rev, _, _)| Some(*rev) != revision)
+    }
+
+    /// Latest current time-history-family output (linear or
+    /// nonlinear, by store sequence), for the TH dialog, spectrum
+    /// view and CSV export.
+    pub fn current_time_history(&self, revision: Option<u64>) -> Option<&AnalysisRoundOutput> {
+        [
+            AnalysisOutputKind::TimeHistory,
+            AnalysisOutputKind::NonlinearTimeHistory,
+        ]
+        .into_iter()
+        .filter_map(|k| self.outputs[k.index()].as_ref())
+        .filter(|(rev, _, _)| Some(*rev) == revision)
+        .max_by_key(|(_, seq, _)| *seq)
+        .map(|(_, _, o)| o)
+    }
+
+    /// Current output a tool dialog should show (cloned by callers
+    /// that render from it), or `None` when absent/stale.
+    fn tool_output(
+        &self,
+        tool: AnalysisTool,
+        revision: Option<u64>,
+    ) -> Option<&AnalysisRoundOutput> {
+        match tool {
+            AnalysisTool::TimeHistory | AnalysisTool::Spectrum => {
+                self.current_time_history(revision)
+            }
+            _ => tool_kinds(tool)
+                .first()
+                .and_then(|&k| self.current_output(k, revision)),
+        }
+    }
+
+    /// Stale kinds behind `tool` when it has no current output —
+    /// drives the "results outdated" banner / export block.  (A
+    /// stale sibling slot next to a current one stays silent: the
+    /// curve on screen is current.)
+    fn stale_tool_kinds(
+        &self,
+        tool: AnalysisTool,
+        revision: Option<u64>,
+    ) -> Vec<AnalysisOutputKind> {
+        if self.tool_output(tool, revision).is_some() {
+            return Vec::new();
+        }
+        tool_kinds(tool)
+            .iter()
+            .copied()
+            .filter(|&k| self.is_stale(k, revision))
+            .collect()
+    }
+}
+
+/// Bilingual "results outdated" message naming the stale kinds.
+fn outdated_message(kinds: &[AnalysisOutputKind]) -> String {
+    let names = kinds
+        .iter()
+        .map(|k| trs(k.label()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    trf!(
+        "Results outdated: {names} — the model changed after that run; the old result is hidden and export is blocked. Run the analysis again.",
+        "结果已过期：{names}——运行后模型已修改；旧结果已隐藏且禁止导出，请重新运行分析。"
+    )
 }
 
 /// Cached PP2a spectrum view of one time-history output.
@@ -595,7 +776,11 @@ fn compute_spectrum_cache(
         FftOptions, ThChannel, ThHistories, amplitude_spectrum, peak_stats, period_grid,
         sdof_response_spectrum,
     };
-    let (_, output) = app.analysis_round.output.as_ref()?;
+    // X2 staleness: only a current-revision time-history result
+    // feeds the spectrum; a stale one yields no cache (the dialog
+    // shows the outdated banner instead).
+    let revision = app.project.model.as_ref().map(|m| m.revision());
+    let output = app.analysis_round.current_time_history(revision)?;
     let (hist, node, dir) = match output {
         AnalysisRoundOutput::TimeHistory {
             result, node, dir, ..
@@ -710,20 +895,23 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 .collect()
         })
         .unwrap_or_default();
-    let output = app.analysis_round.output.as_ref().map(|(_, o)| o.clone());
-    // PP2a spectrum cache: keyed by output revision + channel +
+    // X2 staleness + split slots: the dialog only ever sees its own
+    // tool's current-revision result; a stale slot hides the curve
+    // and raises the outdated banner below.
+    let revision = app.project.model.as_ref().map(|m| m.revision());
+    let output = app.analysis_round.tool_output(d.tool, revision).cloned();
+    let stale_kinds = app.analysis_round.stale_tool_kinds(d.tool, revision);
+    // PP2a spectrum cache: keyed by model revision + channel +
     // FFT / floor-spectrum settings, so the FFT runs once per change
-    // instead of every frame.
+    // instead of every frame.  The model revision is in the key so
+    // an edit invalidates a cached spectrum of the now-stale run.
     let spectrum_view: Option<SpectrumCache> = if d.tool == AnalysisTool::Spectrum {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
         let th = &d.data.th;
         let mut h = DefaultHasher::new();
-        app.analysis_round
-            .output
-            .as_ref()
-            .map(|(rev, _)| *rev)
-            .hash(&mut h);
+        revision.hash(&mut h);
+        app.analysis_round.output_seq.hash(&mut h);
         th.fft_channel.hash(&mut h);
         th.fft_hann.hash(&mut h);
         th.fft_demean.hash(&mut h);
@@ -824,6 +1012,13 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
         |ui| {
             ui.set_max_width(theme::DIALOG_WIDTH_STANDARD);
             let lw = theme::form_label_width(ui);
+            if !stale_kinds.is_empty() {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("⚠ {}", outdated_message(&stale_kinds)),
+                );
+                ui.separator();
+            }
             match d.tool {
                 AnalysisTool::TimeHistory => {
                     theme::section_anchor(
@@ -928,6 +1123,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             result.peak_disp,
                             result.peak_time
                         )));
+                        for w in &result.warnings {
+                            ui.colored_label(ui.visuals().warn_fg_color, w);
+                        }
                     }
                 }
                 AnalysisTool::Spectrum => {
@@ -1148,7 +1346,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         &["analysis.pushover.global"],
                     );
                     ui.label(theme::small(tr(
-                        "Displacement-controlled lumped-hinge pushover: bilinear hinge backbone (θy, My) → (θu, Mu) at every member end, gravity preload, mass×height or uniform pattern, capacity curve + ATC-40 style performance point. Backbone defaults are partial (no verified FEMA 356 table); frame members only.",
+                        "Displacement-controlled lumped-hinge pushover: bilinear hinge backbone (θy, My) → (θu, Mu) at every member end (or only at the Nonlinear dialog's assigned hinges, see below), gravity preload, mass×height or uniform pattern, capacity curve + ATC-40 style performance point. Backbone and capacity-spectrum defaults are partial (no verified FEMA 356 table); frame members only.",
                     )));
                     let s = &mut d.data.pushover;
                     ui.horizontal_wrapped(|ui| {
@@ -1195,6 +1393,13 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         &mut s.use_fibre,
                         tr("Fibre elements (section from Fibre Section dialog)"),
                     );
+                    ui.checkbox(
+                        &mut s.use_nonlinear_hinges,
+                        tr("Use Nonlinear hinge assignments (selected members)"),
+                    );
+                    ui.label(theme::small(tr(
+                        "When on and the Nonlinear dialog hinge assignment is 'Selected members', pushover hinges only at the assigned ends/axes with the Nonlinear backbone (the My/Mu/θy/θu above then do not apply). When off, every member end hinges and the assignment is ignored (warned in the result).",
+                    )));
                     theme::section_anchor(
                         ui,
                         "Perform Pushover Analysis(All)",
@@ -1202,6 +1407,24 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     );
                     theme::num_range_row(ui, lw, "Demand Ca (partial)", &mut s.demand_ca, 0.0..=2.0);
                     theme::num_range_row(ui, lw, "Demand Cv (partial)", &mut s.demand_cv, 0.0..=2.0);
+                    theme::num_range_row(
+                        ui,
+                        lw,
+                        "Capacity Γ·φ_roof (partial, default 1.3)",
+                        &mut s.capacity_gamma_phi,
+                        0.01..=10.0,
+                    );
+                    theme::num_range_row(
+                        ui,
+                        lw,
+                        "Capacity α (partial, default 0.8)",
+                        &mut s.capacity_alpha,
+                        0.01..=2.0,
+                    );
+                    if ui.button(tr("Reset capacity coefficients")).clicked() {
+                        s.capacity_gamma_phi = 1.3;
+                        s.capacity_alpha = 0.8;
+                    }
                     theme::section_anchor(
                         ui,
                         "Pushover Curve",
@@ -1220,6 +1443,12 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     {
                         plot(ui, &result.curve, None, None, "Δ (m)", "V (N)");
                         plot(ui, capacity, Some(demand), *performance, "Sd (m)", "Sa (g)");
+                        ui.label(theme::small(trf!(
+                            "Capacity spectrum: Sd = Δ/(Γ·φ), Sa = V/(α·W) with Γ·φ = {:.3}, α = {:.3} (partial)",
+                            "能力谱：Sd = Δ/(Γ·φ)，Sa = V/(α·W)，其中 Γ·φ = {:.3}，α = {:.3}（partial）",
+                            result.capacity_gamma_phi,
+                            result.capacity_alpha
+                        )));
                         ui.label(theme::small(trf!(
                             "{} hinges, peak base shear {:.1} kN{}",
                             "{} 个铰，峰值基底剪力 {:.1} kN{}",
@@ -1338,6 +1567,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         ui.radio_value(&mut s.hinge_mode, 0, tr("All member ends"));
                         ui.radio_value(&mut s.hinge_mode, 1, tr("Selected members"));
                     });
+                    ui.label(theme::small(tr(
+                        "Pushover also uses this assignment (selected members + the backbone above) unless 'Use Nonlinear hinge assignments' is turned off in the Pushover dialog.",
+                    )));
                     if s.hinge_mode == 1 {
                         let mut remove_hinge: Option<usize> = None;
                         for (i, a) in s.assignments.iter_mut().enumerate() {
@@ -1982,8 +2214,14 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
         }
     }
     if apply_opt {
-        match &app.analysis_round.output {
-            Some((_, AnalysisRoundOutput::Optimize { proposal })) => {
+        // X2: never apply a proposal computed on an older revision
+        // to the edited model.
+        let revision = app.project.model.as_ref().map(|m| m.revision());
+        match app
+            .analysis_round
+            .current_output(AnalysisOutputKind::Optimize, revision)
+        {
+            Some(AnalysisRoundOutput::Optimize { proposal }) => {
                 let proposal = (**proposal).clone();
                 if let Some(mut model) = app.project.model.clone() {
                     match apply_proposal(&mut model, &proposal) {
@@ -2002,14 +2240,26 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 }
             }
             _ => {
-                d.error = Some(tr("No optimisation proposal — run first").to_string());
+                let stale = app
+                    .analysis_round
+                    .stale_tool_kinds(AnalysisTool::SectionOptimize, revision);
+                d.error = Some(if stale.is_empty() {
+                    tr("No optimisation proposal — run first").to_string()
+                } else {
+                    outdated_message(&stale)
+                });
             }
         }
     }
     if export_csv {
+        // X2: export reads only this tool's current-revision slot;
+        // a stale result is blocked with the outdated message
+        // instead of silently writing the old curve.
+        let revision = app.project.model.as_ref().map(|m| m.revision());
+        let current = app.analysis_round.tool_output(d.tool, revision);
         let text = if d.tool == AnalysisTool::Hysteresis {
-            match &app.analysis_round.output {
-                Some((_, AnalysisRoundOutput::NonlinearTimeHistory { output, .. }))
+            match current {
+                Some(AnalysisRoundOutput::NonlinearTimeHistory { output, .. })
                     if !output.hysteresis.is_empty() =>
                 {
                     Some(hysteresis_csv(output))
@@ -2017,30 +2267,27 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 _ => None,
             }
         } else if d.tool == AnalysisTool::Spectrum {
+            // The cache is keyed by model revision (above), so a
+            // stale run has no cache to export.
             app.analysis_round
                 .spectrum_cache
                 .as_ref()
+                .filter(|_| current.is_some())
                 .map(|c| c.csv.clone())
         } else {
-            match &app.analysis_round.output {
-                Some((
-                    _,
-                    AnalysisRoundOutput::TimeHistory {
-                        result, node, dir, ..
-                    },
-                )) => Some(th_csv(result, *node, *dir)),
-                Some((_, AnalysisRoundOutput::Harmonic { result, node, dir })) => {
+            match current {
+                Some(AnalysisRoundOutput::TimeHistory {
+                    result, node, dir, ..
+                }) => Some(th_csv(result, *node, *dir)),
+                Some(AnalysisRoundOutput::Harmonic { result, node, dir }) => {
                     Some(harmonic_csv(result, *node, *dir))
                 }
-                Some((_, AnalysisRoundOutput::Pushover { result, .. })) => {
-                    Some(pushover_csv(result))
-                }
-                Some((_, AnalysisRoundOutput::Nonlinear { output })) => Some(nonlinear_csv(output)),
-                Some((_, AnalysisRoundOutput::NonlinearTimeHistory { output, node, dir })) => {
+                Some(AnalysisRoundOutput::Pushover { result, .. }) => Some(pushover_csv(result)),
+                Some(AnalysisRoundOutput::Nonlinear { output }) => Some(nonlinear_csv(output)),
+                Some(AnalysisRoundOutput::NonlinearTimeHistory { output, node, dir }) => {
                     Some(nonlinear_th_csv(output, *node, *dir))
                 }
-                Some((_, AnalysisRoundOutput::Optimize { .. })) => None,
-                None => None,
+                Some(AnalysisRoundOutput::Optimize { .. }) | None => None,
             }
         };
         match text {
@@ -2057,13 +2304,22 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 Err(e) => d.error = Some(trf!("write failed: {e}", "写入失败：{e}")),
             },
             None => {
-                d.error = Some(tr("No analysis result — run the analysis").to_string());
+                let stale = app.analysis_round.stale_tool_kinds(d.tool, revision);
+                d.error = Some(if stale.is_empty() {
+                    tr("No analysis result — run the analysis").to_string()
+                } else {
+                    outdated_message(&stale)
+                });
             }
         }
     }
     if export_report {
-        let text = match &app.analysis_round.output {
-            Some((_, AnalysisRoundOutput::Nonlinear { output })) => {
+        let revision = app.project.model.as_ref().map(|m| m.revision());
+        let text = match app
+            .analysis_round
+            .current_output(AnalysisOutputKind::Nonlinear, revision)
+        {
+            Some(AnalysisRoundOutput::Nonlinear { output }) => {
                 Some(nonlinear_report(&output.settings, output))
             }
             _ => None,
@@ -2082,7 +2338,14 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 Err(e) => d.error = Some(trf!("write failed: {e}", "写入失败：{e}")),
             },
             None => {
-                d.error = Some(tr("No analysis result — run the analysis").to_string());
+                let stale = app
+                    .analysis_round
+                    .stale_tool_kinds(AnalysisTool::Nonlinear, revision);
+                d.error = Some(if stale.is_empty() {
+                    tr("No analysis result — run the analysis").to_string()
+                } else {
+                    outdated_message(&stale)
+                });
             }
         }
     }
@@ -2170,7 +2433,13 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
                 let _ = m.edit_loads(|l| l.analysis_round = d.data.clone());
             }
             if let Ok(out) = apus::analysis_round::run_time_history(&m, None) {
-                app.analysis_round.output = Some((m.revision(), out));
+                let rev = app
+                    .project
+                    .model
+                    .as_ref()
+                    .map(|m| m.revision())
+                    .unwrap_or_else(|| m.revision());
+                app.analysis_round.store_output(rev, out);
             }
         }
         return;
@@ -2182,12 +2451,12 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
         if let Some(model) = app.project.model.as_ref()
             && let Ok(out) = apus::nonlinear::run_nonlinear(model)
         {
-            app.analysis_round.output = Some((
+            app.analysis_round.store_output(
                 model.revision(),
                 AnalysisRoundOutput::Nonlinear {
                     output: Box::new(out),
                 },
-            ));
+            );
         }
         return;
     }
@@ -2233,7 +2502,13 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
                         })
                         .map_or(0, |(i, _)| i);
                 }
-                app.analysis_round.output = Some((m.revision(), out));
+                let rev = app
+                    .project
+                    .model
+                    .as_ref()
+                    .map(|m| m.revision())
+                    .unwrap_or_else(|| m.revision());
+                app.analysis_round.store_output(rev, out);
             }
         }
         return;
@@ -2250,7 +2525,13 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
                 let _ = m.edit_loads(|l| l.analysis_round = d.data.clone());
             }
             if let Ok(out) = apus::analysis_round::run_time_history(&m, None) {
-                app.analysis_round.output = Some((m.revision(), out));
+                let rev = app
+                    .project
+                    .model
+                    .as_ref()
+                    .map(|m| m.revision())
+                    .unwrap_or_else(|| m.revision());
+                app.analysis_round.store_output(rev, out);
             }
         }
         return;
@@ -2277,6 +2558,89 @@ mod tests {
         for t in AnalysisTool::ALL {
             assert!(!t.label().is_empty());
         }
+    }
+
+    fn th_output() -> AnalysisRoundOutput {
+        AnalysisRoundOutput::TimeHistory {
+            result: Box::default(),
+            node: 0,
+            dir: 0,
+            method: 0,
+        }
+    }
+
+    fn pushover_output() -> AnalysisRoundOutput {
+        AnalysisRoundOutput::Pushover {
+            result: Box::default(),
+            capacity: Vec::new(),
+            demand: Vec::new(),
+            performance: None,
+        }
+    }
+
+    /// X2 静默坑 2: split slots — running a time history must not
+    /// overwrite the pushover result (and vice versa).
+    #[test]
+    fn split_slots_do_not_overwrite_each_other() {
+        let mut st = AnalysisState::default();
+        st.store_output(7, pushover_output());
+        st.store_output(7, th_output());
+        assert!(matches!(
+            st.current_output(AnalysisOutputKind::Pushover, Some(7)),
+            Some(AnalysisRoundOutput::Pushover { .. })
+        ));
+        assert!(matches!(
+            st.current_output(AnalysisOutputKind::TimeHistory, Some(7)),
+            Some(AnalysisRoundOutput::TimeHistory { .. })
+        ));
+        // Re-running one type replaces only its own slot.
+        st.store_output(8, th_output());
+        assert!(
+            st.current_output(AnalysisOutputKind::TimeHistory, Some(8))
+                .is_some()
+        );
+        assert!(st.is_stale(AnalysisOutputKind::Pushover, Some(8)));
+    }
+
+    /// X2 静默坑 2: after a model edit (revision moves) every
+    /// consumer-facing accessor hides the old result and reports it
+    /// stale, so dialogs/animation/export cannot silently use it.
+    #[test]
+    fn stale_results_are_hidden_and_flagged() {
+        let mut st = AnalysisState::default();
+        st.store_output(3, pushover_output());
+        st.store_output(3, th_output());
+        // Current revision: visible, not stale.
+        assert!(st.tool_output(AnalysisTool::Pushover, Some(3)).is_some());
+        assert!(st.current_time_history(Some(3)).is_some());
+        assert!(
+            st.stale_tool_kinds(AnalysisTool::Pushover, Some(3))
+                .is_empty()
+        );
+        // Model edited: hidden everywhere, flagged stale.
+        assert!(st.tool_output(AnalysisTool::Pushover, Some(4)).is_none());
+        assert!(st.current_time_history(Some(4)).is_none());
+        assert!(st.is_stale(AnalysisOutputKind::Pushover, Some(4)));
+        assert_eq!(
+            st.stale_tool_kinds(AnalysisTool::Pushover, Some(4)),
+            vec![AnalysisOutputKind::Pushover]
+        );
+        assert_eq!(
+            st.stale_tool_kinds(AnalysisTool::TimeHistory, Some(4)),
+            vec![AnalysisOutputKind::TimeHistory]
+        );
+        // No model at all counts as stale, never current.
+        assert!(st.tool_output(AnalysisTool::Pushover, None).is_none());
+        assert!(st.is_stale(AnalysisOutputKind::Pushover, None));
+        // A kind never run is neither current nor stale.
+        assert!(!st.is_stale(AnalysisOutputKind::Harmonic, Some(4)));
+        assert!(
+            st.stale_tool_kinds(AnalysisTool::Harmonic, Some(4))
+                .is_empty()
+        );
+        // Outdated message names the kind (either language).
+        let msg = outdated_message(&[AnalysisOutputKind::Pushover]);
+        assert!(msg.contains("Pushover") || msg.contains("过期"), "{msg}");
     }
 
     /// Every literal passed to `tr` here, and every tool label, has a

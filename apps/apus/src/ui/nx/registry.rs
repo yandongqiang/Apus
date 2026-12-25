@@ -544,6 +544,11 @@ pub const DEEP_LINK_ANCHORS: &[DeepLinkAnchor] = &[
     ),
     anchor!(
         C::AnalysisRound(An::Nonlinear),
+        "Inel. Control Data",
+        "analysis.nonlinear.control"
+    ),
+    anchor!(
+        C::AnalysisRound(An::Nonlinear),
         "Assign Pushover Hinge Properties",
         "analysis.nonlinear.hinge_assignment"
     ),
@@ -931,6 +936,7 @@ use super::steel::SteelTool as Sd;
 use super::steel_intl::SteelIntlTool as Si;
 use super::storey::StoreyTool as Sy;
 use super::timber::TimberTool as Td;
+use super::x2cheap::X2Tool as X2;
 use Command as C;
 use WorkModule as M;
 use apus::model::PresetModel;
@@ -1027,13 +1033,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 365 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 365);
+        // All 384 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 384);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/365");
+        println!("commands with a Ribbon location: {located}/384");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1063,6 +1069,10 @@ mod tests {
     /// commands, adding two multi-label commands (55 / 102).
     /// V1b: Transparency shares DisplaySettings (Inspector Display
     /// group) with Display: 56 / 103.
+    /// X2 Apps labelling maps 7 labels onto existing commands;
+    /// four were single-label (Report, MctShell, Preferences,
+    /// AiSettings) and become multi-label, the other three join
+    /// already-multi commands: 60 / 110.
     /// U3b anti-missing registration: every label of every head
     /// command is either anchored or an explicit banner partial
     /// (never both, never neither), the anchor key is actually
@@ -1079,10 +1089,10 @@ mod tests {
             .map(|&c| command_label_count(c))
             .filter(|&n| n >= 2)
             .collect();
-        assert_eq!(multi.len(), 56, "multi-label commands");
+        assert_eq!(multi.len(), 61, "multi-label commands");
         assert_eq!(
             multi.iter().map(|n| n - 1).sum::<usize>(),
-            103,
+            112,
             "redundant labels"
         );
         let dialog_src = [
@@ -1317,10 +1327,31 @@ mod tests {
         // V1b: Transparency todo -> partial; -> 152/282/139 (573),
         // commands 365 (no new command: it opens the Inspector
         // Display group like Display).
+        // X2 labelling (post-V1 scope check, 拍板点 6): Apps 7 todo
+        // -> partial mapped onto existing counterparts (Tendon
+        // Profile Generator / Dynamic Report / Text Editor /
+        // Graphic Editor / Customize / API Settings / Connect),
+        // Apps 2 (Convert Meta Files / Plug-in) and Design US 3
+        // (R / strength reduction RC / Special Provision
+        // 2.35.2(e)) stay Todo with deferred/not-planned notes;
+        // -> 152/289/132 (573), commands 365 (no new command).
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.
-        assert_eq!((d, p, t), (152, 282, 139), "registry status counts");
+        // Heat of Hydration / Railway notes re-verified still
+        // deferred/not planned (2026-12-21); Train Load Generator
+        // left as-is (railway boundary unconfirmed).
+        // X2 cheap entries: Redraw + Pushover Text todo -> done, 19
+        // todo -> partial (Inel. Control Data / Moment Curvature
+        // re-homed, Change Tendon Profile, Concurrent Reaction /
+        // Joint Force Group, Creep Coefficient, Main Control Data,
+        // Beam / Element Detail, Nodal Results of RS, Bridge Girder
+        // Diagrams, Time History Text, Fiber Section results,
+        // Pushover Increment Functions / Deformations / Hinge
+        // Table, General Design Table, Batch Design, Section for
+        // Design); -> 154/308/111 (573), commands 384 (+18 X2
+        // tools, +Redraw).
+        assert_eq!((d, p, t), (154, 308, 111), "registry status counts");
     }
 
     #[test]

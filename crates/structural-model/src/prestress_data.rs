@@ -481,6 +481,30 @@ impl Default for TendonProperty {
 }
 
 impl TendonProperty {
+    /// True when an external duct type is selected (Table 6.2.2
+    /// external steel tube / HDPE rows).
+    pub fn is_external_duct(&self) -> bool {
+        self.duct >= 5
+    }
+
+    /// X2 warning shown wherever an external duct is selected: the
+    /// tendon is still computed as an internal bonded tendon (the
+    /// μ/κ table row is used, but the profile follows the element
+    /// chain, friction uses the strand column not the unbonded
+    /// value, the σcon limit stays the internal 0.75·fpk instead of
+    /// the external 0.70·fpk, and there is no deviator / unbonded
+    /// behaviour).  `None` for internal ducts.
+    pub fn external_duct_warning(&self) -> Option<String> {
+        if !self.is_external_duct() {
+            return None;
+        }
+        Some(trf!(
+            "tendon property '{}': external duct selected, but the tendon is computed as an INTERNAL bonded tendon (partial) — profile follows the element chain, friction μ is the strand value (not the unbonded/external value), σcon limit stays 0.75·fpk (external limit is 0.70·fpk), no deviator or unbonded behaviour",
+            "钢束特性值“{}”：已选体外孔道，但钢束仍按体内有粘结束计算（partial）——线形沿单元链，摩擦 μ 取钢绞线值（非无粘结/体外值），σcon 限值仍为 0.75·fpk（体外限值为 0.70·fpk），无转向块与无粘结行为",
+            self.name
+        ))
+    }
+
     /// Table 6.2.2 μ, κ of the duct type.
     pub fn table_friction(&self) -> FrictionCoefficients {
         let d = DuctType::ALL[(self.duct as usize).min(6)];
@@ -1111,4 +1135,103 @@ fn permanent_forces(model: &EditModel, cs: &ConstructionData) -> Result<Vec<[f64
         }
     }
     Ok(sum)
+}
+
+/// X2 *Change Tendon Profile* (batch transform; Civil NX semantics
+/// unverified — partial): apply `e' = e_scale·e + e_offset` and
+/// `x' = x + x_shift` to every profile point of the named profiles
+/// (empty `names` = all).  Atomic: any invalid result (non-finite,
+/// x < 0, x not strictly increasing) rejects the whole batch and
+/// leaves `data` untouched.  Returns the number of profiles changed.
+pub fn transform_tendon_profiles(
+    data: &mut TendonData,
+    names: &[String],
+    e_scale: f64,
+    e_offset: f64,
+    x_shift: f64,
+) -> Result<usize, String> {
+    if ![e_scale, e_offset, x_shift].iter().all(|v| v.is_finite()) {
+        return Err(trf!(
+            "tendon profile transform: values must be finite",
+            "钢束线形变换：数值必须为有限值"
+        ));
+    }
+    let mut next = data.clone();
+    let mut changed = 0usize;
+    for p in &mut next.profiles {
+        if !names.is_empty() && !names.iter().any(|n| n == &p.name) {
+            continue;
+        }
+        for pt in &mut p.points {
+            pt[0] += x_shift;
+            pt[1] = pt[1] * e_scale + e_offset;
+            if !pt.iter().all(|v| v.is_finite()) || pt[0] < 0.0 {
+                return Err(trf!(
+                    "tendon '{}': transformed point x = {:.3} is invalid (x must be ≥ 0) — batch rejected, nothing changed",
+                    "钢束“{}”：变换后点 x = {:.3} 无效（x 须 ≥ 0）——整批已拒绝，未做任何修改",
+                    p.name,
+                    pt[0]
+                ));
+            }
+        }
+        if p.points.windows(2).any(|w| w[1][0] <= w[0][0]) {
+            return Err(trf!(
+                "tendon '{}': profile x must strictly increase — batch rejected, nothing changed",
+                "钢束“{}”：线形 x 必须严格递增——整批已拒绝，未做任何修改",
+                p.name
+            ));
+        }
+        changed += 1;
+    }
+    if changed == 0 {
+        return Err(trf!(
+            "tendon profile transform: no profile selected",
+            "钢束线形变换：未选择任何钢束"
+        ));
+    }
+    *data = next;
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod x2_transform_tests {
+    use super::*;
+
+    #[test]
+    fn batch_transform_is_atomic() {
+        let mut data = TendonData::default();
+        data.profiles.push(TendonProfileDef {
+            name: "T1".into(),
+            points: vec![[0.0, 0.1], [5.0, -0.2], [10.0, 0.1]],
+            ..Default::default()
+        });
+        let n = transform_tendon_profiles(&mut data, &[], 2.0, 0.05, 0.5).unwrap();
+        assert_eq!(n, 1);
+        let pt = data.profiles[0].points[1];
+        assert!(
+            (pt[0] - 5.5).abs() < 1e-12 && (pt[1] + 0.35).abs() < 1e-12,
+            "{pt:?}"
+        );
+        // x_shift pushing x below 0 rejects and leaves data untouched.
+        let before = data.clone();
+        assert!(transform_tendon_profiles(&mut data, &[], 1.0, 0.0, -1.0).is_err());
+        assert_eq!(data, before);
+        assert!(transform_tendon_profiles(&mut data, &["nope".into()], 1.0, 0.0, 0.0).is_err());
+    }
+
+    /// X2: external duct selection warns that the tendon is computed
+    /// as internal; internal ducts stay quiet.
+    #[test]
+    fn external_duct_warns_computed_as_internal() {
+        let mut p = TendonProperty::default();
+        assert!(!p.is_external_duct());
+        assert!(p.external_duct_warning().is_none());
+        for duct in [5u8, 6] {
+            p.duct = duct;
+            assert!(p.is_external_duct());
+            let w = p.external_duct_warning().expect("external duct must warn");
+            assert!(w.contains("INTERNAL"), "{w}");
+            assert!(w.contains("0.70"), "{w}");
+        }
+    }
 }

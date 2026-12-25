@@ -153,16 +153,16 @@ fn analysis_line(name: String, r: &FrameAnalysisResult3D, node_ids: &[u32]) -> A
     }
 }
 
-type ModuleRun = Box<dyn FnOnce(&mut ViewportApp) -> Result<DesignLine, String>>;
+pub(super) type ModuleRun = Box<dyn FnOnce(&mut ViewportApp) -> Result<DesignLine, String>>;
 
 /// One design module slot: name, configured?, recompute closure.
-struct ModuleSlot {
-    name: &'static str,
-    configured: bool,
-    run: ModuleRun,
+pub(super) struct ModuleSlot {
+    pub(super) name: &'static str,
+    pub(super) configured: bool,
+    pub(super) run: ModuleRun,
 }
 
-fn design_slots(app: &ViewportApp) -> Vec<ModuleSlot> {
+pub(super) fn design_slots(app: &ViewportApp) -> Vec<ModuleSlot> {
     let Some(model) = app.project.model.as_ref() else {
         return Vec::new();
     };

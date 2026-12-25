@@ -31,13 +31,16 @@
   默认 8）、每视口独立相机/显示/结果选择（工况/组合/
   模态/阶段并排对比）、相机联动（默认关）、图例联动
   （默认开，手动范围优先）、布局保存/恢复（设置文件
-  `multiview` 键）、工作区预设四条。P3a 浮动窗口宿主
-  骨架：New Window/Close/Close All 真做（immediate 子
-  窗口、原生边框、共用上限 8）。partial：相机/图例联动、
-  Next/Previous 循环、布局持久化含浮动窗口 P3b；对话
+  `multiview` 键）、工作区预设四条。P3a+P3b 浮动窗口：
+  New Window/Close/Close All/Next/Previous 真做
+  （immediate 子窗口、原生边框、共用上限 8、Focus
+  抬升），相机/图例联动与结果回退含浮动，布局持久化
+  含浮动（additive `floating_views` 键、开机重开、
+  离屏救援、超上限截断+提示、Reset Layout 关浮动）；
+  Tile 降级映射 partial、Cascade 不做。partial：对话
   框/命令面板仍在主窗口；quick-edit/boundary 浮动内
   禁用；重绘耦合；主窗口最小化/跨屏 DPI/IME/glow 子
-  窗口待真机；多文档不做；PP4a 对比
+  窗口/多窗口 orbit 帧率待真机；多文档不做；PP4a 对比
   云图与 B1a 土压力云图跟随活动视口结果（所有视口同
   一云图）；隐藏集/剖切不随布局持久化；恢复的非活动
   视口相机不随打开模型自动 refit。

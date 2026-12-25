@@ -196,8 +196,12 @@ pub enum Command {
     SplitViewportDown,
     /// Close the active viewport (U4c2).
     CloseViewport,
-    /// Activate the next viewport (U4c2).
+    /// Activate the next viewport (U4c2; P3b cycle includes
+    /// floating windows — this is also Window Next).
     CycleViewport,
+    /// Activate the previous viewport (P3b Window Previous):
+    /// the same cycle in reverse, floating windows included.
+    CycleViewportPrev,
     /// New Window (P3a): copy the active viewport into a
     /// floating OS window and activate it.
     NewWindow,
@@ -383,7 +387,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 387] = [
+    pub const ALL: [Command; 388] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -460,6 +464,7 @@ impl Command {
         Command::SplitViewportDown,
         Command::CloseViewport,
         Command::CycleViewport,
+        Command::CycleViewportPrev,
         Command::NewWindow,
         Command::CloseWindow,
         Command::CloseAllWindows,
@@ -840,6 +845,7 @@ impl Command {
             Command::SplitViewportDown => "view.split_down".into(),
             Command::CloseViewport => "view.close_viewport".into(),
             Command::CycleViewport => "view.cycle_viewport".into(),
+            Command::CycleViewportPrev => "view.cycle_viewport_prev".into(),
             Command::NewWindow => "view.new_window".into(),
             Command::CloseWindow => "view.close_window".into(),
             Command::CloseAllWindows => "view.close_all_windows".into(),
@@ -983,6 +989,7 @@ impl Command {
             Command::SplitViewportDown => "Split Viewport Down".into(),
             Command::CloseViewport => "Close Viewport".into(),
             Command::CycleViewport => "Next Viewport".into(),
+            Command::CycleViewportPrev => "Previous Viewport".into(),
             Command::NewWindow => "New Window".into(),
             Command::CloseWindow => "Close Window".into(),
             Command::CloseAllWindows => "Close All".into(),
@@ -1114,6 +1121,7 @@ impl Command {
             | Command::SplitViewportDown
             | Command::CloseViewport
             | Command::CycleViewport
+            | Command::CycleViewportPrev
             | Command::NewWindow
             | Command::CloseWindow
             | Command::CloseAllWindows
@@ -1506,7 +1514,9 @@ impl ViewportApp {
                     (self.view_count() < 2).then_some("Only one viewport")
                 }
             }
-            Command::CycleViewport => (self.view_count() < 2).then_some("Only one viewport"),
+            Command::CycleViewport | Command::CycleViewportPrev => {
+                (self.total_view_count() < 2).then_some("Only one viewport")
+            }
             Command::AddMemberLoad => self
                 .selected
                 .primary()
@@ -1643,6 +1653,9 @@ impl ViewportApp {
             }
             Command::ResetLayout => {
                 self.dock.reset();
+                // P3b: reset also closes every floating window
+                // (active falls back to the tree first).
+                self.close_all_floating();
                 // U4c2: also back to a single viewport (the saved
                 // multi-viewport layout is cleared on persist).
                 self.set_view_layout(super::multiview::ViewLayout::Single);
@@ -1673,7 +1686,22 @@ impl ViewportApp {
             Command::CloseViewport => {
                 self.close_active_view();
             }
-            Command::CycleViewport => self.cycle_view(),
+            Command::CycleViewport => {
+                // P3b: Focus-raise the target when it is a
+                // floating window, so cycling brings it forward.
+                if let Some(target) = self.cycle_view()
+                    && let Some(id) = self.floating_viewport_id(target)
+                {
+                    ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+                }
+            }
+            Command::CycleViewportPrev => {
+                if let Some(target) = self.cycle_view_prev()
+                    && let Some(id) = self.floating_viewport_id(target)
+                {
+                    ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+                }
+            }
             Command::NewWindow => {
                 self.new_floating_window();
             }
@@ -1915,19 +1943,19 @@ mod tests {
     }
 
     /// GUI round G1: empty query opens with favourites then recent, every
-    /// command exactly once (387 reachable); unknown ids are skipped.
+    /// command exactly once (388 reachable); unknown ids are skipped.
     #[test]
     fn search_ranked_puts_favorites_then_recent_first() {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 387);
+        assert_eq!(out.len(), 388);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 387, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 388, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);

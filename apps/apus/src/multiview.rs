@@ -350,6 +350,108 @@ impl SavedMultiView {
     }
 }
 
+/// One persisted floating window (P3b, settings additive key
+/// `floating_views`): OS-window geometry plus a reference to its
+/// viewport state, which lives in [`SavedMultiView::views`] at
+/// `view_idx` (camera / display / result selection — one home for
+/// view state, no duplicated snapshot to drift).  `active` marks
+/// the floating window that was active at save time (the
+/// `multiview` key's own `active` stays a tree leaf, so its
+/// semantics are unchanged for older builds).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedFloatingView {
+    pub view_idx: usize,
+    /// Inner-window position in egui points (the builder /
+    /// `inner_rect` coordinate space); `None` = cascade from the
+    /// root window on reopen.
+    pub position: Option<[f32; 2]>,
+    /// Inner-window size in egui points.
+    pub size: [f32; 2],
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub active: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+impl Default for SavedFloatingView {
+    fn default() -> Self {
+        Self {
+            view_idx: 0,
+            position: None,
+            size: [800.0, 600.0],
+            active: false,
+        }
+    }
+}
+
+impl SavedFloatingView {
+    /// Smallest floating window the host allows (builder minimum).
+    pub const MIN_SIZE: [f32; 2] = [320.0, 240.0];
+    pub const MAX_SIZE: [f32; 2] = [16384.0, 16384.0];
+    /// Positions further out are corrupt, not a far monitor
+    /// (same bound as the root window's `WindowPrefs`).
+    pub const MAX_POSITION: f32 = 30_000.0;
+}
+
+/// Validate a restored `floating_views` list against the restored
+/// split tree (P3b).  `None` when the data is unusable
+/// (hand-edited file): the caller refuses the whole floating set
+/// with a hint instead of guessing — never a silent drop.
+/// Structural problems reject; sizes merely clamp to the host
+/// range.  Over-cap lists are *not* rejected here: the caller
+/// truncates to the GUI-editable `max_viewports` cap with a hint
+/// (the user may have lowered the cap since saving).
+pub fn sanitized_floating_views(
+    list: Vec<SavedFloatingView>,
+    tree: &SplitNode,
+    n_views: usize,
+) -> Option<Vec<SavedFloatingView>> {
+    if list.len() > 64 {
+        return None;
+    }
+    let leaves = tree.leaves();
+    let mut seen = std::collections::HashSet::new();
+    let mut active_seen = false;
+    let mut out = Vec::with_capacity(list.len());
+    for mut f in list {
+        if f.view_idx >= n_views || leaves.contains(&f.view_idx) || !seen.insert(f.view_idx) {
+            return None;
+        }
+        if f.active {
+            if active_seen {
+                return None;
+            }
+            active_seen = true;
+        }
+        if let Some([x, y]) = f.position
+            && !(x.is_finite()
+                && y.is_finite()
+                && x.abs() <= SavedFloatingView::MAX_POSITION
+                && y.abs() <= SavedFloatingView::MAX_POSITION)
+        {
+            return None;
+        }
+        if !f.size[0].is_finite() || !f.size[1].is_finite() {
+            return None;
+        }
+        f.size = [
+            f.size[0].clamp(
+                SavedFloatingView::MIN_SIZE[0],
+                SavedFloatingView::MAX_SIZE[0],
+            ),
+            f.size[1].clamp(
+                SavedFloatingView::MIN_SIZE[1],
+                SavedFloatingView::MAX_SIZE[1],
+            ),
+        ];
+        out.push(f);
+    }
+    Some(out)
+}
+
 fn default_shrink_coeff() -> f64 {
     crate::display::DEFAULT_SHRINK
 }
@@ -512,5 +614,49 @@ mod tests {
         .sanitized();
         assert_eq!(bad.plate_alpha, crate::display::ALPHA_RANGE.0);
         assert_eq!(bad.solid_alpha, 1.0);
+    }
+
+    /// P3b: `floating_views` validation — a well-formed list
+    /// round-trips (size clamped), structural damage (tree-leaf
+    /// collision, duplicate / out-of-range index, two actives,
+    /// non-finite geometry) rejects the whole set so the caller
+    /// can refuse it with a hint instead of guessing.
+    #[test]
+    fn saved_floating_views_validation() {
+        let tree = SplitNode::Leaf(0);
+        let good = vec![SavedFloatingView {
+            view_idx: 1,
+            position: Some([120.0, 90.0]),
+            size: [100.0, 700.0],
+            active: true,
+        }];
+        let back: Vec<SavedFloatingView> =
+            serde_json::from_str(&serde_json::to_string(&good).unwrap()).unwrap();
+        let clean = sanitized_floating_views(back, &tree, 2).expect("valid");
+        assert_eq!(clean[0].size, [320.0, 700.0], "size clamped to host min");
+        assert!(clean[0].active);
+        let entry = |view_idx: usize| SavedFloatingView {
+            view_idx,
+            ..Default::default()
+        };
+        // Tree-leaf collision / duplicate / out of range.
+        assert!(sanitized_floating_views(vec![entry(0)], &tree, 2).is_none());
+        assert!(sanitized_floating_views(vec![entry(1), entry(1)], &tree, 3).is_none());
+        assert!(sanitized_floating_views(vec![entry(5)], &tree, 2).is_none());
+        // Two actives.
+        let mut a = entry(1);
+        a.active = true;
+        let mut b = entry(2);
+        b.active = true;
+        assert!(sanitized_floating_views(vec![a, b], &tree, 3).is_none());
+        // Non-finite / implausible geometry.
+        let mut bad = entry(1);
+        bad.position = Some([f32::INFINITY, 0.0]);
+        assert!(sanitized_floating_views(vec![bad], &tree, 2).is_none());
+        let mut bad = entry(1);
+        bad.size = [f32::NAN, 600.0];
+        assert!(sanitized_floating_views(vec![bad], &tree, 2).is_none());
+        // Empty list is valid (old settings without the key).
+        assert_eq!(sanitized_floating_views(vec![], &tree, 1), Some(vec![]));
     }
 }

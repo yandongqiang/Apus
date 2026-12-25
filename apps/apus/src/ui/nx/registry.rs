@@ -1033,13 +1033,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 387 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 387);
+        // All 388 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 388);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/387");
+        println!("commands with a Ribbon location: {located}/388");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1082,6 +1082,10 @@ mod tests {
     /// occurrence).  U4b adds two shared commands (ViewOptions =
     /// Display Option + View Options; ProjectInformation =
     /// Project Information + Project Status): 53 / 100.
+    /// P3b: Next reuses CycleViewport (Next + Next Viewport),
+    /// Tile Horizontally / Vertically map onto ViewLayout(2) /
+    /// SplitViewportDown — three more multi-label commands:
+    /// 64 / 115.
     #[test]
     fn deep_link_head_labels_are_all_registered() {
         let multi: Vec<usize> = Command::ALL
@@ -1089,10 +1093,10 @@ mod tests {
             .map(|&c| command_label_count(c))
             .filter(|&n| n >= 2)
             .collect();
-        assert_eq!(multi.len(), 61, "multi-label commands");
+        assert_eq!(multi.len(), 64, "multi-label commands");
         assert_eq!(
             multi.iter().map(|n| n - 1).sum::<usize>(),
-            112,
+            115,
             "redundant labels"
         );
         let dialog_src = [
@@ -1357,7 +1361,14 @@ mod tests {
         // carry the P3b disposition, statuses unchanged);
         // -> 157/308/108 (573), commands 387 (+NewWindow /
         // +CloseWindow / +CloseAllWindows).
-        assert_eq!((d, p, t), (157, 308, 108), "registry status counts");
+        // P3b floating linkage + persistence: Window Next /
+        // Previous todo -> done (Next reuses CycleViewport
+        // extended over floating windows, Previous is the new
+        // CycleViewportPrev), Tile Horizontally / Vertically
+        // todo -> partial degraded mapping onto in-tree tiling,
+        // Cascade stays todo (not planned, P3 decision);
+        // -> 159/310/104 (573), commands 388.
+        assert_eq!((d, p, t), (159, 310, 104), "registry status counts");
     }
 
     #[test]

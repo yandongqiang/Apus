@@ -11,6 +11,37 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### P3b 浮动窗口联动与持久化（Window 面板）
+
+- **Next / Previous 真做**：Next 并入既有 Next Viewport
+  循环并扩域到树内叶子+浮动窗口（一个 Next 命令，不重复），
+  Previous 为同族新命令反向循环；目标在浮动窗口时
+  Focus 抬升。Tile Horizontally / Vertically 降级映射
+  partial 到树内平铺（双视口左右 / Split Down 上下），
+  真 OS 窗口平铺不做；Cascade 保留 todo 不做（OS 窗口
+  管理取代 MDI 层叠，egui 无显示器枚举无法钳制偏移）。
+- **联动含浮动**：相机联动、图例联动（并集色标）、结果
+  消失回退的遍历域从分裂树叶子扩到树内+浮动
+  （`all_view_indices`）；浮动视口所选结果被重算消除时
+  回退活动选择，不静默空白（回归测试覆盖）。单树叶+
+  浮动窗口时联动同样生效。
+- **布局持久化含浮动**：设置文件新增 additive
+  `floating_views` 键（每窗口位置/尺寸/活动标记，视口
+  状态存既有 `multiview` 键的 views，`multiview` 语义
+  不变），开机自动重开浮动窗口并恢复活动窗口；每窗口
+  离屏救援（G4 启发式，拔副屏后移回+提示）；保存数超
+  GUI 可编辑上限 `max_viewports` 时截断+提示，不静默
+  丢；旧设置无此键行为不变，无浮动窗口时不写键；非法
+  数据拒绝恢复+提示，不猜测。Reset Layout 同时关闭
+  全部浮动窗口。
+- partial：对话框/命令面板/表格仍在主窗口打开；
+  quick-edit/boundary 弹窗浮动内禁用+提示；immediate
+  重绘与主窗口耦合；主窗口最小化时子窗口行为、跨屏
+  DPI、IME、glow 子窗口、多窗口 orbit 帧率待 Windows
+  真机实测（清单已补）；Civil NX MDI 语义未核实。
+- 注册表 157/308/108 → 159/310/104（573），命令
+  387 → 388。
+
 ### P3a 浮动窗口宿主骨架（Window 面板）
 
 - **New Window / Close / Close All 真做**：复制活动视口

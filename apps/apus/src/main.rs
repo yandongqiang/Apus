@@ -84,9 +84,10 @@ struct ViewportApp {
     /// P3a floating windows: viewports living in their own OS
     /// window (egui immediate child viewport), separate from the
     /// split tree.  Each entry occupies a `views` index that is
-    /// not a tree leaf; `active_view` may point at one.  Linkage
-    /// traversal (camera / legend / result reconcile) and layout
-    /// persistence for floating views land in P3b (partial).
+    /// not a tree leaf; `active_view` may point at one.  P3b:
+    /// linkage traversal (camera / legend / result reconcile),
+    /// Next/Previous cycling and layout persistence (additive
+    /// `floating_views` key) all include floating views.
     floating_views: Vec<ui::multiview::FloatingView>,
     /// Monotonic GPU render-id allocator (P3a pitfall 5): ids are
     /// never reused, so a recycled `views` index can never read a

@@ -483,6 +483,12 @@ pub struct AppSettings {
     /// written only when more than one viewport is shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multiview: Option<crate::multiview::SavedMultiView>,
+    /// Floating windows (P3b): geometry + active mark per window,
+    /// viewport state referenced into `multiview.views`.  Additive:
+    /// absent (pre-P3b files) → no floating windows, behaviour
+    /// unchanged; written only when a floating window is open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floating_views: Vec<crate::multiview::SavedFloatingView>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -556,6 +562,7 @@ impl Default for AppSettings {
             autosave: Default::default(),
             show_unimplemented: false,
             multiview: None,
+            floating_views: Vec::new(),
         }
     }
 }
@@ -881,6 +888,7 @@ mod tests {
             autosave: Default::default(),
             show_unimplemented: false,
             multiview: None,
+            floating_views: Vec::new(),
         };
         save_settings(&path, &settings).unwrap();
         let (loaded, warning) = load_settings_or_default(&path);
@@ -898,6 +906,8 @@ mod tests {
         let old: AppSettings =
             serde_json::from_str(r#"{"dark_mode":true,"view":{"perspective":true}}"#).unwrap();
         assert!(old.multiview.is_none());
+        // P3b: pre-P3b files have no `floating_views` key either.
+        assert!(old.floating_views.is_empty());
         assert!(!old.view.camera_link);
         assert!(old.view.legend_link);
         assert_eq!(old.view.max_viewports, 8);
@@ -923,9 +933,24 @@ mod tests {
             ],
         });
         let json = serde_json::to_string(&settings).unwrap();
+        assert!(
+            !json.contains("floating_views"),
+            "no floating window writes no key"
+        );
         let back: AppSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, settings);
         assert!(back.multiview.unwrap().sanitized().is_some());
+        // P3b: the additive `floating_views` key round-trips.
+        settings.floating_views = vec![crate::multiview::SavedFloatingView {
+            view_idx: 1,
+            position: Some([140.0, 100.0]),
+            size: [760.0, 540.0],
+            active: true,
+        }];
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(json.contains("floating_views"));
+        let back: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
     }
 
     #[test]
@@ -1061,6 +1086,7 @@ mod tests {
             autosave: Default::default(),
             show_unimplemented: false,
             multiview: None,
+            floating_views: Vec::new(),
         };
         save_settings(&path, &settings).unwrap();
         let (loaded, warning) = load_settings_or_default(&path);
@@ -1233,6 +1259,7 @@ mod tests {
                 autosave: Default::default(),
                 show_unimplemented: false,
                 multiview: None,
+                floating_views: Vec::new(),
             },
         )
         .unwrap();
@@ -1409,6 +1436,7 @@ mod tests {
                 autosave: Default::default(),
                 show_unimplemented: false,
                 multiview: None,
+                floating_views: Vec::new(),
             },
         )
         .unwrap();

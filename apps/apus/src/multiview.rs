@@ -278,7 +278,7 @@ impl SplitNode {
     }
 }
 
-fn clamp_frac(f: f32, total: f32) -> f32 {
+pub fn clamp_frac(f: f32, total: f32) -> f32 {
     let lo = ((MIN_VIEW + SPLITTER) / total.max(1.0)).min(0.45);
     if f.is_finite() {
         f.clamp(lo, 1.0 - lo)
@@ -290,13 +290,15 @@ fn clamp_frac(f: f32, total: f32) -> f32 {
 /// Divide `rect` at `frac`, leaving a [`SPLITTER`] gap.
 pub fn split_rect(rect: egui::Rect, vertical: bool, frac: f32) -> (egui::Rect, egui::Rect) {
     if vertical {
-        let x = rect.min.x + (rect.width() - SPLITTER) * clamp_frac(frac, rect.width());
+        let usable = (rect.width() - SPLITTER).max(0.0);
+        let x = rect.min.x + usable * clamp_frac(frac, rect.width());
         (
             egui::Rect::from_min_max(rect.min, egui::pos2(x, rect.max.y)),
             egui::Rect::from_min_max(egui::pos2(x + SPLITTER, rect.min.y), rect.max),
         )
     } else {
-        let y = rect.min.y + (rect.height() - SPLITTER) * clamp_frac(frac, rect.height());
+        let usable = (rect.height() - SPLITTER).max(0.0);
+        let y = rect.min.y + usable * clamp_frac(frac, rect.height());
         (
             egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, y)),
             egui::Rect::from_min_max(egui::pos2(rect.min.x, y + SPLITTER), rect.max),
@@ -352,6 +354,10 @@ fn default_shrink_coeff() -> f64 {
     crate::display::DEFAULT_SHRINK
 }
 
+fn default_alpha() -> f64 {
+    crate::display::DEFAULT_ALPHA
+}
+
 /// One viewport's persisted state (camera / display subset /
 /// result selection; see [`SavedMultiView`] for exclusions).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -377,6 +383,14 @@ pub struct SavedView {
     pub shrink: bool,
     #[serde(default = "default_shrink_coeff")]
     pub shrink_coeff: f64,
+    /// V1b Transparency alphas (serde default: layouts saved before
+    /// V1b load fully opaque).
+    #[serde(default = "default_alpha")]
+    pub member_alpha: f64,
+    #[serde(default = "default_alpha")]
+    pub plate_alpha: f64,
+    #[serde(default = "default_alpha")]
+    pub solid_alpha: f64,
     pub plate_show: bool,
     /// Plate contour component by label, if on.
     pub plate_contour: Option<String>,
@@ -407,6 +421,9 @@ impl Default for SavedView {
             diagram_all_members: false,
             shrink: false,
             shrink_coeff: crate::display::DEFAULT_SHRINK,
+            member_alpha: crate::display::DEFAULT_ALPHA,
+            plate_alpha: crate::display::DEFAULT_ALPHA,
+            solid_alpha: crate::display::DEFAULT_ALPHA,
             plate_show: true,
             plate_contour: None,
             plate_free_edges: false,
@@ -431,6 +448,9 @@ impl SavedView {
             self.diagram_scale = 1.0;
         }
         self.shrink_coeff = crate::display::sanitized_shrink(self.shrink_coeff);
+        self.member_alpha = crate::display::sanitized_alpha(self.member_alpha);
+        self.plate_alpha = crate::display::sanitized_alpha(self.plate_alpha);
+        self.solid_alpha = crate::display::sanitized_alpha(self.solid_alpha);
         self
     }
 }
@@ -461,5 +481,36 @@ mod tests {
             crate::display::SHRINK_RANGE.0,
             "hand-edited coefficient clamped to the GUI range"
         );
+    }
+
+    /// V1b: a layout saved before Transparency existed loads fully
+    /// opaque (serde default), saved alphas round-trip, and
+    /// out-of-range alphas are sanitised on load.
+    #[test]
+    fn saved_view_alpha_defaults_and_round_trips() {
+        let old: SavedView = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            (old.member_alpha, old.plate_alpha, old.solid_alpha),
+            (1.0, 1.0, 1.0)
+        );
+        let v = SavedView {
+            member_alpha: 0.4,
+            plate_alpha: 0.5,
+            solid_alpha: 0.6,
+            ..Default::default()
+        };
+        let back: SavedView = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert_eq!(
+            (back.member_alpha, back.plate_alpha, back.solid_alpha),
+            (0.4, 0.5, 0.6)
+        );
+        let bad = SavedView {
+            plate_alpha: 0.0,
+            solid_alpha: 3.0,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(bad.plate_alpha, crate::display::ALPHA_RANGE.0);
+        assert_eq!(bad.solid_alpha, 1.0);
     }
 }

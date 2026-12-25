@@ -45,7 +45,7 @@ use structural_analysis::FrameAnalysisResult3D;
 
 use crate::ViewportApp;
 
-use apus::multiview::{MIN_VIEW, SPLITTER};
+use apus::multiview::{SPLITTER, clamp_frac};
 pub use apus::multiview::{SavedMultiView, SavedView, SplitNode, ViewLayout};
 
 /// Rects of the viewports inside `rect` for a preset `layout`
@@ -181,7 +181,18 @@ impl ViewportApp {
             self.views.push(v);
         }
         self.view_tree = layout.tree();
+        self.schedule_gpu_prune();
         self.persist_settings();
+    }
+
+    pub(crate) fn schedule_gpu_prune(&mut self) {
+        self.pending_gpu_prune = Some(
+            self.view_tree
+                .leaves()
+                .into_iter()
+                .map(|i| i as u32)
+                .collect(),
+        );
     }
 
     /// Make viewport `idx` the active one (commands, toolbar,
@@ -270,6 +281,7 @@ impl ViewportApp {
         if !self.view_tree.remove_leaf(closing) {
             return false;
         }
+        self.schedule_gpu_prune();
         self.persist_settings();
         true
     }
@@ -312,11 +324,13 @@ impl ViewportApp {
                 self.view_prefs.camera_link = true;
                 self.view_prefs.legend_link = true;
                 if self.views.len() > 1 {
-                    self.views[1].display.mode = ResultViewMode::Deformed;
                     self.views[1].camera = self.camera.clone();
                 }
                 if self.analysis_result().is_some() {
                     self.display.mode = ResultViewMode::Displacement;
+                    if self.views.len() > 1 {
+                        self.views[1].display.mode = ResultViewMode::Deformed;
+                    }
                 }
             }
             _ => {
@@ -325,6 +339,7 @@ impl ViewportApp {
                 self.display.mode = ResultViewMode::Model;
             }
         }
+        self.schedule_gpu_prune();
         self.persist_settings();
     }
 
@@ -386,6 +401,9 @@ fn saved_view_from(v: &ViewState) -> SavedView {
         diagram_all_members: v.display.diagram_all_members,
         shrink: v.display.shrink,
         shrink_coeff: v.display.shrink_coeff,
+        member_alpha: v.display.member_alpha,
+        plate_alpha: v.display.plate_alpha,
+        solid_alpha: v.display.solid_alpha,
         plate_show: v.plate_display.show,
         plate_contour: v
             .plate_display
@@ -424,6 +442,9 @@ fn view_state_from(s: &SavedView) -> ViewState {
     display.diagram_all_members = s.diagram_all_members;
     display.shrink = s.shrink;
     display.shrink_coeff = apus::display::sanitized_shrink(s.shrink_coeff);
+    display.member_alpha = apus::display::sanitized_alpha(s.member_alpha);
+    display.plate_alpha = apus::display::sanitized_alpha(s.plate_alpha);
+    display.solid_alpha = apus::display::sanitized_alpha(s.solid_alpha);
     ViewState {
         camera,
         display,
@@ -486,9 +507,14 @@ fn refresh_legend_links(app: &mut ViewportApp) {
         }
         return;
     }
-    // Key over everything the ranges depend on.
-    let mut key = app.project.result_gen().wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ app.scene_gen;
+    // Key over everything the ranges depend on (DefaultHasher avoids XOR symmetry collisions).
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    app.project.result_gen().hash(&mut hasher);
+    app.scene_gen.hash(&mut hasher);
+    (app.project.analysis_status() as u8).hash(&mut hasher);
     let leaves = app.view_tree.leaves();
+    leaves.len().hash(&mut hasher);
     for &idx in &leaves {
         let (sel, mode, pc, sc) = if idx == app.active_view {
             (
@@ -509,13 +535,14 @@ fn refresh_legend_links(app: &mut ViewportApp) {
                 v.solid_display.contour,
             )
         };
-        key = key.rotate_left(7)
-            ^ (sel.1 as u64)
-            ^ ((sel.0 as u64) << 40)
-            ^ ((mode as u64) << 48)
-            ^ (pc.map(|c| c as u64 + 1).unwrap_or(0) << 52)
-            ^ (sc.map(|c| c as u64 + 1).unwrap_or(0) << 56);
+        idx.hash(&mut hasher);
+        (sel.0 as u8).hash(&mut hasher);
+        sel.1.hash(&mut hasher);
+        (mode as u8).hash(&mut hasher);
+        pc.map(|c| c as u8 + 1).hash(&mut hasher);
+        sc.map(|c| c as u8 + 1).hash(&mut hasher);
     }
+    let key = hasher.finish();
     if key == app.legend_link_key {
         return;
     }
@@ -638,15 +665,26 @@ pub fn show(app: &mut ViewportApp, ui: &mut egui::Ui) {
     let rect = ui.available_rect_before_wrap();
     let mut rects = Vec::new();
     app.view_tree.rects(rect, &mut rects);
-    // Clicking an inactive viewport activates it (the click itself
-    // does not also pick — activation consumes it).
+    let mut handles = Vec::new();
+    app.view_tree.splitters(rect, &mut Vec::new(), &mut handles);
+    // Clear the activation pick-suppression flag once the button is released.
     let pointer = ui.input(|i| i.pointer.clone());
-    if pointer.primary_pressed()
+    if !pointer.primary_down() && !pointer.primary_pressed() {
+        app.suppress_next_pick_until_release = false;
+    }
+    // Clicking an inactive viewport activates it (excluding splitter hits)
+    // and suppresses picking / box-select until release.
+    let on_splitter = pointer
+        .interact_pos()
+        .is_some_and(|pos| handles.iter().any(|(_, _, h)| h.expand(2.5).contains(pos)));
+    if !on_splitter
+        && pointer.primary_pressed()
         && let Some(pos) = pointer.interact_pos()
         && let Some(&(idx, _)) = rects.iter().find(|(_, r)| r.contains(pos))
         && idx != app.active_view
     {
         app.activate_view(idx);
+        app.suppress_next_pick_until_release = true;
     }
     for (idx, r) in &rects {
         let idx = *idx;
@@ -694,8 +732,6 @@ pub fn show(app: &mut ViewportApp, ui: &mut egui::Ui) {
     app.view_interactive = true;
     app.view_render_id = app.active_view as u32;
     // Draggable splitters (drawn last, on top).
-    let mut handles = Vec::new();
-    app.view_tree.splitters(rect, &mut Vec::new(), &mut handles);
     for (path, vertical, handle) in handles {
         splitter(app, ui, rect, &path, vertical, handle);
     }
@@ -710,8 +746,13 @@ fn splitter(
     vertical: bool,
     handle: egui::Rect,
 ) {
+    let hit_rect = if vertical {
+        handle.expand2(egui::vec2(2.5, 0.0))
+    } else {
+        handle.expand2(egui::vec2(0.0, 2.5))
+    };
     let resp = ui.interact(
-        handle,
+        hit_rect,
         egui::Id::unique(("view_splitter", path.to_vec())),
         egui::Sense::drag(),
     );
@@ -732,11 +773,11 @@ fn splitter(
         let node_rect = app.view_tree.node_rect(rect, path);
         if let Some(SplitNode::Split { frac, .. }) = app.view_tree.node_mut(path) {
             *frac = if vertical {
-                ((pos.x - node_rect.min.x) / (node_rect.width() - SPLITTER).max(1.0))
-                    .clamp(0.1, 0.9)
+                let raw = (pos.x - node_rect.min.x) / (node_rect.width() - SPLITTER).max(1.0);
+                clamp_frac(raw, node_rect.width())
             } else {
-                ((pos.y - node_rect.min.y) / (node_rect.height() - SPLITTER).max(1.0))
-                    .clamp(0.1, 0.9)
+                let raw = (pos.y - node_rect.min.y) / (node_rect.height() - SPLITTER).max(1.0);
+                clamp_frac(raw, node_rect.height())
             };
         }
     }
@@ -748,6 +789,7 @@ fn splitter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use apus::multiview::MIN_VIEW;
 
     fn rect(w: f32, h: f32) -> egui::Rect {
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))
@@ -958,7 +1000,9 @@ mod tests {
         app.apply_workspace_preset(4);
         assert_eq!(app.view_count(), 2);
         assert!(app.view_prefs.camera_link && app.view_prefs.legend_link);
-        assert_eq!(app.views[1].display.mode, ResultViewMode::Deformed);
+        // No analysis result yet: the preset must not force a result
+        // mode onto the second viewport (Deformed only once results exist).
+        assert_ne!(app.views[1].display.mode, ResultViewMode::Deformed);
         app.apply_workspace_preset(1);
         assert_eq!(app.view_count(), 1);
         assert_eq!(app.display.mode, ResultViewMode::Model);

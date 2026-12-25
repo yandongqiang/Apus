@@ -1816,7 +1816,7 @@ fn envelope_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
     egui::Window::new(trs(RvCmd::EnvelopeSource.label()))
         .id(id)
         .resizable(false)
-        .default_pos(egui::pos2(800.0, 150.0))
+        .default_pos(clamped_dialog_pos(ctx, 800.0, 150.0))
         .dockable(ctx, id, trs(RvCmd::EnvelopeSource.label()))
         .open(&mut open)
         .show_scrolled(ctx, |ui| {
@@ -1918,6 +1918,13 @@ fn envelope_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
 
 // ── Dialogs ──────────────────────────────────────────────────────────────
 
+fn clamped_dialog_pos(ctx: &egui::Context, x: f32, y: f32) -> egui::Pos2 {
+    let r = ctx.content_rect();
+    let max_x = (r.max.x - 240.0).max(r.min.x);
+    let max_y = (r.max.y - 160.0).max(r.min.y);
+    egui::pos2(x.clamp(r.min.x, max_x), y.clamp(r.min.y, max_y))
+}
+
 pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     cs_dialog(app, ctx);
     legend_dialog(app, ctx);
@@ -1973,7 +1980,7 @@ fn compare_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
     egui::Window::new(trs(RvCmd::ModelCompare.label()))
         .id(id)
         .resizable(false)
-        .default_pos(egui::pos2(760.0, 120.0))
+        .default_pos(clamped_dialog_pos(ctx, 760.0, 120.0))
         .dockable(ctx, id, trs(RvCmd::ModelCompare.label()))
         .open(&mut open)
         .show_scrolled(ctx, |ui| {
@@ -2375,7 +2382,7 @@ fn external_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
     egui::Window::new(trs(RvCmd::ExternalCompare.label()))
         .id(id)
         .resizable(false)
-        .default_pos(egui::pos2(720.0, 110.0))
+        .default_pos(clamped_dialog_pos(ctx, 720.0, 110.0))
         .dockable(ctx, id, trs(RvCmd::ExternalCompare.label()))
         .open(&mut open)
         .show_scrolled(ctx, |ui| {
@@ -2691,7 +2698,7 @@ fn sanity_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
     egui::Window::new(trs(RvCmd::SanityCheck.label()))
         .id(id)
         .resizable(false)
-        .default_pos(egui::pos2(740.0, 130.0))
+        .default_pos(clamped_dialog_pos(ctx, 740.0, 130.0))
         .dockable(ctx, id, trs(RvCmd::SanityCheck.label()))
         .open(&mut open)
         .show_scrolled(ctx, |ui| {
@@ -2858,7 +2865,7 @@ fn cs_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
     egui::Window::new(trs(RvCmd::CsViewOptions.label()))
         .id(id)
         .resizable(false)
-        .default_pos(egui::pos2(880.0, 160.0))
+        .default_pos(clamped_dialog_pos(ctx, 880.0, 160.0))
         .dockable(ctx, id, trs(RvCmd::CsViewOptions.label()))
         .open(&mut open)
         .show_scrolled(ctx, |ui| {
@@ -2970,7 +2977,7 @@ fn legend_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
     egui::Window::new(trs(RvCmd::Legend.label()))
         .id(id)
         .resizable(false)
-        .default_pos(egui::pos2(880.0, 200.0))
+        .default_pos(clamped_dialog_pos(ctx, 880.0, 200.0))
         .dockable(ctx, id, trs(RvCmd::Legend.label()))
         .open(&mut open)
         .show_scrolled(ctx, |ui| {
@@ -2996,24 +3003,41 @@ fn legend_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
                         }
                     });
             });
-            match auto {
-                Some((a, b)) => ui.label(theme::small(trf!(
-                    "Automatic range of the displayed result: {} … {} {}",
-                    "当前结果的自动范围：{} … {} {}",
-                    fmt_num(units.to_display(qty, a)),
-                    fmt_num(units.to_display(qty, b)),
-                    units.label(qty)
-                ))),
-                None => ui.label(theme::small(tr("No displayed result for this legend (settings still apply when it is shown)."))),
+            match (l.linked_range, auto) {
+                (Some((la, lb)), _) => {
+                    ui.label(theme::small(trf!(
+                        "Linked union range across viewports: {} … {} {}",
+                        "跨视口联动并集范围：{} … {} {}",
+                        fmt_num(units.to_display(qty, la)),
+                        fmt_num(units.to_display(qty, lb)),
+                        units.label(qty)
+                    )));
+                }
+                (None, Some((a, b))) => {
+                    ui.label(theme::small(trf!(
+                        "Automatic range of the displayed result: {} … {} {}",
+                        "当前结果的自动范围：{} … {} {}",
+                        fmt_num(units.to_display(qty, a)),
+                        fmt_num(units.to_display(qty, b)),
+                        units.label(qty)
+                    )));
+                }
+                (None, None) => {
+                    ui.label(theme::small(tr("No displayed result for this legend (settings still apply when it is shown).")));
+                }
             };
+            let lock_target = l.linked_range.or(auto);
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut l.manual, tr("Manual range (locked)"))
                     .on_hover_text(tr("The range stays fixed when the load case / stage changes"));
                 if ui
-                    .add_enabled(auto.is_some(), egui::Button::new(tr("Lock at current range")))
+                    .add_enabled(
+                        lock_target.is_some(),
+                        egui::Button::new(tr("Lock at current range")),
+                    )
                     .clicked()
-                    && let Some((a, b)) = auto
+                    && let Some((a, b)) = lock_target
                 {
                     l.lock_at(a, b);
                 }
@@ -3025,7 +3049,7 @@ fn legend_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
                     ui.label(tr("Max"));
                     ui.add(unit_drag(&mut l.max, units, qty).speed(0.01));
                 });
-                if l.manual && (l.max <= l.min || l.max.is_nan() || l.min.is_nan()) {
+                if l.manual && (l.max <= l.min || !l.max.is_finite() || !l.min.is_finite()) {
                     ui.colored_label(ui.visuals().warn_fg_color, tr("Max must exceed min — the automatic range is used"));
                 }
             });
@@ -3374,7 +3398,7 @@ fn probe_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
     egui::Window::new(trs(RvCmd::Probe.label()))
         .id(id)
         .resizable(false)
-        .default_pos(egui::pos2(820.0, 180.0))
+        .default_pos(clamped_dialog_pos(ctx, 820.0, 180.0))
         .dockable(ctx, id, trs(RvCmd::Probe.label()))
         .open(&mut open)
         .show_scrolled(ctx, |ui| {
@@ -3700,7 +3724,7 @@ fn section_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
     egui::Window::new(trs(RvCmd::SectionResultant.label()))
         .id(id)
         .resizable(false)
-        .default_pos(egui::pos2(820.0, 200.0))
+        .default_pos(clamped_dialog_pos(ctx, 820.0, 200.0))
         .dockable(ctx, id, trs(RvCmd::SectionResultant.label()))
         .open(&mut open)
         .show_scrolled(ctx, |ui| {

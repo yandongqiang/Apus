@@ -1061,6 +1061,8 @@ mod tests {
 
     /// V1a: Change Boundary / Load Group reuse the group-dialog
     /// commands, adding two multi-label commands (55 / 102).
+    /// V1b: Transparency shares DisplaySettings (Inspector Display
+    /// group) with Display: 56 / 103.
     /// U3b anti-missing registration: every label of every head
     /// command is either anchored or an explicit banner partial
     /// (never both, never neither), the anchor key is actually
@@ -1077,10 +1079,10 @@ mod tests {
             .map(|&c| command_label_count(c))
             .filter(|&n| n >= 2)
             .collect();
-        assert_eq!(multi.len(), 55, "multi-label commands");
+        assert_eq!(multi.len(), 56, "multi-label commands");
         assert_eq!(
             multi.iter().map(|n| n - 1).sum::<usize>(),
-            102,
+            103,
             "redundant labels"
         );
         let dialog_src = [
@@ -1312,10 +1314,13 @@ mod tests {
         // V1a: Shrink todo -> partial, Select Volume + Change
         // Boundary / Load Group todo -> done; -> 152/281/140
         // (573), commands 365.
+        // V1b: Transparency todo -> partial; -> 152/282/139 (573),
+        // commands 365 (no new command: it opens the Inspector
+        // Display group like Display).
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.
-        assert_eq!((d, p, t), (152, 281, 140), "registry status counts");
+        assert_eq!((d, p, t), (152, 282, 139), "registry status counts");
     }
 
     #[test]

@@ -326,9 +326,13 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         let sv_modal = sv_was_modal || app.snapview.modal();
         // M1 direct modeling owns the left button / Esc / Enter while
         // modeling mode is on (camera gestures untouched).
-        let draw_modal = interactive && super::draw::viewport_input(app, &ctx, &response, rect);
+        let pick_suppressed = app.suppress_next_pick_until_release;
+        let draw_modal = interactive
+            && !pick_suppressed
+            && super::draw::viewport_input(app, &ctx, &response, rect);
 
-        if interactive && response.drag_started_by(egui::PointerButton::Primary) {
+        if interactive && !pick_suppressed && response.drag_started_by(egui::PointerButton::Primary)
+        {
             // Only a plain (non-Alt) left drag is a box select.  The band
             // origin is the press origin, so the rubber band starts exactly
             // where the button went down (not where the drag was detected).
@@ -479,6 +483,7 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         //
         // Phase P6 modifiers: plain = replace, Shift = toggle, Ctrl/Cmd = add.
         if interactive
+            && !pick_suppressed
             && !polygon_mode
             && !sv_block
             && response.clicked()
@@ -596,7 +601,9 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
             if degrade {
                 quality.msaa = 1;
                 quality.ssao = false;
+                quality.edges = false;
             }
+            let prune_views = app.pending_gpu_prune.take();
             if gl_renderer::backend() == Some(gl_renderer::GpuBackend::Wgpu) {
                 let ppp = ctx.pixels_per_point();
                 painter.add(eframe::egui_wgpu::Callback::new_paint_callback(
@@ -609,10 +616,14 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                         quality,
                         ppp,
                         view_id,
+                        prune_views,
                     },
                 ));
             } else {
                 let callback = egui_glow::CallbackFn::new(move |info, painter| {
+                    if let Some(live) = &prune_views {
+                        gl_renderer::retain_views(painter.gl(), live);
+                    }
                     gl_renderer::paint(painter, &info, &geom, view_id, degrade);
                 });
                 painter.add(egui::PaintCallback {
@@ -999,6 +1010,15 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                     (wd, egui::Color32::from_rgb(143, 148, 153))
                 } else {
                     (2.5, pal.member)
+                };
+                // V1b Transparency (software path, partial): member
+                // lines take the member alpha (selection stays opaque);
+                // plates / solids are not drawn by this path at all.
+                let (member_alpha, _, _) = app.display.effective_alphas();
+                let col = if is_sel {
+                    col
+                } else {
+                    col.gamma_multiply(member_alpha as f32)
                 };
                 painter.line_segment(
                     [scr(&pa, rect), scr(&pb, rect)],

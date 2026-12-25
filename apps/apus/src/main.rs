@@ -91,6 +91,11 @@ struct ViewportApp {
     /// whether it takes input (only the active viewport does).
     view_render_id: u32,
     view_interactive: bool,
+    /// Suppress pick / box-select until the primary button is released
+    /// after activating an inactive viewport (prevents accidental selection).
+    suppress_next_pick_until_release: bool,
+    /// Live viewport IDs to retain when pruning closed GPU render targets.
+    pending_gpu_prune: Option<Vec<u32>>,
     /// Authoritative multi-selection (Phase P6).
     selected: SelectionSet,
     /// Single-entity projection of [`selected`](Self::selected): the
@@ -1286,6 +1291,87 @@ fn main() -> eframe::Result {
                 if std::env::var("NX_SHRINK").as_deref() == Ok("1") {
                     app.display.shrink = true;
                 }
+                // V1b screenshot hook: NX_V1B_DEMO=1 loads one vertical
+                // plate (x 0..4, z 0..4 at y = 0) with a beam and a solid
+                // cube behind it (y = +2), so a transparent plate shows
+                // what it covers; NX_VIEW=front / back looks at either side.
+                if std::env::var("NX_V1B_DEMO").as_deref() == Ok("1") {
+                    let mut m = apus::edit_model::EditModel::new();
+                    let q: Vec<_> = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]
+                        .iter()
+                        .filter_map(|&(x, z)| m.add_node(x, 0.0, z).ok())
+                        .collect();
+                    let _ = m.add_plate(&q);
+                    if let (Ok(a), Ok(b)) = (m.add_node(-1.0, 2.0, 2.0), m.add_node(5.0, 2.0, 2.0))
+                    {
+                        let _ = m.add_member(a, b);
+                    }
+                    let mut cube = Vec::new();
+                    for z in [0.5, 1.5] {
+                        for y in [1.5, 2.5] {
+                            for x in [2.5, 3.5] {
+                                if let Ok(n) = m.add_node(x, y, z) {
+                                    cube.push(n);
+                                }
+                            }
+                        }
+                    }
+                    if cube.len() == 8 {
+                        let hex = [
+                            cube[0], cube[1], cube[3], cube[2], cube[4], cube[5], cube[7], cube[6],
+                        ];
+                        let _ = m.add_solid(&hex);
+                    }
+                    app.project.load_model("V1b transparency demo".into(), m);
+                    app.history.clear();
+                    app.rebuild_scene();
+                    // Camera / cut hooks ran on the previous scene: re-apply.
+                    use apus::camera::StandardView as SV;
+                    let view = match std::env::var("NX_VIEW").as_deref() {
+                        Ok("back") => SV::Back,
+                        Ok("iso") => SV::Iso,
+                        _ => SV::Front,
+                    };
+                    app.camera.set_view(view);
+                    if let Some((a, e)) = pair("NX_ORBIT") {
+                        app.camera.orbit(a.to_radians(), e.to_radians());
+                    }
+                    app.fit_view_tight(1.6);
+                    if std::env::var("NX_CUT").as_deref() == Ok("1") {
+                        // X plane at x = 3 through the plate and the
+                        // cube (cube cap + transparent plate together).
+                        app.display.section_cut.axis = apus::display::CutAxis::X;
+                        app.display.section_cut.normal = None;
+                        app.display.section_cut.offset = 3.0;
+                        app.display.section_cut.positioned = true;
+                        app.display.section_cut.flip =
+                            std::env::var("NX_CUT_FLIP").as_deref() == Ok("1");
+                        app.set_cut_enabled(true);
+                    }
+                }
+                // V1b screenshot hook: NX_ALPHA=<a> sets the member /
+                // plate / solid alphas (NX_ALPHA_PLATE / _MEMBER /
+                // _SOLID override one category).
+                let alpha_env = |k: &str| {
+                    std::env::var(k)
+                        .ok()
+                        .and_then(|v| v.parse::<f64>().ok())
+                        .map(apus::display::sanitized_alpha)
+                };
+                if let Some(a) = alpha_env("NX_ALPHA") {
+                    app.display.member_alpha = a;
+                    app.display.plate_alpha = a;
+                    app.display.solid_alpha = a;
+                }
+                if let Some(a) = alpha_env("NX_ALPHA_MEMBER") {
+                    app.display.member_alpha = a;
+                }
+                if let Some(a) = alpha_env("NX_ALPHA_PLATE") {
+                    app.display.plate_alpha = a;
+                }
+                if let Some(a) = alpha_env("NX_ALPHA_SOLID") {
+                    app.display.solid_alpha = a;
+                }
                 if std::env::var("NX_OPEN").as_deref() == Ok("moving_code") {
                     app.open_moving_tool(ui::nx::p7::MovingTool::Code);
                 }
@@ -1361,6 +1447,20 @@ fn main() -> eframe::Result {
                 if let Ok(v) = std::env::var("NX_VIEWS") {
                     let n: u8 = v.parse().unwrap_or(1);
                     app.set_view_layout(ui::multiview::ViewLayout::from_count(n));
+                    // V1b: NX_ALPHA_VIEW2=<a> sets viewport 2's three
+                    // alphas (per-viewport transparency proof).
+                    if let Some(a) = std::env::var("NX_ALPHA_VIEW2")
+                        .ok()
+                        .and_then(|v| v.parse::<f64>().ok())
+                        && app.views.len() > 1
+                    {
+                        let a = apus::display::sanitized_alpha(a);
+                        app.views[1].camera = app.camera.clone();
+                        let d = &mut app.views[1].display;
+                        d.member_alpha = a;
+                        d.plate_alpha = a;
+                        d.solid_alpha = a;
+                    }
                     if std::env::var("NX_VIEWS_MODE").as_deref() == Ok("deformed")
                         && app.views.len() > 1
                     {

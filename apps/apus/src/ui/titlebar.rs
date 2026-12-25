@@ -56,14 +56,14 @@ pub fn show_title_bar(app: &mut ViewportApp, root: &mut egui::Ui) {
         let drag = ui.interact(
             bar_rect,
             ui.scope_id().with("title_bar_drag"),
-            egui::Sense::click(),
+            egui::Sense::click_and_drag(),
         );
         if drag.double_clicked() {
             toggle_maximize(ctx);
         }
-        if drag.is_pointer_button_down_on() {
-            // Hand the press to the OS so the whole window follows the pointer
-            // until release — the standard title-bar move.
+        if drag.drag_started_by(egui::PointerButton::Primary) {
+            // Hand the primary-button drag to the OS so the window follows
+            // the pointer without re-firing StartDrag every frame.
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
 
@@ -134,24 +134,24 @@ fn quick_access(app: &mut ViewportApp, ui: &mut egui::Ui) -> Vec<egui::Rect> {
     } else {
         weak
     };
-    if let Some(img) = lucide::image("play", run_color, 16.0) {
-        let resp = ui
-            .add_enabled(run_enabled, egui::Button::image(img).frame(false))
-            .on_hover_text(tr("Run Analysis"));
-        if resp.clicked() {
-            app.execute_command(Command::RunAnalysis, ui.ctx());
-        }
-        rects.push(resp.rect);
+    let run_resp = match lucide::image("play", run_color, 16.0) {
+        Some(img) => ui.add_enabled(run_enabled, egui::Button::image(img).frame(false)),
+        None => ui.add_enabled(run_enabled, egui::Button::new(tr("Run")).frame(false)),
     }
-    if let Some(img) = lucide::image("sparkles", fg, 16.0) {
-        let resp = ui
-            .add(egui::Button::image(img).frame(false))
-            .on_hover_text(tr("AI Assistant"));
-        if resp.clicked() {
-            app.execute_command(Command::AiAssistant, ui.ctx());
-        }
-        rects.push(resp.rect);
+    .on_hover_text(tr("Run Analysis"));
+    if run_resp.clicked() {
+        app.execute_command(Command::RunAnalysis, ui.ctx());
     }
+    rects.push(run_resp.rect);
+    let ai_resp = match lucide::image("sparkles", fg, 16.0) {
+        Some(img) => ui.add(egui::Button::image(img).frame(false)),
+        None => ui.add(egui::Button::new(tr("AI")).frame(false)),
+    }
+    .on_hover_text(tr("AI Assistant"));
+    if ai_resp.clicked() {
+        app.execute_command(Command::AiAssistant, ui.ctx());
+    }
+    rects.push(ai_resp.rect);
     rects
 }
 

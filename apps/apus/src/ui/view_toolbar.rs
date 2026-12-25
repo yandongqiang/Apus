@@ -67,99 +67,104 @@ fn tool_button(
 /// classic menu, before the update banner).
 pub fn show_view_toolbar(app: &mut ViewportApp, root: &mut egui::Ui) {
     egui::Panel::top("view_toolbar").show(root, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for view in StandardView::ALL_SEVEN {
-                let cmd = Command::StandardView(view);
-                let hover = match cmd.shortcut() {
-                    Some(k) => format!("{} ({k})", trs(view.label())),
-                    None => trs(view.label()).to_string(),
-                };
-                if tool_button(
-                    ui,
-                    view_icon(view),
-                    trs(view.label()),
-                    app.camera.is_view(view),
-                    true,
-                    &hover,
-                ) {
-                    app.execute_command(cmd, ui.ctx());
-                }
-            }
-            ui.separator();
-            if tool_button(
-                ui,
-                "frame",
-                tr("Fit"),
-                false,
-                app.command_is_enabled(Command::Fit),
-                &format!("{} (F)", tr("Fit")),
-            ) {
-                app.execute_command(Command::Fit, ui.ctx());
-            }
-            if tool_button(
-                ui,
-                "scan",
-                tr("Zoom to Selection"),
-                false,
-                app.command_is_enabled(Command::ZoomSelection),
-                &format!("{} (Shift+F)", tr("Zoom to Selection")),
-            ) {
-                app.execute_command(Command::ZoomSelection, ui.ctx());
-            }
-            ui.separator();
-            ui.separator();
-            // U4c1 preset multi-viewport layouts (1 / 2 / 4);
-            // free splits highlight none of them.
-            for (n, icon) in [(1u8, "square"), (2, "panel-left"), (4, "layout-grid")] {
-                let label = n.to_string();
-                if tool_button(
-                    ui,
-                    icon,
-                    &label,
-                    app.view_tree.preset() == Some(super::multiview::ViewLayout::from_count(n)),
-                    true,
-                    tr(match n {
-                        2 => "Two Viewports",
-                        4 => "Four Viewports",
-                        _ => "Single Viewport",
-                    }),
-                ) {
-                    app.execute_command(Command::ViewLayout(n), ui.ctx());
-                }
-            }
-            // U4c2 linkage toggles (multi-viewport only).
-            if tool_button(
-                ui,
-                "link",
-                tr("Camera Link"),
-                app.view_prefs.camera_link,
-                app.view_count() > 1,
-                tr("Link viewport cameras (all viewports follow the active one)"),
-            ) {
-                app.execute_command(Command::ToggleCameraLink, ui.ctx());
-            }
-            if tool_button(
-                ui,
-                "palette",
-                tr("Legend Link"),
-                app.view_prefs.legend_link,
-                app.view_count() > 1,
-                tr("Link legend ranges across viewports (shared colour scale)"),
-            ) {
-                app.execute_command(Command::ToggleLegendLink, ui.ctx());
-            }
-            ui.separator();
-            if tool_button(
-                ui,
-                "rotate-3d",
-                tr("Perspective"),
-                app.view_prefs.perspective,
-                true,
-                tr("Perspective projection"),
-            ) {
-                app.execute_command(Command::TogglePerspective, ui.ctx());
-            }
-        });
+        egui::ScrollArea::horizontal()
+            .id_salt("view_toolbar_scroll")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for view in StandardView::ALL_SEVEN {
+                        let cmd = Command::StandardView(view);
+                        let hover = match cmd.shortcut() {
+                            Some(k) => format!("{} ({k})", trs(view.label())),
+                            None => trs(view.label()).to_string(),
+                        };
+                        if tool_button(
+                            ui,
+                            view_icon(view),
+                            trs(view.label()),
+                            app.camera.is_view(view),
+                            true,
+                            &hover,
+                        ) {
+                            app.execute_command(cmd, ui.ctx());
+                        }
+                    }
+                    ui.separator();
+                    if tool_button(
+                        ui,
+                        "frame",
+                        tr("Fit"),
+                        false,
+                        app.command_is_enabled(Command::Fit),
+                        &format!("{} (F)", tr("Fit")),
+                    ) {
+                        app.execute_command(Command::Fit, ui.ctx());
+                    }
+                    if tool_button(
+                        ui,
+                        "scan",
+                        tr("Zoom to Selection"),
+                        false,
+                        app.command_is_enabled(Command::ZoomSelection),
+                        &format!("{} (Shift+F)", tr("Zoom to Selection")),
+                    ) {
+                        app.execute_command(Command::ZoomSelection, ui.ctx());
+                    }
+                    ui.separator();
+                    // U4c1 preset multi-viewport layouts (1 / 2 / 4);
+                    // free splits highlight none of them.
+                    for (n, icon) in [(1u8, "square"), (2, "panel-left"), (4, "layout-grid")] {
+                        let label = n.to_string();
+                        if tool_button(
+                            ui,
+                            icon,
+                            &label,
+                            app.view_tree.preset()
+                                == Some(super::multiview::ViewLayout::from_count(n)),
+                            true,
+                            tr(match n {
+                                2 => "Two Viewports",
+                                4 => "Four Viewports",
+                                _ => "Single Viewport",
+                            }),
+                        ) {
+                            app.execute_command(Command::ViewLayout(n), ui.ctx());
+                        }
+                    }
+                    // U4c2 linkage toggles (multi-viewport only).
+                    if tool_button(
+                        ui,
+                        "link",
+                        tr("Camera Link"),
+                        app.view_prefs.camera_link,
+                        app.view_count() > 1,
+                        tr("Link viewport cameras (all viewports follow the active one)"),
+                    ) {
+                        app.execute_command(Command::ToggleCameraLink, ui.ctx());
+                    }
+                    if tool_button(
+                        ui,
+                        "palette",
+                        tr("Legend Link"),
+                        app.view_prefs.legend_link,
+                        app.view_count() > 1,
+                        tr("Link legend ranges across viewports (shared colour scale)"),
+                    ) {
+                        app.execute_command(Command::ToggleLegendLink, ui.ctx());
+                    }
+                    ui.separator();
+                    if tool_button(
+                        ui,
+                        "rotate-3d",
+                        tr("Perspective"),
+                        app.view_prefs.perspective,
+                        true,
+                        tr("Perspective projection"),
+                    ) {
+                        app.execute_command(Command::TogglePerspective, ui.ctx());
+                    }
+                });
+            });
     });
 }

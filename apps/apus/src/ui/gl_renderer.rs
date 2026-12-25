@@ -293,7 +293,9 @@ pub fn init(gl: Option<Arc<glow::Context>>) -> Result<(), String> {
         }
         Err(e) => {
             eprintln!("[apus] GPU renderer init failed: {e}; falling back to software.");
-            inner.renderers.clear();
+            for (_, r) in inner.renderers.drain() {
+                r.destroy(&gl);
+            }
             inner.available = false;
             inner.mode = RenderMode::Software;
             Err(e)
@@ -436,7 +438,21 @@ pub fn paint(
                 Ok(r) => {
                     inner.renderers.insert(view_id, r);
                 }
-                Err(_) => return,
+                Err(e) => {
+                    eprintln!(
+                        "[apus] GPU renderer init failed for viewport {view_id}: {e}; falling back to software."
+                    );
+                    inner.pending_message = Some(trf!(
+                        "GPU renderer failed ({e}); switched to Software renderer.",
+                        "GPU 渲染器失败 ({e})；已切换到软件渲染器。"
+                    ));
+                    for (_, r) in inner.renderers.drain() {
+                        r.destroy(&gl);
+                    }
+                    inner.available = false;
+                    inner.mode = RenderMode::Software;
+                    return;
+                }
             }
         }
         let Some(renderer) = inner.renderers.get_mut(&view_id) else {
@@ -460,9 +476,27 @@ pub fn paint(
                 "GPU renderer failed ({e}); switched to Software renderer.",
                 "GPU 渲染器失败 ({e})；已切换到软件渲染器。"
             ));
-            inner.renderers.clear();
+            for (_, r) in inner.renderers.drain() {
+                r.destroy(&gl);
+            }
             inner.available = false;
             inner.mode = RenderMode::Software;
+        }
+    }
+}
+
+/// Drop cached per-viewport OpenGL renderers and delete their GL handles.
+pub fn retain_views(gl: &glow::Context, live: &[u32]) {
+    let mut inner = state().lock().unwrap_or_else(|e| e.into_inner());
+    let dead: Vec<u32> = inner
+        .renderers
+        .keys()
+        .copied()
+        .filter(|id| !live.contains(id))
+        .collect();
+    for id in dead {
+        if let Some(r) = inner.renderers.remove(&id) {
+            r.destroy(gl);
         }
     }
 }
@@ -474,6 +508,63 @@ fn rgba(c: egui::Color32) -> [f32; 4] {
         c.b() as f32 / 255.0,
         1.0,
     ]
+}
+
+/// `c` with its alpha replaced (V1b transparency).
+fn with_alpha(c: [f32; 4], alpha: f64) -> [f32; 4] {
+    [c[0], c[1], c[2], alpha as f32]
+}
+
+/// Target batch of one transparency category (V1b): the opaque
+/// `solids` (both plate / face sides, culled) when `alpha == 1`, else
+/// the single-sided transparent batch.
+struct TriTarget<'a> {
+    buf: &'a mut Vec<f32>,
+    /// `Some(alpha)` = transparent batch (single-sided, alpha baked
+    /// into the vertex colours); `None` = opaque, unchanged path.
+    alpha: Option<f32>,
+}
+
+impl<'a> TriTarget<'a> {
+    fn new(opaque: &'a mut Vec<f32>, trans: &'a mut Vec<f32>, alpha: f64) -> Self {
+        if apus::display::is_transparent(alpha) {
+            Self {
+                buf: trans,
+                alpha: Some(apus::display::sanitized_alpha(alpha) as f32),
+            }
+        } else {
+            Self {
+                buf: opaque,
+                alpha: None,
+            }
+        }
+    }
+
+    /// Emit an open surface triangle (plate / solid face): opaque =
+    /// front + reversed back twin (as before V1b); transparent = the
+    /// front only (pitfall 2).
+    #[allow(clippy::too_many_arguments)]
+    fn surface_tri(
+        &mut self,
+        a: [f64; 3],
+        b: [f64; 3],
+        c: [f64; 3],
+        n: [f64; 3],
+        ca: [f32; 4],
+        cb: [f32; 4],
+        cc: [f32; 4],
+    ) {
+        match self.alpha {
+            None => {
+                push_tri_c(self.buf, a, b, c, n, ca, cb, cc);
+                push_tri_c(self.buf, a, c, b, scale3(n, -1.0), ca, cc, cb);
+            }
+            Some(al) => {
+                let w = |x: [f32; 4]| [x[0], x[1], x[2], al];
+                push_tri_c(self.buf, a, b, c, n, w(ca), w(cb), w(cc));
+            }
+        }
+    }
 }
 
 /// Camera-independent scene geometry, built once and reused across frames
@@ -488,6 +579,17 @@ pub struct SceneMesh {
     pub(super) lines: LineBatch,
     /// Shaded triangles, interleaved per [`FLOATS_PER_VERTEX`].
     pub(super) solids: Vec<f32>,
+    /// V1b transparent batch: members / plates / solids whose category
+    /// alpha is < 1, same layout as `solids`.  **Single-sided**: every
+    /// surface is emitted exactly once (plates / solid faces lose their
+    /// reversed twin) and drawn with culling off, blending on, depth
+    /// test on and depth write off, after all opaque geometry, with
+    /// two-sided lighting from the facing side (pitfall 2: no surface
+    /// blends over itself).  Never sorted (camera-independent cache,
+    /// pitfall 1: overlapping transparent surfaces may composite in
+    /// the wrong order — partial).  Excluded from the SSAO / edge
+    /// prepass and from the section-cut cap pass (pitfall 3).
+    pub(super) trans: Vec<f32>,
     /// Node markers, interleaved per [`FLOATS_PER_POINT`].
     pub(super) points: Vec<f32>,
     /// The sampled internal-force diagrams this mesh drew (their labels and
@@ -512,6 +614,7 @@ impl SceneMesh {
                 verts: Vec::new(),
             },
             solids: Vec::new(),
+            trans: Vec::new(),
             points: Vec::new(),
             diagrams: None,
             plate_range: None,
@@ -522,7 +625,10 @@ impl SceneMesh {
     /// Whether nothing at all would be drawn.
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
-        self.lines.verts.is_empty() && self.solids.is_empty() && self.points.is_empty()
+        self.lines.verts.is_empty()
+            && self.solids.is_empty()
+            && self.trans.is_empty()
+            && self.points.is_empty()
     }
 }
 
@@ -538,7 +644,7 @@ static EMPTY_SOLIDS: std::sync::LazyLock<apus::scene::SolidScene> =
 /// nodal-averaged result component; free edges as overlay lines.  Returns
 /// the contour range.
 fn push_plates(
-    solids: &mut Vec<f32>,
+    out: &mut TriTarget<'_>,
     overlay: &mut Vec<f32>,
     inp: &GeomInputs<'_>,
     positions: &[[f64; 3]],
@@ -627,8 +733,8 @@ fn push_plates(
             }
             let n = scale3(n, 1.0 / ln);
             let (ca, cb, cc) = (colour(p[t[0]], k), colour(p[t[1]], k), colour(p[t[2]], k));
-            push_tri_c(solids, a, b, c, n, ca, cb, cc);
-            push_tri_c(solids, a, c, b, scale3(n, -1.0), ca, cc, cb);
+            // V1b: opaque = both sides; transparent = one side only.
+            out.surface_tri(a, b, c, n, ca, cb, cc);
         }
         // Element outline (mesh lines).
         for i in 0..pts.len() {
@@ -699,7 +805,7 @@ fn shrink_toward(pts: &[[f64; 3]], c: [f64; 3], coeff: f64) -> Vec<[f64; 3]> {
 /// free faces highlighted when toggled.  Returns the contour range.
 /// Mirrors [`push_plates`]; interior faces are not in the scene at all.
 fn push_solids(
-    tris: &mut Vec<f32>,
+    tris: &mut TriTarget<'_>,
     overlay: &mut Vec<f32>,
     inp: &GeomInputs<'_>,
     positions: &[[f64; 3]],
@@ -785,9 +891,10 @@ fn push_solids(
             }
             let n = scale3(n, 1.0 / ln);
             let (ca, cb, cc) = (colour(f[t[0]]), colour(f[t[1]]), colour(f[t[2]]));
-            push_tri_c(tris, a, b, c, n, ca, cb, cc);
-            // Back face too (section cut / looking inside a mesh).
-            push_tri_c(tris, a, c, b, scale3(n, -1.0), ca, cc, cb);
+            // Back face too (section cut / looking inside a mesh) on
+            // the opaque path; the transparent batch emits one side
+            // only (V1b pitfall 2).
+            tris.surface_tri(a, b, c, n, ca, cb, cc);
         }
         for i in 0..pts.len() {
             push_line(
@@ -1072,6 +1179,12 @@ fn mesh_key(inp: &GeomInputs<'_>) -> u64 {
     // (and, through the scene key, the selection overlay).
     h.bool(d.shrink);
     h.f64(d.effective_shrink());
+    // V1b Transparency: the alphas decide the opaque / transparent
+    // batch split and the baked vertex alpha.
+    let (ma, pa, sa) = d.effective_alphas();
+    h.f64(ma);
+    h.f64(pa);
+    h.f64(sa);
     h.id_set(d.hidden_nodes.iter().map(|n| n.0));
     h.id_set(d.hidden_members.iter().map(|m| m.0));
     h.id_set(d.hidden_plates.iter().copied());
@@ -1402,11 +1515,15 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
     let SceneMesh {
         lines,
         solids,
+        trans,
         points,
         ..
     } = &mut mesh;
     let overlay = &mut lines.verts;
     let glyph = symbol_scale(scene, quality).glyph;
+    // V1b Transparency: category alphas (1.0 = opaque path).
+    let (member_alpha, plate_alpha, solid_alpha) = display.effective_alphas();
+    let member_trans = apus::display::is_transparent(member_alpha);
     let node_px = quality.node_px.clamp(1.0, 64.0) * ppp;
     let contour = contour_data(inp);
     let limits = if inp.show_base || display.mode == ResultViewMode::Deformed {
@@ -1467,28 +1584,40 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
                     continue;
                 }
                 Some(_) => {
-                    push_member(
-                        solids,
-                        scene,
-                        mi,
-                        quality,
-                        STAGE_INACTIVE,
-                        STAGE_INACTIVE,
-                        display.effective_shrink(),
-                    );
+                    let (buf, c) = if member_trans {
+                        (&mut *trans, with_alpha(STAGE_INACTIVE, member_alpha))
+                    } else {
+                        (&mut *solids, STAGE_INACTIVE)
+                    };
+                    push_member(buf, scene, mi, quality, c, c, display.effective_shrink());
                     continue;
                 }
                 None => {}
             }
-            push_member(
-                solids,
-                scene,
-                mi,
-                quality,
-                ci,
-                cj,
-                display.effective_shrink(),
-            );
+            // V1b: closed member prisms / section solids are already
+            // single-sided (every face once, wound outward), so the
+            // transparent batch takes them as they are.
+            if member_trans {
+                push_member(
+                    trans,
+                    scene,
+                    mi,
+                    quality,
+                    with_alpha(ci, member_alpha),
+                    with_alpha(cj, member_alpha),
+                    display.effective_shrink(),
+                );
+            } else {
+                push_member(
+                    solids,
+                    scene,
+                    mi,
+                    quality,
+                    ci,
+                    cj,
+                    display.effective_shrink(),
+                );
+            }
         }
         if quality.show_nodes {
             for (i, &pos) in scene.node_positions.iter().enumerate() {
@@ -1504,9 +1633,12 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
     // ── Plates ──
     // V1a: shrink applies to the undeformed base geometry only;
     // the deformed shape is result geometry and never shrinks.
+    // V1b: transparency applies to the base model geometry (also
+    // when contour-coloured); the deformed shape is result geometry
+    // and stays opaque, like Shrink.
     let plate_range = if inp.show_base {
         push_plates(
-            solids,
+            &mut TriTarget::new(solids, trans, plate_alpha),
             overlay,
             inp,
             &scene.node_positions,
@@ -1516,7 +1648,13 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
         && let Some(r) = inp.result
     {
         let def = scene.deformed_positions(&r.displacements, display.effective_deformation_scale());
-        push_plates(solids, overlay, inp, &def, 1.0)
+        push_plates(
+            &mut TriTarget::new(solids, trans, 1.0),
+            overlay,
+            inp,
+            &def,
+            1.0,
+        )
     } else {
         None
     };
@@ -1524,7 +1662,7 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
     // ── Solids ──
     let solid_range = if inp.show_base {
         push_solids(
-            solids,
+            &mut TriTarget::new(solids, trans, solid_alpha),
             overlay,
             inp,
             &scene.node_positions,
@@ -1534,7 +1672,13 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
         && let Some(r) = inp.result
     {
         let def = scene.deformed_positions(&r.displacements, display.effective_deformation_scale());
-        push_solids(solids, overlay, inp, &def, 1.0)
+        push_solids(
+            &mut TriTarget::new(solids, trans, 1.0),
+            overlay,
+            inp,
+            &def,
+            1.0,
+        )
     } else {
         None
     };
@@ -3046,6 +3190,23 @@ struct GlRenderer {
 }
 
 impl GlRenderer {
+    fn destroy(&self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_program(self.scene_program);
+            gl.delete_program(self.blit_program);
+            gl.delete_vertex_array(self.scene_vao);
+            gl.delete_buffer(self.vbo);
+            gl.delete_vertex_array(self.blit_vao);
+            gl.delete_buffer(self.blit_vbo);
+            gl.delete_framebuffer(self.fbo);
+            gl.delete_texture(self.color_tex);
+            gl.delete_renderbuffer(self.depth_rb);
+            gl.delete_framebuffer(self.msaa_fbo);
+            gl.delete_renderbuffer(self.msaa_color_rb);
+            gl.delete_renderbuffer(self.msaa_depth_rb);
+        }
+    }
+
     fn new(gl: &glow::Context) -> Result<Self, String> {
         unsafe {
             let header = shader_header(gl);
@@ -3098,6 +3259,10 @@ void main() {{\n\
         return;\n\
     }}\n\
     vec3 n = normalize(v_normal);\n\
+    // V1b: the transparent batch is single-sided and drawn without\n\
+    // culling; light it from the facing side.  Opaque passes cull\n\
+    // back faces, so every fragment there is front-facing (no-op).\n\
+    if (!gl_FrontFacing) {{ n = -n; }}\n\
     float diff = max(dot(n, normalize(u_light_dir)), 0.0);\n\
     float lit = 0.35 + 0.65 * diff;\n\
     frag_color = vec4(v_color.rgb * lit, v_color.a);\n\
@@ -3530,8 +3695,44 @@ void main() {{\n\
                 );
                 gl.uniform_1_f32(self.u_cap_mode.as_ref(), 0.0);
                 gl.uniform_1_f32(self.u_clip_enabled.as_ref(), 0.0);
+                // Restore the scene clip plane for the passes below.
+                gl.uniform_4_f32(
+                    self.u_clip_plane.as_ref(),
+                    plane[0],
+                    plane[1],
+                    plane[2],
+                    plane[3],
+                );
                 gl.depth_func(glow::LESS);
                 gl.disable(glow::CULL_FACE);
+            }
+
+            // ── V1b transparent batch: after every opaque pass (incl.
+            // the cap, which therefore shows through), blend on, depth
+            // test on, depth write off, culling off (single-sided
+            // geometry, two-sided lighting in the shader).  Unsorted
+            // (pitfall 1, partial). ──
+            if !geom.mesh.trans.is_empty() {
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                gl.blend_equation(glow::FUNC_ADD);
+                gl.depth_mask(false);
+                gl.depth_func(glow::LESS);
+                gl.disable(glow::CULL_FACE);
+                gl.uniform_1_f32(self.u_clip_enabled.as_ref(), if cut_on { 1.0 } else { 0.0 });
+                gl.uniform_1_f32(self.u_shade.as_ref(), if want_shade { 1.0 } else { 0.0 });
+                gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    as_bytes(&geom.mesh.trans),
+                    glow::DYNAMIC_DRAW,
+                );
+                gl.draw_arrays(
+                    glow::TRIANGLES,
+                    0,
+                    (geom.mesh.trans.len() / FLOATS_PER_VERTEX) as i32,
+                );
+                gl.depth_mask(true);
+                gl.disable(glow::BLEND);
             }
 
             // ── Resolve the multisample target into the colour texture ──
@@ -3869,6 +4070,143 @@ mod tests {
         assert!(
             ends_on < ends_off,
             "prism end faces moved inward: {ends_off} -> {ends_on}"
+        );
+    }
+
+    /// V1b Transparency (pitfalls 1–3): alpha < 1 routes a category
+    /// to the single-sided transparent batch with the alpha baked in,
+    /// alpha 1.0 keeps the opaque batch bit-identical to the default
+    /// build, the alphas are in `mesh_key`, and the cap / prepass
+    /// source (`mesh.solids`) never contains transparent geometry.
+    #[test]
+    fn v1b_transparency_batch_split_single_sided_and_mesh_key() {
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(3.0, 0.0, 0.0).unwrap();
+        m.add_member(a, b).unwrap();
+        let q: Vec<_> = [(0.0, 10.0), (2.0, 10.0), (2.0, 12.0), (0.0, 12.0)]
+            .iter()
+            .map(|&(x, y)| m.add_node(x, y, 0.0).unwrap())
+            .collect();
+        m.add_plate(&q).unwrap();
+        let mut cube = Vec::new();
+        for z in [0.0, 2.0] {
+            for y in [20.0, 22.0] {
+                for x in [10.0, 12.0] {
+                    cube.push(m.add_node(x, y, z).unwrap());
+                }
+            }
+        }
+        let hex = [
+            cube[0], cube[1], cube[3], cube[2], cube[4], cube[5], cube[7], cube[6],
+        ];
+        m.add_solid(&hex).unwrap();
+        let scene = ViewportScene::from_edit_model(&m);
+        let plates = apus::scene::PlateScene::from_edit_model(&m);
+        let solids_scene = apus::scene::SolidScene::from_edit_model(&m);
+        let n_faces = solids_scene.faces.len();
+        let sel = SelectionSet::default();
+        let build = |d: &ResultDisplayState| {
+            let inp = GeomInputs {
+                scene: &scene,
+                scene_gen: 1,
+                display: d,
+                selected: &sel,
+                result: None,
+                result_gen: 0,
+                show_base: true,
+                pixels_per_point: 1.0,
+                pal: ViewportPalette::dark(),
+                quality: apus::display::RenderQuality::default(),
+                plates: &plates,
+                plate_display: Default::default(),
+                solids: &solids_scene,
+                solid_display: Default::default(),
+                legend_disp: Default::default(),
+                legend_plate: Default::default(),
+                legend_solid: Default::default(),
+                custom_field: None,
+            };
+            (mesh_key(&inp), build_scene_mesh(&inp))
+        };
+        let verts = |buf: &[f32]| buf.len() / FLOATS_PER_VERTEX;
+        let def = ResultDisplayState::default();
+        let (k_def, m_def) = build(&def);
+        assert!(m_def.trans.is_empty(), "default: nothing transparent");
+        // Alpha 1.0 explicitly = the default build, bit for bit.
+        let mut one = def.clone();
+        one.member_alpha = 1.0;
+        one.plate_alpha = 1.0;
+        one.solid_alpha = 1.0;
+        let (k_one, m_one) = build(&one);
+        assert_eq!(k_def, k_one);
+        assert_eq!(
+            m_def.solids, m_one.solids,
+            "alpha 1.0 opaque path unchanged"
+        );
+        assert!(m_one.trans.is_empty());
+        // Opaque plate quad = 2 triangles × 2 sides; solid faces too.
+        let plate_tris_opaque = 2 * 2;
+        let solid_tris_opaque = n_faces * 2 * 2;
+
+        // Plate alpha 0.5: the plate leaves the opaque batch and lands
+        // in the transparent batch single-sided (2 triangles, not 4).
+        let mut half = def.clone();
+        half.plate_alpha = 0.5;
+        let (k_half, m_half) = build(&half);
+        assert_ne!(k_def, k_half, "alpha in mesh_key");
+        assert_eq!(verts(&m_half.trans), 2 * 3, "single-sided plate");
+        assert_eq!(
+            verts(&m_def.solids) - verts(&m_half.solids),
+            plate_tris_opaque * 3,
+            "both opaque plate sides left the opaque batch"
+        );
+        assert!(
+            m_half
+                .trans
+                .as_chunks::<FLOATS_PER_VERTEX>()
+                .0
+                .iter()
+                .all(|v| v[9] == 0.5),
+            "alpha baked into the vertex colour"
+        );
+        assert!(
+            m_half
+                .solids
+                .as_chunks::<FLOATS_PER_VERTEX>()
+                .0
+                .iter()
+                .all(|v| v[9] == 1.0),
+            "cap / prepass source stays opaque-only"
+        );
+
+        // Solid alpha 0.4: every exterior face once.
+        let mut s4 = def.clone();
+        s4.solid_alpha = 0.4;
+        let (k_s4, m_s4) = build(&s4);
+        assert_ne!(k_half, k_s4);
+        assert_eq!(
+            verts(&m_s4.trans),
+            n_faces * 2 * 3,
+            "single-sided solid faces"
+        );
+        assert_eq!(
+            verts(&m_def.solids) - verts(&m_s4.solids),
+            solid_tris_opaque * 3
+        );
+
+        // Member alpha 0.3: the closed prism moves as is (12 tris).
+        let mut m3 = def.clone();
+        m3.member_alpha = 0.3;
+        let (_, m_m3) = build(&m3);
+        assert_eq!(verts(&m_m3.trans), PRISM_VERTS);
+        assert_eq!(verts(&m_def.solids) - verts(&m_m3.solids), PRISM_VERTS);
+        assert!(
+            m_m3.trans
+                .as_chunks::<FLOATS_PER_VERTEX>()
+                .0
+                .iter()
+                .all(|v| (v[9] - 0.3).abs() < 1e-6)
         );
     }
 

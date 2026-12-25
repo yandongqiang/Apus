@@ -37,6 +37,7 @@ pub mod composite_design;
 pub mod concrete_design;
 pub mod connection_design;
 pub mod dxf_model;
+pub mod dynamic_loads;
 pub mod dynamics;
 pub mod edit_history;
 pub mod edit_model;

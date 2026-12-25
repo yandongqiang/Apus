@@ -110,6 +110,11 @@
 //!                       ;   radius, mu, weight, c_damp, alpha_exp,
 //!                       ;   f_max, k_vertical, rot_factor,
 //!                       ;   design_disp, design_vel
+//! *APUS-TIME-FUNCTION   ; id, name, unit, outside, source (TH1a)
+//! *APUS-TIME-FUNCTION-POINT ; function_id, t, value (TH1a)
+//! *APUS-DYNAMIC-NODAL-LOAD  ; id, node, function_id, factor,
+//!                       ;   Fx..Mz (global, N / N·m), enabled (TH1a)
+//! *APUS-DYNAMIC-NEXT    ; next function, next dynamic-load numbers
 //! ```
 //!
 //! `*FRAME-RLS` with semi-rigid springs uses the real two-line
@@ -131,6 +136,9 @@ use crate::boundary::{
     GeneralLinkProperty, GeneralSpring, LinearConstraint, LinearConstraintTerm, NodeAxes,
     OffsetCoord, OneWayControl, PointSpring, RigidLink, SeismicDevice, SoilSpringDef, SpringKind,
     SurfaceSpringDef, SurfaceSpringDirection,
+};
+use crate::dynamic_loads::{
+    DynamicLoadData, DynamicNodalLoad, OutsideInterval, TimeFunction, TimeFunctionUnit,
 };
 use crate::edit_model::{
     ComboTerm, EditLoadCase, EditLoadCombination, EditMember, EditModel, EditNode, EndFixity,
@@ -467,6 +475,11 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
             l.stage.creep_overrides.len()
         ));
     }
+    // TH1a: time functions + dynamic nodal loads travel in
+    // *APUS-TIME-FUNCTION / *APUS-DYNAMIC-NODAL-LOAD and merge for
+    // real, so they do not warn here.  The time-history settings
+    // that reference a ground function sit in the analysis_round
+    // block above and warn with it.
     if !l.pushover_increment.is_default() {
         warnings.push(format!(
             "pushover increment function ({} point(s)) not {verb} (subset has no record for it)",
@@ -1247,6 +1260,56 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
             b.next_linear_constraint_id
         ));
     }
+    // TH1a dynamic loads: extension sections, real carrying.
+    let dyn_data = &model.loads().dynamic;
+    if !dyn_data.functions.is_empty() {
+        out.push_str(
+            "*APUS-TIME-FUNCTION    ; id, name, unit(DIMENSIONLESS|G|MPS2), outside(ZERO|HOLD), source\n",
+        );
+        for f in &dyn_data.functions {
+            out.push_str(&format!(
+                "   {}, {}, {}, {}, {}\n",
+                f.id,
+                clean_name(&f.name, "TIME-FUNCTION"),
+                f.unit.token(),
+                f.outside.token(),
+                clean_name(&f.source, "-")
+            ));
+        }
+        out.push_str("*APUS-TIME-FUNCTION-POINT    ; function_id, t, value\n");
+        for f in &dyn_data.functions {
+            for pt in &f.points {
+                out.push_str(&format!("   {}, {}, {}\n", f.id, num(pt[0]), num(pt[1])));
+            }
+        }
+    }
+    if !dyn_data.loads.is_empty() {
+        out.push_str(
+            "*APUS-DYNAMIC-NODAL-LOAD    ; id, node, function_id, factor, Fx, Fy, Fz, Mx, My, Mz, enabled\n",
+        );
+        for l in &dyn_data.loads {
+            out.push_str(&format!(
+                "   {}, {}, {}, {}, {}, {}\n",
+                l.id,
+                l.node + 1,
+                l.function,
+                num(l.factor),
+                l.components
+                    .iter()
+                    .map(|v| num(*v))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                u8::from(l.enabled)
+            ));
+        }
+    }
+    if dyn_data.next_function_id > 1 || dyn_data.next_load_id > 1 {
+        out.push_str("*APUS-DYNAMIC-NEXT    ; next function, next dynamic-load numbers\n");
+        out.push_str(&format!(
+            "   {}, {}\n",
+            dyn_data.next_function_id, dyn_data.next_load_id
+        ));
+    }
     out.push_str("*ENDDATA\n");
 
     // Data the subset does not carry — counted per class instead of
@@ -1551,6 +1614,8 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     let mut pressures: Vec<PlatePressure> = Vec::new();
     // X1a Apus extension sections (boundary springs/links).
     let mut boundary = BoundaryData::default();
+    // TH1a extension sections (time functions / dynamic loads).
+    let mut dynamic = DynamicLoadData::default();
     let mut warned: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Two-line *FRAME-RLS: (elem, FLAG_I, values_I, bVALUE)
     // awaiting the FLAG_J line.
@@ -1658,7 +1723,11 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 | "APUS-PLATE-RELEASE"
                 | "APUS-SUPPORT-VALUE"
                 | "APUS-END-OFFSET"
-                | "APUS-SEISMIC-DEVICE" => {}
+                | "APUS-SEISMIC-DEVICE"
+                | "APUS-TIME-FUNCTION"
+                | "APUS-TIME-FUNCTION-POINT"
+                | "APUS-DYNAMIC-NODAL-LOAD"
+                | "APUS-DYNAMIC-NEXT" => {}
                 _ if metadata_note(&kw).is_some() || partial_note(&kw).is_some() => {}
                 _ => {
                     if !unknown_sections.contains(&kw) {
@@ -2865,6 +2934,94 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     design_vel: raw[13] * len,
                 });
             }
+            "APUS-TIME-FUNCTION" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-TIME-FUNCTION"))?;
+                let name = f
+                    .get(1)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| err("*APUS-TIME-FUNCTION name"))?;
+                let unit = f
+                    .get(2)
+                    .and_then(|t| TimeFunctionUnit::from_token(t))
+                    .ok_or_else(|| err("*APUS-TIME-FUNCTION unit"))?;
+                let outside = f
+                    .get(3)
+                    .and_then(|t| OutsideInterval::from_token(t))
+                    .ok_or_else(|| err("*APUS-TIME-FUNCTION outside"))?;
+                let source = f
+                    .get(4)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| t != "-")
+                    .unwrap_or_default();
+                dynamic.functions.push(TimeFunction {
+                    id: id as u32,
+                    name,
+                    unit,
+                    outside,
+                    points: Vec::new(),
+                    source,
+                });
+            }
+            "APUS-TIME-FUNCTION-POINT" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-TIME-FUNCTION-POINT"))?;
+                let t = fnum(&f, 1).ok_or_else(|| err("*APUS-TIME-FUNCTION-POINT"))?;
+                let v = fnum(&f, 2).ok_or_else(|| err("*APUS-TIME-FUNCTION-POINT"))?;
+                let func = dynamic
+                    .functions
+                    .iter_mut()
+                    .find(|x| x.id == id as u32)
+                    .ok_or_else(|| err("*APUS-TIME-FUNCTION-POINT function"))?;
+                func.points.push([t, v]);
+            }
+            "APUS-DYNAMIC-NODAL-LOAD" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-DYNAMIC-NODAL-LOAD"))?;
+                let node = inum(&f, 1)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-DYNAMIC-NODAL-LOAD"))?;
+                let function = inum(&f, 2)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-DYNAMIC-NODAL-LOAD function"))?;
+                let factor = fnum(&f, 3).ok_or_else(|| err("*APUS-DYNAMIC-NODAL-LOAD"))?;
+                let mut components = [0.0; 6];
+                for i in 0..6 {
+                    let v = fnum(&f, 4 + i).ok_or_else(|| err("*APUS-DYNAMIC-NODAL-LOAD"))?;
+                    components[i] = v * if i < 3 {
+                        scales.force
+                    } else {
+                        scales.force * scales.length
+                    };
+                }
+                let enabled = match f.get(10).map(|t| t.trim()) {
+                    Some("0") => false,
+                    Some("1") | None => true,
+                    _ => return Err(err("*APUS-DYNAMIC-NODAL-LOAD enabled")),
+                };
+                dynamic.loads.push(DynamicNodalLoad {
+                    id: id as u32,
+                    node: node as u32,
+                    function: function as u32,
+                    factor,
+                    components,
+                    enabled,
+                });
+            }
+            "APUS-DYNAMIC-NEXT" => {
+                dynamic.next_function_id = inum(&f, 0)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-DYNAMIC-NEXT"))?
+                    as u32;
+                dynamic.next_load_id = inum(&f, 1)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-DYNAMIC-NEXT"))?
+                    as u32;
+            }
             _ => {} // unknown section: skipped, warned once below
         }
     }
@@ -3141,6 +3298,20 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
             .validate(&node_ids, &member_ids, &plate_ids)
             .map_err(|e| format!("boundary extension data: {e}"))?;
         model.set_boundary_parts(boundary);
+    }
+    // TH1a dynamic extension data: validated as a whole (function
+    // points, node/function references, unit misuse) — hard error,
+    // never silently dropped items.
+    if !dynamic.is_default() || dynamic.next_function_id > 1 || dynamic.next_load_id > 1 {
+        dedup(&mut dynamic.functions, |f| f.id);
+        dedup(&mut dynamic.loads, |l| l.id);
+        let node_ids: Vec<u32> = model.nodes().iter().map(|n| n.id.0).collect();
+        dynamic
+            .validate(&node_ids)
+            .map_err(|e| format!("dynamic extension data: {e}"))?;
+        let mut loads = model.loads().clone();
+        loads.dynamic = dynamic;
+        model.set_loads_parts(loads);
     }
     Ok((model, report))
 }
@@ -4032,6 +4203,63 @@ pub fn merge_models(dst: &mut EditModel, src: &EditModel) -> ImportReport {
                     "merge: merged boundary data invalid ({e}); destination boundary kept (partial)"
                 ));
                 merged.set_boundary_parts(dst_boundary);
+            }
+        }
+    }
+    // TH1a: time functions + dynamic nodal loads merge for real
+    // (renumbered above the destination maxima, nodes offset,
+    // function names renamed on clash); an invalid combination
+    // keeps the destination data with a warning, never silent.
+    let mut loads = loads;
+    if !src.loads().dynamic.is_default() {
+        let dst_dynamic = loads.dynamic.clone();
+        let mut cand = dst_dynamic.clone();
+        let fn_base = cand.functions.iter().map(|f| f.id).max().unwrap_or(0);
+        let load_base = cand.loads.iter().map(|l| l.id).max().unwrap_or(0);
+        let mut fn_map: HashMap<u32, u32> = HashMap::new();
+        for f in &src.loads().dynamic.functions {
+            let id = fn_base + f.id;
+            fn_map.insert(f.id, id);
+            let mut name = f.name.clone();
+            if cand.functions.iter().any(|g| g.name == name) {
+                name = format!("{name}-IMP{id}");
+            }
+            cand.functions.push(TimeFunction {
+                id,
+                name,
+                ..f.clone()
+            });
+        }
+        for l in &src.loads().dynamic.loads {
+            cand.loads.push(DynamicNodalLoad {
+                id: load_base + l.id,
+                node: l.node + node_off,
+                function: fn_map.get(&l.function).copied().unwrap_or(l.function),
+                ..l.clone()
+            });
+        }
+        cand.next_function_id = cand
+            .functions
+            .iter()
+            .map(|f| f.id + 1)
+            .max()
+            .unwrap_or(1)
+            .max(cand.next_function_id);
+        cand.next_load_id = cand
+            .loads
+            .iter()
+            .map(|l| l.id + 1)
+            .max()
+            .unwrap_or(1)
+            .max(cand.next_load_id);
+        let node_ids: Vec<u32> = merged.nodes().iter().map(|n| n.id.0).collect();
+        match cand.validate(&node_ids) {
+            Ok(()) => loads.dynamic = cand,
+            Err(e) => {
+                report.warnings.push(format!(
+                    "merge: merged dynamic-load data invalid ({e}); destination dynamic loads kept (partial)"
+                ));
+                loads.dynamic = dst_dynamic;
             }
         }
     }
@@ -5454,6 +5682,112 @@ mod tests {
         ] {
             assert!(import_mgt(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn th1a_dynamic_extension_round_trip_and_merge() {
+        // TH1a pitfall 10: time functions + dynamic nodal loads
+        // travel in *APUS-* sections (no uncarried warning) and
+        // merge for real (renumbered, node offset, name renamed).
+        let mut m = PresetModel::Portal.build_edit();
+        let roof = m.nodes()[2].id.0;
+        m.edit_loads(|d| {
+            d.dynamic.functions.push(TimeFunction {
+                id: 1,
+                name: "Pulse".into(),
+                unit: TimeFunctionUnit::Dimensionless,
+                outside: OutsideInterval::Hold,
+                points: vec![[0.0, 0.0], [0.25, 1.5], [0.5, -0.5]],
+                source: String::new(),
+            });
+            d.dynamic.functions.push(TimeFunction {
+                id: 2,
+                name: "GM".into(),
+                unit: TimeFunctionUnit::G,
+                outside: OutsideInterval::Zero,
+                points: vec![[0.0, 0.0], [0.1, 0.3]],
+                source: "rec.txt".into(),
+            });
+            d.dynamic.next_function_id = 3;
+            d.dynamic.loads.push(DynamicNodalLoad {
+                id: 1,
+                node: roof,
+                function: 1,
+                factor: 2.5,
+                components: [1000.0, -2000.0, 3000.0, 400.0, -500.0, 600.0],
+                enabled: false,
+            });
+            d.dynamic.next_load_id = 2;
+        })
+        .unwrap();
+        let (text, warnings) = export_mgt(&m);
+        assert!(text.contains("*APUS-TIME-FUNCTION"));
+        assert!(text.contains("*APUS-DYNAMIC-NODAL-LOAD"));
+        assert!(
+            !warnings.iter().any(|w| w.contains("dynamic")),
+            "carried data must not warn: {warnings:?}"
+        );
+        let (back, _report) = import_mgt(&text).unwrap();
+        let dyn_back = &back.loads().dynamic;
+        assert_eq!(dyn_back.functions.len(), 2);
+        let pulse = dyn_back.function_by_name("Pulse").unwrap();
+        assert_eq!(pulse.outside, OutsideInterval::Hold);
+        assert_eq!(pulse.points, vec![[0.0, 0.0], [0.25, 1.5], [0.5, -0.5]]);
+        let gm = dyn_back.function_by_name("GM").unwrap();
+        assert_eq!(gm.unit, TimeFunctionUnit::G);
+        assert_eq!(gm.source, "rec.txt");
+        assert_eq!(dyn_back.loads.len(), 1);
+        let l = &dyn_back.loads[0];
+        // Node references follow the +1 export numbering.
+        assert_eq!(l.node, roof + 1);
+        assert_eq!(l.factor, 2.5);
+        assert_eq!(
+            l.components,
+            [1000.0, -2000.0, 3000.0, 400.0, -500.0, 600.0]
+        );
+        assert!(!l.enabled);
+        assert_eq!(dyn_back.next_function_id, 3);
+        assert_eq!(dyn_back.next_load_id, 2);
+
+        // Merge into a destination that already owns "Pulse".
+        let mut dst = PresetModel::Portal.build_edit();
+        let dst_roof = dst.nodes()[2].id.0;
+        dst.edit_loads(|d| {
+            d.dynamic.functions.push(TimeFunction {
+                id: 1,
+                name: "Pulse".into(),
+                unit: TimeFunctionUnit::Dimensionless,
+                outside: OutsideInterval::Zero,
+                points: vec![[0.0, 1.0]],
+                source: String::new(),
+            });
+            d.dynamic.next_function_id = 2;
+        })
+        .unwrap();
+        let n_dst_nodes = dst.nodes().len();
+        let report = merge_models(&mut dst, &m);
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("dynamic")),
+            "{:?}",
+            report.warnings
+        );
+        let merged = &dst.loads().dynamic;
+        assert_eq!(merged.functions.len(), 3);
+        assert!(
+            merged
+                .functions
+                .iter()
+                .any(|f| f.name.starts_with("Pulse-IMP")),
+            "name clash renamed: {:?}",
+            merged.functions.iter().map(|f| &f.name).collect::<Vec<_>>()
+        );
+        assert_eq!(merged.loads.len(), 1);
+        assert!(merged.loads[0].node >= n_dst_nodes as u32);
+        assert_ne!(merged.loads[0].node, dst_roof);
+        // The merged load still references the merged Pulse copy.
+        let f = merged.function(merged.loads[0].function).unwrap();
+        assert!(f.name.starts_with("Pulse-IMP"));
+        assert_eq!(f.points.len(), 3);
     }
 
     #[test]

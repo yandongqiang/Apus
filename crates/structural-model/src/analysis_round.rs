@@ -14,6 +14,9 @@
 //! code procedures are not modelled.
 
 use serde::{Deserialize, Serialize};
+/// Rayleigh `[α, β]` from ζ anchored at two frequencies (dialog
+/// read-only display, TH1a decision 9).
+pub use structural_analysis::rayleigh_from_freqs;
 use structural_analysis::{
     EigenOptions, FrameSolver3D, HarmonicResult, PushoverHingeSpec, PushoverOptions,
     PushoverResult, ThExcitation, TimeHistoryOptions, TimeHistoryResult, capacity_spectrum,
@@ -21,6 +24,7 @@ use structural_analysis::{
     time_history_modal,
 };
 
+use crate::dynamic_loads::{DynamicLoadData, TimeFunction, TimeFunctionUnit};
 use crate::edit_model::{ComboTerm, EditModel, LoadCaseId, NodalLoadSpec, NodeId};
 use crate::moving::{Vehicle, VehicleKind};
 use crate::nonlinear::{NonlinearOutput, NonlinearThOutput, rayleigh_anchored, run_nonlinear_th};
@@ -37,7 +41,12 @@ pub enum GroundSource {
     #[default]
     Synthetic,
     /// Imported CSV/txt acceleration record (path in the dialog).
+    /// Legacy: the file is read at run time; importing it into the
+    /// time-function library embeds it in the project (TH1a).
     File,
+    /// Embedded ground-acceleration function from the time-function
+    /// library (`ThSettings::ground_function`, TH1a).
+    Library,
 }
 
 /// Time-history settings.
@@ -86,6 +95,40 @@ pub struct ThSettings {
     pub floor_t_max: f64,
     #[serde(default = "default_floor_count")]
     pub floor_count: u32,
+    /// TH1a: ground excitation switch (superposition with dynamic
+    /// nodal loads is allowed; both off is an error, never a
+    /// silent zero run).
+    #[serde(default = "yes")]
+    pub ground_enabled: bool,
+    /// TH1a: dynamic nodal loads switch.
+    #[serde(default = "yes")]
+    pub dynamic_enabled: bool,
+    /// TH1a: ground function id when `source == Library` (0 = none).
+    #[serde(default)]
+    pub ground_function: u32,
+    /// TH1a: unit of the legacy record file (default m/s², the old
+    /// implicit assumption, now explicit).
+    #[serde(default = "default_record_unit")]
+    pub record_unit: TimeFunctionUnit,
+    /// TH1a pitfall 9: warn when a used function's shortest point
+    /// spacing is below `ratio × dt` (sampling may miss the peak).
+    /// GUI-editable; 0 disables the check.
+    #[serde(default = "default_dt_warn_ratio")]
+    pub function_dt_warn_ratio: f64,
+    /// TH1a pitfall 6: warn when the total mass is below this
+    /// threshold (kg).  GUI-editable; 0 disables.
+    #[serde(default = "default_min_mass_warn_kg")]
+    pub min_mass_warn_kg: f64,
+}
+
+fn default_record_unit() -> TimeFunctionUnit {
+    TimeFunctionUnit::Mps2
+}
+fn default_dt_warn_ratio() -> f64 {
+    2.0
+}
+fn default_min_mass_warn_kg() -> f64 {
+    1.0
 }
 
 fn yes() -> bool {
@@ -131,6 +174,12 @@ impl Default for ThSettings {
             floor_t_min: default_floor_t_min(),
             floor_t_max: default_floor_t_max(),
             floor_count: default_floor_count(),
+            ground_enabled: true,
+            dynamic_enabled: true,
+            ground_function: 0,
+            record_unit: default_record_unit(),
+            function_dt_warn_ratio: default_dt_warn_ratio(),
+            min_mass_warn_kg: default_min_mass_warn_kg(),
         }
     }
 }
@@ -148,6 +197,12 @@ pub struct HarmonicSettings {
     pub amplitude: f64,
     pub n_modes: u32,
     pub out_node: u32,
+    /// TH1a excitation: 0 = ground amplitude, 1 = dynamic nodal
+    /// load amplitudes, 2 = both in phase.  Harmonic response is a
+    /// steady-state amplitude sweep — time functions do not apply
+    /// (the dialog says so; pitfall 11).
+    #[serde(default)]
+    pub excitation: u8,
 }
 
 impl Default for HarmonicSettings {
@@ -161,6 +216,7 @@ impl Default for HarmonicSettings {
             amplitude: 1.0,
             n_modes: 12,
             out_node: 0,
+            excitation: 0,
         }
     }
 }
@@ -445,12 +501,28 @@ pub fn synthetic_record(dt: f64, duration: f64, pga: f64) -> Vec<f64> {
     out
 }
 
-/// Parse an acceleration record: one column (accel, dt from the dialog)
-/// or two columns (time, accel; dt detected).  Comment lines (`#`, `;`,
-/// `%`) and non-numeric headers are skipped.  Returns `(dt, accel)`.
-pub fn parse_record(text: &str, fallback_dt: f64) -> Result<(f64, Vec<f64>), String> {
+/// Parsed acceleration record with provenance warnings (TH1a
+/// pitfall 9: non-uniform sampling is reported, never silently
+/// averaged away; importing keeps the original point times).
+#[derive(Debug, Clone)]
+pub struct ParsedRecord {
+    /// Uniform step for the legacy file run (mean spacing when the
+    /// record is non-uniform — the warning says so).
+    pub dt: f64,
+    pub accel: Vec<f64>,
+    /// `(t - t_first, accel)` points for embedding into the
+    /// time-function library (original spacing preserved).
+    pub points: Vec<[f64; 2]>,
+    pub warnings: Vec<String>,
+}
+
+/// Parse an acceleration record: one column (accel, dt from the
+/// dialog) or two columns (time, accel).  Comment lines (`#`, `;`,
+/// `%`) and non-numeric headers are skipped.
+pub fn parse_record_detailed(text: &str, fallback_dt: f64) -> Result<ParsedRecord, String> {
     let mut times = Vec::new();
     let mut accel = Vec::new();
+    let mut skipped = 0usize;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with(['#', ';', '%']) {
@@ -462,7 +534,7 @@ pub fn parse_record(text: &str, fallback_dt: f64) -> Result<(f64, Vec<f64>), Str
             .filter_map(|s| s.parse::<f64>().ok())
             .collect();
         match nums.len() {
-            0 => continue,
+            0 => skipped += 1,
             1 => accel.push(nums[0]),
             _ => {
                 times.push(nums[0]);
@@ -476,13 +548,82 @@ pub fn parse_record(text: &str, fallback_dt: f64) -> Result<(f64, Vec<f64>), Str
             "加速度记录：数值采样少于 2 个"
         ));
     }
-    let dt = if times.len() == accel.len() && times.len() > 1 {
-        let d = (times[times.len() - 1] - times[0]) / (times.len() - 1) as f64;
-        if d > 0.0 { d } else { fallback_dt }
+    if accel.iter().any(|v| !v.is_finite()) {
+        return Err(trf!(
+            "acceleration record: samples must be finite",
+            "加速度记录：采样值必须为有限值"
+        ));
+    }
+    let mut warnings = Vec::new();
+    if skipped > 0 {
+        warnings.push(trf!(
+            "record: {skipped} non-numeric line(s) skipped (headers/comments)",
+            "记录：已跳过 {skipped} 行非数值行（表头/注释）"
+        ));
+    }
+    let (dt, points) = if times.len() == accel.len() && times.len() > 1 {
+        for w in times.windows(2) {
+            if w[1] <= w[0] {
+                return Err(trf!(
+                    "acceleration record: times must strictly increase ({} after {}); not sorted automatically",
+                    "加速度记录：时刻必须严格递增（{} 在 {} 之后）；不会自动排序",
+                    w[1],
+                    w[0]
+                ));
+            }
+        }
+        let spacings: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+        let d_min = spacings.iter().copied().fold(f64::INFINITY, f64::min);
+        let d_max = spacings.iter().copied().fold(0.0, f64::max);
+        let mean = (times[times.len() - 1] - times[0]) / (times.len() - 1) as f64;
+        if d_max > 1.01 * d_min {
+            warnings.push(trf!(
+                "record: non-uniform sampling (spacing {d_min:.6}..{d_max:.6} s); the file run uses the mean dt {mean:.6} s — import into the time-function library to keep the original times",
+                "记录：非均匀采样（间距 {d_min:.6}..{d_max:.6} s）；文件运行时使用平均 dt {mean:.6} s——导入时间函数库可保留原始时刻"
+            ));
+        }
+        if times[0] != 0.0 {
+            warnings.push(trf!(
+                "record: first time is {} s; shifted to start at 0",
+                "记录：首个时刻为 {} s；已平移到 0 起始",
+                times[0]
+            ));
+        }
+        let t0 = times[0];
+        (
+            if mean > 0.0 { mean } else { fallback_dt },
+            times
+                .iter()
+                .zip(&accel)
+                .map(|(t, a)| [t - t0, *a])
+                .collect(),
+        )
     } else {
-        fallback_dt
+        warnings.push(trf!(
+            "record: single column, dt = {fallback_dt} s assumed from the dialog",
+            "记录：单列数据，dt 按对话框取 {fallback_dt} s"
+        ));
+        (
+            fallback_dt,
+            accel
+                .iter()
+                .enumerate()
+                .map(|(i, a)| [i as f64 * fallback_dt, *a])
+                .collect(),
+        )
     };
-    Ok((dt, accel))
+    Ok(ParsedRecord {
+        dt,
+        accel,
+        points,
+        warnings,
+    })
+}
+
+/// Legacy wrapper returning `(dt, accel)`.
+pub fn parse_record(text: &str, fallback_dt: f64) -> Result<(f64, Vec<f64>), String> {
+    let r = parse_record_detailed(text, fallback_dt)?;
+    Ok((r.dt, r.accel))
 }
 
 // ---------------------------------------------------------------------------
@@ -601,9 +742,354 @@ impl AnalysisRoundOutput {
     }
 }
 
+/// TH1a: one dynamic nodal load as a solver force pattern
+/// (full 6-per-node vector in node frames; the stored components
+/// are global-axis, rotated into the node frame when the node has
+/// local axes) times its factor.
+fn dynamic_pattern(
+    model: &EditModel,
+    frame: &structural_analysis::FrameModel3D,
+    load: &crate::dynamic_loads::DynamicNodalLoad,
+) -> Result<Vec<f64>, String> {
+    let idx = model.node_index(NodeId(load.node)).ok_or_else(|| {
+        trf!(
+            "dynamic nodal load #{}: node {} does not exist",
+            "动力节点荷载 #{}：节点 {} 不存在",
+            load.id,
+            load.node
+        )
+    })?;
+    let mut comp = load.components;
+    if let Some(r) = frame.node_axes(idx) {
+        // local = R · global per 3-block (rows of R are the axes).
+        for blk in 0..2 {
+            let g = [comp[blk * 3], comp[blk * 3 + 1], comp[blk * 3 + 2]];
+            for a in 0..3 {
+                comp[blk * 3 + a] = r[a][0] * g[0] + r[a][1] * g[1] + r[a][2] * g[2];
+            }
+        }
+    }
+    let mut pattern = vec![0.0; frame.n_dof()];
+    for c in 0..6 {
+        pattern[6 * idx + c] = comp[c] * load.factor;
+    }
+    Ok(pattern)
+}
+
+/// TH1a pitfall 9 warnings for one used function on the run grid.
+fn function_grid_warnings(f: &TimeFunction, dt: f64, ratio: f64, out: &mut Vec<String>) {
+    if ratio > 0.0
+        && let Some(sp) = f.min_spacing()
+        && sp < ratio * dt
+    {
+        out.push(trf!(
+            "time function '{}': shortest point spacing {sp:.6} s < {ratio:.2}×dt ({:.6} s) — the sampled peak may be missed; reduce dt or accept the sampling (no silent resampling)",
+            "时间函数“{}”：最短点距 {sp:.6} s < {ratio:.2}×dt（{:.6} s）——采样可能漏掉峰值；请减小 dt 或接受该采样（不会静默重采样）",
+            f.name,
+            ratio * dt
+        ));
+    }
+    let (peak, t_peak) = f.peak();
+    if peak > 0.0 && dt > 0.0 {
+        let frac = (t_peak / dt).fract();
+        if frac > 1e-6 && frac < 1.0 - 1e-6 {
+            out.push(trf!(
+                "time function '{}': peak at t = {t_peak:.6} s is not on the dt = {dt:.6} s grid — sampled peak may be lower",
+                "时间函数“{}”：峰值时刻 t = {t_peak:.6} s 不在 dt = {dt:.6} s 网格上——采样峰值可能偏低",
+                f.name
+            ));
+        }
+    }
+}
+
+/// TH1a pitfall 6: mass-source summary for the time-history
+/// dialog (read-only) and the run warnings.  Total is the
+/// member-line + nodal part (plate/solid density mass excluded,
+/// labelled).
+pub fn mass_source_summary(model: &EditModel) -> String {
+    let ctl = model.analysis_control();
+    let st = &ctl.structure;
+    let total = nodal_masses(model)
+        .map(|v| v.iter().sum::<f64>())
+        .unwrap_or(0.0);
+    let l2m: Vec<String> = ctl
+        .loads_to_masses
+        .iter()
+        .map(|l| format!("#{}×{:.3}", l.case, l.factor))
+        .collect();
+    trf!(
+        "Mass source: self-weight→mass {} (factor {:.3}); nodal masses {}; loads→mass {}; {} mass matrix; total ≈ {:.1} kg (member+nodal; plate/solid density excluded)",
+        "质量来源：自重转质量{}（系数 {:.3}）；节点质量 {} 个；荷载转质量 {}；{}质量矩阵；总质量 ≈ {:.1} kg（杆件+节点，不含板/实体密度）",
+        if st.self_weight_mass {
+            trf!("on", "开")
+        } else {
+            trf!("off", "关")
+        },
+        st.self_weight_mass_factor,
+        model.loads().masses.len(),
+        if l2m.is_empty() {
+            trf!("none", "无")
+        } else {
+            l2m.join(", ")
+        },
+        if st.consistent {
+            trf!("consistent", "一致")
+        } else {
+            trf!("lumped", "集中")
+        },
+        total
+    )
+}
+
+/// TH1a decision 9: Rayleigh α/β preview anchored at modes 1–2
+/// (read-only dialog display).  Returns `([α, β], [f1, f2] Hz)`
+/// for the given ζ; α/β scale linearly with ζ at fixed anchor
+/// frequencies, so the dialog caches the frequencies per revision.
+pub fn rayleigh_anchor_freqs(model: &EditModel) -> Result<[f64; 2], String> {
+    let first = model
+        .load_cases()
+        .first()
+        .ok_or_else(|| trf!("no load case", "没有荷载工况"))?
+        .id;
+    let frame = model
+        .to_frame_model_for_case(first)
+        .map_err(|e| e.message())?;
+    let mass = model.mass_input()?;
+    let solver = FrameSolver3D::from_model(&frame).map_err(|e| format!("{e}"))?;
+    let modal = modal_analysis_with(&solver, &mass, 2, EigenOptions::default())
+        .map_err(|e| format!("{e}"))?;
+    match modal.omega.len() {
+        0 => Err(trf!(
+            "no modes found (check masses)",
+            "未找到振型（请检查质量定义）"
+        )),
+        1 => Ok([modal.omega[0], modal.omega[0]]),
+        _ => Ok([modal.omega[0], modal.omega[1]]),
+    }
+}
+
+/// Assembled TH1a excitation plus its summary / warnings.
+struct AssembledExcitation {
+    exc: ThExcitation,
+    dt: f64,
+    summary: String,
+    warnings: Vec<String>,
+}
+
+/// Build the time-history excitation from the stored settings
+/// (TH1a): ground (synthetic / legacy file / embedded library
+/// function) and/or dynamic nodal loads, sampled on one grid.
+/// `record` is the legacy file content read by the GUI.
+fn assemble_th_excitation(
+    model: &EditModel,
+    frame: &structural_analysis::FrameModel3D,
+    record: Option<(f64, Vec<f64>)>,
+) -> Result<AssembledExcitation, String> {
+    let s = &model.loads().analysis_round.th;
+    let dyn_data: &DynamicLoadData = &model.loads().dynamic;
+    if !s.ground_enabled && !s.dynamic_enabled {
+        return Err(trf!(
+            "time history: both ground excitation and dynamic nodal loads are switched off — enable at least one",
+            "时程分析：地面激励与动力节点荷载均已关闭——请至少启用一项"
+        ));
+    }
+    let mut warnings = Vec::new();
+    let mut summary_parts: Vec<String> = Vec::new();
+    // Grid: legacy file record fixes dt / step count; everything
+    // else samples on the dialog dt × duration grid.
+    let file_record = if s.ground_enabled && s.source == GroundSource::File {
+        match record {
+            Some(r) => Some(r),
+            None => {
+                return Err(trf!(
+                    "ground-motion file not read — check the record path, or import the record into the time-function library",
+                    "地震波文件未读取——请检查记录路径，或将记录导入时间函数库"
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    let (dt, n_steps) = if let Some((rdt, accel)) = &file_record {
+        (*rdt, accel.len())
+    } else {
+        if !(s.dt > 0.0) || !s.dt.is_finite() {
+            return Err(trf!("time step dt must be > 0", "时间步 dt 必须 > 0"));
+        }
+        (s.dt, ((s.duration / s.dt).round() as usize).max(1) + 1)
+    };
+    let mut exc = ThExcitation::default();
+    if s.ground_enabled {
+        let mut accel = match s.source {
+            GroundSource::Synthetic => synthetic_record(dt, s.duration, s.pga),
+            GroundSource::File => {
+                if !s.record_unit.is_acceleration() {
+                    return Err(trf!(
+                        "record unit is dimensionless; set the record unit to g or m/s² in the Time History dialog",
+                        "记录单位为无量纲；请在时程对话框中将记录单位设为 g 或 m/s²"
+                    ));
+                }
+                let (_, a) = file_record.clone().unwrap();
+                let k = s.record_unit.to_canonical();
+                a.iter().map(|v| v * k).collect()
+            }
+            GroundSource::Library => {
+                let f = dyn_data.function(s.ground_function).ok_or_else(|| {
+                    trf!(
+                        "ground function #{} does not exist — pick one in the Time History dialog",
+                        "地面函数 #{} 不存在——请在时程对话框中选择",
+                        s.ground_function
+                    )
+                })?;
+                if !f.unit.is_acceleration() {
+                    return Err(trf!(
+                        "ground function '{}' is dimensionless; ground motion needs a g or m/s² function (unit would be guessed otherwise)",
+                        "地面函数“{}”为无量纲；地面运动需要 g 或 m/s² 单位的函数（否则单位只能猜测）",
+                        f.name
+                    ));
+                }
+                function_grid_warnings(f, dt, s.function_dt_warn_ratio, &mut warnings);
+                summary_parts.push(trf!(
+                    "ground '{}' ({}, {})",
+                    "地面“{}”({}，{})",
+                    f.name,
+                    f.unit.token(),
+                    f.outside.token()
+                ));
+                f.sample(dt, n_steps)
+            }
+        };
+        if s.source == GroundSource::Synthetic {
+            summary_parts.push(trf!("ground synthetic", "地面合成波"));
+        } else if s.source == GroundSource::File {
+            summary_parts.push(trf!(
+                "ground file '{}' ({})",
+                "地面文件“{}”({})",
+                s.record_path,
+                s.record_unit.token()
+            ));
+        }
+        if s.scale_to_pga && s.source != GroundSource::Synthetic {
+            let peak = accel.iter().map(|v| v.abs()).fold(0.0, f64::max);
+            if peak > 0.0 && (peak - s.pga).abs() > 1e-12 {
+                for v in &mut accel {
+                    *v *= s.pga / peak;
+                }
+                warnings.push(trf!(
+                    "ground acceleration scaled to PGA {:.4} m/s² (peak was {:.4})",
+                    "地面加速度已缩放至 PGA {:.4} m/s²（原峰值 {:.4}）",
+                    s.pga,
+                    peak
+                ));
+            }
+        }
+        let dir = (s.dir.min(2)) as usize;
+        let mut d = [0.0; 3];
+        d[dir] = 1.0;
+        exc.ground = Some((d, accel));
+    }
+    if s.dynamic_enabled {
+        let mut used: Vec<String> = Vec::new();
+        for load in dyn_data.enabled_loads() {
+            let f = dyn_data.function(load.function).ok_or_else(|| {
+                trf!(
+                    "dynamic nodal load #{}: time function #{} does not exist",
+                    "动力节点荷载 #{}：时间函数 #{} 不存在",
+                    load.id,
+                    load.function
+                )
+            })?;
+            if !used.contains(&f.name) {
+                used.push(f.name.clone());
+                function_grid_warnings(f, dt, s.function_dt_warn_ratio, &mut warnings);
+            }
+            let pattern = dynamic_pattern(model, frame, load)?;
+            exc.forces.push((pattern, f.sample(dt, n_steps)));
+        }
+        if exc.forces.is_empty() && exc.ground.is_none() {
+            return Err(trf!(
+                "time history: no enabled dynamic nodal loads and ground excitation is off — nothing excites the structure",
+                "时程分析：没有启用的动力节点荷载且地面激励已关闭——无激励作用于结构"
+            ));
+        }
+        if !exc.forces.is_empty() {
+            summary_parts.push(trf!(
+                "{} dynamic nodal load(s) on function(s) {}",
+                "{} 个动力节点荷载，函数 {}",
+                exc.forces.len(),
+                used.join(", ")
+            ));
+        } else if s.ground_enabled {
+            warnings.push(trf!(
+                "dynamic nodal loads are enabled but none are defined/enabled — ground excitation only",
+                "动力节点荷载已启用但没有定义/启用的荷载——本次仅地面激励"
+            ));
+        }
+    }
+    // Pitfall 5/8/12 caliber, always stated with the result.
+    let method = match s.method {
+        1 => trf!("modal superposition", "振型叠加"),
+        2 => trf!("nonlinear direct", "非线性直接积分"),
+        _ => trf!("direct Newmark", "直接 Newmark"),
+    };
+    let summary = trf!(
+        "excitation: {}; method {}; dt {:.6} s, {} steps; damping ζ = {:.4} (Rayleigh anchored modes 1-2 for direct/nonlinear); zero initial state, static load-case loads not included{}; time history is not in load combinations and does not run inside construction stages{}",
+        "激励：{}；方法 {}；dt {:.6} s，共 {} 步；阻尼 ζ = {:.4}（直接/非线性法 Rayleigh 锚定振型 1–2）；零初值，静力工况荷载不参与{}；时程不进荷载组合、不在施工阶段内运行{}",
+        summary_parts.join(" + "),
+        method,
+        dt,
+        n_steps,
+        s.zeta,
+        if s.method == 2 {
+            trf!(
+                " (nonlinear gravity preload per Nonlinear settings)",
+                "（非线性重力预载按非线性设置）"
+            )
+        } else {
+            String::new()
+        },
+        if exc.ground.is_none() {
+            trf!(
+                "; force excitation: ground acceleration is zero, absolute = relative acceleration, base shear includes the direct equilibrium of the applied forces",
+                "；力激励：地面加速度为零，绝对加速度 = 相对加速度，基底剪力含外力直接平衡分量"
+            )
+        } else if !exc.forces.is_empty() {
+            trf!(
+                "; ground + force superposition: base shear includes the direct equilibrium of the applied forces",
+                "；地面+力叠加：基底剪力含外力直接平衡分量"
+            )
+        } else {
+            String::new()
+        }
+    );
+    // Pitfall 6: small / zero total mass warning (solver hard-
+    // errors on exactly zero mass in most paths).
+    if s.min_mass_warn_kg > 0.0 {
+        let total = nodal_masses(model)
+            .map(|v| v.iter().sum::<f64>())
+            .unwrap_or(0.0);
+        if total < s.min_mass_warn_kg {
+            warnings.push(trf!(
+                "total mass ≈ {total:.3} kg is below the warning threshold {:.3} kg — check the mass source ({})",
+                "总质量 ≈ {total:.3} kg 低于警告阈值 {:.3} kg——请检查质量来源（{}）",
+                s.min_mass_warn_kg,
+                mass_source_summary(model)
+            ));
+        }
+    }
+    Ok(AssembledExcitation {
+        exc,
+        dt,
+        summary,
+        warnings,
+    })
+}
+
 /// Run the time-history analysis from the stored settings.  `record`
-/// overrides the synthetic record when the source is a file (the GUI
-/// reads the file; the runner stays IO-free).
+/// is the legacy ground-motion file content (the GUI reads the
+/// file; the runner stays IO-free).  TH1a: ground and dynamic
+/// nodal loads superpose; the excitation summary and warnings ride
+/// the result (CSV header included).
 pub fn run_time_history(
     model: &EditModel,
     record: Option<(f64, Vec<f64>)>,
@@ -618,36 +1104,23 @@ pub fn run_time_history(
         .to_frame_model_for_case(first)
         .map_err(|e| e.message())?;
     let mass = model.mass_input()?;
-    let (dt, mut accel) = match (s.source, record) {
-        (GroundSource::File, Some((dt, a))) => (dt, a),
-        (GroundSource::File, None) => {
-            return Err(trf!(
-                "ground-motion file not read — check the record path",
-                "地震波文件未读取——请检查记录路径"
-            ));
-        }
-        _ => (s.dt, synthetic_record(s.dt, s.duration, s.pga)),
-    };
-    if s.scale_to_pga {
-        let peak = accel.iter().map(|v| v.abs()).fold(0.0, f64::max);
-        if peak > 0.0 && (peak - s.pga).abs() > 1e-12 {
-            for v in &mut accel {
-                *v *= s.pga / peak;
-            }
-        }
-    }
+    let assembled = assemble_th_excitation(model, &frame, record)?;
     let dir = (s.dir.min(2)) as usize;
     if s.method == 2 {
-        let output = run_nonlinear_th(model, dt, accel, dir, s.gamma, s.beta, s.zeta)?;
+        let mut output =
+            run_nonlinear_th(model, assembled.dt, assembled.exc, s.gamma, s.beta, s.zeta)?;
+        output.warnings.insert(0, assembled.summary);
+        for w in assembled.warnings {
+            if !output.warnings.contains(&w) {
+                output.warnings.push(w);
+            }
+        }
         return Ok(AnalysisRoundOutput::NonlinearTimeHistory {
             output: Box::new(output),
             node: node_index(model, s.out_node),
             dir,
         });
     }
-    let mut d = [0.0; 3];
-    d[dir] = 1.0;
-    let exc = ThExcitation::Ground { dir: d, accel };
     // Rayleigh anchored at modes 1 and 2 (direct method); anchoring
     // failure warns explicitly instead of silently using zero
     // damping (X2).  Modal superposition applies ζ per mode and
@@ -655,7 +1128,7 @@ pub fn run_time_history(
     let solver = FrameSolver3D::from_model(&frame).map_err(|e| format!("{e}"))?;
     let (rayleigh, rayleigh_warning) = rayleigh_anchored(&solver, &mass, s.zeta);
     let opts = TimeHistoryOptions {
-        dt,
+        dt: assembled.dt,
         gamma: s.gamma,
         beta: s.beta,
         rayleigh,
@@ -663,11 +1136,13 @@ pub fn run_time_history(
         ..Default::default()
     };
     let mut result = if s.method == 0 {
-        time_history_direct(&frame, &mass, &exc, &opts)
+        time_history_direct(&frame, &mass, &assembled.exc, &opts)
     } else {
-        time_history_modal(&frame, &mass, &exc, s.n_modes as usize, &opts)
+        time_history_modal(&frame, &mass, &assembled.exc, s.n_modes as usize, &opts)
     }
     .map_err(|e| format!("{e}"))?;
+    result.summary = assembled.summary;
+    result.warnings.extend(assembled.warnings);
     if s.method == 0
         && let Some(w) = rayleigh_warning
     {
@@ -681,9 +1156,20 @@ pub fn run_time_history(
     })
 }
 
-/// Run the harmonic sweep from the stored settings.
+/// Run the harmonic sweep from the stored settings.  TH1a: the
+/// excitation may be the ground-acceleration amplitude, the dynamic
+/// nodal load amplitudes, or both in phase.  This is a
+/// steady-state amplitude sweep — time functions do not apply
+/// (pitfall 11, labelled in the dialog and the CSV header).
 pub fn run_harmonic(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
     let s = model.loads().analysis_round.harmonic.clone();
+    if s.excitation > 2 {
+        return Err(trf!(
+            "harmonic excitation {} is invalid (0 ground / 1 dynamic loads / 2 both)",
+            "谐响应激励 {} 无效（0 地面 / 1 动力荷载 / 2 两者）",
+            s.excitation
+        ));
+    }
     let first = model
         .load_cases()
         .first()
@@ -694,18 +1180,49 @@ pub fn run_harmonic(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
         .map_err(|e| e.message())?;
     let mass = model.mass_input()?;
     let dir = (s.dir.min(2)) as usize;
-    let mut d = [0.0; 3];
-    d[dir] = 1.0;
-    let exc = ThExcitation::Ground {
-        dir: d,
-        accel: vec![s.amplitude],
-    };
+    let mut exc = ThExcitation::default();
+    if s.excitation != 1 {
+        let mut d = [0.0; 3];
+        d[dir] = 1.0;
+        exc.ground = Some((d, vec![s.amplitude]));
+    }
+    if s.excitation != 0 {
+        for load in model.loads().dynamic.enabled_loads() {
+            let pattern = dynamic_pattern(model, &frame, load)?;
+            // Amplitude only: scale 1, the time function is NOT
+            // applied in a harmonic sweep.
+            exc.forces.push((pattern, vec![1.0]));
+        }
+        if exc.forces.is_empty() && exc.ground.is_none() {
+            return Err(trf!(
+                "harmonic: dynamic nodal load excitation selected but no enabled dynamic nodal loads are defined",
+                "谐响应：已选择动力节点荷载激励，但没有定义/启用的动力节点荷载"
+            ));
+        }
+    }
     let n = s.n_freq.max(2) as usize;
     let freqs: Vec<f64> = (0..n)
         .map(|i| s.f_min + (s.f_max - s.f_min) * i as f64 / (n - 1) as f64)
         .collect();
-    let result = harmonic_response(&frame, &mass, &exc, &freqs, s.n_modes as usize, s.zeta)
+    let mut result = harmonic_response(&frame, &mass, &exc, &freqs, s.n_modes as usize, s.zeta)
         .map_err(|e| format!("{e}"))?;
+    result.summary = trf!(
+        "harmonic excitation: {} (steady-state amplitude sweep; time functions do not apply{})",
+        "谐响应激励：{}（稳态幅值扫频；时间函数不参与{}）",
+        match s.excitation {
+            1 => trf!("dynamic nodal load amplitudes", "动力节点荷载幅值"),
+            2 => trf!(
+                "ground amplitude + dynamic nodal load amplitudes, in phase (partial)",
+                "地面幅值 + 动力节点荷载幅值，同相叠加（partial）"
+            ),
+            _ => trf!("ground acceleration amplitude", "地面加速度幅值"),
+        },
+        if s.excitation == 0 {
+            String::new()
+        } else {
+            trf!("; load factor and components only", "；仅幅值系数与分量")
+        }
+    );
     Ok(AnalysisRoundOutput::Harmonic {
         node: node_index(model, s.out_node),
         dir,
@@ -1044,6 +1561,9 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
 /// relative acceleration and read as absolute.
 pub fn th_csv(result: &TimeHistoryResult, node: usize, dir: usize) -> String {
     let mut out = String::new();
+    if !result.summary.is_empty() {
+        out.push_str(&format!("# {}\n", result.summary));
+    }
     for w in &result.warnings {
         out.push_str(&format!("# warning: {w}\n"));
     }
@@ -1119,7 +1639,11 @@ pub fn nonlinear_th_csv(out: &NonlinearThOutput, node: usize, dir: usize) -> Str
 
 /// CSV of a harmonic output (selected node/direction amplitude/phase).
 pub fn harmonic_csv(result: &HarmonicResult, node: usize, dir: usize) -> String {
-    let mut out = String::from("freq_hz,amplitude_m,phase_rad,peak_amplitude_m\n");
+    let mut out = String::new();
+    if !result.summary.is_empty() {
+        out.push_str(&format!("# {}\n", result.summary));
+    }
+    out.push_str("freq_hz,amplitude_m,phase_rad,peak_amplitude_m\n");
     for i in 0..result.freqs_hz.len() {
         let dof = 6 * node + dir;
         out.push_str(&format!(

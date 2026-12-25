@@ -226,10 +226,7 @@ fn time_history_slave_output_follows_constraint() {
         initial_disp: initial,
         ..Default::default()
     };
-    let exc = ThExcitation::Force {
-        pattern: vec![0.0; 12],
-        scale: vec![0.0; 200],
-    };
+    let exc = ThExcitation::force(vec![0.0; 12], vec![0.0; 200]);
     let r = time_history_direct(&m, &mass, &exc, &opts).unwrap();
     for (i, u) in r.disp.iter().enumerate() {
         close(u[6], 2.0 * u[0], 1e-12, "TH slave disp");
@@ -249,10 +246,7 @@ fn time_history_force_on_slave_and_ground_load() {
     // dropped with the dependent DOF).
     let mut pattern = vec![0.0; 12];
     pattern[6] = 1.0e5;
-    let exc = ThExcitation::Force {
-        pattern,
-        scale: vec![1.0; 400],
-    };
+    let exc = ThExcitation::force(pattern, vec![1.0; 400]);
     let opts = TimeHistoryOptions {
         dt: 0.001,
         ..Default::default()
@@ -264,10 +258,7 @@ fn time_history_force_on_slave_and_ground_load() {
         close(u[6], 2.0 * u[0], 1e-12, "TH slave disp (force)");
     }
     // Ground acceleration: slave still follows, base shear real.
-    let exc = ThExcitation::Ground {
-        dir: [1.0, 0.0, 0.0],
-        accel: vec![1.0; 400],
-    };
+    let exc = ThExcitation::ground([1.0, 0.0, 0.0], vec![1.0; 400]);
     let r = time_history_direct(&m, &mass, &exc, &opts).unwrap();
     for u in &r.disp {
         close(u[6], 2.0 * u[0], 1e-12, "TH slave disp (ground)");
@@ -287,10 +278,7 @@ fn harmonic_slave_amplitude_and_phase_sign() {
     let (m, mass) = modal_model();
     let mut pattern = vec![0.0; 12];
     pattern[6] = 1.0e5;
-    let exc = ThExcitation::Force {
-        pattern: pattern.clone(),
-        scale: vec![1.0],
-    };
+    let exc = ThExcitation::force(pattern.clone(), vec![1.0]);
     let r = harmonic_response(&m, &mass, &exc, &[0.0], 1, 0.05).unwrap();
     close(r.amplitude[0][0], 0.004, 1e-9, "harmonic master amp");
     close(r.amplitude[0][6], 0.008, 1e-9, "harmonic slave amp");

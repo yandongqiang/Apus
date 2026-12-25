@@ -622,6 +622,12 @@ pub struct LoadsData {
         skip_serializing_if = "crate::x2cheap::IncrementFunction::is_default"
     )]
     pub pushover_increment: crate::x2cheap::IncrementFunction,
+    /// TH1a time-function library + dynamic nodal loads.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::dynamic_loads::DynamicLoadData::is_default"
+    )]
+    pub dynamic: crate::dynamic_loads::DynamicLoadData,
 }
 
 impl LoadsData {
@@ -709,6 +715,7 @@ impl LoadsData {
                 g.entity_ids.retain(|x| *x != n);
             }
         }
+        self.dynamic.remove_node(n);
         self.precamber.rows.retain(|r| r.node != n);
         self.precamber.applied.retain(|(x, _)| *x != n);
     }
@@ -957,6 +964,7 @@ impl LoadsData {
                 }
             }
         }
+        self.dynamic.validate(nodes)?;
         self.analysis.validate(cases)?;
         self.moving.validate(members)?;
         self.pushover_increment.validate()?;

@@ -108,24 +108,104 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 // Time history
 // ---------------------------------------------------------------------------
 
-/// Excitation of a time-history / harmonic run.
-#[derive(Debug, Clone)]
-pub enum ThExcitation {
-    /// Ground acceleration `accel` (m/s²) along global direction `dir`
+/// Excitation of a time-history / harmonic run (TH1a: multi-pattern).
+///
+/// Ground acceleration and any number of nodal-force patterns can
+/// act **simultaneously**; every force pattern carries its own scale
+/// series (one value per time step), so dynamic nodal loads with
+/// different time functions superpose exactly.  All series must have
+/// the same length (the caller samples every function on one grid).
+#[derive(Debug, Clone, Default)]
+pub struct ThExcitation {
+    /// Ground acceleration (m/s²) along global direction `dir`
     /// (normalised internally), one value per time step.
-    Ground { dir: [f64; 3], accel: Vec<f64> },
-    /// Nodal force pattern (full 6-per-node vector, N / N·m) scaled by
-    /// `scale`, one value per time step.
-    Force { pattern: Vec<f64>, scale: Vec<f64> },
+    pub ground: Option<([f64; 3], Vec<f64>)>,
+    /// Nodal force patterns (full 6-per-node vectors, N / N·m), each
+    /// with its own scale series (one value per time step).
+    pub forces: Vec<(Vec<f64>, Vec<f64>)>,
 }
 
 impl ThExcitation {
-    /// Ground-acceleration vector at sample value `s` (PP2a: stored
-    /// with the result so absolute acceleration can be recovered;
-    /// zero for force excitation).
-    pub(crate) fn ground_vector(&self, s: f64) -> [f64; 3] {
-        match self {
-            ThExcitation::Ground { dir, .. } => {
+    /// Ground-acceleration-only excitation.
+    pub fn ground(dir: [f64; 3], accel: Vec<f64>) -> Self {
+        Self {
+            ground: Some((dir, accel)),
+            forces: Vec::new(),
+        }
+    }
+
+    /// Single force-pattern excitation.
+    pub fn force(pattern: Vec<f64>, scale: Vec<f64>) -> Self {
+        Self {
+            ground: None,
+            forces: vec![(pattern, scale)],
+        }
+    }
+
+    /// Number of time steps (length of the longest series; mismatched
+    /// lengths are rejected by [`Self::validate`]).
+    pub fn n_steps(&self) -> usize {
+        let g = self.ground.as_ref().map_or(0, |(_, a)| a.len());
+        self.forces
+            .iter()
+            .map(|(_, s)| s.len())
+            .max()
+            .unwrap_or(0)
+            .max(g)
+    }
+
+    /// True when nothing excites the structure.
+    pub fn is_empty(&self) -> bool {
+        self.ground.is_none() && self.forces.is_empty()
+    }
+
+    /// Reject empty / mismatched / non-finite series instead of
+    /// silently truncating to the shortest one (TH1a pitfall 2).
+    pub fn validate(&self) -> Result<usize, FemError> {
+        if self.is_empty() {
+            return Err(FemError::InvalidInput(
+                "time history excitation is empty (no ground motion, no force pattern)".into(),
+            ));
+        }
+        let n = self.n_steps();
+        if let Some((dir, accel)) = &self.ground {
+            if accel.len() != n {
+                return Err(FemError::InvalidInput(format!(
+                    "ground acceleration has {} samples, expected {n}",
+                    accel.len()
+                )));
+            }
+            if dir.iter().any(|v| !v.is_finite()) || accel.iter().any(|v| !v.is_finite()) {
+                return Err(FemError::InvalidInput(
+                    "ground acceleration must be finite".into(),
+                ));
+            }
+        }
+        for (i, (pattern, scale)) in self.forces.iter().enumerate() {
+            if scale.len() != n {
+                return Err(FemError::InvalidInput(format!(
+                    "force pattern {} scale has {} samples, expected {n}",
+                    i + 1,
+                    scale.len()
+                )));
+            }
+            if pattern.iter().chain(scale).any(|v| !v.is_finite()) {
+                return Err(FemError::InvalidInput(format!(
+                    "force pattern {} must be finite",
+                    i + 1
+                )));
+            }
+        }
+        Ok(n)
+    }
+
+    /// Ground-acceleration vector at `step` (PP2a: stored with the
+    /// result so absolute acceleration can be recovered; zero when
+    /// no ground motion acts).
+    pub(crate) fn ground_vector(&self, step: usize) -> [f64; 3] {
+        match &self.ground {
+            Some((dir, accel)) => {
+                let s = accel.get(step).copied().unwrap_or(0.0);
                 let nrm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
                 let d = if nrm > 0.0 {
                     [dir[0] / nrm, dir[1] / nrm, dir[2] / nrm]
@@ -134,14 +214,7 @@ impl ThExcitation {
                 };
                 [d[0] * s, d[1] * s, d[2] * s]
             }
-            ThExcitation::Force { .. } => [0.0; 3],
-        }
-    }
-
-    fn series(&self) -> &[f64] {
-        match self {
-            ThExcitation::Ground { accel, .. } => accel,
-            ThExcitation::Force { scale, .. } => scale,
+            None => [0.0; 3],
         }
     }
 }
@@ -209,6 +282,10 @@ pub struct TimeHistoryResult {
     /// anchoring failure falling back to zero damping — the solver
     /// itself leaves this empty).
     pub warnings: Vec<String>,
+    /// Excitation summary filled by the caller layer (TH1a pitfall
+    /// 7/12: function names, load count, method, damping, ground vs
+    /// force caliber) for the CSV header; empty from the solver.
+    pub summary: String,
 }
 
 fn check_options(opts: &TimeHistoryOptions, n_steps: usize) -> Result<(), FemError> {
@@ -328,40 +405,51 @@ impl ReducedSystem {
     }
 }
 
-/// Load vector (reduced) of the excitation at sample value `s`, plus the
-/// ground-acceleration vector (reduced) for absolute-acceleration recovery.
-fn excitation_load(sys: &ReducedSystem, exc: &ThExcitation, s: f64) -> (Vec<f64>, Vec<f64>) {
-    match exc {
-        ThExcitation::Ground { dir, .. } => {
-            let nrm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-            let d = if nrm > 0.0 {
-                [dir[0] / nrm, dir[1] / nrm, dir[2] / nrm]
-            } else {
-                [1.0, 0.0, 0.0]
-            };
-            let mut r_full = vec![0.0; sys.n_dof];
-            for a in 0..3 {
-                for (i, v) in sys.influence[a].iter().enumerate() {
-                    r_full[i] += d[a] * v;
-                }
+/// Load vector (reduced) of the excitation at time `step`, plus the
+/// ground-acceleration vector (reduced) for absolute-acceleration
+/// recovery.  TH1a: the ground term and **every** force pattern are
+/// summed here, each force pattern at its own scale value, so
+/// dynamic nodal loads on different time functions superpose.
+fn excitation_load(sys: &ReducedSystem, exc: &ThExcitation, step: usize) -> (Vec<f64>, Vec<f64>) {
+    let mut f = vec![0.0; sys.free.len()];
+    let mut g = vec![0.0; sys.free.len()];
+    if let Some((dir, accel)) = &exc.ground {
+        let s = accel.get(step).copied().unwrap_or(0.0);
+        let nrm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        let d = if nrm > 0.0 {
+            [dir[0] / nrm, dir[1] / nrm, dir[2] / nrm]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let mut r_full = vec![0.0; sys.n_dof];
+        for a in 0..3 {
+            for (i, v) in sys.influence[a].iter().enumerate() {
+                r_full[i] += d[a] * v;
             }
-            let r = sys.restrict(&r_full);
-            // Ground load of the constrained system: −Cᵀ M r·a_g
-            // (B3b; M_r·r_free only agrees when r satisfies the
-            // constraints, i.e. rigid links).
-            let mr = sys.transpose_apply(&sys.m_full.matvec(&r_full));
-            (
-                mr.iter().map(|v| -v * s).collect(),
-                r.iter().map(|v| v * s).collect(),
-            )
         }
-        ThExcitation::Force { pattern, .. } => {
-            // Cᵀ p: a force on a slave DOF acts on its independent
-            // DOFs through the coefficients (not dropped).
-            let p = sys.transpose_apply(pattern);
-            (p.iter().map(|v| v * s).collect(), vec![0.0; sys.free.len()])
+        let r = sys.restrict(&r_full);
+        // Ground load of the constrained system: −Cᵀ M r·a_g
+        // (B3b; M_r·r_free only agrees when r satisfies the
+        // constraints, i.e. rigid links).
+        let mr = sys.transpose_apply(&sys.m_full.matvec(&r_full));
+        for i in 0..f.len() {
+            f[i] += -mr[i] * s;
+            g[i] = r[i] * s;
         }
     }
+    for (pattern, scale) in &exc.forces {
+        let s = scale.get(step).copied().unwrap_or(0.0);
+        if s == 0.0 {
+            continue;
+        }
+        // Cᵀ p: a force on a slave DOF acts on its independent
+        // DOFs through the coefficients (not dropped).
+        let p = sys.transpose_apply(pattern);
+        for i in 0..f.len() {
+            f[i] += p[i] * s;
+        }
+    }
+    (f, g)
 }
 
 fn finish_result(
@@ -420,8 +508,8 @@ pub fn time_history_direct(
     exc: &ThExcitation,
     opts: &TimeHistoryOptions,
 ) -> Result<TimeHistoryResult, FemError> {
-    let series = exc.series();
-    check_options(opts, series.len())?;
+    let n_steps = exc.validate()?;
+    check_options(opts, n_steps)?;
     let (_solver, sys) = reduced_system(model, mass)?;
     let n = sys.free.len();
     if n == 0 {
@@ -467,7 +555,7 @@ pub fn time_history_direct(
 
     let mut u = sys.restrict(&opts.initial_disp);
     let mut v = sys.restrict(&opts.initial_vel);
-    let (f0, g0) = excitation_load(&sys, exc, series[0]);
+    let (f0, g0) = excitation_load(&sys, exc, 0);
     let rhs0: Vec<f64> = (0..n)
         .map(|i| f0[i] - dot(&c_mat[i], &v) - dot(&sys.k[i], &u))
         .collect();
@@ -477,8 +565,8 @@ pub fn time_history_direct(
     let mut vel_r = vec![v.clone()];
     let mut accel_r = vec![acc.clone()];
     let mut ground_r = vec![g0];
-    for &s in &series[1..] {
-        let (f, g) = excitation_load(&sys, exc, s);
+    for step in 1..n_steps {
+        let (f, g) = excitation_load(&sys, exc, step);
         // f̂ = f + M(a0 u + a2 v + a3 a) + C(a1 u + a4 v + a5 a)
         let mu: Vec<f64> = (0..n)
             .map(|i| a0 * u[i] + a2 * v[i] + a3 * acc[i])
@@ -511,7 +599,7 @@ pub fn time_history_direct(
         vel_r,
         accel_r,
         &ground_r,
-        series.iter().map(|&s| exc.ground_vector(s)).collect(),
+        (0..n_steps).map(|step| exc.ground_vector(step)).collect(),
     ))
 }
 
@@ -528,18 +616,19 @@ pub fn time_history_modal(
     n_modes: usize,
     opts: &TimeHistoryOptions,
 ) -> Result<TimeHistoryResult, FemError> {
-    let series = exc.series();
-    check_options(opts, series.len())?;
+    let n_steps = exc.validate()?;
+    check_options(opts, n_steps)?;
     let (solver, sys) = reduced_system(model, mass)?;
     let modal = modal_analysis_with(&solver, mass, n_modes.max(1), EigenOptions::default())?;
     let n = sys.free.len();
     let (dt, gam, bet) = (opts.dt, opts.gamma, opts.beta);
-    // Modal load factor per mode: ground −Γ_d, force φᵀp.
+    // Modal load series per mode (TH1a): ground −Γ_d·a_g(t) plus
+    // φᵀCᵀp_i·scale_i(t) for every force pattern, summed per step.
     // Node-frame shapes (the reduced system is in node frames;
     // `modal.shapes` are global).  Force factor φᵀCᵀp (B3b).
     let shapes_r: Vec<Vec<f64>> = modal.shapes_node.iter().map(|s| sys.restrict(s)).collect();
-    let load_factor: Vec<f64> = match exc {
-        ThExcitation::Ground { dir, .. } => {
+    let ground_factor: Vec<f64> = match &exc.ground {
+        Some((dir, _)) => {
             let nrm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
                 .sqrt()
                 .max(1e-300);
@@ -549,16 +638,31 @@ pub fn time_history_modal(
                 .map(|p| -(p[0] * dir[0] + p[1] * dir[1] + p[2] * dir[2]) / nrm)
                 .collect()
         }
-        ThExcitation::Force { pattern, .. } => {
+        None => vec![0.0; modal.omega.len()],
+    };
+    let force_factors: Vec<Vec<f64>> = exc
+        .forces
+        .iter()
+        .map(|(pattern, _)| {
             let p = sys.transpose_apply(pattern);
             shapes_r.iter().map(|phi| dot(phi, &p)).collect()
+        })
+        .collect();
+    let modal_load = |mi: usize, step: usize| -> f64 {
+        let mut f = 0.0;
+        if let Some((_, accel)) = &exc.ground {
+            f += ground_factor[mi] * accel.get(step).copied().unwrap_or(0.0);
         }
+        for (fi, (_, scale)) in exc.forces.iter().enumerate() {
+            f += force_factors[fi][mi] * scale.get(step).copied().unwrap_or(0.0);
+        }
+        f
     };
     let u0 = sys.restrict(&opts.initial_disp);
     let v0 = sys.restrict(&opts.initial_vel);
-    let mut disp_r = vec![vec![0.0; n]; series.len()];
-    let mut vel_r = vec![vec![0.0; n]; series.len()];
-    let mut accel_r = vec![vec![0.0; n]; series.len()];
+    let mut disp_r = vec![vec![0.0; n]; n_steps];
+    let mut vel_r = vec![vec![0.0; n]; n_steps];
+    let mut accel_r = vec![vec![0.0; n]; n_steps];
     for (mi, &w) in modal.omega.iter().enumerate() {
         if w <= 0.0 {
             continue;
@@ -571,12 +675,11 @@ pub fn time_history_modal(
         let mut qd = dot(phi, &mv0);
         let c = 2.0 * opts.zeta * w;
         let k = w * w;
-        let lf = load_factor[mi];
-        let mut qdd = lf * series[0] - c * qd - k * q;
+        let mut qdd = modal_load(mi, 0) - c * qd - k * q;
         let k_hat = k + 1.0 / (bet * dt * dt) + gam * c / (bet * dt);
-        for (step, &s) in series.iter().enumerate() {
+        for step in 0..n_steps {
             if step > 0 {
-                let f_hat = lf * s
+                let f_hat = modal_load(mi, step)
                     + (q / (bet * dt * dt) + qd / (bet * dt) + qdd * (1.0 / (2.0 * bet) - 1.0))
                     + c * (gam * q / (bet * dt)
                         + qd * (gam / bet - 1.0)
@@ -596,9 +699,8 @@ pub fn time_history_modal(
             }
         }
     }
-    let ground_r: Vec<Vec<f64>> = series
-        .iter()
-        .map(|&s| excitation_load(&sys, exc, s).1)
+    let ground_r: Vec<Vec<f64>> = (0..n_steps)
+        .map(|step| excitation_load(&sys, exc, step).1)
         .collect();
     Ok(finish_result(
         &sys,
@@ -607,7 +709,7 @@ pub fn time_history_modal(
         vel_r,
         accel_r,
         &ground_r,
-        series.iter().map(|&s| exc.ground_vector(s)).collect(),
+        (0..n_steps).map(|step| exc.ground_vector(step)).collect(),
     ))
 }
 
@@ -626,6 +728,9 @@ pub struct HarmonicResult {
     pub peak: Vec<f64>,
     /// Resonance frequencies (Hz): local maxima of `peak`.
     pub resonances_hz: Vec<f64>,
+    /// Excitation summary filled by the caller layer (TH1a
+    /// pitfall 11) for the CSV header; empty from the solver.
+    pub summary: String,
 }
 
 /// Modal steady-state harmonic sweep.  `exc` carries the amplitude:
@@ -652,26 +757,34 @@ pub fn harmonic_response(
             "harmonic damping ratio zeta must be in (0, 1)".into(),
         ));
     }
-    let amp = exc.series().first().copied().unwrap_or(1.0);
+    // TH1a: amplitudes are the first series values; ground and
+    // every force pattern act in phase (harmonic excitation has no
+    // time function — the caller labels this).
+    if exc.is_empty() {
+        return Err(FemError::InvalidInput(
+            "harmonic excitation is empty (no ground motion, no force pattern)".into(),
+        ));
+    }
     let (solver, sys) = reduced_system(model, mass)?;
     let modal = modal_analysis_with(&solver, mass, n_modes.max(1), EigenOptions::default())?;
     let shapes_r: Vec<Vec<f64>> = modal.shapes_node.iter().map(|s| sys.restrict(s)).collect();
-    let load_factor: Vec<f64> = match exc {
-        ThExcitation::Ground { dir, .. } => {
-            let nrm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
-                .sqrt()
-                .max(1e-300);
-            modal
-                .participation
-                .iter()
-                .map(|p| -(p[0] * dir[0] + p[1] * dir[1] + p[2] * dir[2]) / nrm * amp)
-                .collect()
+    let mut load_factor = vec![0.0; modal.omega.len()];
+    if let Some((dir, accel)) = &exc.ground {
+        let amp = accel.first().copied().unwrap_or(0.0);
+        let nrm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
+            .sqrt()
+            .max(1e-300);
+        for (mi, p) in modal.participation.iter().enumerate() {
+            load_factor[mi] += -(p[0] * dir[0] + p[1] * dir[1] + p[2] * dir[2]) / nrm * amp;
         }
-        ThExcitation::Force { pattern, .. } => {
-            let p = sys.transpose_apply(pattern);
-            shapes_r.iter().map(|phi| dot(phi, &p) * amp).collect()
+    }
+    for (pattern, scale) in &exc.forces {
+        let amp = scale.first().copied().unwrap_or(0.0);
+        let p = sys.transpose_apply(pattern);
+        for (mi, phi) in shapes_r.iter().enumerate() {
+            load_factor[mi] += dot(phi, &p) * amp;
         }
-    };
+    }
     let n = sys.free.len();
     let mut out = HarmonicResult {
         freqs_hz: freqs_hz.to_vec(),

@@ -302,10 +302,14 @@ pub enum TableKind {
     BridgeResult,
     /// PP2a cross-combination envelope with governing sources.
     ResultEnvelope,
+    /// TH1a time-function library.
+    TimeFunction,
+    /// TH1a dynamic nodal loads (real table; registry done).
+    DynamicNodalLoad,
 }
 
 impl TableKind {
-    pub const ALL: [TableKind; 101] = [
+    pub const ALL: [TableKind; 103] = [
         TableKind::Node,
         TableKind::Element,
         TableKind::Section,
@@ -407,6 +411,8 @@ impl TableKind {
         TableKind::BridgeDesign,
         TableKind::BridgeResult,
         TableKind::ResultEnvelope,
+        TableKind::TimeFunction,
+        TableKind::DynamicNodalLoad,
     ];
 
     /// Result tables need an analysis result, not just the model.
@@ -557,6 +563,8 @@ impl TableKind {
             TableKind::BridgeDesign => "Bridge Design Table",
             TableKind::BridgeResult => "Bridge Design Result Table",
             TableKind::ResultEnvelope => "Combination Envelope Result Table",
+            TableKind::TimeFunction => "Time History Function Table",
+            TableKind::DynamicNodalLoad => "Dynamic Nodal Loads Table",
         }
     }
     /// Stable key for persisted per-kind table preferences (tail round
@@ -664,6 +672,8 @@ impl TableKind {
             TableKind::BridgeDesign => "bridge_design",
             TableKind::BridgeResult => "bridge_result",
             TableKind::ResultEnvelope => "result_envelope",
+            TableKind::TimeFunction => "time_function",
+            TableKind::DynamicNodalLoad => "dynamic_nodal_load",
         }
     }
 }
@@ -1223,6 +1233,82 @@ pub(crate) fn table_rows(model: &EditModel, kind: TableKind) -> (Vec<String>, Ve
         | TableKind::TendonProperty
         | TableKind::TendonProfile => super::p8::model_rows(model, kind),
         TableKind::SpectrumFunction => super::p6::model_rows(model),
+        TableKind::TimeFunction => (
+            vec![
+                s("ID"),
+                s("Name"),
+                s("Unit"),
+                s("Outside"),
+                s("Points"),
+                s("t range (s)"),
+                s("Peak"),
+                s("Source"),
+            ],
+            model
+                .loads()
+                .dynamic
+                .functions
+                .iter()
+                .map(|f| {
+                    vec![
+                        f.id.to_string(),
+                        f.name.clone(),
+                        f.unit.token().to_string(),
+                        f.outside.token().to_string(),
+                        f.points.len().to_string(),
+                        format!("{:.4}..{:.4}", f.t_start(), f.t_end()),
+                        num(f.peak().0, Quantity::None),
+                        f.source.clone(),
+                    ]
+                })
+                .collect(),
+        ),
+        TableKind::DynamicNodalLoad => (
+            vec![
+                s("ID"),
+                s("Node"),
+                s("Function"),
+                s("Factor"),
+                h("Fx", Quantity::Force),
+                h("Fy", Quantity::Force),
+                h("Fz", Quantity::Force),
+                h("Mx", Quantity::Moment),
+                h("My", Quantity::Moment),
+                h("Mz", Quantity::Moment),
+                s("Enabled"),
+            ],
+            model
+                .loads()
+                .dynamic
+                .loads
+                .iter()
+                .map(|l| {
+                    let mut r = vec![
+                        l.id.to_string(),
+                        l.node.to_string(),
+                        model
+                            .loads()
+                            .dynamic
+                            .function(l.function)
+                            .map(|f| f.name.clone())
+                            .unwrap_or_else(|| format!("#{}", l.function)),
+                        num(l.factor, Quantity::None),
+                    ];
+                    for (i, v) in l.components.iter().enumerate() {
+                        r.push(num(
+                            *v,
+                            if i < 3 {
+                                Quantity::Force
+                            } else {
+                                Quantity::Moment
+                            },
+                        ));
+                    }
+                    r.push(if l.enabled { "YES" } else { "NO" }.to_string());
+                    r
+                })
+                .collect(),
+        ),
         TableKind::TrafficLane | TableKind::Vehicle | TableKind::MovingCase => {
             super::p7::model_rows(model, kind)
         }

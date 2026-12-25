@@ -2440,7 +2440,9 @@ pub enum AiCommand {
     },
     RunAnalysis {
         /// `static` (default, full main analysis) / `nonlinear`
-        /// (material/contact nonlinear job).  Construction stages run
+        /// (material/contact nonlinear job) / `pushover` /
+        /// `time_history` (TH1a: saved time-history settings,
+        /// ground + dynamic nodal loads).  Construction stages run
         /// inside the main analysis when stages are defined.
         #[serde(default)]
         kind: Option<String>,
@@ -2625,6 +2627,54 @@ pub enum AiCommand {
         #[serde(default)]
         punch_pos: Option<String>,
     },
+    /// TH1a time function: define or update by name (preview-
+    /// confirm).  `unit`: `dimensionless` (default, load scale) /
+    /// `g` / `mps2` (ground acceleration); `outside`: `zero`
+    /// (default) / `hold`; `points`: `[[t, value], ...]` strictly
+    /// increasing t.  `delete: true` removes it — rejected while a
+    /// dynamic load or the ground selection references it.
+    TimeFunction {
+        name: String,
+        #[serde(default)]
+        unit: Option<String>,
+        #[serde(default)]
+        outside: Option<String>,
+        #[serde(default)]
+        points: Option<Vec<[f64; 2]>>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
+    /// TH1a dynamic nodal load (preview-confirm): amplitude
+    /// components in kN / kN·m (global axes) × `factor` × the named
+    /// dimensionless time function.  Without `id` a new load is
+    /// created; with `id` the existing load is updated;
+    /// `delete: true` with `id` removes it.
+    DynamicNodalLoad {
+        #[serde(default)]
+        id: Option<u32>,
+        #[serde(default)]
+        node: Option<NodeRef>,
+        #[serde(default)]
+        function: Option<String>,
+        #[serde(default)]
+        factor: Option<f64>,
+        #[serde(default)]
+        fx: Option<f64>,
+        #[serde(default)]
+        fy: Option<f64>,
+        #[serde(default)]
+        fz: Option<f64>,
+        #[serde(default)]
+        mx: Option<f64>,
+        #[serde(default)]
+        my: Option<f64>,
+        #[serde(default)]
+        mz: Option<f64>,
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
     /// Result sanity summary (PP4b, auto-run, read-only): equilibrium
     /// balance + magnitude outliers + adjacency jumps of the current
     /// result.  No paths / external data are accepted.
@@ -2706,6 +2756,8 @@ impl AiCommand {
             AiCommand::CreateSection { .. } => "create_section",
             AiCommand::CreateMaterial { .. } => "create_material",
             AiCommand::ToolboxCheck { .. } => "toolbox_check",
+            AiCommand::TimeFunction { .. } => "time_function",
+            AiCommand::DynamicNodalLoad { .. } => "dynamic_nodal_load",
         }
     }
 }
@@ -3052,6 +3104,11 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "local_rho_v",
             "local_fy_mpa",
             "punch_pos",
+        ],
+        "time_function" => &["op", "name", "unit", "outside", "points", "delete"],
+        "dynamic_nodal_load" => &[
+            "op", "id", "node", "function", "factor", "fx", "fy", "fz", "mx", "my", "mz",
+            "enabled", "delete",
         ],
         _ => return None,
     })
@@ -4099,6 +4156,102 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
             }
             Ok(())
         }
+        AiCommand::TimeFunction {
+            name,
+            unit,
+            outside,
+            points,
+            delete,
+        } => {
+            check_group_name(name)?;
+            if let Some(u) = unit
+                && !matches!(u.as_str(), "dimensionless" | "g" | "mps2")
+            {
+                return Err(trf!(
+                    "unknown time_function unit \"{u}\" (dimensionless/g/mps2)",
+                    "未知 time_function unit“{u}”（dimensionless/g/mps2）"
+                ));
+            }
+            if let Some(o) = outside
+                && !matches!(o.as_str(), "zero" | "hold")
+            {
+                return Err(trf!(
+                    "unknown time_function outside \"{o}\" (zero/hold)",
+                    "未知 time_function outside“{o}”（zero/hold）"
+                ));
+            }
+            if delete != &Some(true) {
+                match points {
+                    Some(pts) if !pts.is_empty() && pts.len() <= 200_000 => {
+                        // Ordering / finiteness: reuse the model
+                        // validation so AI and GUI agree exactly.
+                        let f = crate::dynamic_loads::TimeFunction {
+                            id: 0,
+                            name: name.clone(),
+                            unit: Default::default(),
+                            outside: Default::default(),
+                            points: pts.clone(),
+                            source: String::new(),
+                        };
+                        f.validate()?;
+                    }
+                    _ => {
+                        return Err(tr(
+                            "time_function needs points [[t, value], ...] (1..=200000)",
+                        )
+                        .to_string());
+                    }
+                }
+            }
+            Ok(())
+        }
+        AiCommand::DynamicNodalLoad {
+            id,
+            node,
+            function,
+            factor,
+            fx,
+            fy,
+            fz,
+            mx,
+            my,
+            mz,
+            delete,
+            ..
+        } => {
+            if delete == &Some(true) {
+                if id.is_none() {
+                    return Err(tr("dynamic_nodal_load delete needs id").to_string());
+                }
+                return Ok(());
+            }
+            if id.is_none() && (node.is_none() || function.is_none()) {
+                return Err(
+                    tr("dynamic_nodal_load needs node and function (or id to update)").to_string(),
+                );
+            }
+            if let Some(f) = factor
+                && !(f.is_finite() && f.abs() <= MAX_LOAD)
+            {
+                return Err(trf!(
+                    "dynamic_nodal_load factor must be finite within ±{MAX_LOAD}",
+                    "dynamic_nodal_load factor 必须为有限值且在 ±{MAX_LOAD} 内"
+                ));
+            }
+            for (v, n) in [
+                (fx, "fx"),
+                (fy, "fy"),
+                (fz, "fz"),
+                (mx, "mx"),
+                (my, "my"),
+                (mz, "mz"),
+            ] {
+                if let Some(v) = v {
+                    finite(*v, n, MAX_LOAD)?;
+                }
+            }
+            Ok(())
+        }
         AiCommand::QuerySanity { top_n } => {
             if let Some(n) = top_n
                 && (*n == 0 || *n > 200)
@@ -4109,10 +4262,12 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
         }
         AiCommand::CreateTemplate { .. } => validate_create_template(cmd),
         AiCommand::RunAnalysis { kind } => match kind.as_deref() {
-            None | Some("static") | Some("nonlinear") | Some("pushover") => Ok(()),
+            None | Some("static") | Some("nonlinear") | Some("pushover") | Some("time_history") => {
+                Ok(())
+            }
             Some(other) => Err(trf!(
-                "unknown run_analysis kind \"{other}\" (static/nonlinear/pushover)",
-                "未知 run_analysis 类型“{other}”（static/nonlinear/pushover）"
+                "unknown run_analysis kind \"{other}\" (static/nonlinear/pushover/time_history)",
+                "未知 run_analysis 类型“{other}”（static/nonlinear/pushover/time_history）"
             )),
         },
         AiCommand::CreateSection { name, shape, .. } => {
@@ -6622,7 +6777,12 @@ pub fn apply_batch_with_mesh(
             AiCommand::RunAnalysis { kind } => {
                 let kind = kind.as_deref().unwrap_or("static");
                 run_analysis = Some(kind.to_string());
-                lines.push(if kind == "nonlinear" {
+                lines.push(if kind == "time_history" {
+                    trf!(
+                        "Run time-history analysis (saved Time History settings; ground + dynamic nodal loads)",
+                        "运行时程分析（使用已保存的时程设置；地面+动力节点荷载）"
+                    )
+                } else if kind == "nonlinear" {
                     tr("Run nonlinear analysis").to_string()
                 } else if kind == "pushover" {
                     trf!(
@@ -6647,6 +6807,244 @@ pub fn apply_batch_with_mesh(
                 toolbox_report(cmd).map_err(step)?;
                 queries.push(cmd.clone());
                 lines.push(tr("Query: structural toolbox check").to_string());
+            }
+            AiCommand::TimeFunction {
+                name,
+                unit,
+                outside,
+                points,
+                delete,
+            } => {
+                use crate::dynamic_loads::{OutsideInterval, TimeFunction, TimeFunctionUnit};
+                let name = name.trim().to_string();
+                if *delete == Some(true) {
+                    let fid = m
+                        .loads()
+                        .dynamic
+                        .function_by_name(&name)
+                        .map(|f| f.id)
+                        .ok_or_else(|| {
+                            step(trf!(
+                                "time function '{}' does not exist",
+                                "时间函数“{}”不存在",
+                                name
+                            ))
+                        })?;
+                    let refs = m.loads().dynamic.function_refs(fid)
+                        + usize::from(m.loads().analysis_round.th.ground_function == fid);
+                    if refs > 0 {
+                        return Err(step(trf!(
+                            "time function '{}' is referenced by {} dynamic load(s) / the ground selection — remove those first",
+                            "时间函数“{}”被 {} 个动力荷载/地面选择引用——请先移除引用",
+                            name,
+                            refs
+                        )));
+                    }
+                    m.edit_loads(|l| l.dynamic.functions.retain(|f| f.id != fid))
+                        .map_err(|e| step(e.message()))?;
+                    lines.push(trf!("Delete time function '{}'", "删除时间函数“{}”", name));
+                } else {
+                    let unit = unit.as_deref().map(|u| match u {
+                        "g" => TimeFunctionUnit::G,
+                        "mps2" => TimeFunctionUnit::Mps2,
+                        _ => TimeFunctionUnit::Dimensionless,
+                    });
+                    let outside = outside.as_deref().map(|o| {
+                        if o == "hold" {
+                            OutsideInterval::Hold
+                        } else {
+                            OutsideInterval::Zero
+                        }
+                    });
+                    let points = points.clone().unwrap_or_default();
+                    let mut fid = 0;
+                    let mut created = false;
+                    m.edit_loads(|l| {
+                        match l.dynamic.functions.iter_mut().find(|f| f.name == name) {
+                            Some(f) => {
+                                fid = f.id;
+                                if let Some(u) = unit {
+                                    f.unit = u;
+                                }
+                                if let Some(o) = outside {
+                                    f.outside = o;
+                                }
+                                f.points = points.clone();
+                            }
+                            None => {
+                                created = true;
+                                fid = l.dynamic.alloc_function_id();
+                                l.dynamic.functions.push(TimeFunction {
+                                    id: fid,
+                                    name: name.clone(),
+                                    unit: unit.unwrap_or_default(),
+                                    outside: outside.unwrap_or_default(),
+                                    points: points.clone(),
+                                    source: String::new(),
+                                });
+                            }
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    let f = m.loads().dynamic.function(fid).expect("just written");
+                    lines.push(trf!(
+                        "Time function {} '{}' ({}, {}, {} point(s), peak {:.4}){}",
+                        "时间函数 {}“{}”({}，{}，{} 个点，峰值 {:.4}）{}",
+                        fid,
+                        name,
+                        f.unit.token(),
+                        f.outside.token(),
+                        f.points.len(),
+                        f.peak().0,
+                        if created {
+                            trf!(" — created", "——新建")
+                        } else {
+                            trf!(" — updated", "——已更新")
+                        }
+                    ));
+                }
+            }
+            AiCommand::DynamicNodalLoad {
+                id,
+                node,
+                function,
+                factor,
+                fx,
+                fy,
+                fz,
+                mx,
+                my,
+                mz,
+                enabled,
+                delete,
+            } => {
+                use crate::dynamic_loads::DynamicNodalLoad;
+                if *delete == Some(true) {
+                    let lid = id.unwrap_or(0);
+                    if m.loads().dynamic.load(lid).is_none() {
+                        return Err(step(trf!(
+                            "dynamic nodal load #{} does not exist",
+                            "动力节点荷载 #{} 不存在",
+                            lid
+                        )));
+                    }
+                    m.edit_loads(|l| l.dynamic.loads.retain(|x| x.id != lid))
+                        .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Delete dynamic nodal load #{}",
+                        "删除动力节点荷载 #{}",
+                        lid
+                    ));
+                } else {
+                    let node_id = match node {
+                        Some(n) => Some(resolve_node(&m, &node_refs, n).map_err(step)?.0),
+                        None => None,
+                    };
+                    let function_id = match function {
+                        Some(name) => Some(
+                            m.loads()
+                                .dynamic
+                                .function_by_name(name.trim())
+                                .map(|f| f.id)
+                                .ok_or_else(|| {
+                                    step(trf!(
+                                        "time function '{}' does not exist — define it first (time_function)",
+                                        "时间函数“{}”不存在——请先用 time_function 定义",
+                                        name
+                                    ))
+                                })?,
+                        ),
+                        None => None,
+                    };
+                    let comps = [fx, fy, fz, mx, my, mz];
+                    let mut lid = id.unwrap_or(0);
+                    let mut created = false;
+                    m.edit_loads(|l| {
+                        match id.and_then(|want| l.dynamic.loads.iter_mut().find(|x| x.id == want))
+                        {
+                            Some(load) => {
+                                if let Some(n) = node_id {
+                                    load.node = n;
+                                }
+                                if let Some(f) = function_id {
+                                    load.function = f;
+                                }
+                                if let Some(v) = factor {
+                                    load.factor = *v;
+                                }
+                                for (a, v) in comps.iter().enumerate() {
+                                    if let Some(v) = v {
+                                        load.components[a] = v * 1000.0;
+                                    }
+                                }
+                                if let Some(e) = enabled {
+                                    load.enabled = *e;
+                                }
+                            }
+                            None => {
+                                if id.is_some() {
+                                    // Unknown id: leave unchanged;
+                                    // reported below via lookup.
+                                    return;
+                                }
+                                created = true;
+                                lid = l.dynamic.alloc_load_id();
+                                let mut load = DynamicNodalLoad {
+                                    id: lid,
+                                    node: node_id.unwrap_or(0),
+                                    function: function_id.unwrap_or(0),
+                                    factor: factor.unwrap_or(1.0),
+                                    components: [0.0; 6],
+                                    enabled: enabled.unwrap_or(true),
+                                };
+                                for (a, v) in comps.iter().enumerate() {
+                                    if let Some(v) = v {
+                                        load.components[a] = v * 1000.0;
+                                    }
+                                }
+                                l.dynamic.loads.push(load);
+                            }
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    let load = m.loads().dynamic.load(lid).ok_or_else(|| {
+                        step(trf!(
+                            "dynamic nodal load #{} does not exist",
+                            "动力节点荷载 #{} 不存在",
+                            lid
+                        ))
+                    })?;
+                    let fname = m
+                        .loads()
+                        .dynamic
+                        .function(load.function)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_default();
+                    lines.push(trf!(
+                        "Dynamic nodal load {} on node {} × function '{}' (factor {:.3}, Fx={:.1} Fy={:.1} Fz={:.1} kN, Mx={:.1} My={:.1} Mz={:.1} kN·m, {}){}",
+                        "动力节点荷载 {} 于节点 {} × 函数“{}” (系数 {:.3}，Fx={:.1} Fy={:.1} Fz={:.1} kN，Mx={:.1} My={:.1} Mz={:.1} kN·m，{}){}",
+                        lid,
+                        load.node,
+                        fname,
+                        load.factor,
+                        load.components[0] / 1000.0,
+                        load.components[1] / 1000.0,
+                        load.components[2] / 1000.0,
+                        load.components[3] / 1000.0,
+                        load.components[4] / 1000.0,
+                        load.components[5] / 1000.0,
+                        if load.enabled {
+                            trf!("enabled", "启用")
+                        } else {
+                            trf!("disabled", "禁用")
+                        },
+                        if created {
+                            trf!(" — created", "——新建")
+                        } else {
+                            trf!(" — updated", "——已更新")
+                        }
+                    ));
+                }
             }
             AiCommand::QuerySanity { .. } => {
                 queries.push(cmd.clone());
@@ -8415,6 +8813,62 @@ pub fn model_summary(model: &EditModel) -> String {
         }
     }
     {
+        // TH1a time functions + dynamic nodal loads.
+        let dyn_data = &model.loads().dynamic;
+        if dyn_data.functions.is_empty() && dyn_data.loads.is_empty() {
+            out.push_str("time functions / dynamic nodal loads: none defined\n");
+        } else {
+            out.push_str("time functions (id: name, unit, outside, points, peak):\n");
+            for f in dyn_data.functions.iter().take(50) {
+                out.push_str(&format!(
+                    "  {}: '{}', {}, {}, {} point(s), peak {:.4} at t={:.3} s, refs={}\n",
+                    f.id,
+                    f.name,
+                    f.unit.token(),
+                    f.outside.token(),
+                    f.points.len(),
+                    f.peak().0,
+                    f.peak().1,
+                    dyn_data.function_refs(f.id)
+                ));
+            }
+            out.push_str(
+                "dynamic nodal loads (id: node, function, factor, Fx..Mz kN/kN·m, enabled):\n",
+            );
+            for l in dyn_data.loads.iter().take(50) {
+                out.push_str(&format!(
+                    "  {}: node {}, '{}', factor {:.3}, [{:.1}, {:.1}, {:.1}, {:.1}, {:.1}, {:.1}], {}\n",
+                    l.id,
+                    l.node,
+                    dyn_data
+                        .function(l.function)
+                        .map(|f| f.name.as_str())
+                        .unwrap_or("?"),
+                    l.factor,
+                    l.components[0] / 1000.0,
+                    l.components[1] / 1000.0,
+                    l.components[2] / 1000.0,
+                    l.components[3] / 1000.0,
+                    l.components[4] / 1000.0,
+                    l.components[5] / 1000.0,
+                    if l.enabled { "enabled" } else { "disabled" }
+                ));
+            }
+            let th = &model.loads().analysis_round.th;
+            out.push_str(&format!(
+                "time-history settings: method {}, ground {} (source {:?}, function {}), dynamic loads {}, dt {} s, duration {} s, zeta {}\n",
+                th.method,
+                if th.ground_enabled { "on" } else { "off" },
+                th.source,
+                th.ground_function,
+                if th.dynamic_enabled { "on" } else { "off" },
+                th.dt,
+                th.duration,
+                th.zeta
+            ));
+        }
+    }
+    {
         // B3a end fixity counts + semi-rigid detail (capped).
         let mut pin_dofs = 0usize;
         let mut spring_dofs = 0usize;
@@ -9664,7 +10118,9 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - import_table {{template: \"nodes\"|\"elements\", text: CSV/TSV table text, unit_scale? (default 1, 0.001 = mm), on_error?: \"abort\" (default) | \"skip\"}} (nodes columns id?,x,y,z; elements columns id?,i,j,section?,material?,type? beam|column|truss; ids are model numbers, section/material by existing library name; DXF/IFC file import is GUI-only)\n\
 - import_mgt {{text: MGT/MCT text, mode?: \"merge\" (default, renumbered append incl. boundary data) | \"replace\" (explicit only, discards current model)}} (text only, no file path; preview shows counts + coverage/warnings; *APUS-* extension sections and FRAME-RLS spring values are partial-labelled — relay that)\n\
 - export_mgt {{}} (auto-run query: MGT export section/record counts, byte size and not-carried warnings only; never returns file text or writes a file)\n\
-- run_analysis {{kind?: \"static\" (default full analysis incl. modal/buckling/p_delta/stages when configured) | \"nonlinear\" | \"pushover\" (runs the saved Pushover settings in the background, uniform steps; read the capacity curve in Pushover Text)}}\n\
+- time_function {{name, unit?: \"dimensionless\" (default, load scale) | \"g\" | \"mps2\" (ground acceleration), outside?: \"zero\" (default) | \"hold\", points: [[t, value], ...] strictly increasing t, delete?: true}} (define/update by name; delete rejected while referenced; preview-confirm)\n\
+- dynamic_nodal_load {{node, function: time-function name, factor?, fx?, fy?, fz? (kN), mx?, my?, mz? (kN·m, global axes), enabled?, id?: existing load id to update, delete?: true with id}} (amplitude × factor × dimensionless function; several loads on different functions superpose with ground excitation; preview-confirm)\n\
+- run_analysis {{kind?: \"static\" (default full analysis incl. modal/buckling/p_delta/stages when configured) | \"nonlinear\" | \"pushover\" (runs the saved Pushover settings in the background, uniform steps; read the capacity curve in Pushover Text) | \"time_history\" (runs the saved Time History settings: ground + dynamic nodal loads; not in combinations or construction stages)}}\n\
 - query_results {{kind: \"displacements\"|\"reactions\"|\"forces\"|\"design_ratios\"|\"digest\", ids?, top_n?}} (digest = structured summary with NG list)\n\
 - create_structure_group {{name, elements: [ids/refs]}}, create_boundary_group {{name, nodes: [ids/refs]}}, create_load_group {{name, case_ids: [ids]}}\n\
 - change_group {{kind: \"boundary\"|\"load\", target: existing group name, nodes?: [ids/refs] (boundary), case_ids?: [ids] (load), add_only?: true}} (batch-reassign into the target group; default exclusive move out of every other same-kind group, add_only keeps memberships; preview lists construction stages referencing affected groups + post-move counts; Shrink/Transparency/Select Volume are view operations with no AI command)\n\
@@ -11666,6 +12122,97 @@ mod tests {
                 && p.contains("create_material")
                 && p.contains("t_knm?")
                 && p.contains("punch_fl_kn?")
+        );
+    }
+
+    #[test]
+    fn th1a_time_function_and_dynamic_load() {
+        let model = fixture_model();
+        let node = model.nodes()[0].id.0;
+        let batch = parse_batch_json(&format!(
+            r#"{{"commands":[
+                {{"op":"time_function","name":"Pulse","points":[[0,0],[0.2,1],[0.5,-0.6],[0.8,0]]}},
+                {{"op":"time_function","name":"Rec","unit":"g","outside":"hold","points":[[0,0],[0.1,0.2]]}},
+                {{"op":"dynamic_nodal_load","node":{node},"function":"Pulse","factor":1.5,"fx":80,"fz":-20,"my":5}}
+            ]}}"#
+        ))
+        .unwrap();
+        assert!(batch.has_mutations(), "preview-confirm path");
+        let (m, outcome) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(outcome.lines.len(), 3, "{:?}", outcome.lines);
+        let dyn_data = &m.loads().dynamic;
+        assert_eq!(dyn_data.functions.len(), 2);
+        assert_eq!(dyn_data.loads.len(), 1);
+        let load = &dyn_data.loads[0];
+        assert_eq!(load.node, node);
+        assert!((load.components[0] - 80_000.0).abs() < 1e-9);
+        assert!((load.components[4] - 5_000.0).abs() < 1e-9);
+        assert!(
+            model.loads().dynamic.functions.is_empty(),
+            "dry-run untouched"
+        );
+        let summary = model_summary(&m);
+        assert!(
+            summary.contains("Pulse") && summary.contains("dynamic nodal loads"),
+            "{summary}"
+        );
+        // Rejections: referenced delete, acceleration function as
+        // load scale, unknown function, bad unit/outside, unordered
+        // points, unknown field.
+        for bad in [
+            r#"{"commands":[{"op":"time_function","name":"Pulse","delete":true}]}"#,
+            &format!(
+                r#"{{"commands":[{{"op":"dynamic_nodal_load","node":{node},"function":"Rec","fx":1}}]}}"#
+            ),
+            &format!(
+                r#"{{"commands":[{{"op":"dynamic_nodal_load","node":{node},"function":"Nope","fx":1}}]}}"#
+            ),
+            r#"{"commands":[{"op":"time_function","name":"X","unit":"kn","points":[[0,0]]}]}"#,
+            r#"{"commands":[{"op":"time_function","name":"X","outside":"wrap","points":[[0,0]]}]}"#,
+            r#"{"commands":[{"op":"time_function","name":"X","points":[[1,0],[0.5,1]]}]}"#,
+            r#"{"commands":[{"op":"time_function","name":"X","points":[[0,0]],"bogus":1}]}"#,
+            r#"{"commands":[{"op":"dynamic_nodal_load","id":99,"fx":1}]}"#,
+        ] {
+            if let Ok(b) = parse_batch_json(bad) {
+                assert!(apply_batch(&m, &b).is_err(), "{bad}");
+            }
+        }
+        // Update + disable + delete by id; then function delete works.
+        let lid = load.id;
+        let batch = parse_batch_json(&format!(
+            r#"{{"commands":[{{"op":"dynamic_nodal_load","id":{lid},"enabled":false,"fx":10}}]}}"#
+        ))
+        .unwrap();
+        let (m, _) = apply_batch(&m, &batch).unwrap();
+        assert!(!m.loads().dynamic.loads[0].enabled);
+        assert!((m.loads().dynamic.loads[0].components[0] - 10_000.0).abs() < 1e-9);
+        let batch = parse_batch_json(&format!(
+            r#"{{"commands":[
+                {{"op":"dynamic_nodal_load","id":{lid},"delete":true}},
+                {{"op":"time_function","name":"Pulse","delete":true}}
+            ]}}"#
+        ))
+        .unwrap();
+        let (m, _) = apply_batch(&m, &batch).unwrap();
+        assert!(m.loads().dynamic.loads.is_empty());
+        assert_eq!(m.loads().dynamic.functions.len(), 1);
+        // run_analysis kind=time_history parses, is auto (no
+        // mutation), and the prompt documents all three ops.
+        let batch =
+            parse_batch_json(r#"{"commands":[{"op":"run_analysis","kind":"time_history"}]}"#)
+                .unwrap();
+        assert!(!batch.has_mutations(), "run auto-runs");
+        let (_m, outcome) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(outcome.run_analysis.as_deref(), Some("time_history"));
+        assert!(
+            parse_batch_json(r#"{"commands":[{"op":"run_analysis","kind":"bogus"}]}"#).is_err()
+        );
+        let p = system_prompt();
+        assert!(
+            p.contains("time_function")
+                && p.contains("dynamic_nodal_load")
+                && p.contains("time_history"),
+            "prompt covers TH1a ops"
         );
     }
 

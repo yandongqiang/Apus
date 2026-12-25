@@ -2662,10 +2662,17 @@ pub fn nonlinear_time_history(
     opts: &NonlinearThOptions,
 ) -> Result<NonlinearThResult, FemError> {
     let n_dof = model.n_dof();
-    let series: &[f64] = match exc {
-        super::ThExcitation::Ground { accel, .. } => accel,
-        super::ThExcitation::Force { scale, .. } => scale,
-    };
+    // TH1a: ground + any number of force patterns, each with its
+    // own series; mismatched lengths are rejected, never truncated.
+    let n_steps = exc.validate()?;
+    for (pattern, _) in &exc.forces {
+        if pattern.len() != n_dof {
+            return Err(FemError::InvalidInput(format!(
+                "nonlinear time history: force pattern has {} entries, model has {n_dof} DOFs",
+                pattern.len()
+            )));
+        }
+    }
     if opts.dt.is_nan()
         || opts.dt <= 0.0
         || !opts.dt.is_finite()
@@ -2675,8 +2682,7 @@ pub fn nonlinear_time_history(
         || opts.max_iterations == 0
         || opts.tolerance.is_nan()
         || opts.tolerance <= 0.0
-        || !(2..=200_000).contains(&series.len())
-        || series.iter().any(|v| !v.is_finite())
+        || !(2..=200_000).contains(&n_steps)
     {
         return Err(FemError::InvalidInput(
             "nonlinear time history: need dt>0, beta>0, finite gamma, iterations>=1, tolerance>0, 2..=200000 finite samples"
@@ -2720,6 +2726,17 @@ pub fn nonlinear_time_history(
         "nonlinear time history: dense Newmark/Newton, frame members only, small-displacement stiffness, Rayleigh on initial tangent (partial)"
             .into(),
     );
+    // TH1a pitfall 1: constraint rows (rigid links / linear
+    // constraints) so slave-node excitation forces are carried to
+    // their independent DOFs by C^T instead of being truncated by
+    // `restrict` (the old Force branch silently dropped them).
+    let dependent = model.constraints()?;
+    if dependent.iter().any(|d| d.is_some()) {
+        warnings.push(
+            "nonlinear time history: slave-node forces carried by C^T (TH1a); constraint rows do not enter the nonlinear tangent or mass matrix (partial)"
+                .into(),
+        );
+    }
 
     // Mass matrix restricted to free DOFs (augmented rows zero).
     let m_full_sparse = model.mass_matrix(mass)?;
@@ -2748,32 +2765,75 @@ pub fn nonlinear_time_history(
             .collect()
     };
     let infl_free: [Vec<f64>; 3] = [restrict(&infl[0]), restrict(&infl[1]), restrict(&infl[2])];
-    let exc_force = |s: f64| -> (Vec<f64>, Vec<f64>) {
-        match exc {
-            super::ThExcitation::Ground { dir, .. } => {
-                let nrm = dir[0].hypot(dir[1]).hypot(dir[2]);
-                let d = if nrm > 0.0 {
-                    [dir[0] / nrm, dir[1] / nrm, dir[2] / nrm]
-                } else {
-                    [1.0, 0.0, 0.0]
-                };
-                let mut r = vec![0.0; nf];
-                for a in 0..3 {
-                    for i in 0..nf {
-                        r[i] += d[a] * infl_free[a][i];
-                    }
+    // Excitation force at fractional sample position `pos`
+    // (adaptive sub-stepping interpolates every series linearly
+    // between the bracketing samples), plus the ground field.
+    let series_at = |series: &[f64], pos: f64| -> f64 {
+        if series.is_empty() {
+            return 0.0;
+        }
+        let pos = pos.clamp(0.0, (series.len() - 1) as f64);
+        let i = pos.floor() as usize;
+        let frac = pos - i as f64;
+        let a = series[i];
+        let b = series.get(i + 1).copied().unwrap_or(a);
+        a + (b - a) * frac
+    };
+    let exc_force = |pos: f64| -> (Vec<f64>, Vec<f64>) {
+        let mut f = vec![0.0; nf];
+        let mut g = vec![0.0; nf];
+        if let Some((dir, accel)) = &exc.ground {
+            let s = series_at(accel, pos);
+            let nrm = dir[0].hypot(dir[1]).hypot(dir[2]);
+            let d = if nrm > 0.0 {
+                [dir[0] / nrm, dir[1] / nrm, dir[2] / nrm]
+            } else {
+                [1.0, 0.0, 0.0]
+            };
+            let mut r = vec![0.0; nf];
+            for a in 0..3 {
+                for i in 0..nf {
+                    r[i] += d[a] * infl_free[a][i];
                 }
-                let mr = matvec(&m_mat, &r);
-                (
-                    mr.iter().map(|v| -v * s).collect(),
-                    r.iter().map(|v| v * s).collect(),
-                )
             }
-            super::ThExcitation::Force { pattern, .. } => {
-                let p = restrict(pattern);
-                (p.iter().map(|v| v * s).collect(), vec![0.0; nf])
+            let mr = matvec(&m_mat, &r);
+            for i in 0..nf {
+                f[i] += -mr[i] * s;
+                g[i] = r[i] * s;
             }
         }
+        for (pattern, scale) in &exc.forces {
+            let s = series_at(scale, pos);
+            if s == 0.0 {
+                continue;
+            }
+            // C^T p (TH1a pitfall 1): the nonlinear free set still
+            // contains slave DOFs, so first zero the slave's own
+            // component (else it would act on a DOF with no
+            // constraint stiffness and double-count), then carry
+            // c * f_slave to each independent term DOF.  A term on
+            // a prescribed DOF goes to the reaction, not the system.
+            let mut p = restrict(pattern);
+            for (gd, dep) in dependent.iter().enumerate() {
+                let Some(terms) = dep else { continue };
+                let fg = pattern.get(gd).copied().unwrap_or(0.0);
+                if fg == 0.0 {
+                    continue;
+                }
+                if let Some(fi) = g2f[gd] {
+                    p[fi] = 0.0;
+                }
+                for &(a, c) in terms {
+                    if let Some(fi) = g2f[a] {
+                        p[fi] += c * fg;
+                    }
+                }
+            }
+            for i in 0..nf {
+                f[i] += p[i] * s;
+            }
+        }
+        (f, g)
     };
 
     // Initial state.
@@ -2862,7 +2922,7 @@ pub fn nonlinear_time_history(
     }
     // Initial acceleration from equilibrium (regularised on massless
     // augmented rows).
-    let (f_exc0, _) = exc_force(series[0]);
+    let (f_exc0, _) = exc_force(0.0);
     let (r0, _, _, _, _) = solver.residual(&u, 0.0);
     let cv0 = matvec(&c_mat, &vel);
     let rhs0: Vec<f64> = (0..nf).map(|i| f_exc0[i] - r0[i] - cv0[i]).collect();
@@ -2886,17 +2946,25 @@ pub fn nonlinear_time_history(
                 out[g] = x[fi];
             }
         }
+        // TH1a: slave DOFs report the constraint-row value
+        // (disp / vel / accel alike), not their unconstrained
+        // Newton unknown.
+        for (gd, dep) in dependent.iter().enumerate() {
+            if let Some(terms) = dep {
+                out[gd] = terms.iter().map(|&(a, c)| c * out[a]).sum();
+            }
+        }
         out
     };
     let history_stride = if opts.max_history_points == 0 {
         0
     } else {
-        series.len().div_ceil(opts.max_history_points).max(1)
+        n_steps.div_ceil(opts.max_history_points).max(1)
     };
     if history_stride > 1 {
         warnings.push(format!(
             "hysteresis recording: {} samples exceed the {}-point cap, stored every {}-th sample (peak/dissipated totals stay full-resolution, partial)",
-            series.len(),
+            n_steps,
             opts.max_history_points,
             history_stride
         ));
@@ -2965,7 +3033,7 @@ pub fn nonlinear_time_history(
         }
         result.base_shear.push(bs);
     };
-    let (_, ground0) = exc_force(series[0]);
+    let (_, ground0) = exc_force(0.0);
     record(
         &mut result,
         0.0,
@@ -2973,7 +3041,7 @@ pub fn nonlinear_time_history(
         &vel,
         &accel,
         &ground0,
-        exc.ground_vector(series[0]),
+        exc.ground_vector(0),
     );
     if history_stride > 0 {
         capture_history(&solver, &u, &mut result, &mut fibre_prev);
@@ -3088,13 +3156,12 @@ pub fn nonlinear_time_history(
     }
 
     let mut iterations = 0usize;
-    'samples: for step in 1..series.len() {
-        // Adaptive sub-stepping over [t_{n-1}, t_n].
-        let mut stack: Vec<(f64, f64, usize)> = vec![(series[step - 1], series[step], 0)];
-        // Process in order: use a queue of (s_start, s_end, depth, dt_frac)
+    'samples: for step in 1..n_steps {
+        // Adaptive sub-stepping over [t_{n-1}, t_n]; positions are
+        // fractional sample indices so every excitation series
+        // interpolates together.
         let mut queue: Vec<(f64, f64, f64, usize)> =
-            vec![(series[step - 1], series[step], opts.dt, 0)];
-        let _ = &mut stack;
+            vec![((step - 1) as f64, step as f64, opts.dt, 0)];
         while let Some((s0, s1, dt, depth)) = queue.first().copied() {
             queue.remove(0);
             let (f_exc, _) = exc_force(s1);
@@ -3135,7 +3202,7 @@ pub fn nonlinear_time_history(
             queue.insert(0, (sm, s1, dt / 2.0, depth + 1));
             queue.insert(0, (s0, sm, dt / 2.0, depth + 1));
         }
-        let (_, ground) = exc_force(series[step]);
+        let (_, ground) = exc_force(step as f64);
         record(
             &mut result,
             step as f64 * opts.dt,
@@ -3143,7 +3210,7 @@ pub fn nonlinear_time_history(
             &vel,
             &accel,
             &ground,
-            exc.ground_vector(series[step]),
+            exc.ground_vector(step),
         );
         if history_stride > 0 && step % history_stride == 0 {
             capture_history(&solver, &u, &mut result, &mut fibre_prev);
@@ -4008,10 +4075,7 @@ mod tests {
         let accel: Vec<f64> = (0..400)
             .map(|i| 2.0 * (2.0 * std::f64::consts::PI * 1.5 * i as f64 * dt).sin())
             .collect();
-        let exc = super::super::ThExcitation::Ground {
-            dir: [0.0, 0.0, 1.0],
-            accel,
-        };
+        let exc = super::super::ThExcitation::ground([0.0, 0.0, 1.0], accel);
         let lin = super::super::time_history_direct(
             &model,
             &mass,
@@ -4072,10 +4136,7 @@ mod tests {
         };
         let mut initial = vec![0.0; model.n_dof()];
         initial[8] = 0.05;
-        let exc = super::super::ThExcitation::Ground {
-            dir: [0.0, 0.0, 1.0],
-            accel: vec![0.0; 2000],
-        };
+        let exc = super::super::ThExcitation::ground([0.0, 0.0, 1.0], vec![0.0; 2000]);
         let r = nonlinear_time_history(
             &model,
             &mass,
@@ -4126,10 +4187,7 @@ mod tests {
             nonlinear_time_history(
                 &model,
                 &mass,
-                &super::super::ThExcitation::Ground {
-                    dir: [0.0, 0.0, 1.0],
-                    accel: vec![0.0; 1000],
-                },
+                &super::super::ThExcitation::ground([0.0, 0.0, 1.0], vec![0.0; 1000]),
                 &NonlinearOptions {
                     devices,
                     ..Default::default()
@@ -4173,10 +4231,7 @@ mod tests {
         let r = nonlinear_time_history(
             &model,
             &mass,
-            &super::super::ThExcitation::Ground {
-                dir: [0.0, 0.0, 1.0],
-                accel,
-            },
+            &super::super::ThExcitation::ground([0.0, 0.0, 1.0], accel),
             &nl_opts,
             &NonlinearThOptions {
                 dt,
@@ -4189,6 +4244,72 @@ mod tests {
         assert!(r.disp.iter().flatten().all(|v| v.is_finite()));
     }
 
+    /// TH1a pitfall 1 regression: a dynamic force on a slave
+    /// (dependent) DOF must reach the master through C^T in the
+    /// nonlinear time history.  The old `restrict(pattern)` branch
+    /// truncated it away (slave prescribed here, so the force
+    /// vanished entirely and the response was identically zero).
+    #[test]
+    fn nonlinear_th_slave_force_carried_by_transpose() {
+        let mut model = cantilever();
+        model.add_node(L, 0.0, 0.0).unwrap(); // node 2: slave
+        model.fix_node(2).unwrap();
+        model
+            .add_linear_constraint(super::super::LinearConstraint3D {
+                slave_node: 2,
+                slave_dof: 2, // uz
+                terms: vec![(1, 2, 1.0)],
+            })
+            .unwrap();
+        let mass = th_mass(1000.0);
+        let n = 400;
+        let run = |dof: usize| {
+            let mut pattern = vec![0.0; model.n_dof()];
+            pattern[dof] = 1.0e5;
+            nonlinear_time_history(
+                &model,
+                &mass,
+                &super::super::ThExcitation::force(pattern, vec![1.0; n]),
+                &NonlinearOptions::default(),
+                &NonlinearThOptions {
+                    dt: 0.002,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let slave = run(6 * 2 + 2);
+        let master = run(6 + 2);
+        assert!(!slave.failed, "warnings {:?}", slave.warnings);
+        assert!(
+            slave.peak_disp > 1.0e-4,
+            "slave force dropped: peak {}",
+            slave.peak_disp
+        );
+        for i in 0..n {
+            assert!(
+                (slave.disp[i][8] - master.disp[i][8]).abs() < 1e-12,
+                "step {i}: slave-force tip {} vs master-force {}",
+                slave.disp[i][8],
+                master.disp[i][8]
+            );
+            // Slave output follows the constraint row.
+            assert!((slave.disp[i][14] - slave.disp[i][8]).abs() < 1e-12);
+        }
+        assert!(
+            slave.base_shear.iter().any(|b| b[2].abs() > 1000.0),
+            "base shear must be non-zero under slave force"
+        );
+        assert!(
+            slave
+                .warnings
+                .iter()
+                .any(|w| w.contains("C^T") && w.contains("partial")),
+            "constraint partial must be labelled: {:?}",
+            slave.warnings
+        );
+    }
+
     #[test]
     fn pp2b_history_recording_cap_and_loops() {
         // Bilinear device + viscous damper + hinge + fibre cannot
@@ -4198,12 +4319,12 @@ mod tests {
         let model = cantilever();
         let mass = th_mass(5000.0);
         let initial = vec![0.0; model.n_dof()];
-        let exc = super::super::ThExcitation::Ground {
-            dir: [0.0, 0.0, 1.0],
-            accel: (0..1000)
+        let exc = super::super::ThExcitation::ground(
+            [0.0, 0.0, 1.0],
+            (0..1000)
                 .map(|i| 15.0 * (2.0 * std::f64::consts::PI * 1.2 * i as f64 * 0.002).sin())
                 .collect(),
-        };
+        );
         let bb = HingeBackbone::new(2.0e4, 2.2e4, 0.002, 0.02);
         let nl_opts = NonlinearOptions {
             hinges: vec![HingeAssignment {
@@ -4264,10 +4385,7 @@ mod tests {
         let rv = nonlinear_time_history(
             &model,
             &mass,
-            &super::super::ThExcitation::Ground {
-                dir: [0.0, 0.0, 1.0],
-                accel: vec![0.0; 1000],
-            },
+            &super::super::ThExcitation::ground([0.0, 0.0, 1.0], vec![0.0; 1000]),
             &NonlinearOptions {
                 devices: vec![DeviceLink {
                     node_i: 0,

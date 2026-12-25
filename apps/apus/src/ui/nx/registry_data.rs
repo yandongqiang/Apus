@@ -753,10 +753,10 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Time History Analysis Data",
                         &[
-                            part("Time History Load Cases", C::AnalysisRound(An::TimeHistory), 9, "Newmark-β direct (Rayleigh) or modal superposition, ground acceleration synthetic / imported CSV-txt record, histories + base shear, X-Y plot + CSV; linear only, no dynamic nodal loads / multiple support (partial)"),
-                            part("Time History Functions", C::AnalysisRound(An::TimeHistory), 9, "synthetic record generator + record file import with PGA scaling; no function library (partial)").section("Time History Functions"),
-                            part("Ground Acceleration", C::AnalysisRound(An::TimeHistory), 9, "X/Y/Z ground acceleration, dt/duration/PGA editable (partial)"),
-                            todo("Dynamic Nodal Loads", 6),
+                            part("Time History Load Cases", C::AnalysisRound(An::TimeHistory), 9, "TH1a: Newmark-β direct (Rayleigh ζ anchored modes 1-2, α/β read-only) / modal / nonlinear direct; ground (synthetic / embedded library function / legacy record file) and dynamic nodal loads superpose; mass source shown, excitation summary in CSV; no multiple support, not in combinations or construction stages (partial)"),
+                            part("Time History Functions", C::AnalysisRound(An::TimeHistoryFunctions), 9, "TH1a: embedded time-function library (polyline points + unit dimensionless/g/m/s² + outside-interval zero/hold, preview with tails); ground records imported into the library with chosen unit, non-uniform sampling kept and reported; Civil NX native layout unverified (partial)").section("Time History Functions"),
+                            part("Ground Acceleration", C::AnalysisRound(An::TimeHistory), 9, "TH1a: X/Y/Z ground acceleration from synthetic record, embedded library function (unit-checked) or legacy record file with explicit unit; dt/duration/PGA editable; superposes with dynamic nodal loads (partial)"),
+                            part("Dynamic Nodal Loads", C::AnalysisRound(An::DynamicNodalLoads), 9, "TH1a: node + 6-component global amplitude × factor × dimensionless time function, several loads on different functions superpose (direct/modal/nonlinear, slave force via C^T); harmonic amplitude entry; no arrival-time/phase fields, Civil NX native layout unverified, plate/solid-node loads unvalidated (partial)"),
                             todo("Time Varying Static Loads", 6),
                             todo("Multiple Support Excitation", 6),
                             todo("Define Result Functions", 6),
@@ -767,7 +767,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Time History Analysis Load Table",
                         &[
-                            part("Dynamic Nodal Loads Table", C::AnalysisRound(An::TimeHistory), 9, "time-history result CSV (disp/vel/accel + base shear); no dynamic nodal load table (partial)"),
+                            done("Dynamic Nodal Loads Table", C::OpenTable(TableKind::DynamicNodalLoad)).note("TH1a: real dynamic nodal load table (node/function/factor/components/enabled) + time-function table in the Table window"),
                         ],
                     ),
                 ],

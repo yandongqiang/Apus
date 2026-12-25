@@ -448,14 +448,19 @@ pub struct Matched {
     pub nodes: Vec<NodeId>,
     pub members: Vec<MemberId>,
     pub plates: Vec<u32>,
+    /// Solid numbers (V1a Select Volume; other filters leave empty).
+    pub solids: Vec<u32>,
 }
 
 impl Matched {
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty() && self.members.is_empty() && self.plates.is_empty()
+        self.nodes.is_empty()
+            && self.members.is_empty()
+            && self.plates.is_empty()
+            && self.solids.is_empty()
     }
     pub fn len(&self) -> usize {
-        self.nodes.len() + self.members.len() + self.plates.len()
+        self.nodes.len() + self.members.len() + self.plates.len() + self.solids.len()
     }
 }
 
@@ -626,6 +631,281 @@ pub fn on_plane(model: &EditModel, plane: &Plane, tol: f64) -> Matched {
     m.members.sort_unstable();
     m.plates.sort_unstable();
     m
+}
+
+// ── Select Volume (V1a) ───────────────────────────────────────────────
+
+/// Default Select Volume tolerance (m): the box is expanded by this
+/// on every side.  A GUI default (editable with Reset), not a code
+/// value.
+pub const DEFAULT_VOLUME_TOL: f64 = 1e-3;
+
+/// Axis-aligned bounding box for Select Volume.  Construction
+/// normalises per axis (pitfall 8): `min > max` on any axis is
+/// swapped, never silently an empty volume.  The dialog refills
+/// its min / max fields from the normalised pair so the user sees
+/// the swap.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aabb {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Aabb {
+    /// Normalised box from two opposite corners in any order.
+    pub fn new(a: Vec3, b: Vec3) -> Self {
+        let (min, max) = Self::normalized_pair(a, b);
+        Self { min, max }
+    }
+
+    /// `(min, max)` with each axis ordered — the dialog writes
+    /// these back into its single-field `x, y, z` inputs.
+    pub fn normalized_pair(a: Vec3, b: Vec3) -> (Vec3, Vec3) {
+        let mut min = [0.0; 3];
+        let mut max = [0.0; 3];
+        for k in 0..3 {
+            min[k] = a[k].min(b[k]);
+            max[k] = a[k].max(b[k]);
+        }
+        (min, max)
+    }
+
+    /// Box expanded by `tol` (≥ 0) on every side.
+    pub fn expanded(&self, tol: f64) -> Self {
+        let t = tol.max(0.0);
+        Self {
+            min: [self.min[0] - t, self.min[1] - t, self.min[2] - t],
+            max: [self.max[0] + t, self.max[1] + t, self.max[2] + t],
+        }
+    }
+
+    /// Is `p` inside the box expanded by `tol` (boundary counts)?
+    pub fn contains(&self, p: Vec3, tol: f64) -> bool {
+        let b = self.expanded(tol);
+        (0..3).all(|k| p[k].is_finite() && p[k] >= b.min[k] && p[k] <= b.max[k])
+    }
+
+    fn centre(&self) -> Vec3 {
+        [
+            (self.min[0] + self.max[0]) * 0.5,
+            (self.min[1] + self.max[1]) * 0.5,
+            (self.min[2] + self.max[2]) * 0.5,
+        ]
+    }
+
+    /// Segment–box intersection (slab method; touching counts).
+    pub fn segment_intersects(&self, a: Vec3, b: Vec3) -> bool {
+        let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+        for k in 0..3 {
+            let d = b[k] - a[k];
+            if d.abs() < 1e-300 {
+                if a[k] < self.min[k] || a[k] > self.max[k] {
+                    return false;
+                }
+            } else {
+                let mut ta = (self.min[k] - a[k]) / d;
+                let mut tb = (self.max[k] - a[k]) / d;
+                if ta > tb {
+                    std::mem::swap(&mut ta, &mut tb);
+                }
+                t0 = t0.max(ta);
+                t1 = t1.min(tb);
+                if t0 > t1 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Triangle–box intersection (separating-axis test: 3 box axes,
+    /// the triangle normal, 9 edge × axis crosses).
+    pub fn triangle_intersects(&self, tri: [Vec3; 3]) -> bool {
+        let c = self.centre();
+        let half = [
+            (self.max[0] - self.min[0]) * 0.5,
+            (self.max[1] - self.min[1]) * 0.5,
+            (self.max[2] - self.min[2]) * 0.5,
+        ];
+        let v = [sub(tri[0], c), sub(tri[1], c), sub(tri[2], c)];
+        // Box axes: triangle AABB vs box.
+        for k in 0..3 {
+            let lo = v[0][k].min(v[1][k]).min(v[2][k]);
+            let hi = v[0][k].max(v[1][k]).max(v[2][k]);
+            if lo > half[k] || hi < -half[k] {
+                return false;
+            }
+        }
+        let e = [sub(v[1], v[0]), sub(v[2], v[1]), sub(v[0], v[2])];
+        // Triangle normal axis.
+        let n = cross(e[0], e[1]);
+        let d = dot(n, v[0]);
+        let r = half[0] * n[0].abs() + half[1] * n[1].abs() + half[2] * n[2].abs();
+        if d.abs() > r {
+            return false;
+        }
+        // Edge × box-axis axes.
+        for ei in &e {
+            for axis in 0..3 {
+                let mut a = [0.0; 3];
+                a[axis] = 1.0;
+                let ax = cross(*ei, a);
+                if norm(ax) < 1e-300 {
+                    continue;
+                }
+                let ps = [dot(ax, v[0]), dot(ax, v[1]), dot(ax, v[2])];
+                let lo = ps[0].min(ps[1]).min(ps[2]);
+                let hi = ps[0].max(ps[1]).max(ps[2]);
+                let r = half[0] * ax[0].abs() + half[1] * ax[1].abs() + half[2] * ax[2].abs();
+                if lo > r || hi < -r {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Select Volume (V1a): everything in the axis-aligned `aabb`
+/// (expanded by `tol`).  [`RegionRule::Window`]: nodes inside,
+/// members with both ends inside, plates / solids with all nodes
+/// inside.  [`RegionRule::Crossing`] (the dialog default, matching
+/// the right-to-left box rule): members whose centreline crosses
+/// the box, plates whose facets intersect it, solids whose faces
+/// intersect it or which contain the box centre.  Hidden / type /
+/// section-cut filtering is the application layer's job, shared
+/// with box select — this function is pure model geometry.
+pub fn in_volume(model: &EditModel, aabb: &Aabb, rule: RegionRule, tol: f64) -> Matched {
+    let boxx = aabb.expanded(tol);
+    let pos: std::collections::HashMap<u32, Vec3> = model
+        .nodes()
+        .iter()
+        .map(|n| (n.id.0, [n.x, n.y, n.z]))
+        .collect();
+    let inside = |id: u32| pos.get(&id).is_some_and(|&p| boxx.contains(p, 0.0));
+    let mut m = Matched {
+        nodes: model
+            .nodes()
+            .iter()
+            .filter(|n| inside(n.id.0))
+            .map(|n| n.id)
+            .collect(),
+        ..Default::default()
+    };
+    for e in model.members() {
+        let hit = match rule {
+            RegionRule::Window => inside(e.node_i.0) && inside(e.node_j.0),
+            RegionRule::Crossing => match (pos.get(&e.node_i.0), pos.get(&e.node_j.0)) {
+                (Some(&a), Some(&b)) => boxx.segment_intersects(a, b),
+                _ => false,
+            },
+        };
+        if hit {
+            m.members.push(e.id);
+        }
+    }
+    for p in &model.plates().plates {
+        if p.nodes.is_empty() {
+            continue;
+        }
+        let pts: Option<Vec<Vec3>> = p.nodes.iter().map(|n| pos.get(n).copied()).collect();
+        let Some(pts) = pts else { continue };
+        let hit = match rule {
+            RegionRule::Window => p.nodes.iter().all(|&n| inside(n)),
+            RegionRule::Crossing => {
+                let tris: &[[usize; 3]] = if pts.len() == 4 {
+                    &[[0, 1, 2], [0, 2, 3]]
+                } else {
+                    &[[0, 1, 2]]
+                };
+                pts.len() >= 3
+                    && tris
+                        .iter()
+                        .any(|t| boxx.triangle_intersects([pts[t[0]], pts[t[1]], pts[t[2]]]))
+            }
+        };
+        if hit {
+            m.plates.push(p.id);
+        }
+    }
+    for sd in &model.solids().solids {
+        if sd.nodes.is_empty() {
+            continue;
+        }
+        let pts: Option<Vec<Vec3>> = sd.nodes.iter().map(|n| pos.get(n).copied()).collect();
+        let Some(pts) = pts else { continue };
+        let hit = match rule {
+            RegionRule::Window => sd.nodes.iter().all(|&n| inside(n)),
+            RegionRule::Crossing => {
+                let face_hit = sd.kind.faces().iter().any(|face| {
+                    let fp: Vec<Vec3> = face.iter().filter_map(|&i| pts.get(i).copied()).collect();
+                    if fp.len() < 3 {
+                        return false;
+                    }
+                    let tris: &[[usize; 3]] = if fp.len() == 4 {
+                        &[[0, 1, 2], [0, 2, 3]]
+                    } else {
+                        &[[0, 1, 2]]
+                    };
+                    tris.iter()
+                        .any(|t| boxx.triangle_intersects([fp[t[0]], fp[t[1]], fp[t[2]]]))
+                });
+                // A small box wholly inside a big solid crosses no
+                // face; the centre test catches that case.
+                face_hit || point_in_solid(&pts, sd.kind.faces(), boxx.centre())
+            }
+        };
+        if hit {
+            m.solids.push(sd.id);
+        }
+    }
+    m.nodes.sort_unstable();
+    m.members.sort_unstable();
+    m.plates.sort_unstable();
+    m.solids.sort_unstable();
+    m
+}
+
+/// Is `p` inside the (assumed convex) solid with corners `pts` and
+/// `faces` (index loops)?  Same-side test against every face
+/// plane, oriented by the solid centroid.  Degenerate faces are
+/// skipped; a solid with no usable face contains nothing.
+fn point_in_solid(pts: &[Vec3], faces: &[&[usize]], p: Vec3) -> bool {
+    if pts.is_empty() {
+        return false;
+    }
+    let n = pts.len() as f64;
+    let c = [
+        pts.iter().map(|q| q[0]).sum::<f64>() / n,
+        pts.iter().map(|q| q[1]).sum::<f64>() / n,
+        pts.iter().map(|q| q[2]).sum::<f64>() / n,
+    ];
+    let mut usable = false;
+    for face in faces {
+        let fp: Vec<Vec3> = face.iter().filter_map(|&i| pts.get(i).copied()).collect();
+        if fp.len() < 3 {
+            continue;
+        }
+        // Newell normal.
+        let mut nrm = [0.0; 3];
+        for i in 0..fp.len() {
+            let a = fp[i];
+            let b = fp[(i + 1) % fp.len()];
+            nrm[0] += (a[1] - b[1]) * (a[2] + b[2]);
+            nrm[1] += (a[2] - b[2]) * (a[0] + b[0]);
+            nrm[2] += (a[0] - b[0]) * (a[1] + b[1]);
+        }
+        if norm(nrm) < 1e-300 {
+            continue;
+        }
+        usable = true;
+        let dc = dot(nrm, sub(c, fp[0]));
+        let dp = dot(nrm, sub(p, fp[0]));
+        if dc * dp < 0.0 {
+            return false;
+        }
+    }
+    usable
 }
 
 // ── Rule selector (MODELING M3) ───────────────────────────────────────
@@ -1243,6 +1523,75 @@ mod tests {
         assert_eq!(
             MemberOrientation::classify(dz, 10.0, 2.0),
             MemberOrientation::Diagonal
+        );
+    }
+
+    /// V1a Select Volume: window vs crossing, tolerance, and the
+    /// min > max auto-swap (pitfall 8 — never a silent empty set).
+    #[test]
+    fn volume_window_crossing_tolerance_and_swap() {
+        let mut m = EditModel::new();
+        // Beam along X from 0 to 10, a second beam far away, a
+        // plate spanning x 0..10 (y 0..2), a hex solid x 0..10.
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(10.0, 0.0, 0.0).unwrap();
+        let beam = m.add_member(a, b).unwrap();
+        let c = m.add_node(100.0, 0.0, 0.0).unwrap();
+        let d = m.add_node(110.0, 0.0, 0.0).unwrap();
+        m.add_member(c, d).unwrap();
+        let p2 = m.add_node(10.0, 2.0, 0.0).unwrap();
+        let p3 = m.add_node(0.0, 2.0, 0.0).unwrap();
+        let plate = m.add_plate(&[a, b, p2, p3]).unwrap();
+        let mut hex = vec![a, b, p2, p3];
+        for (x, y) in [(0.0, 0.0), (10.0, 0.0), (10.0, 2.0), (0.0, 2.0)] {
+            hex.push(m.add_node(x, y, 3.0).unwrap());
+        }
+        let solid = m.add_solid(&hex).unwrap();
+
+        // Box over the middle slice x 4..6: no node inside.
+        let mid = Aabb::new([4.0, -1.0, -1.0], [6.0, 3.0, 4.0]);
+        let w = in_volume(&m, &mid, RegionRule::Window, 0.0);
+        assert!(w.is_empty(), "window: nothing wholly inside, got {w:?}");
+        let x = in_volume(&m, &mid, RegionRule::Crossing, 0.0);
+        assert_eq!(x.members, vec![beam], "crossing member");
+        assert_eq!(x.plates, vec![plate], "crossing plate");
+        assert_eq!(x.solids, vec![solid], "crossing solid");
+        assert!(x.nodes.is_empty());
+
+        // Small box wholly inside the solid (crosses no face):
+        // crossing still selects the solid via the centre test.
+        let inner = Aabb::new([4.5, 0.5, 1.0], [5.5, 1.5, 2.0]);
+        let x = in_volume(&m, &inner, RegionRule::Crossing, 0.0);
+        assert_eq!(x.solids, vec![solid]);
+
+        // Whole-model box, corners given max-first (min > max on
+        // every axis): normalised, same result as ordered.
+        let ordered = Aabb::new([-1.0, -1.0, -1.0], [11.0, 3.0, 4.0]);
+        let swapped = Aabb::new([11.0, 3.0, 4.0], [-1.0, -1.0, -1.0]);
+        assert_eq!(ordered, swapped);
+        assert_eq!(
+            Aabb::normalized_pair([11.0, -1.0, 4.0], [-1.0, 3.0, -1.0]),
+            ([-1.0, -1.0, -1.0], [11.0, 3.0, 4.0]),
+            "per-axis swap for the dialog refill"
+        );
+        let w = in_volume(&m, &swapped, RegionRule::Window, 0.0);
+        assert_eq!(w.members, vec![beam]);
+        assert_eq!(w.plates, vec![plate]);
+        assert_eq!(w.solids, vec![solid]);
+        assert_eq!(w.nodes.len(), 8, "far beam nodes stay out");
+
+        // Tolerance expands the box: node a (x=0) enters a box
+        // starting at x=0.0005 only with tol >= 0.0005.
+        let near = Aabb::new([0.0005, -1.0, -1.0], [6.0, 3.0, 4.0]);
+        assert!(
+            !in_volume(&m, &near, RegionRule::Window, 0.0)
+                .nodes
+                .contains(&a)
+        );
+        assert!(
+            in_volume(&m, &near, RegionRule::Window, DEFAULT_VOLUME_TOL)
+                .nodes
+                .contains(&a)
         );
     }
 }

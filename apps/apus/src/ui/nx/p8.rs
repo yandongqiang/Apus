@@ -18,7 +18,10 @@ use apus::prestress_data::{
     ANCHOR_TYPES, DUCT_TYPES, ProfileCurve, TdCode, TdMaterial, TendonProfileDef, TendonProperty,
     chain_geometry,
 };
-use apus::stage::{CS_CASES, ConstructionData, GroupActivation, LoadGroup, NamedGroup, StageDef};
+use apus::stage::{
+    CS_CASES, ChangeGroupKind, ChangeGroupMode, ConstructionData, GroupActivation, LoadGroup,
+    NamedGroup, StageDef,
+};
 use design_codes::time_dependent::ParamInfo;
 
 use super::super::theme;
@@ -86,6 +89,14 @@ pub struct CsDraft {
     pub steps_text: String,
     pub error: Option<String>,
     pub comp: CompSel,
+    /// V1a Change Group: add-only instead of the default
+    /// exclusive move.
+    pub change_add_only: bool,
+    /// V1a Change Load Group: load-case ids ticked to move.
+    pub change_cases: Vec<u32>,
+    /// V1a Change Group result line (draft applied; the dialog
+    /// Apply commits it as one undo step).
+    pub change_report: Option<String>,
 }
 
 pub struct P8State {
@@ -257,6 +268,9 @@ impl ViewportApp {
             points_text: String::new(),
             steps_text: String::new(),
             error: None,
+            change_add_only: false,
+            change_cases: Vec::new(),
+            change_report: None,
             comp: CompSel {
                 id: model
                     .members()
@@ -364,6 +378,120 @@ fn name_list(ui: &mut egui::Ui, names: &[String], sel: usize) -> Option<usize> {
     out
 }
 
+/// V1a Change Boundary / Load Group section, inside the existing
+/// group dialog (not the left tabs): batch-reassign `ids` (selected
+/// nodes, or ticked load cases) into the currently selected group.
+/// Preview first (pitfall 7): stages referencing affected groups
+/// and post-move counts; default exclusive move, add-only explicit.
+/// Moving edits the dialog draft; the footer Apply commits the
+/// whole batch as one undo step.
+fn change_group_ui(
+    ui: &mut egui::Ui,
+    d: &mut CsDraft,
+    kind: ChangeGroupKind,
+    ids: &[u32],
+    target: Option<String>,
+) {
+    ui.separator();
+    ui.strong(trs(match kind {
+        ChangeGroupKind::Boundary => "Change Boundary Group",
+        ChangeGroupKind::Load => "Change Load Group",
+    }));
+    let Some(target) = target else {
+        ui.label(theme::small(trf!(
+            "Create or select a target group first.",
+            "请先新建或选择目标组。"
+        )));
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.radio_value(
+            &mut d.change_add_only,
+            false,
+            trf!("Exclusive move (default)", "独占移动（默认）"),
+        );
+        ui.radio_value(&mut d.change_add_only, true, trf!("Add only", "仅添加"));
+    });
+    let mode = if d.change_add_only {
+        ChangeGroupMode::AddOnly
+    } else {
+        ChangeGroupMode::Exclusive
+    };
+    // Flush the id text buffer so the preview sees pending edits.
+    let _ = d.store_text();
+    match d.data.change_group_preview(kind, ids, &target, mode) {
+        Ok(pv) => {
+            if pv.stage_refs.is_empty() {
+                ui.label(theme::small(trf!(
+                    "No construction stage references the affected groups.",
+                    "没有施工阶段引用受影响的组。"
+                )));
+            } else {
+                ui.label(theme::small(trf!(
+                    "Stages referencing affected groups:",
+                    "引用受影响组的施工阶段："
+                )));
+                for (stage, group) in &pv.stage_refs {
+                    ui.label(theme::small(format!("  {stage} \u{2192} {group}")));
+                }
+            }
+            let counts: Vec<String> = pv
+                .counts
+                .iter()
+                .map(|(n, before, after)| format!("{n}: {before} \u{2192} {after}"))
+                .collect();
+            ui.label(theme::small(trf!(
+                "Group counts after move: {}",
+                "移动后各组计数：{}",
+                counts.join(", ")
+            )));
+        }
+        Err(e) => {
+            ui.label(theme::small(e));
+        }
+    }
+    let label = match kind {
+        ChangeGroupKind::Boundary => trf!(
+            "Move {} selected node(s) into \"{}\"",
+            "将选中的 {} 个节点移入“{}”",
+            ids.len(),
+            target
+        ),
+        ChangeGroupKind::Load => trf!(
+            "Move {} ticked load case(s) into \"{}\"",
+            "将勾选的 {} 个荷载工况移入“{}”",
+            ids.len(),
+            target
+        ),
+    };
+    if ui
+        .add_enabled(!ids.is_empty(), egui::Button::new(label))
+        .clicked()
+    {
+        match d.data.apply_change_group(kind, ids, &target, mode) {
+            Ok(pv) => {
+                d.change_report = Some(trf!(
+                    "Moved {} id(s) into \"{}\" ({}); Apply commits as one undo step.",
+                    "已将 {} 个对象移入“{}” （{}）；点“应用”一步撤销提交。",
+                    pv.ids.len(),
+                    pv.target,
+                    if pv.mode == ChangeGroupMode::Exclusive {
+                        trf!("exclusive", "独占")
+                    } else {
+                        trf!("add only", "仅添加")
+                    }
+                ));
+                d.error = None;
+                d.load_selection();
+            }
+            Err(e) => d.error = Some(e),
+        }
+    }
+    if let Some(r) = &d.change_report {
+        ui.label(theme::small(r.as_str()));
+    }
+}
+
 pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     let Some(mut d) = app.p8.draft.take() else {
         return;
@@ -453,6 +581,20 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 } else {
                     "Supports / springs at nodes in no boundary group are active from the first stage; links always follow their nodes."
                 }));
+                if !structure {
+                    let target = d
+                        .data
+                        .boundary_groups
+                        .get(d.sel)
+                        .map(|g| g.name.clone());
+                    change_group_ui(
+                        ui,
+                        &mut d,
+                        ChangeGroupKind::Boundary,
+                        &sel_nodes,
+                        target,
+                    );
+                }
             }
             StageTool::LoadGroup => {
                 let names: Vec<String> = d.data.load_groups.iter().map(|g| g.name.clone()).collect();
@@ -496,6 +638,26 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         }
                     }
                 }
+                // V1a Change Load Group: tick cases to move into
+                // the selected group (preview inside the section).
+                ui.separator();
+                ui.label(trf!(
+                    "Load cases to move:",
+                    "要移动的荷载工况："
+                ));
+                for c in model.load_cases() {
+                    let mut on = d.change_cases.contains(&c.id.0);
+                    if ui.checkbox(&mut on, trs(c.name.clone())).changed() {
+                        if on {
+                            d.change_cases.push(c.id.0);
+                        } else {
+                            d.change_cases.retain(|x| *x != c.id.0);
+                        }
+                    }
+                }
+                let target = d.data.load_groups.get(d.sel).map(|g| g.name.clone());
+                let ids = d.change_cases.clone();
+                change_group_ui(ui, &mut d, ChangeGroupKind::Load, &ids, target);
             }
             StageTool::Stages => stages_ui(ui, &mut d, model, stage_res, &mut show_stage, &mut select),
             StageTool::Control => {

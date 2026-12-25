@@ -384,6 +384,8 @@ fn saved_view_from(v: &ViewState) -> SavedView {
         diagram_moment: v.display.diagram_moment,
         diagram_scale: v.display.diagram_scale,
         diagram_all_members: v.display.diagram_all_members,
+        shrink: v.display.shrink,
+        shrink_coeff: v.display.shrink_coeff,
         plate_show: v.plate_display.show,
         plate_contour: v
             .plate_display
@@ -420,6 +422,8 @@ fn view_state_from(s: &SavedView) -> ViewState {
     display.diagram_moment = s.diagram_moment;
     display.diagram_scale = s.diagram_scale;
     display.diagram_all_members = s.diagram_all_members;
+    display.shrink = s.shrink;
+    display.shrink_coeff = apus::display::sanitized_shrink(s.shrink_coeff);
     ViewState {
         camera,
         display,

@@ -278,6 +278,78 @@ impl SectionCut {
     }
 }
 
+// ── Shrink (V1a, Civil NX *Shrink*) ───────────────────────────────────
+
+/// Default shrink coefficient: drawn element geometry keeps this
+/// fraction of its size, pulled toward the element centroid /
+/// centreline so joints and element boundaries become visible.
+/// A GUI default (editable 0.5–1.0 with Reset in the Inspector
+/// Display group), not a code value.
+pub const DEFAULT_SHRINK: f64 = 0.85;
+/// GUI range of the shrink coefficient.
+pub const SHRINK_RANGE: (f64, f64) = (0.5, 1.0);
+/// Per-end inset cap for members, as a fraction of the member
+/// length (pitfall 6): even a hand-edited coefficient below the GUI
+/// range can never pull an end past 40 % of the length, so short
+/// members keep a visible stub instead of collapsing / inverting.
+pub const SHRINK_MAX_END_FRACTION: f64 = 0.40;
+
+/// Sanitise a shrink coefficient (saved layout / hand-edited
+/// settings): non-finite → [`DEFAULT_SHRINK`], else clamped to
+/// [`SHRINK_RANGE`].
+pub fn sanitized_shrink(v: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(SHRINK_RANGE.0, SHRINK_RANGE.1)
+    } else {
+        DEFAULT_SHRINK
+    }
+}
+
+/// Shrink a member centreline segment toward its midpoint: the
+/// drawn length is `coeff` of the true length (inset
+/// `(1 − coeff) / 2` at each end), with the per-end inset clamped
+/// to [`SHRINK_MAX_END_FRACTION`] of the length.  `coeff ≥ 1` (or
+/// non-finite) returns the segment unchanged.  Picking never uses
+/// this — the pick centreline stays full length (pitfall 5).
+pub fn shrink_segment(a: [f64; 3], b: [f64; 3], coeff: f64) -> ([f64; 3], [f64; 3]) {
+    if !coeff.is_finite() || coeff >= 1.0 {
+        return (a, b);
+    }
+    let inset = ((1.0 - coeff) * 0.5).clamp(0.0, SHRINK_MAX_END_FRACTION);
+    let lerp = |t: f64| {
+        [
+            a[0] + t * (b[0] - a[0]),
+            a[1] + t * (b[1] - a[1]),
+            a[2] + t * (b[2] - a[2]),
+        ]
+    };
+    (lerp(inset), lerp(1.0 - inset))
+}
+
+/// Shrink polygon / polyhedron corners toward their centroid by
+/// `coeff` (plates and solids).  Colours stay keyed to the original
+/// nodes — only positions move (noted partial in the registry).
+pub fn shrink_points(pts: &[[f64; 3]], coeff: f64) -> Vec<[f64; 3]> {
+    if pts.is_empty() || !coeff.is_finite() || coeff >= 1.0 {
+        return pts.to_vec();
+    }
+    let n = pts.len() as f64;
+    let c = [
+        pts.iter().map(|p| p[0]).sum::<f64>() / n,
+        pts.iter().map(|p| p[1]).sum::<f64>() / n,
+        pts.iter().map(|p| p[2]).sum::<f64>() / n,
+    ];
+    pts.iter()
+        .map(|p| {
+            [
+                c[0] + coeff * (p[0] - c[0]),
+                c[1] + coeff * (p[1] - c[1]),
+                c[2] + coeff * (p[2] - c[2]),
+            ]
+        })
+        .collect()
+}
+
 // ── Display state ─────────────────────────────────────────────────────
 
 /// Viewport display state: primary mode + independent overlays.
@@ -313,6 +385,16 @@ pub struct ResultDisplayState {
     pub diagram_scale: f64,
     /// `true` = draw diagrams for every member; `false` = selected member only.
     pub diagram_all_members: bool,
+    /// Civil NX *Shrink* (V1a): draw members / plates / solids
+    /// pulled toward their centroid / centreline.  View-only and
+    /// per-viewport (rides the multi-viewport layout save).  The
+    /// selection overlay shrinks by the same coefficient; result
+    /// geometry (deformed shape, internal-force diagrams, load /
+    /// reaction arrows) and picking never shrink (pitfall 5).
+    pub shrink: bool,
+    /// Shrink coefficient (drawn fraction of the true size);
+    /// GUI-editable 0.5–1.0 with Reset, default [`DEFAULT_SHRINK`].
+    pub shrink_coeff: f64,
     /// **View-only** hidden node IDs.  Never touches the model, the solve, or
     /// the saved file — default is empty (nothing hidden).
     ///
@@ -362,6 +444,8 @@ impl Default for ResultDisplayState {
             diagram_moment: true,
             diagram_scale: 1.0,
             diagram_all_members: false,
+            shrink: false,
+            shrink_coeff: DEFAULT_SHRINK,
             hidden_nodes: HashSet::new(),
             hidden_members: HashSet::new(),
             hidden_plates: HashSet::new(),
@@ -380,6 +464,18 @@ impl ResultDisplayState {
     /// Effective deformed-shape scale (deformation scale × animation phase).
     pub fn effective_deformation_scale(&self) -> f64 {
         self.deformation_scale * self.mode_phase
+    }
+
+    /// Effective shrink coefficient: 1.0 (no shrink) while the
+    /// toggle is off, else the sanitised GUI coefficient.  Mesh
+    /// builders key on this value, so toggling or editing the
+    /// coefficient invalidates the geometry cache.
+    pub fn effective_shrink(&self) -> f64 {
+        if self.shrink {
+            sanitized_shrink(self.shrink_coeff)
+        } else {
+            1.0
+        }
     }
 
     /// Reset to defaults (keeps the construction-stage sets, which follow
@@ -1684,6 +1780,66 @@ mod tests {
         let mut c3 = SectionCut::default();
         c3.sync_bounds(8.0, -4.0);
         assert!((c3.offset - 2.0).abs() < 1e-15);
+    }
+
+    // ── Shrink (V1a) ──
+
+    #[test]
+    fn shrink_defaults_off_with_gui_coefficient() {
+        let d = ResultDisplayState::default();
+        assert!(!d.shrink);
+        assert_eq!(d.shrink_coeff, DEFAULT_SHRINK);
+        assert_eq!(d.effective_shrink(), 1.0, "off = no shrink");
+        let mut d = d;
+        d.shrink = true;
+        assert_eq!(d.effective_shrink(), DEFAULT_SHRINK);
+        d.shrink_coeff = 0.2; // below the GUI range (hand-edited save)
+        assert_eq!(d.effective_shrink(), SHRINK_RANGE.0);
+        d.shrink_coeff = f64::NAN;
+        assert_eq!(d.effective_shrink(), DEFAULT_SHRINK);
+        d.reset();
+        assert!(!d.shrink && d.shrink_coeff == DEFAULT_SHRINK);
+    }
+
+    #[test]
+    fn shrink_segment_insets_both_ends_and_clamps() {
+        // coeff 0.85 on a 10 m member: 0.75 m inset at each end.
+        let (a, b) = shrink_segment([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], 0.85);
+        assert!((a[0] - 0.75).abs() < 1e-12 && (b[0] - 9.25).abs() < 1e-12);
+        // Pitfall 6: an out-of-range coefficient cannot pull an end
+        // past 40 % of the length (short members keep a stub).
+        let (a, b) = shrink_segment([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 0.05);
+        assert!((a[0] - SHRINK_MAX_END_FRACTION).abs() < 1e-12);
+        assert!((b[0] - (1.0 - SHRINK_MAX_END_FRACTION)).abs() < 1e-12);
+        assert!(b[0] > a[0], "never inverts");
+        // Off / degenerate coefficients leave the segment alone.
+        for c in [1.0, 1.5, f64::NAN] {
+            assert_eq!(
+                shrink_segment([1.0, 2.0, 3.0], [4.0, 5.0, 6.0], c),
+                ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0])
+            );
+        }
+    }
+
+    #[test]
+    fn shrink_points_pulls_toward_centroid() {
+        // Unit square plate, coeff 0.5: corners halfway to (0.5, 0.5).
+        let sq = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let out = shrink_points(&sq, 0.5);
+        assert_eq!(out[0], [0.25, 0.25, 0.0]);
+        assert_eq!(out[2], [0.75, 0.75, 0.0]);
+        // Centroid is invariant; coeff 1 is the identity.
+        let c: Vec<f64> = (0..3)
+            .map(|k| out.iter().map(|p| p[k]).sum::<f64>() / 4.0)
+            .collect();
+        assert_eq!(c, vec![0.5, 0.5, 0.0]);
+        assert_eq!(shrink_points(&sq, 1.0), sq.to_vec());
+        assert!(shrink_points(&[], 0.5).is_empty());
     }
 
     #[test]

@@ -1027,13 +1027,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 363 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 363);
+        // All 365 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 365);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/363");
+        println!("commands with a Ribbon location: {located}/365");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1059,6 +1059,8 @@ mod tests {
         );
     }
 
+    /// V1a: Change Boundary / Load Group reuse the group-dialog
+    /// commands, adding two multi-label commands (55 / 102).
     /// U3b anti-missing registration: every label of every head
     /// command is either anchored or an explicit banner partial
     /// (never both, never neither), the anchor key is actually
@@ -1075,10 +1077,10 @@ mod tests {
             .map(|&c| command_label_count(c))
             .filter(|&n| n >= 2)
             .collect();
-        assert_eq!(multi.len(), 53, "multi-label commands");
+        assert_eq!(multi.len(), 55, "multi-label commands");
         assert_eq!(
             multi.iter().map(|n| n - 1).sum::<usize>(),
-            100,
+            102,
             "redundant labels"
         );
         let dialog_src = [
@@ -1307,10 +1309,13 @@ mod tests {
         // U4c2: camera/legend linkage, free split/close/cycle and
         // 4 workspace presets extra (done); -> 149/280/144 (573),
         // commands 363.
+        // V1a: Shrink todo -> partial, Select Volume + Change
+        // Boundary / Load Group todo -> done; -> 152/281/140
+        // (573), commands 365.
         // Rating's 10 placeholders carry a deferred/not-planned note
         // (yan decision 2026-12-14) but stay Todo: Status has no
         // deferred variant, so the counts above are unaffected.
-        assert_eq!((d, p, t), (149, 280, 144), "registry status counts");
+        assert_eq!((d, p, t), (152, 281, 140), "registry status counts");
     }
 
     #[test]

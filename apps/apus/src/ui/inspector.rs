@@ -796,6 +796,29 @@ fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
         ui.checkbox(&mut app.display.show_grid, tr("Ground grid"));
         ui.checkbox(&mut app.display.show_node_labels, tr("Node labels"));
         ui.checkbox(&mut app.display.show_element_labels, tr("Element labels"));
+        // V1a Shrink (Inspector Display group is its single home;
+        // the Ribbon / palette command toggles the same flag).
+        ui.checkbox(&mut app.display.shrink, tr("Shrink"));
+        ui.add_enabled_ui(app.display.shrink, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::Slider::new(
+                        &mut app.display.shrink_coeff,
+                        apus::display::SHRINK_RANGE.0..=apus::display::SHRINK_RANGE.1,
+                    )
+                    .text(trf!("Shrink coefficient", "收缩系数")),
+                );
+                if ui
+                    .add_enabled(
+                        app.display.shrink_coeff != apus::display::DEFAULT_SHRINK,
+                        egui::Button::new(tr("Reset")),
+                    )
+                    .clicked()
+                {
+                    app.display.shrink_coeff = apus::display::DEFAULT_SHRINK;
+                }
+            });
+        });
         ui.separator();
         ui.label(theme::body(tr("Plate display")).strong());
         ui.checkbox(&mut app.plate_display.show, tr("Show plates"));

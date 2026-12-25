@@ -542,6 +542,7 @@ fn push_plates(
     overlay: &mut Vec<f32>,
     inp: &GeomInputs<'_>,
     positions: &[[f64; 3]],
+    shrink: f64,
 ) -> Option<(f64, f64)> {
     let ps = inp.plates;
     let pd = inp.plate_display;
@@ -609,6 +610,9 @@ fn push_plates(
         else {
             continue;
         };
+        // V1a Shrink: corners toward the plate centroid; colours
+        // stay keyed to the original nodes (partial, registry).
+        let pts = apus::display::shrink_points(&pts, shrink);
         let tris: &[[usize; 3]] = if pts.len() == 4 {
             &[[0, 1, 2], [0, 2, 3]]
         } else {
@@ -640,11 +644,54 @@ fn push_plates(
         let col = [1.0, 0.85, 0.1, 1.0];
         for &(a, b) in &ps.free_edges {
             if let (Some(&pa), Some(&pb)) = (positions.get(a), positions.get(b)) {
+                let (pa, pb) = apus::display::shrink_segment(pa, pb, shrink);
                 push_line(overlay, pa, pb, col);
             }
         }
     }
     values.map(|(_, lo, hi)| (lo, hi))
+}
+
+/// Centroid of every solid (by solid number) from its node
+/// positions; solids with a missing node are skipped.
+fn solid_centroids(
+    ss: &apus::scene::SolidScene,
+    positions: &[[f64; 3]],
+) -> std::collections::HashMap<u32, [f64; 3]> {
+    let mut out = std::collections::HashMap::new();
+    for (id, nodes) in ss.ids.iter().zip(&ss.nodes) {
+        let pts: Option<Vec<_>> = nodes.iter().map(|&n| positions.get(n).copied()).collect();
+        if let Some(pts) = pts
+            && !pts.is_empty()
+        {
+            let n = pts.len() as f64;
+            out.insert(
+                *id,
+                [
+                    pts.iter().map(|p| p[0]).sum::<f64>() / n,
+                    pts.iter().map(|p| p[1]).sum::<f64>() / n,
+                    pts.iter().map(|p| p[2]).sum::<f64>() / n,
+                ],
+            );
+        }
+    }
+    out
+}
+
+/// Pull `pts` toward centre `c` by `coeff` (1 = unchanged).
+fn shrink_toward(pts: &[[f64; 3]], c: [f64; 3], coeff: f64) -> Vec<[f64; 3]> {
+    if !coeff.is_finite() || coeff >= 1.0 {
+        return pts.to_vec();
+    }
+    pts.iter()
+        .map(|p| {
+            [
+                c[0] + coeff * (p[0] - c[0]),
+                c[1] + coeff * (p[1] - c[1]),
+                c[2] + coeff * (p[2] - c[2]),
+            ]
+        })
+        .collect()
 }
 
 /// Solid elements: shaded exterior faces, optionally coloured by a
@@ -656,6 +703,7 @@ fn push_solids(
     overlay: &mut Vec<f32>,
     inp: &GeomInputs<'_>,
     positions: &[[f64; 3]],
+    shrink: f64,
 ) -> Option<(f64, f64)> {
     let ss = inp.solids;
     let sd = inp.solid_display;
@@ -701,6 +749,9 @@ fn push_solids(
         }
     };
     let edge = rgba(inp.pal.member);
+    // V1a Shrink: faces pull toward their solid's centroid (not
+    // the face centroid, which would tear the solid apart).
+    let centroids = solid_centroids(ss, positions);
     for (k, f) in ss.faces.iter().enumerate() {
         if ss
             .face_solid
@@ -715,6 +766,10 @@ fn push_solids(
             .collect::<Option<Vec<_>>>()
         else {
             continue;
+        };
+        let pts = match ss.face_solid.get(k).and_then(|id| centroids.get(id)) {
+            Some(&c) => shrink_toward(&pts, c, shrink),
+            None => pts,
         };
         let tri_idx: &[[usize; 3]] = if pts.len() == 4 {
             &[[0, 1, 2], [0, 2, 3]]
@@ -748,6 +803,7 @@ fn push_solids(
         for f in &ss.free_faces {
             let pts: Option<Vec<_>> = f.iter().map(|&n| positions.get(n).copied()).collect();
             if let Some(pts) = pts {
+                let pts = apus::display::shrink_points(&pts, shrink);
                 for i in 0..pts.len() {
                     push_line(overlay, pts[i], pts[(i + 1) % pts.len()], col);
                 }
@@ -1012,6 +1068,10 @@ fn mesh_key(inp: &GeomInputs<'_>) -> u64 {
     h.bool(d.diagram_moment);
     h.f64(d.diagram_scale);
     h.bool(d.diagram_all_members);
+    // V1a Shrink: toggle + coefficient rebuild the scene mesh
+    // (and, through the scene key, the selection overlay).
+    h.bool(d.shrink);
+    h.f64(d.effective_shrink());
     h.id_set(d.hidden_nodes.iter().map(|n| n.0));
     h.id_set(d.hidden_members.iter().map(|m| m.0));
     h.id_set(d.hidden_plates.iter().copied());
@@ -1233,6 +1293,7 @@ fn push_member(
     quality: &apus::display::RenderQuality,
     ci: [f32; 4],
     cj: [f32; 4],
+    shrink: f64,
 ) {
     let Some(&(ni, nj)) = scene.member_nodes.get(mi) else {
         return;
@@ -1241,6 +1302,11 @@ fn push_member(
     else {
         return;
     };
+    // V1a Shrink: centreline ends inset toward the midpoint
+    // (per-end clamp in `shrink_segment`); section size unchanged.
+    // The selection overlay passes the same coefficient (pitfall
+    // 5); result geometry never goes through here.
+    let (pi, pj) = apus::display::shrink_segment(pi, pj, shrink);
     let Some((x_hat, y_hat, z_hat)) = scene
         .member_local_axes(mi)
         .or_else(|| fallback_local_axes(pi, pj))
@@ -1392,17 +1458,37 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
                 .and_then(|&id| display.stage_member_style(id))
             {
                 Some(apus::result_view::InactiveStyle::Wireframe) => {
-                    let (pi, pj) = (scene.node_positions[ni], scene.node_positions[nj]);
+                    let (pi, pj) = apus::display::shrink_segment(
+                        scene.node_positions[ni],
+                        scene.node_positions[nj],
+                        display.effective_shrink(),
+                    );
                     push_line(overlay, pi, pj, STAGE_INACTIVE);
                     continue;
                 }
                 Some(_) => {
-                    push_member(solids, scene, mi, quality, STAGE_INACTIVE, STAGE_INACTIVE);
+                    push_member(
+                        solids,
+                        scene,
+                        mi,
+                        quality,
+                        STAGE_INACTIVE,
+                        STAGE_INACTIVE,
+                        display.effective_shrink(),
+                    );
                     continue;
                 }
                 None => {}
             }
-            push_member(solids, scene, mi, quality, ci, cj);
+            push_member(
+                solids,
+                scene,
+                mi,
+                quality,
+                ci,
+                cj,
+                display.effective_shrink(),
+            );
         }
         if quality.show_nodes {
             for (i, &pos) in scene.node_positions.iter().enumerate() {
@@ -1416,25 +1502,39 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
     }
 
     // ── Plates ──
+    // V1a: shrink applies to the undeformed base geometry only;
+    // the deformed shape is result geometry and never shrinks.
     let plate_range = if inp.show_base {
-        push_plates(solids, overlay, inp, &scene.node_positions)
+        push_plates(
+            solids,
+            overlay,
+            inp,
+            &scene.node_positions,
+            display.effective_shrink(),
+        )
     } else if display.mode == ResultViewMode::Deformed
         && let Some(r) = inp.result
     {
         let def = scene.deformed_positions(&r.displacements, display.effective_deformation_scale());
-        push_plates(solids, overlay, inp, &def)
+        push_plates(solids, overlay, inp, &def, 1.0)
     } else {
         None
     };
 
     // ── Solids ──
     let solid_range = if inp.show_base {
-        push_solids(solids, overlay, inp, &scene.node_positions)
+        push_solids(
+            solids,
+            overlay,
+            inp,
+            &scene.node_positions,
+            display.effective_shrink(),
+        )
     } else if display.mode == ResultViewMode::Deformed
         && let Some(r) = inp.result
     {
         let def = scene.deformed_positions(&r.displacements, display.effective_deformation_scale());
-        push_solids(solids, overlay, inp, &def)
+        push_solids(solids, overlay, inp, &def, 1.0)
     } else {
         None
     };
@@ -1750,6 +1850,8 @@ fn push_selected_plates(
         else {
             continue;
         };
+        // Pitfall 5: overlay shrinks by the same coefficient.
+        let pts = apus::display::shrink_points(&pts, inp.display.effective_shrink());
         if !contour {
             let tris: &[[usize; 3]] = if pts.len() == 4 {
                 &[[0, 1, 2], [0, 2, 3]]
@@ -1802,6 +1904,7 @@ fn push_selected_solids(
         base[2] * (1.0 - a) + hi[2] * a,
         1.0,
     ];
+    let centroids = solid_centroids(ss, positions);
     for (k, f) in ss.faces.iter().enumerate() {
         let id = ss.face_solid[k];
         if !sel.contains_solid(apus::selection::SolidId(id)) || inp.display.is_solid_hidden(id) {
@@ -1813,6 +1916,10 @@ fn push_selected_solids(
             .collect::<Option<Vec<_>>>()
         else {
             continue;
+        };
+        let pts = match centroids.get(&id) {
+            Some(&c) => shrink_toward(&pts, c, inp.display.effective_shrink()),
+            None => pts,
         };
         if !contour {
             let tri_idx: &[[usize; 3]] = if pts.len() == 4 {
@@ -1869,7 +1976,7 @@ fn build_overlay_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
                 }
                 if let Some(mi) = scene.member_index(mid) {
                     let c = rgba(pal.selected);
-                    push_member(solids, scene, mi, quality, c, c);
+                    push_member(solids, scene, mi, quality, c, c, display.effective_shrink());
                 }
             }
         }
@@ -3622,6 +3729,147 @@ mod tests {
         // Member colour present, selected colour not.
         assert!(contains_colour(&solids(&geom), rgba(pal.member)));
         assert!(!contains_colour(&solids(&geom), rgba(pal.selected)));
+    }
+
+    /// V1a Shrink (pitfalls 5/6): member + plate + solid geometry
+    /// and the selection overlay shrink by the same coefficient,
+    /// load-arrow / glyph line geometry does not, and the
+    /// coefficient is part of `mesh_key` so the cache rebuilds.
+    #[test]
+    fn v1a_shrink_geometry_overlay_and_mesh_key() {
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(3.0, 0.0, 0.0).unwrap();
+        let mem = m.add_member(a, b).unwrap();
+        // Plate quad x 0..2 (y 10..12), solid cube x 10..12.
+        let q: Vec<_> = [(0.0, 10.0), (2.0, 10.0), (2.0, 12.0), (0.0, 12.0)]
+            .iter()
+            .map(|&(x, y)| m.add_node(x, y, 0.0).unwrap())
+            .collect();
+        m.add_plate(&q).unwrap();
+        let mut cube = Vec::new();
+        for z in [0.0, 2.0] {
+            for y in [20.0, 22.0] {
+                for x in [10.0, 12.0] {
+                    cube.push(m.add_node(x, y, z).unwrap());
+                }
+            }
+        }
+        // Hex ordering used by the solid tests: bottom then top.
+        let hex = [
+            cube[0], cube[1], cube[3], cube[2], cube[4], cube[5], cube[7], cube[6],
+        ];
+        m.add_solid(&hex).unwrap();
+        let scene = ViewportScene::from_edit_model(&m);
+        let plates = apus::scene::PlateScene::from_edit_model(&m);
+        let solids_scene = apus::scene::SolidScene::from_edit_model(&m);
+        let cam = Camera3D::fit([0.0, 0.0, 0.0], [12.0, 22.0, 2.0]);
+        let sel = SelectionSet::from_single(SelectionState::Member(mem));
+        let extent_x = |buf: &[f32]| {
+            let xs: Vec<f32> = buf
+                .as_chunks::<FLOATS_PER_VERTEX>()
+                .0
+                .iter()
+                .map(|v| v[0])
+                .collect();
+            (
+                xs.iter().copied().fold(f32::INFINITY, f32::min),
+                xs.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+            )
+        };
+        let mut cache = GeomCache::default();
+        let build = |cache: &mut GeomCache, d: &ResultDisplayState| {
+            let inp = GeomInputs {
+                scene: &scene,
+                scene_gen: 1,
+                display: d,
+                selected: &sel,
+                result: None,
+                result_gen: 0,
+                show_base: true,
+                pixels_per_point: 1.0,
+                pal: ViewportPalette::dark(),
+                quality: apus::display::quality(),
+                plates: &plates,
+                plate_display: Default::default(),
+                solids: &solids_scene,
+                solid_display: Default::default(),
+                legend_disp: Default::default(),
+                legend_plate: Default::default(),
+                legend_solid: Default::default(),
+                custom_field: None,
+            };
+            (mesh_key(&inp), cache.geometry(&inp, &cam, 1.0))
+        };
+        let off = ResultDisplayState::default();
+        let (k_off, g_off) = build(&mut cache, &off);
+        let (lo, hi) = extent_x(&g_off.mesh.solids);
+        assert!(
+            lo.abs() < 1e-5 && (hi - 12.0).abs() < 1e-5,
+            "unshrunk {lo}..{hi}"
+        );
+        assert_eq!(cache.mesh_builds, 1);
+
+        let mut on = off.clone();
+        on.shrink = true; // coefficient 0.85
+        let (k_on, g_on) = build(&mut cache, &on);
+        assert_ne!(k_off, k_on, "shrink toggle in mesh_key");
+        assert_eq!(cache.mesh_builds, 2, "cache rebuilt");
+        let (lo, hi) = extent_x(&g_on.mesh.solids);
+        // Plate corner 0 -> 0.15 (centroid x=1), solid face
+        // 12 -> 11.85 (centroid x=11): plates and solids shrink.
+        assert!((lo - 0.15).abs() < 1e-4, "plate shrunk lo {lo}");
+        assert!((hi - 11.85).abs() < 1e-4, "solid shrunk hi {hi}");
+        // Selection overlay: same coefficient on the member
+        // (0..3 -> 0.225..2.775).
+        let (lo, hi) = extent_x(&g_on.overlay.solids);
+        assert!((lo - 0.225).abs() < 1e-4, "overlay lo {lo}");
+        assert!((hi - 2.775).abs() < 1e-4, "overlay hi {hi}");
+
+        let mut on70 = on.clone();
+        on70.shrink_coeff = 0.7;
+        let (k70, _) = build(&mut cache, &on70);
+        assert_ne!(k_on, k70, "coefficient in mesh_key");
+        assert_eq!(cache.mesh_builds, 3);
+
+        // Result / symbol geometry never shrinks: with loads and a
+        // support, every line batch (grid, load arrows, glyphs)
+        // is bit-identical shrink on vs off, while the member
+        // prism shrinks.
+        let ls = scene_with_loads();
+        let line_verts = |d: &ResultDisplayState| {
+            let g = GlGeometry::build(
+                &cam,
+                &ls,
+                d,
+                &SelectionSet::default(),
+                None,
+                true,
+                1.0,
+                1.0,
+                ViewportPalette::dark(),
+            );
+            let lines: Vec<Vec<f32>> = batches(&g).iter().map(|b| b.verts.clone()).collect();
+            // Vertices on the member end faces (x = 0 / 3): the
+            // support glyph also lives in mesh solids, so count
+            // end-face vertices instead of the whole extent.
+            let end_verts = g
+                .mesh
+                .solids
+                .as_chunks::<FLOATS_PER_VERTEX>()
+                .0
+                .iter()
+                .filter(|v| v[0].abs() < 1e-6 || (v[0] - 3.0).abs() < 1e-6)
+                .count();
+            (lines, end_verts)
+        };
+        let (lines_off, ends_off) = line_verts(&off);
+        let (lines_on, ends_on) = line_verts(&on);
+        assert_eq!(lines_off, lines_on, "load arrows / glyphs unshrunk");
+        assert!(
+            ends_on < ends_off,
+            "prism end faces moved inward: {ends_off} -> {ends_on}"
+        );
     }
 
     /// Regression (oversized yellow blocks): on a long model with short

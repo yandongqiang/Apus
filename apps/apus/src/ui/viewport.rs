@@ -969,8 +969,13 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                     continue;
                 }
                 let (ni, nj) = scene.member_nodes[mi];
-                let pi = scene.node_positions[ni];
-                let pj = scene.node_positions[nj];
+                // V1a Shrink (software path): same centreline inset
+                // as the GPU prisms; picking stays full length.
+                let (pi, pj) = apus::display::shrink_segment(
+                    scene.node_positions[ni],
+                    scene.node_positions[nj],
+                    app.display.effective_shrink(),
+                );
                 // Clip the centreline at the section-cut plane (best effort).
                 let Some((ca, cb)) = cut.clip_segment(pi, pj) else {
                     continue;

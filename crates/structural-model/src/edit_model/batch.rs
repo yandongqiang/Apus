@@ -965,6 +965,7 @@ mod tests {
             nodes: m.nodes().iter().take(5).map(|n| n.id).collect(),
             members: mem[..10].to_vec(),
             plates: m.plates().plates.iter().map(|p| p.id).collect(),
+            solids: Vec::new(),
         };
         let all = filter_targets(&m, &sel, &BatchFilter::default());
         assert_eq!(all.len(), sel.len());

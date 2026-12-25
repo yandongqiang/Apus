@@ -2254,6 +2254,26 @@ pub enum AiCommand {
         name: String,
         case_ids: Vec<u32>,
     },
+    /// V1a Change Boundary / Load Group: batch-reassign nodes
+    /// (`kind: "boundary"`, `nodes`) or load cases
+    /// (`kind: "load"`, `case_ids`) into the existing target
+    /// group.  Default exclusive move (removed from every other
+    /// same-kind group first); `add_only: true` keeps other
+    /// memberships.  The preview lists construction stages
+    /// referencing affected groups and post-move group counts;
+    /// preview-confirm + one undo like every mutation.  Shrink /
+    /// Transparency / Select Volume are view/selection operations
+    /// and deliberately have no AI command.
+    ChangeGroup {
+        kind: String,
+        target: String,
+        #[serde(default)]
+        nodes: Vec<NodeRef>,
+        #[serde(default)]
+        case_ids: Vec<u32>,
+        #[serde(default)]
+        add_only: Option<bool>,
+    },
     /// Create a construction stage (round 3; previously GUI-only).
     /// Groups are referenced by name and must already exist (create
     /// them earlier in the batch); the whole construction data is
@@ -2670,6 +2690,7 @@ impl AiCommand {
             AiCommand::CreateStructureGroup { .. } => "create_structure_group",
             AiCommand::CreateBoundaryGroup { .. } => "create_boundary_group",
             AiCommand::CreateLoadGroup { .. } => "create_load_group",
+            AiCommand::ChangeGroup { .. } => "change_group",
             AiCommand::CreateStage { .. } => "create_stage",
             AiCommand::DeleteStage { .. } => "delete_stage",
             AiCommand::SetMesh { .. } => "set_mesh",
@@ -2867,6 +2888,7 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         "create_structure_group" => &["op", "name", "elements"],
         "create_boundary_group" => &["op", "name", "nodes"],
         "create_load_group" => &["op", "name", "case_ids"],
+        "change_group" => &["op", "kind", "target", "nodes", "case_ids", "add_only"],
         "create_stage" => &[
             "op",
             "name",
@@ -3978,6 +4000,39 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
         AiCommand::CreateLoadGroup { name, case_ids } => {
             check_group_name(name)?;
             check_id_list(case_ids.len())
+        }
+        AiCommand::ChangeGroup {
+            kind,
+            target,
+            nodes,
+            case_ids,
+            ..
+        } => {
+            check_group_name(target)?;
+            match kind.as_str() {
+                "boundary" => {
+                    if !case_ids.is_empty() {
+                        return Err(trf!(
+                            "change_group boundary takes nodes, not case_ids",
+                            "change_group boundary 应传 nodes，不要传 case_ids"
+                        ));
+                    }
+                    check_id_list(nodes.len())
+                }
+                "load" => {
+                    if !nodes.is_empty() {
+                        return Err(trf!(
+                            "change_group load takes case_ids, not nodes",
+                            "change_group load 应传 case_ids，不要传 nodes"
+                        ));
+                    }
+                    check_id_list(case_ids.len())
+                }
+                other => Err(trf!(
+                    "unknown change_group kind \"{other}\" (boundary/load)",
+                    "未知 change_group kind“{other}”（boundary/load）"
+                )),
+            }
         }
         AiCommand::CreateStage {
             name,
@@ -6376,6 +6431,92 @@ pub fn apply_batch_with_mesh(
                 }
                 let line = apply_group(&mut m, "load", name, Vec::new(), case_ids).map_err(step)?;
                 lines.push(line);
+            }
+            AiCommand::ChangeGroup {
+                kind,
+                target,
+                nodes,
+                case_ids,
+                add_only,
+            } => {
+                use structural_model::stage::{ChangeGroupKind, ChangeGroupMode};
+                let (gkind, ids): (ChangeGroupKind, Vec<u32>) = match kind.as_str() {
+                    "boundary" => (
+                        ChangeGroupKind::Boundary,
+                        nodes
+                            .iter()
+                            .map(|n| resolve_node(&m, &node_refs, n).map(|id| id.0))
+                            .collect::<Result<_, _>>()
+                            .map_err(step)?,
+                    ),
+                    _ => {
+                        for id in case_ids {
+                            if m.load_case(LoadCaseId(*id)).is_none() {
+                                return Err(step(trf!(
+                                    "load case {} does not exist",
+                                    "荷载工况 {} 不存在",
+                                    id
+                                )));
+                            }
+                        }
+                        (ChangeGroupKind::Load, case_ids.clone())
+                    }
+                };
+                let mode = if *add_only == Some(true) {
+                    ChangeGroupMode::AddOnly
+                } else {
+                    ChangeGroupMode::Exclusive
+                };
+                let mut data = m.construction().clone();
+                let pv = data
+                    .apply_change_group(gkind, &ids, target, mode)
+                    .map_err(step)?;
+                data.validate(&m).map_err(step)?;
+                m.edit_loads(|l| l.stage = data)
+                    .map_err(|e| step(e.message()))?;
+                lines.push(trf!(
+                    "Change {} group: move {} id(s) into \"{}\" ({})",
+                    "修改{}组：将 {} 个对象移入“{}” （{}）",
+                    if crate::i18n::is_zh() {
+                        if kind == "boundary" {
+                            "边界"
+                        } else {
+                            "荷载"
+                        }
+                    } else {
+                        kind.as_str()
+                    },
+                    pv.ids.len(),
+                    pv.target,
+                    if mode == ChangeGroupMode::Exclusive {
+                        trf!("exclusive move", "独占移动")
+                    } else {
+                        trf!("add only", "仅添加")
+                    }
+                ));
+                if pv.stage_refs.is_empty() {
+                    lines.push(trf!(
+                        "  no construction stage references the affected groups",
+                        "  没有施工阶段引用受影响的组"
+                    ));
+                } else {
+                    for (stage, group) in &pv.stage_refs {
+                        lines.push(trf!(
+                            "  stage \"{stage}\" references group \"{group}\"",
+                            "  施工阶段“{stage}”引用组“{group}”"
+                        ));
+                    }
+                }
+                let counts: Vec<String> = pv
+                    .counts
+                    .iter()
+                    .map(|(n, before, after)| format!("{n}: {before} \u{2192} {after}"))
+                    .collect();
+                lines.push(trf!(
+                    "  group counts after move: {}",
+                    "  移动后各组计数：{}",
+                    counts.join(", ")
+                ));
             }
             AiCommand::CreateStage { .. } => {
                 let line = apply_create_stage(&mut m, cmd).map_err(step)?;
@@ -9521,6 +9662,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - run_analysis {{kind?: \"static\" (default full analysis incl. modal/buckling/p_delta/stages when configured) | \"nonlinear\"}}\n\
 - query_results {{kind: \"displacements\"|\"reactions\"|\"forces\"|\"design_ratios\"|\"digest\", ids?, top_n?}} (digest = structured summary with NG list)\n\
 - create_structure_group {{name, elements: [ids/refs]}}, create_boundary_group {{name, nodes: [ids/refs]}}, create_load_group {{name, case_ids: [ids]}}\n\
+- change_group {{kind: \"boundary\"|\"load\", target: existing group name, nodes?: [ids/refs] (boundary), case_ids?: [ids] (load), add_only?: true}} (batch-reassign into the target group; default exclusive move out of every other same-kind group, add_only keeps memberships; preview lists construction stages referencing affected groups + post-move counts; Shrink/Transparency/Select Volume are view operations with no AI command)\n\
 - create_stage {{name, duration_days, elements_on?: [{{group, age_days? (default 7)}}], elements_off?: [group names], boundaries_on?/boundaries_off?: [group names], loads_on?/loads_off?: [group names], extra_steps_days?: [days within duration]}} (groups must exist; create them first in the same batch)\n\
 - delete_stage {{name}}\n\
 - set_mesh {{target_size_m?, min_angle_deg? (0-35), max_nodes?, smooth_iterations?, adaptive_fraction? (0-1), reset?}} (free-mesh settings, stored with project views)\n\
@@ -9965,6 +10107,70 @@ mod tests {
         }
         let p = system_prompt();
         assert!(p.contains("set_spring") && p.contains("elastic_link"));
+    }
+
+    /// V1a `change_group`: exclusive by default, add-only explicit,
+    /// preview lines carry stage references + post-move counts,
+    /// original model untouched until confirm (dry-run clone).
+    #[test]
+    fn v1a_change_group_command() {
+        let mut model = fixture_model();
+        model.add_load_case("Live").unwrap();
+        // Groups + a stage referencing B1, via create commands.
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"create_boundary_group","name":"B1","nodes":[0,1]},
+                {"op":"create_boundary_group","name":"B2","nodes":[1,2]},
+                {"op":"create_load_group","name":"L1","case_ids":[0]},
+                {"op":"create_load_group","name":"L2","case_ids":[1]},
+                {"op":"create_stage","name":"CS1","duration_days":7,"boundaries_on":["B1"]}
+            ]}"#,
+        )
+        .unwrap();
+        let (m, _) = apply_batch(&model, &batch).unwrap();
+        model = m;
+        // Exclusive: node 1 leaves B1, joins B2 (already there).
+        let batch = parse_batch_json(
+            r#"{"commands":[{"op":"change_group","kind":"boundary","target":"B2","nodes":[1]}]}"#,
+        )
+        .unwrap();
+        assert!(batch.has_mutations(), "preview-confirm path");
+        let (m, outcome) = apply_batch(&model, &batch).unwrap();
+        let g = &m.construction().boundary_groups;
+        assert_eq!(g[0].ids, vec![0], "exclusive move out of B1");
+        assert_eq!(g[1].ids, vec![1, 2]);
+        assert_eq!(
+            model.construction().boundary_groups[0].ids,
+            vec![0, 1],
+            "dry-run: original untouched"
+        );
+        let text = outcome.lines.join("\n");
+        assert!(text.contains("CS1"), "stage reference in preview: {text}");
+        assert!(text.contains("B1: 2"), "post-move counts: {text}");
+        // Add-only load move keeps L1 membership.
+        let batch = parse_batch_json(
+            r#"{"commands":[{"op":"change_group","kind":"load","target":"L2","case_ids":[0],"add_only":true}]}"#,
+        )
+        .unwrap();
+        let (m, _) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(m.construction().load_groups[0].cases, vec![0]);
+        assert_eq!(m.construction().load_groups[1].cases, vec![0, 1]);
+        // Unknown target rejects the whole batch; bad shapes at parse.
+        let batch = parse_batch_json(
+            r#"{"commands":[{"op":"change_group","kind":"boundary","target":"nope","nodes":[1]}]}"#,
+        )
+        .unwrap();
+        assert!(apply_batch(&model, &batch).is_err());
+        for bad in [
+            r#"{"commands":[{"op":"change_group","kind":"structure","target":"B1","nodes":[1]}]}"#,
+            r#"{"commands":[{"op":"change_group","kind":"boundary","target":"B1","case_ids":[0]}]}"#,
+            r#"{"commands":[{"op":"change_group","kind":"load","target":"L1","nodes":[1]}]}"#,
+            r#"{"commands":[{"op":"change_group","kind":"load","target":"L1","case_ids":[]}]}"#,
+            r#"{"commands":[{"op":"change_group","kind":"load","target":"L1","case_ids":[0],"bogus":1}]}"#,
+        ] {
+            assert!(parse_batch_json(bad).is_err(), "{bad}");
+        }
+        assert!(system_prompt().contains("change_group"));
     }
 
     #[test]

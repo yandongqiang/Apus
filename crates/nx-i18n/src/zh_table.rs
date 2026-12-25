@@ -14125,4 +14125,25 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "extra (not a Civil NX command): standalone section-check toolbox placeholder (yan 2026-12-23) — axial tension/compression, bending, shear, torsion, combined N-M, punching, local bearing, stability, crack width, deflection listed with disabled buttons; no check formula implemented yet, planned check-by-check with GUI-editable coefficients and clause-referenced reports",
         "额外（非 Civil NX 命令）：独立截面验算工具箱占位（yan 2026-12-23）——拉/压/弯/剪/扭/压弯/冲切/局压/稳定/裂缝/挠度列出、按钮禁用；尚无验算公式，后续逐项补充（系数 GUI 可改、条文引用报告）",
     ),
+    // V1a Shrink / Select Volume / Change Group notes.
+    (
+        "Inspector Display group (U4b, single home; no standalone dialog): result selector, result view mode, deformed scale with reset, local axes / grid / node + element labels, plate + solid show/contour/free-edge switches, internal-force diagrams; partial: Civil NX Display dialog content not verified, V1a added Shrink to the same group; transparency / per-group display stay in V1b",
+        "检查器显示组（U4b，唯一入口；无独立对话框）：结果选择、结果视图模式、变形比例带重置、局部轴/网格/节点+单元标签、板+实体显示/云图/自由边开关、内力图；partial：Civil NX Display 对话框内容未核实，V1a 在同组增加 Shrink；透明度/按组显示留 V1b",
+    ),
+    (
+        "V1a: axis-aligned box, min / max single x,y,z fields (min>max auto-swaps and refills), window / crossing toggle default crossing, tolerance editable with Reset, hidden / type-filter / section-cut filtering shared with box select, replace / add / remove",
+        "V1a：轴对齐盒选择，min/max 各一个 x,y,z 单框（min>max 自动交换回填），window/crossing 开关默认 crossing，容差可调带重置，隐藏/类型过滤/剖切过滤与框选共用，替换/添加/移除",
+    ),
+    (
+        "V1a: inside the Boundary Group dialog — move the selected nodes into the selected group; preview lists stages referencing affected groups + post-move counts; exclusive move by default, add-only explicit; dialog Apply = one undo step; AI change_group",
+        "V1a：在边界组对话框内——把选中节点移入所选组；预览列引用受影响组的施工阶段与移动后计数；默认独占移动，仅添加为显式选项；对话框应用整批一步撤销；AI change_group",
+    ),
+    (
+        "V1a: inside the Define Load Group dialog — tick load cases and move them into the selected group; same preview / exclusive-default / one-undo rules as Change Boundary Group; AI change_group",
+        "V1a：在定义荷载组对话框内——勾选荷载工况移入所选组；预览/默认独占/一步撤销规则同修改边界组；AI change_group",
+    ),
+    (
+        "V1a: members / plates / solids shrink toward centroid / centreline, selection overlay same coefficient, per-end inset clamped to 40% of member length, coefficient default 0.85 GUI-editable 0.5-1.0 with Reset in the Inspector Display group, per-viewport (layout save); deformed shape / diagrams / load arrows and picking never shrink; partial: contour colours stay keyed to original nodes while positions move, node markers / support glyphs unshrunk, free-edge lines shrink per segment",
+        "V1a：构件/板/实体向形心/中心线收缩，选择高亮同系数，每端内缩钳制为构件长度 40%，系数默认 0.85、检查器显示组 0.5–1.0 可调带重置，每视口独立（随布局保存）；变形形状/内力图/荷载箭头与拾取不收缩；partial：云图颜色按原节点值但位置移动，节点标记/支座符号不收缩，自由边按段收缩",
+    ),
 ];

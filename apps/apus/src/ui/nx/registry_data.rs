@@ -140,8 +140,8 @@ pub const TABS: &[NxTab] = &[
                             part("Boundary Group", C::Stage(St::BoundaryGroup), 8, "groups of support / spring nodes; links always follow their nodes; no per-group support release toggle"),
                             part("Define Load Group", C::Stage(St::LoadGroup), 8, "a load group = the loads of whole static load cases (self weight applied per activated element); no per-load group assignment"),
                             part("Tendon Group", C::Stage(St::TendonProfile), 8, "each tendon profile is stressed on its own (stage activation by name); no named tendon groups"),
-                            todo("Change Boundary Group", 7),
-                            todo("Change Load Group", 7),
+                            done("Change Boundary Group", C::Stage(St::BoundaryGroup)).note("V1a: inside the Boundary Group dialog — move the selected nodes into the selected group; preview lists stages referencing affected groups + post-move counts; exclusive move by default, add-only explicit; dialog Apply = one undo step; AI change_group"),
+                            done("Change Load Group", C::Stage(St::LoadGroup)).note("V1a: inside the Define Load Group dialog — tick load cases and move them into the selected group; same preview / exclusive-default / one-undo rules as Change Boundary Group; AI change_group"),
                         ],
                     ),
                     panel(
@@ -186,11 +186,11 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Display",
                         &[
-                            part("Display", C::DisplaySettings, 2, "Inspector Display group (U4b, single home; no standalone dialog): result selector, result view mode, deformed scale with reset, local axes / grid / node + element labels, plate + solid show/contour/free-edge switches, internal-force diagrams; partial: Civil NX Display dialog content not verified, per-group display stays in the post-U4 V1 render round"),
+                            part("Display", C::DisplaySettings, 2, "Inspector Display group (U4b, single home; no standalone dialog): result selector, result view mode, deformed scale with reset, local axes / grid / node + element labels, plate + solid show/contour/free-edge switches, internal-force diagrams; partial: Civil NX Display dialog content not verified, V1a added Shrink to the same group; transparency / per-group display stay in V1b"),
                             part("Display Option", C::ViewOptions, 2, "Preferences \u{203a} View section (linked from the Inspector Display group, not duplicated): corner triad, perspective/FOV, crossing selection, hover info/values, pick radius, box-select limit, stage slider, selection filter; partial: Civil NX Display Option dialog content not verified"),
                             part("Hidden", C::HideSelected, 2, "Hide Selected / Hide Others (extra entry below) / Show All (Activations) + status-line hidden count (click to unhide); view-only, hidden entities skipped by pick/box/select-all; no per-group hide (partial)"),
                             done("Hide Others", C::HideOthers).note("extra (not a Civil NX command): isolate the selection, attached end nodes kept"),
-                            todo("Shrink", 2),
+                            part("Shrink", C::ToggleShrink, 2, "V1a: members / plates / solids shrink toward centroid / centreline, selection overlay same coefficient, per-end inset clamped to 40% of member length, coefficient default 0.85 GUI-editable 0.5-1.0 with Reset in the Inspector Display group, per-viewport (layout save); deformed shape / diagrams / load arrows and picking never shrink; partial: contour colours stay keyed to original nodes while positions move, node markers / support glyphs unshrunk, free-edge lines shrink per segment"),
                             todo("Transparency", 2),
                             part("Rendering Option", C::ToggleShading, 2, "shading on/off only (GPU renderer)"),
                             done("Perspective", C::TogglePerspective).note("extra (not a Civil NX command); default off (orthographic)"),
@@ -225,7 +225,7 @@ pub const TABS: &[NxTab] = &[
                             done("Select by Rule", C::Select(Sl::ByRule)).note("extra (not a Civil NX command): storey / grid line (tolerance capture) / orientation (column / beam / diagonal, angle tolerance editable) / length range, AND-combined with live count; feeds Batch Modify and the edit operations"),
                             done("Invert Selection", C::Select(Sl::Invert)).note("among the visible entities"),
                             part("Select Intersect", C::SnapView(Sv::ToggleCrossing), 9, "crossing select is implemented as the right-to-left drag rule (box + polygon, View Options toggle, this entry toggles that option); no separate armed intersect mode (partial)"),
-                            todo("Select Volume", 9),
+                            done("Select Volume", C::Select(Sl::ByVolume)).note("V1a: axis-aligned box, min / max single x,y,z fields (min>max auto-swaps and refills), window / crossing toggle default crossing, tolerance editable with Reset, hidden / type-filter / section-cut filtering shared with box select, replace / add / remove"),
                             done("Select Previous", C::SnapView(Sv::SelectPrevious)).note("re-selects the set replaced last; again swaps back"),
                             done("Unselect", C::ClearSelection),
                         ],

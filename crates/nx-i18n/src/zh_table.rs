@@ -3488,12 +3488,12 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Grids", "网格"),
     ("Ground Acceleration", "地面加速度"),
     (
-        "TH1a: Newmark-β direct (Rayleigh ζ anchored modes 1-2, α/β read-only) / modal / nonlinear direct; ground (synthetic / embedded library function / legacy record file) and dynamic nodal loads superpose; mass source shown, excitation summary in CSV; no multiple support, not in combinations or construction stages (partial)",
-        "TH1a：Newmark-β 直接（Rayleigh ζ 锚定振型 1–2，α/β 只读）/振型/非线性直接；地面（合成波/内嵌函数库/旧记录文件）与动力节点荷载叠加；质量来源显形，激励摘要入 CSV；无多点激励，不进组合、不在施工阶段内运行（部分实现）",
+        "TH1a/TH1b: Newmark-β direct (Rayleigh ζ anchored modes 1-2, α/β read-only) / modal / nonlinear direct; ground (synthetic / embedded library function / legacy record file), dynamic nodal loads and time varying static loads superpose; mass source shown, excitation summary in CSV; no multiple support, not in combinations or construction stages (partial)",
+        "TH1a/TH1b：Newmark-β 直接（Rayleigh ζ 锚定振型 1–2，α/β 只读）/振型/非线性直接；地面（合成波/内嵌函数库/旧记录文件）、动力节点荷载与时变静力荷载叠加；质量来源显形，激励摘要入 CSV；无多点激励，不进组合、不在施工阶段内运行（部分实现）",
     ),
     (
-        "TH1a: embedded time-function library (polyline points + unit dimensionless/g/m/s² + outside-interval zero/hold, preview with tails); ground records imported into the library with chosen unit, non-uniform sampling kept and reported; Civil NX native layout unverified (partial)",
-        "TH1a：内嵌时间函数库（折线点列 + 无量纲/g/m/s² 单位 + 区间外取零/保持，预览含尾部）；地面记录选单位导入函数库，非均匀采样保留并报告；Civil NX 原生格式未核实（部分实现）",
+        "TH1a/TH1b: embedded time-function library (polyline points + unit dimensionless/g/m/s² + outside-interval zero/hold, preview with tails) scaling dynamic nodal and time varying static loads or carrying ground acceleration; ground records imported into the library with chosen unit, non-uniform sampling kept and reported; no Civil NX function-type catalogue, native layout unverified (partial)",
+        "TH1a/TH1b：内嵌时间函数库（折线点列 + 无量纲/g/m/s² 单位 + 区间外取零/保持，预览含尾部），缩放动力节点/时变静力荷载或承载地面加速度；地面记录选单位导入函数库，非均匀采样保留并报告；无 Civil NX 函数类型全集，原生格式未核实（部分实现）",
     ),
     (
         "TH1a: X/Y/Z ground acceleration from synthetic record, embedded library function (unit-checked) or legacy record file with explicit unit; dt/duration/PGA editable; superposes with dynamic nodal loads (partial)",
@@ -3506,6 +3506,50 @@ pub(super) static ZH: &[(&str, &str)] = &[
     (
         "TH1a: real dynamic nodal load table (node/function/factor/components/enabled) + time-function table in the Table window",
         "TH1a：真动力节点荷载表（节点/函数/系数/分量/启用）+ 表格窗口中的时间函数表",
+    ),
+    (
+        "TH1b: whole static load case × factor × dimensionless time function through the multi-pattern channel (direct/modal/nonlinear, superposes with ground + dynamic nodal loads); function = total load history from zero initial state, sudden-application warning; pattern includes nodal + member equivalent nodal + plate/solid surface loads and case self weight when on, specified displacements excluded with warning; Civil NX native layout unverified (partial)",
+        "TH1b：整个静力工况 × 系数 × 无量纲时间函数，经多 pattern 通道（直接/振型/非线性，与地面+动力节点荷载叠加）；函数为零初值总荷载历程，突加警告；pattern 含节点+梁等效节点+板/实体面荷载及工况自重（开启时），强制位移排除并警告；Civil NX 原生格式未核实（部分实现）",
+    ),
+    (
+        "deferred (TH1 decision 2026-12-26): no support-excitation solver entry (pseudo-static decomposition / large-mass method is a separate round); placeholder kept so the ribbon shape matches Civil NX",
+        "后置（TH1 决策 2026-12-26）：求解器无支座激励入口（拟静力分解/大质量法另立一轮）；保留占位以与 Civil NX Ribbon 形状一致",
+    ),
+    (
+        "TH1b: named displacement/velocity/acceleration (relative/absolute)/base-shear channels of the last time-history run with peak value/time, curve and CSV; internal-force and reaction histories are not stored so those channels do not exist; Civil NX native layout unverified (partial)",
+        "TH1b：命名位移/速度/加速度（相对/绝对）/基底剪力通道，读最近一次时程运行，含峰值/峰值时刻、曲线与 CSV；内力与反力时程未存储故无此类通道；Civil NX 原生格式未核实（部分实现）",
+    ),
+    (
+        "TH1b: members read at the governing result function's peak instant (same instant, never spliced peaks) with own peaks alongside, CSV included; displacement-class channels only; distinct from the moving-load concurrent reaction/joint-force groups (partial)",
+        "TH1b：成员在主控结果函数峰值时刻取值（同一瞬时，绝不拼接峰值），并列自身峰值，含 CSV；仅位移类通道；与移动荷载并发反力/节点力组不同域（部分实现）",
+    ),
+    (
+        "pending railway boundary confirmation by yan (TH1 decision 2026-12-26, railway cluster deferred 2026-12-21); not implemented, placeholder kept so the ribbon shape matches Civil NX",
+        "待 yan 确认铁路边界（TH1 决策 2026-12-26，铁路簇 2026-12-21 已后置）；未实现，保留占位以与 Civil NX Ribbon 形状一致",
+    ),
+    (
+        "time_varying_static_load delete needs id",
+        "time_varying_static_load 删除需要 id",
+    ),
+    (
+        "time_varying_static_load needs case_id or case, and function (or id to update)",
+        "time_varying_static_load 需要 case_id 或 case 与 function（或用 id 更新）",
+    ),
+    (
+        "concurrent_result_group needs members [result-function names] (1..=200)",
+        "concurrent_result_group 需要 members [结果函数名]（1..=200）",
+    ),
+    (
+        "concurrent_result_group needs governing (result-function name)",
+        "concurrent_result_group 需要 governing（结果函数名）",
+    ),
+    (
+        "result_function needs node (except base_shear)",
+        "result_function 需要 node（base_shear 除外）",
+    ),
+    (
+        "concurrent_result_group governing must be one of members",
+        "concurrent_result_group 的 governing 必须是 members 之一",
     ),
     ("Dimensionless (load scale)", "无量纲（荷载比例）"),
     (

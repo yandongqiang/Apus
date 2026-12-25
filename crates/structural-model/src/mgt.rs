@@ -114,7 +114,13 @@
 //! *APUS-TIME-FUNCTION-POINT ; function_id, t, value (TH1a)
 //! *APUS-DYNAMIC-NODAL-LOAD  ; id, node, function_id, factor,
 //!                       ;   Fx..Mz (global, N / N·m), enabled (TH1a)
-//! *APUS-DYNAMIC-NEXT    ; next function, next dynamic-load numbers
+//! *APUS-TIME-VARYING-STATIC ; id, case_name, function_id, factor,
+//!                       ;   enabled (TH1b)
+//! *APUS-RESULT-FUNCTION ; id, name, channel, node, dir (TH1b)
+//! *APUS-CONCURRENT-RESULT-GROUP ; id, name, governing_id,
+//!                       ;   member ids... (TH1b)
+//! *APUS-DYNAMIC-NEXT    ; next function/dynamic/time-varying/
+//!                       ;   result-function/concurrent-group numbers
 //! ```
 //!
 //! `*FRAME-RLS` with semi-rigid springs uses the real two-line
@@ -138,7 +144,8 @@ use crate::boundary::{
     SurfaceSpringDef, SurfaceSpringDirection,
 };
 use crate::dynamic_loads::{
-    DynamicLoadData, DynamicNodalLoad, OutsideInterval, TimeFunction, TimeFunctionUnit,
+    ConcurrentResultGroup, DynamicLoadData, DynamicNodalLoad, OutsideInterval, ResultChannel,
+    ResultFunction, TimeFunction, TimeFunctionUnit, TimeVaryingStaticLoad,
 };
 use crate::edit_model::{
     ComboTerm, EditLoadCase, EditLoadCombination, EditMember, EditModel, EditNode, EndFixity,
@@ -475,11 +482,12 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
             l.stage.creep_overrides.len()
         ));
     }
-    // TH1a: time functions + dynamic nodal loads travel in
-    // *APUS-TIME-FUNCTION / *APUS-DYNAMIC-NODAL-LOAD and merge for
-    // real, so they do not warn here.  The time-history settings
-    // that reference a ground function sit in the analysis_round
-    // block above and warn with it.
+    // TH1a/TH1b: time functions, dynamic nodal loads, time
+    // varying static loads, result functions and concurrent
+    // result groups travel in *APUS-* extension sections and
+    // merge for real, so they do not warn here.  The
+    // time-history settings (switches / ground function) sit in
+    // the analysis_round block above and warn with it.
     if !l.pushover_increment.is_default() {
         warnings.push(format!(
             "pushover increment function ({} point(s)) not {verb} (subset has no record for it)",
@@ -1303,11 +1311,79 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
             ));
         }
     }
-    if dyn_data.next_function_id > 1 || dyn_data.next_load_id > 1 {
-        out.push_str("*APUS-DYNAMIC-NEXT    ; next function, next dynamic-load numbers\n");
+    // TH1b: time varying static loads (case by name — case ids
+    // are reassigned on import), result functions, concurrent
+    // result groups.
+    if !dyn_data.time_varying.is_empty() {
+        out.push_str(
+            "*APUS-TIME-VARYING-STATIC    ; id, case_name, function_id, factor, enabled\n",
+        );
+        for l in &dyn_data.time_varying {
+            let case_name = model
+                .load_case(LoadCaseId(l.case))
+                .map(|c| clean_name(&c.name, "CASE"))
+                .unwrap_or_else(|| format!("CASE-{}", l.case));
+            out.push_str(&format!(
+                "   {}, {}, {}, {}, {}\n",
+                l.id,
+                case_name,
+                l.function,
+                num(l.factor),
+                u8::from(l.enabled)
+            ));
+        }
+    }
+    if !dyn_data.result_functions.is_empty() {
+        out.push_str(
+            "*APUS-RESULT-FUNCTION    ; id, name, channel(DISP|VEL|ACCEL-REL|ACCEL-ABS|BASE-SHEAR), node(0 = base shear), dir(0..5 DX..RZ)\n",
+        );
+        for f in &dyn_data.result_functions {
+            out.push_str(&format!(
+                "   {}, {}, {}, {}, {}\n",
+                f.id,
+                clean_name(&f.name, "RESULT-FUNCTION"),
+                f.channel.token(),
+                if f.channel == crate::dynamic_loads::ResultChannel::BaseShear {
+                    0
+                } else {
+                    f.node + 1
+                },
+                f.dir
+            ));
+        }
+    }
+    if !dyn_data.concurrent_groups.is_empty() {
+        out.push_str(
+            "*APUS-CONCURRENT-RESULT-GROUP    ; id, name, governing_result_function_id, member_result_function_ids...\n",
+        );
+        for g in &dyn_data.concurrent_groups {
+            out.push_str(&format!(
+                "   {}, {}, {}, {}\n",
+                g.id,
+                clean_name(&g.name, "CONCURRENT-GROUP"),
+                g.governing,
+                g.members
+                    .iter()
+                    .map(|m| m.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+    if dyn_data.next_function_id > 1
+        || dyn_data.next_load_id > 1
+        || dyn_data.next_time_varying_id > 1
+        || dyn_data.next_result_function_id > 1
+        || dyn_data.next_concurrent_group_id > 1
+    {
+        out.push_str("*APUS-DYNAMIC-NEXT    ; next function, dynamic-load, time-varying, result-function, concurrent-group numbers\n");
         out.push_str(&format!(
-            "   {}, {}\n",
-            dyn_data.next_function_id, dyn_data.next_load_id
+            "   {}, {}, {}, {}, {}\n",
+            dyn_data.next_function_id,
+            dyn_data.next_load_id,
+            dyn_data.next_time_varying_id,
+            dyn_data.next_result_function_id,
+            dyn_data.next_concurrent_group_id
         ));
     }
     out.push_str("*ENDDATA\n");
@@ -1616,6 +1692,9 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     let mut boundary = BoundaryData::default();
     // TH1a extension sections (time functions / dynamic loads).
     let mut dynamic = DynamicLoadData::default();
+    // TH1b time varying static loads reference the case by name;
+    // resolved after all cases are known.
+    let mut pending_time_varying: Vec<(u32, String, u32, f64, bool)> = Vec::new();
     let mut warned: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Two-line *FRAME-RLS: (elem, FLAG_I, values_I, bVALUE)
     // awaiting the FLAG_J line.
@@ -1727,6 +1806,9 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 | "APUS-TIME-FUNCTION"
                 | "APUS-TIME-FUNCTION-POINT"
                 | "APUS-DYNAMIC-NODAL-LOAD"
+                | "APUS-TIME-VARYING-STATIC"
+                | "APUS-RESULT-FUNCTION"
+                | "APUS-CONCURRENT-RESULT-GROUP"
                 | "APUS-DYNAMIC-NEXT" => {}
                 _ if metadata_note(&kw).is_some() || partial_note(&kw).is_some() => {}
                 _ => {
@@ -3012,6 +3094,85 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     enabled,
                 });
             }
+            "APUS-TIME-VARYING-STATIC" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-TIME-VARYING-STATIC"))?;
+                let case_name = f
+                    .get(1)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| err("*APUS-TIME-VARYING-STATIC case"))?;
+                let function = inum(&f, 2)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-TIME-VARYING-STATIC function"))?;
+                let factor = fnum(&f, 3).ok_or_else(|| err("*APUS-TIME-VARYING-STATIC"))?;
+                let enabled = match f.get(4).map(|t| t.trim()) {
+                    Some("0") => false,
+                    Some("1") | None => true,
+                    _ => return Err(err("*APUS-TIME-VARYING-STATIC enabled")),
+                };
+                pending_time_varying.push((id as u32, case_name, function as u32, factor, enabled));
+            }
+            "APUS-RESULT-FUNCTION" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-RESULT-FUNCTION"))?;
+                let name = f
+                    .get(1)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| err("*APUS-RESULT-FUNCTION name"))?;
+                let channel = f
+                    .get(2)
+                    .and_then(|t| ResultChannel::from_token(t))
+                    .ok_or_else(|| err("*APUS-RESULT-FUNCTION channel"))?;
+                let node = inum(&f, 3)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-RESULT-FUNCTION node"))?;
+                let dir = inum(&f, 4)
+                    .filter(|n| (0..=5).contains(n))
+                    .ok_or_else(|| err("*APUS-RESULT-FUNCTION dir"))?;
+                dynamic.result_functions.push(ResultFunction {
+                    id: id as u32,
+                    name,
+                    channel,
+                    // File node numbers are kept as-is (export
+                    // wrote id + 1, matching the imported nodes);
+                    // 0 marks base shear.
+                    node: node as u32,
+                    dir: dir as u8,
+                });
+            }
+            "APUS-CONCURRENT-RESULT-GROUP" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-CONCURRENT-RESULT-GROUP"))?;
+                let name = f
+                    .get(1)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| err("*APUS-CONCURRENT-RESULT-GROUP name"))?;
+                let governing = inum(&f, 2)
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| err("*APUS-CONCURRENT-RESULT-GROUP governing"))?;
+                let mut members = Vec::new();
+                for i in 3..f.len() {
+                    let m = inum(&f, i)
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| err("*APUS-CONCURRENT-RESULT-GROUP member"))?;
+                    members.push(m as u32);
+                }
+                if members.is_empty() {
+                    return Err(err("*APUS-CONCURRENT-RESULT-GROUP members"));
+                }
+                dynamic.concurrent_groups.push(ConcurrentResultGroup {
+                    id: id as u32,
+                    name,
+                    governing: governing as u32,
+                    members,
+                });
+            }
             "APUS-DYNAMIC-NEXT" => {
                 dynamic.next_function_id = inum(&f, 0)
                     .filter(|n| *n >= 0)
@@ -3021,6 +3182,22 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     .filter(|n| *n >= 0)
                     .ok_or_else(|| err("*APUS-DYNAMIC-NEXT"))?
                     as u32;
+                // TH1b fields are optional (TH1a files have two).
+                for (i, slot) in [
+                    &mut dynamic.next_time_varying_id,
+                    &mut dynamic.next_result_function_id,
+                    &mut dynamic.next_concurrent_group_id,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if let Some(v) = inum(&f, 2 + i) {
+                        if v < 0 {
+                            return Err(err("*APUS-DYNAMIC-NEXT"));
+                        }
+                        *slot = v as u32;
+                    }
+                }
             }
             _ => {} // unknown section: skipped, warned once below
         }
@@ -3299,15 +3476,45 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
             .map_err(|e| format!("boundary extension data: {e}"))?;
         model.set_boundary_parts(boundary);
     }
-    // TH1a dynamic extension data: validated as a whole (function
-    // points, node/function references, unit misuse) — hard error,
-    // never silently dropped items.
-    if !dynamic.is_default() || dynamic.next_function_id > 1 || dynamic.next_load_id > 1 {
+    // TH1a/TH1b dynamic extension data: validated as a whole
+    // (function points, node/case/function references, unit
+    // misuse) — hard error, never silently dropped items.
+    // Time varying static loads resolve their case by name; an
+    // unknown case name is an error, not a silently created case.
+    for (id, case_name, function, factor, enabled) in pending_time_varying {
+        let case = cases
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(&case_name))
+            .map(|c| c.id.0)
+            .ok_or_else(|| {
+                format!(
+                    "dynamic extension data: *APUS-TIME-VARYING-STATIC #{id} references unknown load case '{case_name}'"
+                )
+            })?;
+        dynamic.time_varying.push(TimeVaryingStaticLoad {
+            id,
+            case,
+            function,
+            factor,
+            enabled,
+        });
+    }
+    if !dynamic.is_default()
+        || dynamic.next_function_id > 1
+        || dynamic.next_load_id > 1
+        || dynamic.next_time_varying_id > 1
+        || dynamic.next_result_function_id > 1
+        || dynamic.next_concurrent_group_id > 1
+    {
         dedup(&mut dynamic.functions, |f| f.id);
         dedup(&mut dynamic.loads, |l| l.id);
+        dedup(&mut dynamic.time_varying, |l| l.id);
+        dedup(&mut dynamic.result_functions, |f| f.id);
+        dedup(&mut dynamic.concurrent_groups, |g| g.id);
         let node_ids: Vec<u32> = model.nodes().iter().map(|n| n.id.0).collect();
+        let case_ids: Vec<u32> = cases.iter().map(|c| c.id.0).collect();
         dynamic
-            .validate(&node_ids)
+            .validate(&node_ids, &case_ids)
             .map_err(|e| format!("dynamic extension data: {e}"))?;
         let mut loads = model.loads().clone();
         loads.dynamic = dynamic;
@@ -4206,10 +4413,13 @@ pub fn merge_models(dst: &mut EditModel, src: &EditModel) -> ImportReport {
             }
         }
     }
-    // TH1a: time functions + dynamic nodal loads merge for real
+    // TH1a/TH1b: time functions, dynamic nodal loads, time
+    // varying static loads (case via the merge case map;
+    // unmapped cases are skipped with a counted warning), result
+    // functions and concurrent result groups merge for real
     // (renumbered above the destination maxima, nodes offset,
-    // function names renamed on clash); an invalid combination
-    // keeps the destination data with a warning, never silent.
+    // names renamed on clash); an invalid combination keeps the
+    // destination data with a warning, never silent.
     let mut loads = loads;
     if !src.loads().dynamic.is_default() {
         let dst_dynamic = loads.dynamic.clone();
@@ -4238,6 +4448,72 @@ pub fn merge_models(dst: &mut EditModel, src: &EditModel) -> ImportReport {
                 ..l.clone()
             });
         }
+        let tv_base = cand.time_varying.iter().map(|l| l.id).max().unwrap_or(0);
+        let mut tv_skipped = 0usize;
+        for l in &src.loads().dynamic.time_varying {
+            match case_map.get(&l.case) {
+                Some(case) => cand.time_varying.push(TimeVaryingStaticLoad {
+                    id: tv_base + l.id,
+                    case: case.0,
+                    function: fn_map.get(&l.function).copied().unwrap_or(l.function),
+                    ..l.clone()
+                }),
+                None => tv_skipped += 1,
+            }
+        }
+        if tv_skipped > 0 {
+            report.warnings.push(format!(
+                "merge: {tv_skipped} time varying static load(s) skipped — their load case was not merged (partial)"
+            ));
+        }
+        let rf_base = cand
+            .result_functions
+            .iter()
+            .map(|f| f.id)
+            .max()
+            .unwrap_or(0);
+        let mut rf_map: HashMap<u32, u32> = HashMap::new();
+        for f in &src.loads().dynamic.result_functions {
+            let id = rf_base + f.id;
+            rf_map.insert(f.id, id);
+            let mut name = f.name.clone();
+            if cand.result_functions.iter().any(|g| g.name == name) {
+                name = format!("{name}-IMP{id}");
+            }
+            cand.result_functions.push(ResultFunction {
+                id,
+                name,
+                node: if f.channel == ResultChannel::BaseShear {
+                    0
+                } else {
+                    f.node + node_off
+                },
+                ..f.clone()
+            });
+        }
+        let cg_base = cand
+            .concurrent_groups
+            .iter()
+            .map(|g| g.id)
+            .max()
+            .unwrap_or(0);
+        for g in &src.loads().dynamic.concurrent_groups {
+            let id = cg_base + g.id;
+            let mut name = g.name.clone();
+            if cand.concurrent_groups.iter().any(|h| h.name == name) {
+                name = format!("{name}-IMP{id}");
+            }
+            cand.concurrent_groups.push(ConcurrentResultGroup {
+                id,
+                name,
+                governing: rf_map.get(&g.governing).copied().unwrap_or(g.governing),
+                members: g
+                    .members
+                    .iter()
+                    .map(|m| rf_map.get(m).copied().unwrap_or(*m))
+                    .collect(),
+            });
+        }
         cand.next_function_id = cand
             .functions
             .iter()
@@ -4252,8 +4528,30 @@ pub fn merge_models(dst: &mut EditModel, src: &EditModel) -> ImportReport {
             .max()
             .unwrap_or(1)
             .max(cand.next_load_id);
+        cand.next_time_varying_id = cand
+            .time_varying
+            .iter()
+            .map(|l| l.id + 1)
+            .max()
+            .unwrap_or(1)
+            .max(cand.next_time_varying_id);
+        cand.next_result_function_id = cand
+            .result_functions
+            .iter()
+            .map(|f| f.id + 1)
+            .max()
+            .unwrap_or(1)
+            .max(cand.next_result_function_id);
+        cand.next_concurrent_group_id = cand
+            .concurrent_groups
+            .iter()
+            .map(|g| g.id + 1)
+            .max()
+            .unwrap_or(1)
+            .max(cand.next_concurrent_group_id);
         let node_ids: Vec<u32> = merged.nodes().iter().map(|n| n.id.0).collect();
-        match cand.validate(&node_ids) {
+        let case_ids: Vec<u32> = merged.load_cases().iter().map(|c| c.id.0).collect();
+        match cand.validate(&node_ids, &case_ids) {
             Ok(()) => loads.dynamic = cand,
             Err(e) => {
                 report.warnings.push(format!(
@@ -5788,6 +6086,151 @@ mod tests {
         let f = merged.function(merged.loads[0].function).unwrap();
         assert!(f.name.starts_with("Pulse-IMP"));
         assert_eq!(f.points.len(), 3);
+    }
+
+    #[test]
+    fn th1b_extension_round_trip_and_merge() {
+        // TH1b pitfall 10: time varying static loads / result
+        // functions / concurrent groups travel in *APUS-*
+        // sections and merge for real.
+        let mut m = PresetModel::Portal.build_edit();
+        let roof = m.nodes()[2].id.0;
+        let case = m.load_cases()[0].id.0;
+        m.edit_loads(|d| {
+            d.dynamic.functions.push(TimeFunction {
+                id: 1,
+                name: "Ramp".into(),
+                unit: TimeFunctionUnit::Dimensionless,
+                outside: OutsideInterval::Hold,
+                points: vec![[0.0, 0.0], [2.0, 1.0]],
+                source: String::new(),
+            });
+            d.dynamic.next_function_id = 2;
+            d.dynamic.time_varying.push(TimeVaryingStaticLoad {
+                id: 1,
+                case,
+                function: 1,
+                factor: 1.25,
+                enabled: true,
+            });
+            d.dynamic.next_time_varying_id = 2;
+            d.dynamic.result_functions.push(ResultFunction {
+                id: 1,
+                name: "UxRoof".into(),
+                channel: ResultChannel::Disp,
+                node: roof,
+                dir: 0,
+            });
+            d.dynamic.result_functions.push(ResultFunction {
+                id: 2,
+                name: "BaseX".into(),
+                channel: ResultChannel::BaseShear,
+                node: 0,
+                dir: 0,
+            });
+            d.dynamic.next_result_function_id = 3;
+            d.dynamic.concurrent_groups.push(ConcurrentResultGroup {
+                id: 1,
+                name: "G1".into(),
+                governing: 1,
+                members: vec![1, 2],
+            });
+            d.dynamic.next_concurrent_group_id = 2;
+        })
+        .unwrap();
+        let (text, warnings) = export_mgt(&m);
+        for section in [
+            "*APUS-TIME-VARYING-STATIC",
+            "*APUS-RESULT-FUNCTION",
+            "*APUS-CONCURRENT-RESULT-GROUP",
+        ] {
+            assert!(text.contains(section), "{section}");
+        }
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| w.contains("time varying") || w.contains("result function")),
+            "carried data must not warn: {warnings:?}"
+        );
+        let (back, _report) = import_mgt(&text).unwrap();
+        let dyn_back = &back.loads().dynamic;
+        assert_eq!(dyn_back.time_varying.len(), 1);
+        assert_eq!(dyn_back.time_varying[0].factor, 1.25);
+        // Case resolved by name to the imported case of that name.
+        let case_name = m.load_cases()[0].name.clone();
+        let back_case = back
+            .load_cases()
+            .iter()
+            .find(|c| c.id.0 == dyn_back.time_varying[0].case)
+            .unwrap();
+        assert_eq!(back_case.name, case_name);
+        assert_eq!(dyn_back.result_functions.len(), 2);
+        assert_eq!(dyn_back.result_functions[0].node, roof + 1);
+        assert_eq!(dyn_back.result_functions[1].node, 0);
+        assert_eq!(dyn_back.concurrent_groups.len(), 1);
+        assert_eq!(dyn_back.concurrent_groups[0].members, vec![1, 2]);
+        assert_eq!(dyn_back.next_time_varying_id, 2);
+        assert_eq!(dyn_back.next_result_function_id, 3);
+        assert_eq!(dyn_back.next_concurrent_group_id, 2);
+        // Unknown case name: hard error, no silently created case.
+        let bad = text.replace(&format!(", {case_name}, 1,"), ", NO-SUCH-CASE, 1,");
+        assert_ne!(bad, text);
+        assert!(import_mgt(&bad).is_err());
+        // TH1a two-field *APUS-DYNAMIC-NEXT still imports.
+        let old_next = "*NODE\n   1, 0, 0, 0\n*APUS-DYNAMIC-NEXT\n   3, 2\n*ENDDATA\n";
+        let (old, _r) = import_mgt(old_next).unwrap();
+        assert_eq!(old.loads().dynamic.next_function_id, 3);
+        assert_eq!(old.loads().dynamic.next_time_varying_id, 1);
+
+        // Merge: renumbered, node offset, case mapped, names
+        // renamed on clash.
+        let mut dst = PresetModel::Portal.build_edit();
+        let dst_roof = dst.nodes()[2].id.0;
+        dst.edit_loads(|d| {
+            d.dynamic.result_functions.push(ResultFunction {
+                id: 1,
+                name: "UxRoof".into(),
+                channel: ResultChannel::Disp,
+                node: dst_roof,
+                dir: 0,
+            });
+            d.dynamic.next_result_function_id = 2;
+        })
+        .unwrap();
+        let n_dst_nodes = dst.nodes().len();
+        let report = merge_models(&mut dst, &m);
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|w| w.contains("time varying") || w.contains("dynamic-load")),
+            "{:?}",
+            report.warnings
+        );
+        let merged = &dst.loads().dynamic;
+        assert_eq!(merged.time_varying.len(), 1);
+        assert_eq!(merged.result_functions.len(), 3);
+        assert!(
+            merged
+                .result_functions
+                .iter()
+                .any(|f| f.name.starts_with("UxRoof-IMP")),
+            "{:?}",
+            merged
+                .result_functions
+                .iter()
+                .map(|f| &f.name)
+                .collect::<Vec<_>>()
+        );
+        let imported = merged
+            .result_functions
+            .iter()
+            .find(|f| f.name.starts_with("UxRoof-IMP"))
+            .unwrap();
+        assert!(imported.node >= n_dst_nodes as u32);
+        assert_eq!(merged.concurrent_groups.len(), 1);
+        assert_eq!(merged.concurrent_groups[0].governing, imported.id);
+        assert_eq!(merged.concurrent_groups[0].members.len(), 2);
     }
 
     #[test]

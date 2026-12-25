@@ -459,6 +459,17 @@ impl FrameSolver3D {
         self.model.node_frame_to_global(&mut f);
         f
     }
+
+    /// The applied load vector in **node frames** (6 per node),
+    /// including the equivalent nodal loads of member loads and
+    /// shell/solid surface loads — the same frame the
+    /// time-history force patterns use.  TH1b Time Varying
+    /// Static Loads take a whole load case's vector from here.
+    /// Prescribed displacements are boundary conditions, not
+    /// loads, and are not in this vector.
+    pub fn load_vector_node_frame(&self) -> Vec<f64> {
+        self.f_full.clone()
+    }
 }
 
 // ---------------------------------------------------------------------------

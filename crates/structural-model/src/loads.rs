@@ -622,7 +622,8 @@ pub struct LoadsData {
         skip_serializing_if = "crate::x2cheap::IncrementFunction::is_default"
     )]
     pub pushover_increment: crate::x2cheap::IncrementFunction,
-    /// TH1a time-function library + dynamic nodal loads.
+    /// TH1 time-function library + dynamic nodal / time varying
+    /// static loads + result functions / concurrent groups.
     #[serde(
         default,
         skip_serializing_if = "crate::dynamic_loads::DynamicLoadData::is_default"
@@ -661,6 +662,7 @@ impl LoadsData {
     }
 
     pub fn remove_case(&mut self, case: u32) {
+        self.dynamic.remove_case(case);
         self.storey.remove_case(case);
         self.cable.remove_case(case);
         self.trapezoids.retain(|l| l.case != case);
@@ -964,7 +966,7 @@ impl LoadsData {
                 }
             }
         }
-        self.dynamic.validate(nodes)?;
+        self.dynamic.validate(nodes, cases)?;
         self.analysis.validate(cases)?;
         self.moving.validate(members)?;
         self.pushover_increment.validate()?;

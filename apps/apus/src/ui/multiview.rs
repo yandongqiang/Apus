@@ -24,6 +24,22 @@
 //! drawing / picking / box select happen only in the active
 //! viewport (decision 9); clicking another viewport activates it.
 //!
+//! P3a floating windows: a floating viewport is a leaf outside
+//! the split tree, hosted in its own OS window through an egui
+//! immediate child viewport (`show_floating_windows`, called at
+//! the end of the root pass).  Same swap sequence, same
+//! `show_viewport` (vertical legend / bottom-left triad / no
+//! in-viewport text come for free); native OS decorations
+//! (partial: the root window keeps its custom title bar).
+//! Floating views occupy `views` indices and share the
+//! GUI-editable `max_viewports` cap with the tree.  Camera /
+//! legend linkage, result reconcile, Next/Previous cycling and
+//! layout persistence including floating views land in P3b —
+//! `all_view_indices` is the traversal domain P3b extends to
+//! (partial until then, labelled in the registry).  Immediate
+//! hosting couples repaint: orbiting a floating window repaints
+//! the root UI too (partial, not independent rendering).
+//!
 //! Result-state audit (U4c2): legend ranges read the drawn
 //! viewport's mesh (plus the linked union range when on); the
 //! stage slider lives only in the active viewport and drives its
@@ -37,10 +53,11 @@
 
 use std::collections::HashMap;
 
-use apus::app_state::ActiveResult;
+use apus::app_state::{ActiveResult, AppMessage};
 use apus::camera::{Camera3D, StandardView};
 use apus::display::{PlateDisplay, ResultDisplayState, ResultViewMode, SolidDisplay};
 use apus::edit_model::LoadCaseId;
+use apus::trf;
 use structural_analysis::FrameAnalysisResult3D;
 
 use crate::ViewportApp;
@@ -134,10 +151,213 @@ impl ViewState {
     }
 }
 
+/// One floating window (P3a): a viewport in its own OS window,
+/// outside the split tree.  `view_idx` is its `views` index;
+/// `render_id` is monotonic and never reused (pitfall 5), and
+/// also seeds the egui `ViewportId`, so a reopened window never
+/// inherits a closed window's OS identity either.
+pub struct FloatingView {
+    pub view_idx: usize,
+    pub render_id: u32,
+    /// Title numbering (monotonic, for the OS title bar).
+    pub seq: u32,
+    /// OS close requested (or Close / Close All command): the
+    /// root callback reclaims it after the host pass — never
+    /// delete from the vec inside a child callback.
+    pub pending_close: bool,
+    /// Initial inner size (points), copied from the active
+    /// viewport at creation; the builder repeats it every frame
+    /// and eframe only applies builder *changes*, so OS resize
+    /// is not fought.
+    pub initial_size: [f32; 2],
+    /// Initial position, resolved on first show from the root
+    /// window position plus a cascade offset.
+    pub initial_pos: Option<egui::Pos2>,
+}
+
+impl FloatingView {
+    pub fn viewport_id(&self) -> egui::ViewportId {
+        egui::ViewportId::from_hash_of(("apus-floating-view", self.render_id))
+    }
+}
+
+/// Where a screenshot request must be sent (P3a pitfall 7):
+/// the window that holds the active viewport.  Sending it to
+/// the root while a floating viewport is active would crop
+/// child-window coordinates out of root-window pixels — a
+/// silent wrong image.  `request_screenshot` targets the
+/// current viewport, so the floating case names the child
+/// explicitly and captures the whole child window (the capture
+/// job then crops with the child-coordinate rect the active
+/// viewport published).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureTarget {
+    Root,
+    Floating(egui::ViewportId),
+}
+
+/// Pure capture-routing decision (unit-tested).
+pub fn capture_target_for(active_floating: Option<egui::ViewportId>) -> CaptureTarget {
+    match active_floating {
+        Some(id) => CaptureTarget::Floating(id),
+        None => CaptureTarget::Root,
+    }
+}
+
 impl ViewportApp {
     /// Number of viewports currently shown.
     pub fn view_count(&self) -> usize {
         self.view_tree.count()
+    }
+
+    /// Tree leaves + floating windows: the count the shared
+    /// GUI-editable `max_viewports` cap applies to (P3a).
+    pub fn total_view_count(&self) -> usize {
+        self.view_count() + self.floating_views.len()
+    }
+
+    pub fn is_floating_view(&self, idx: usize) -> bool {
+        self.floating_views.iter().any(|f| f.view_idx == idx)
+    }
+
+    pub fn active_is_floating(&self) -> bool {
+        self.is_floating_view(self.active_view)
+    }
+
+    /// Every live viewport index: tree leaves in draw order,
+    /// then floating views.  This is the traversal domain P3b
+    /// extends camera / legend linkage and result reconcile to
+    /// (they still walk tree leaves only in P3a — partial).
+    pub fn all_view_indices(&self) -> Vec<usize> {
+        let mut out = self.view_tree.leaves();
+        out.extend(self.floating_views.iter().map(|f| f.view_idx));
+        out
+    }
+
+    /// Allocate a render id that is never reused (pitfall 5).
+    fn alloc_render_id(&mut self) -> u32 {
+        let id = self.next_render_id;
+        self.next_render_id = self.next_render_id.wrapping_add(1);
+        id
+    }
+
+    /// The GPU render id of a live viewport, allocating a fresh
+    /// one when its index has none (first show, or the index was
+    /// recycled after a close).
+    pub fn render_id_for(&mut self, idx: usize) -> u32 {
+        if self.view_render_ids.len() <= idx {
+            self.view_render_ids.resize(idx + 1, None);
+        }
+        if let Some(id) = self.view_render_ids[idx] {
+            return id;
+        }
+        let id = self.alloc_render_id();
+        self.view_render_ids[idx] = Some(id);
+        id
+    }
+
+    fn clear_render_id(&mut self, idx: usize) {
+        if let Some(slot) = self.view_render_ids.get_mut(idx) {
+            *slot = None;
+        }
+    }
+
+    /// First `views` index that is neither a tree leaf nor a
+    /// floating view (a parked snapshot may be overwritten), or
+    /// one past the end.
+    fn free_view_idx(&self) -> usize {
+        (0..self.views.len())
+            .find(|i| !self.view_tree.leaves().contains(i) && !self.is_floating_view(*i))
+            .unwrap_or(self.views.len())
+    }
+
+    /// Screenshot routing for the active viewport (pitfall 7).
+    pub fn capture_target(&self) -> CaptureTarget {
+        capture_target_for(
+            self.floating_views
+                .iter()
+                .find(|f| f.view_idx == self.active_view)
+                .map(|f| f.viewport_id()),
+        )
+    }
+
+    /// Request a screenshot of the window holding the active
+    /// viewport (whole child window when floating).  Both
+    /// screenshot paths — save-to-disk and AI attachment — go
+    /// through here.
+    pub fn request_screenshot_guarded(&self, ctx: &egui::Context, ai: bool) {
+        match (self.capture_target(), ai) {
+            (CaptureTarget::Root, false) => super::screenshot::request(ctx),
+            (CaptureTarget::Root, true) => super::screenshot::request_ai(ctx),
+            (CaptureTarget::Floating(id), false) => super::screenshot::request_to(ctx, id),
+            (CaptureTarget::Floating(id), true) => super::screenshot::request_ai_to(ctx, id),
+        }
+    }
+
+    /// P3a pitfall 3: quick-edit / boundary popups are drawn in
+    /// the root window; while a floating viewport is active
+    /// their anchor would be child-window coordinates and the
+    /// root-rect clamp would misplace them plausibly.  Disabled
+    /// in floating windows for v1, with a hint (partial).
+    pub fn popup_blocked_in_floating(&mut self) -> bool {
+        if !self.active_is_floating() {
+            return false;
+        }
+        self.messages.push(AppMessage::warning(
+            apus::i18n::tr(
+                "Quick-edit / boundary popups are not available in a floating window yet; use the main window.",
+            )
+            .to_string(),
+        ));
+        true
+    }
+
+    /// Ctrl+Shift+S / Ctrl+Shift+P / Ctrl+K chords, run in the
+    /// root callback and in every floating child callback so
+    /// they work whichever window has focus (pitfall 2).  Key
+    /// events arrive per window, so this cannot double-fire;
+    /// `handle_shortcuts` carries its own guard.  The palette
+    /// still opens in the root window (partial), so focus is
+    /// handed back there when toggled from a floating window.
+    pub fn handle_window_chords(&mut self, ctx: &egui::Context) {
+        if ctx.memory(|m| m.focused().is_none())
+            && ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::S))
+        {
+            self.request_screenshot_guarded(ctx, false);
+        }
+        if ctx.memory(|m| m.focused().is_none())
+            && ctx.input(|i| {
+                i.modifiers.ctrl
+                    && ((i.modifiers.shift && i.key_pressed(egui::Key::P))
+                        || (!i.modifiers.shift && i.key_pressed(egui::Key::K)))
+            })
+        {
+            super::palette::toggle(self);
+            if ctx.viewport_id() != egui::ViewportId::ROOT {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+            }
+        }
+    }
+
+    /// Clear the activation pick-suppression when the button is
+    /// released (pitfall 6): in the window that owns the
+    /// suppression, or in any other window that sees the
+    /// release (pressed in a floating window, dragged out,
+    /// released over the root — and vice versa).  Merely seeing
+    /// the root pointer up while the button is held in a
+    /// floating window must not clear it.
+    pub fn update_pick_suppression(&mut self, ctx: &egui::Context) {
+        if !self.suppress_next_pick_until_release {
+            return;
+        }
+        let pointer = ctx.input(|i| i.pointer.clone());
+        let own = self.suppress_pick_viewport == Some(ctx.viewport_id());
+        let released_here = pointer.primary_released();
+        if (own && !pointer.primary_down() && !pointer.primary_pressed()) || (!own && released_here)
+        {
+            self.suppress_next_pick_until_release = false;
+            self.suppress_pick_viewport = None;
+        }
     }
 
     /// Seed a fresh viewport snapshot from the live state with a
@@ -163,8 +383,22 @@ impl ViewportApp {
         if self.view_tree.preset() == Some(layout) && layout.count() == self.view_count() {
             return;
         }
-        if self.active_view >= layout.count() {
-            self.activate_view(0);
+        // P3a: preset trees use fixed leaf indices 0..n, which
+        // can collide with a floating view's index.  Choose the
+        // leaf indices first (current leaves first, then parked
+        // / fresh indices, never a floating index) and remap the
+        // preset shape onto them.
+        let n = layout.count();
+        let mut chosen: Vec<usize> = self.view_tree.leaves().into_iter().take(n).collect();
+        let mut cand = 0usize;
+        while chosen.len() < n {
+            if !chosen.contains(&cand) && !self.is_floating_view(cand) {
+                chosen.push(cand);
+            }
+            cand += 1;
+        }
+        if !self.active_is_floating() && !chosen.contains(&self.active_view) {
+            self.activate_view(chosen[0]);
         }
         self.views[self.active_view] = ViewState::capture(self);
         let seeds = [
@@ -178,21 +412,46 @@ impl ViewportApp {
             ViewLayout::Four => 1.4,
             ViewLayout::Single => 1.5,
         };
-        while self.views.len() < layout.count() {
-            let v = self.seed_view(seeds[self.views.len().min(3)], aspect);
-            self.views.push(v);
+        for (pos, &idx) in chosen.iter().enumerate() {
+            while self.views.len() <= idx {
+                let v = self.seed_view(seeds[pos.min(3)], aspect);
+                self.views.push(v);
+            }
         }
-        self.view_tree = layout.tree();
+        fn remap(node: &mut SplitNode, chosen: &[usize], next: &mut usize) {
+            match node {
+                SplitNode::Leaf(i) => {
+                    *i = chosen[*next];
+                    *next += 1;
+                }
+                SplitNode::Split { a, b, .. } => {
+                    remap(a, chosen, next);
+                    remap(b, chosen, next);
+                }
+            }
+        }
+        let mut tree = layout.tree();
+        remap(&mut tree, &chosen, &mut 0);
+        self.view_tree = tree;
         self.schedule_gpu_prune();
         self.persist_settings();
     }
 
     pub(crate) fn schedule_gpu_prune(&mut self) {
+        // Retain every live viewport's render id — tree leaves
+        // AND floating views (P3a: pruning to tree leaves only
+        // would evict floating windows' GPU targets).  Parked /
+        // closed indices lose their id here, so a recycled index
+        // allocates a fresh, never-reused one (pitfall 5).
+        let live = self.all_view_indices();
+        for (idx, slot) in self.view_render_ids.iter_mut().enumerate() {
+            if !live.contains(&idx) {
+                *slot = None;
+            }
+        }
         self.pending_gpu_prune = Some(
-            self.view_tree
-                .leaves()
-                .into_iter()
-                .map(|i| i as u32)
+            live.into_iter()
+                .filter_map(|i| self.view_render_ids.get(i).copied().flatten())
                 .collect(),
         );
     }
@@ -201,7 +460,9 @@ impl ViewportApp {
     /// drawing and capture act on it from the next frame).  Its
     /// result selection becomes the project's displayed result.
     pub fn activate_view(&mut self, idx: usize) {
-        if idx == self.active_view || !self.view_tree.leaves().contains(&idx) {
+        if idx == self.active_view
+            || !(self.view_tree.leaves().contains(&idx) || self.is_floating_view(idx))
+        {
             return;
         }
         let old = self.active_view;
@@ -244,20 +505,24 @@ impl ViewportApp {
     /// the GUI-editable viewport cap.
     pub fn split_active_view(&mut self, vertical: bool) -> bool {
         let cap = self.view_prefs.max_viewports.max(1) as usize;
-        if self.view_count() >= cap {
+        if self.total_view_count() >= cap {
+            return false;
+        }
+        // Splitting splits a tree leaf; from a floating viewport
+        // there is no tree leaf to split (New Window is the
+        // floating counterpart).
+        if self.active_is_floating() {
             return false;
         }
         self.views[self.active_view] = ViewState::capture(self);
-        let leaves = self.view_tree.leaves();
-        let new_idx = (0..self.views.len())
-            .find(|i| !leaves.contains(i))
-            .unwrap_or(self.views.len());
+        let new_idx = self.free_view_idx();
         let seed = ViewState::capture(self);
         if new_idx == self.views.len() {
             self.views.push(seed);
         } else {
             self.views[new_idx] = seed;
         }
+        self.clear_render_id(new_idx);
         if !self
             .view_tree
             .split_leaf(self.active_view, vertical, new_idx)
@@ -272,7 +537,9 @@ impl ViewportApp {
     /// Close the active viewport (its snapshot is parked and may
     /// be reused by a later split).  Refused for the last one.
     pub fn close_active_view(&mut self) -> bool {
-        if self.view_count() < 2 {
+        // Tree leaves only; a floating viewport closes through
+        // Close Window (pitfall 8 fallback lives there).
+        if self.view_count() < 2 || self.active_is_floating() {
             return false;
         }
         let closing = self.active_view;
@@ -286,6 +553,133 @@ impl ViewportApp {
         self.schedule_gpu_prune();
         self.persist_settings();
         true
+    }
+
+    /// New Window (P3a): copy the active viewport's state
+    /// (camera / display / result selection) into a floating OS
+    /// window and activate it.  Refused at the shared
+    /// GUI-editable `max_viewports` cap, with a hint — never a
+    /// silent failure.
+    pub fn new_floating_window(&mut self) -> bool {
+        let cap = self.view_prefs.max_viewports.max(1) as usize;
+        if self.total_view_count() >= cap {
+            self.messages.push(AppMessage::warning(trf!(
+                "Viewport limit reached ({cap}, View Options); close a viewport or floating window first.",
+                "已达视口上限（{cap}，视图选项）；请先关闭一个视口或浮动窗口。"
+            )));
+            return false;
+        }
+        self.views[self.active_view] = ViewState::capture(self);
+        let idx = self.free_view_idx();
+        let seed = ViewState::capture(self);
+        if idx == self.views.len() {
+            self.views.push(seed);
+        } else {
+            self.views[idx] = seed;
+        }
+        self.clear_render_id(idx);
+        let render_id = self.render_id_for(idx);
+        let seq = self.next_floating_seq;
+        self.next_floating_seq += 1;
+        // Copy the active viewport's size proportion; no new
+        // setting item in v1 (clamped to a usable window).
+        let initial_size = self
+            .capture
+            .viewport
+            .map(|(rect, _)| {
+                [
+                    rect.width().clamp(480.0, 1200.0),
+                    rect.height().clamp(360.0, 900.0),
+                ]
+            })
+            .unwrap_or([800.0, 600.0]);
+        self.floating_views.push(FloatingView {
+            view_idx: idx,
+            render_id,
+            seq,
+            pending_close: false,
+            initial_size,
+            initial_pos: None,
+        });
+        self.activate_view(idx);
+        self.persist_settings();
+        true
+    }
+
+    /// Close Window (P3a): close the active floating window
+    /// only — tree leaves close through Close Viewport, so the
+    /// two commands never overlap.  Returns `false` when the
+    /// active viewport is in the tree.
+    pub fn close_active_floating(&mut self) -> bool {
+        if !self.active_is_floating() {
+            return false;
+        }
+        let idx = self.active_view;
+        self.request_close_floating(idx);
+        self.reclaim_pending_floating();
+        true
+    }
+
+    /// Close All (P3a): close every floating window; the root
+    /// window and the split tree stay.  Returns how many closed.
+    pub fn close_all_floating(&mut self) -> usize {
+        let n = self.floating_views.len();
+        for f in &mut self.floating_views {
+            f.pending_close = true;
+        }
+        self.reclaim_pending_floating();
+        n
+    }
+
+    /// Mark a floating window for closing (OS close request in
+    /// its child callback, or a Close command).  Reclamation
+    /// happens in the root callback (`reclaim_pending_floating`
+    /// after the host pass), never inside the child callback
+    /// that is iterating the floating set.
+    pub fn request_close_floating(&mut self, idx: usize) {
+        if let Some(f) = self.floating_views.iter_mut().find(|f| f.view_idx == idx) {
+            f.pending_close = true;
+        }
+    }
+
+    /// Reclaim every pending-close floating window: active
+    /// fallback to the first tree leaf (pitfall 8 — live state
+    /// swaps back to a live viewport, never reads a closed
+    /// snapshot), GPU evict through the shared prune path, and
+    /// pick-suppression owned by a closed window is dropped.
+    pub fn reclaim_pending_floating(&mut self) {
+        let pending: Vec<usize> = self
+            .floating_views
+            .iter()
+            .filter(|f| f.pending_close)
+            .map(|f| f.view_idx)
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        if pending.contains(&self.active_view) {
+            let first_leaf = self.view_tree.leaves()[0];
+            self.activate_view(first_leaf);
+        }
+        let closed_ids: Vec<egui::ViewportId> = self
+            .floating_views
+            .iter()
+            .filter(|f| f.pending_close)
+            .map(|f| f.viewport_id())
+            .collect();
+        self.floating_views.retain(|f| !f.pending_close);
+        for &idx in &pending {
+            self.clear_render_id(idx);
+        }
+        if self
+            .suppress_pick_viewport
+            .is_some_and(|id| closed_ids.contains(&id))
+        {
+            self.suppress_next_pick_until_release = false;
+            self.suppress_pick_viewport = None;
+        }
+        self.schedule_gpu_prune();
+        self.persist_settings();
     }
 
     /// Apply a workspace preset (U4c2): 1 modeling, 2 analysis,
@@ -319,20 +713,23 @@ impl ViewportApp {
             4 => {
                 self.module = WorkModule::Results;
                 self.set_view_layout(ViewLayout::Two);
-                self.activate_view(0);
+                // Leaf indices are not necessarily 0/1 once
+                // floating views occupy indices (P3a).
+                let leaves = self.view_tree.leaves();
+                self.activate_view(leaves[0]);
                 // Comparison-ready: same camera + linked legends,
                 // displacement | deformed; pick another case in
                 // the second viewport for a true comparison.
                 self.view_prefs.camera_link = true;
                 self.view_prefs.legend_link = true;
-                if self.views.len() > 1 {
-                    self.views[1].camera = self.camera.clone();
+                if let Some(&second) = leaves.get(1) {
+                    self.views[second].camera = self.camera.clone();
+                    if self.analysis_result().is_some() {
+                        self.views[second].display.mode = ResultViewMode::Deformed;
+                    }
                 }
                 if self.analysis_result().is_some() {
                     self.display.mode = ResultViewMode::Displacement;
-                    if self.views.len() > 1 {
-                        self.views[1].display.mode = ResultViewMode::Deformed;
-                    }
                 }
             }
             _ => {
@@ -352,6 +749,14 @@ impl ViewportApp {
         if self.view_count() < 2 {
             return None;
         }
+        // P3a: floating windows are not persisted yet (P3b), so
+        // the saved active must be a tree leaf or the sanitiser
+        // would reject the whole layout on the next launch.
+        let saved_active = if self.active_is_floating() {
+            self.view_tree.leaves()[0]
+        } else {
+            self.active_view
+        };
         let mut views: Vec<SavedView> = self.views.iter().map(|v| saved_view_from(v)).collect();
         // The active snapshot may lag the live fields; refresh it.
         if let Some(s) = views.get_mut(self.active_view) {
@@ -359,7 +764,7 @@ impl ViewportApp {
         }
         Some(SavedMultiView {
             tree: self.view_tree.clone(),
-            active: self.active_view,
+            active: saved_active,
             views,
         })
     }
@@ -369,6 +774,10 @@ impl ViewportApp {
     /// selection becomes the project's (validated again once a
     /// model is solved — a missing result falls back on draw).
     pub fn restore_multiview(&mut self, saved: SavedMultiView) {
+        // Floating windows do not restore in P3a (P3b additive
+        // key); render ids stay monotonic across the restore.
+        self.floating_views.clear();
+        self.view_render_ids = vec![None; saved.views.len()];
         self.views = saved.views.iter().map(view_state_from).collect();
         self.view_tree = saved.tree;
         self.active_view = saved.active;
@@ -647,15 +1056,50 @@ fn reconcile_view_results(app: &mut ViewportApp) {
 
 /// Draw the centre workspace: one viewport, or the split tree.
 pub fn show(app: &mut ViewportApp, ui: &mut egui::Ui) {
+    // Pick-suppression release handling is window-aware (P3a
+    // pitfall 6); the root pass must not clear suppression owned
+    // by a floating window while its button is still held.
+    app.update_pick_suppression(ui.ctx());
     if app.view_count() < 2 {
-        app.view_render_id = app.active_view as u32;
-        app.view_interactive = true;
+        // Single tree leaf — but it is *inactive* while a
+        // floating viewport is active (P3a): swap its snapshot
+        // in, draw non-interactively, and let a click activate
+        // it (with pick suppression), exactly like a split leaf.
+        let idx = app.view_tree.leaves()[0];
+        let pointer = ui.input(|i| i.pointer.clone());
+        if pointer.primary_pressed()
+            && pointer
+                .interact_pos()
+                .is_some_and(|pos| ui.available_rect_before_wrap().contains(pos))
+            && idx != app.active_view
+        {
+            app.activate_view(idx);
+            app.suppress_next_pick_until_release = true;
+            app.suppress_pick_viewport = Some(egui::ViewportId::ROOT);
+        }
+        let active = idx == app.active_view;
+        app.view_render_id = app.render_id_for(idx);
+        app.view_interactive = active;
+        if !active {
+            let mut v = std::mem::replace(&mut app.views[idx], ViewState::placeholder());
+            v.swap_with_app(app);
+            app.views[idx] = v;
+        }
         refresh_legend_links(app);
         super::frametime::timed("viewport", || super::viewport::show_viewport(app, ui));
+        if !active {
+            let mut v = std::mem::replace(&mut app.views[idx], ViewState::placeholder());
+            v.swap_with_app(app);
+            app.views[idx] = v;
+        }
+        app.view_interactive = true;
+        let active_idx = app.active_view;
+        app.view_render_id = app.render_id_for(active_idx);
         return;
     }
     reconcile_view_results(app);
     // Camera linkage: inactive viewports follow the active camera.
+    // (Tree leaves only in P3a; floating joins in P3b — partial.)
     if app.view_prefs.camera_link {
         for &idx in &app.view_tree.leaves() {
             if idx != app.active_view {
@@ -669,11 +1113,7 @@ pub fn show(app: &mut ViewportApp, ui: &mut egui::Ui) {
     app.view_tree.rects(rect, &mut rects);
     let mut handles = Vec::new();
     app.view_tree.splitters(rect, &mut Vec::new(), &mut handles);
-    // Clear the activation pick-suppression flag once the button is released.
     let pointer = ui.input(|i| i.pointer.clone());
-    if !pointer.primary_down() && !pointer.primary_pressed() {
-        app.suppress_next_pick_until_release = false;
-    }
     // Clicking an inactive viewport activates it (excluding splitter hits)
     // and suppresses picking / box-select until release.
     let on_splitter = pointer
@@ -687,11 +1127,12 @@ pub fn show(app: &mut ViewportApp, ui: &mut egui::Ui) {
     {
         app.activate_view(idx);
         app.suppress_next_pick_until_release = true;
+        app.suppress_pick_viewport = Some(egui::ViewportId::ROOT);
     }
     for (idx, r) in &rects {
         let idx = *idx;
         let active = idx == app.active_view;
-        app.view_render_id = idx as u32;
+        app.view_render_id = app.render_id_for(idx);
         app.view_interactive = active;
         if !active {
             let mut v = std::mem::replace(&mut app.views[idx], ViewState::placeholder());
@@ -732,10 +1173,115 @@ pub fn show(app: &mut ViewportApp, ui: &mut egui::Ui) {
         }
     }
     app.view_interactive = true;
-    app.view_render_id = app.active_view as u32;
+    let active_idx = app.active_view;
+    app.view_render_id = app.render_id_for(active_idx);
     // Draggable splitters (drawn last, on top).
     for (path, vertical, handle) in handles {
         splitter(app, ui, rect, &path, vertical, handle);
+    }
+}
+
+/// P3a floating-window host, called at the end of the root
+/// pass.  For each floating view: swap its snapshot in (when
+/// inactive) inside the child callback — after the activation
+/// click is known — show the immediate child viewport, swap
+/// back.  Native decorations (partial: unlike the root custom
+/// title bar, OS drag / resize / snap / cross-monitor come
+/// free); the child contains the viewport plus its vertical
+/// legend only — dialogs, the command palette and tables stay
+/// in the root window (partial).  OS close requests are only
+/// marked in the child callback; reclamation (GPU evict +
+/// active fallback) runs here in the root callback.
+pub fn show_floating_windows(app: &mut ViewportApp, ctx: &egui::Context) {
+    if app.floating_views.is_empty() {
+        return;
+    }
+    // Snapshot the index list: a child callback may close or
+    // open windows (context-menu commands), so look each entry
+    // up again instead of holding the vec across callbacks.
+    let indices: Vec<usize> = app.floating_views.iter().map(|f| f.view_idx).collect();
+    for idx in indices {
+        let Some(pos) = app.floating_views.iter().position(|f| f.view_idx == idx) else {
+            continue;
+        };
+        if app.floating_views[pos].pending_close {
+            continue;
+        }
+        // Resolve the cascade position once, from the root
+        // window's position (this runs in the root pass).
+        if app.floating_views[pos].initial_pos.is_none() {
+            let seq = app.floating_views[pos].seq;
+            let root_min = ctx
+                .input(|i| i.viewport().inner_rect)
+                .map(|r| r.min)
+                .unwrap_or(egui::Pos2::ZERO);
+            let offset = 80.0 + 32.0 * ((seq - 1) % 6) as f32;
+            app.floating_views[pos].initial_pos = Some(root_min + egui::vec2(offset, offset));
+        }
+        let f = &app.floating_views[pos];
+        let title = trf!(
+            "雨燕 Apus — Floating View {}",
+            "雨燕 Apus — 浮动视图 {}",
+            f.seq
+        );
+        let builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_decorations(true)
+            .with_resizable(true)
+            .with_inner_size(f.initial_size)
+            .with_min_inner_size([320.0, 240.0])
+            .with_position(f.initial_pos.unwrap());
+        let viewport_id = f.viewport_id();
+        ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+            show_floating_child(app, ui, idx);
+        });
+    }
+    app.reclaim_pending_floating();
+    app.view_interactive = true;
+    let active_idx = app.active_view;
+    app.view_render_id = app.render_id_for(active_idx);
+}
+
+/// One floating window's child callback: close marking,
+/// activation + pick suppression, chords + shortcuts, then the
+/// viewport itself (swap in / out around the draw when this
+/// view is inactive).  Inactive floating viewports degrade
+/// exactly like inactive tree leaves (pitfall 10: the degrade
+/// test is `!interactive`, not tree-vs-floating).
+fn show_floating_child(app: &mut ViewportApp, ui: &mut egui::Ui, idx: usize) {
+    let ctx = ui.ctx().clone();
+    if ctx.input(|i| i.viewport().close_requested()) {
+        app.request_close_floating(idx);
+    }
+    app.update_pick_suppression(&ctx);
+    // Clicking an inactive floating viewport activates it and
+    // suppresses picking / box-select until release — consumed
+    // here in the child callback (pitfall 6), including the
+    // cross-window release case in `update_pick_suppression`.
+    if ctx.input(|i| i.pointer.primary_pressed()) && idx != app.active_view {
+        app.activate_view(idx);
+        app.suppress_next_pick_until_release = true;
+        app.suppress_pick_viewport = Some(ctx.viewport_id());
+    }
+    app.handle_window_chords(&ctx);
+    app.handle_shortcuts(&ctx);
+    let active = idx == app.active_view;
+    app.view_render_id = app.render_id_for(idx);
+    app.view_interactive = active;
+    if !active {
+        let mut v = std::mem::replace(&mut app.views[idx], ViewState::placeholder());
+        v.swap_with_app(app);
+        app.views[idx] = v;
+    }
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| {
+            super::frametime::timed("viewport", || super::viewport::show_viewport(app, ui));
+        });
+    if !active {
+        let mut v = std::mem::replace(&mut app.views[idx], ViewState::placeholder());
+        v.swap_with_app(app);
+        app.views[idx] = v;
     }
 }
 
@@ -1008,5 +1554,129 @@ mod tests {
         assert_eq!(app.view_count(), 1);
         assert_eq!(app.display.mode, ResultViewMode::Model);
         assert_eq!(app.module, crate::ui::module::WorkModule::Model);
+    }
+    /// P3a: New Window copies the active viewport into a
+    /// floating window and activates it; the shared cap refuses
+    /// more (with a hint), and preset layouts never collide
+    /// with a floating index.
+    #[test]
+    fn floating_new_window_copy_cap_and_layout_collision() {
+        let mut app = empty_app();
+        app.camera.set_view(StandardView::Front);
+        app.display.show_grid = false;
+        assert!(app.new_floating_window());
+        assert_eq!(app.floating_views.len(), 1);
+        assert!(app.active_is_floating());
+        assert_eq!(app.total_view_count(), 2);
+        assert_eq!(app.view_count(), 1, "tree unchanged");
+        assert!(app.camera.is_view(StandardView::Front), "copied");
+        assert!(!app.display.show_grid, "display copied");
+        // Editing the floating view does not touch the tree view.
+        app.camera.set_view(StandardView::Top);
+        app.activate_view(0);
+        assert!(app.camera.is_view(StandardView::Front));
+        // Preset grow must not take the floating index as a leaf.
+        let floating_idx = app.floating_views[0].view_idx;
+        app.set_view_layout(ViewLayout::Four);
+        assert_eq!(app.view_count(), 4);
+        assert!(
+            !app.view_tree.leaves().contains(&floating_idx),
+            "leaf/floating index collision"
+        );
+        assert_eq!(app.total_view_count(), 5);
+        // Shared cap: tree + floating together.
+        app.view_prefs.max_viewports = 5;
+        let msgs = app.messages.len();
+        assert!(!app.new_floating_window(), "cap refuses");
+        assert_eq!(app.floating_views.len(), 1);
+        assert!(app.messages.len() > msgs, "cap refusal hints");
+        assert!(!app.split_active_view(true), "split shares the cap");
+    }
+
+    /// P3a pitfall 8: closing the active floating window (OS
+    /// close mark + root reclaim, and the Close command) falls
+    /// back to the first tree leaf with its live state intact;
+    /// Close All closes every floating window and only those.
+    #[test]
+    fn floating_close_active_fallback_and_close_all() {
+        let mut app = empty_app();
+        app.camera.set_view(StandardView::Front);
+        assert!(app.new_floating_window());
+        app.camera.set_view(StandardView::Right);
+        assert!(app.new_floating_window());
+        assert_eq!(app.floating_views.len(), 2);
+        // OS-close path: mark in child, reclaim in root.
+        let closing = app.active_view;
+        app.request_close_floating(closing);
+        app.reclaim_pending_floating();
+        assert_eq!(app.floating_views.len(), 1);
+        assert_eq!(app.active_view, 0, "fallback to first tree leaf");
+        assert!(
+            app.camera.is_view(StandardView::Front),
+            "live state is the tree view, not the closed snapshot"
+        );
+        // Close command refuses while the tree view is active.
+        assert!(!app.close_active_floating());
+        // Close All from the tree: floating gone, tree stays.
+        assert_eq!(app.close_all_floating(), 1);
+        assert!(app.floating_views.is_empty());
+        assert_eq!(app.view_count(), 1);
+        assert_eq!(app.active_view, 0);
+        // Close All while a floating view is active also falls back.
+        assert!(app.new_floating_window());
+        assert!(app.active_is_floating());
+        assert_eq!(app.close_all_floating(), 1);
+        assert_eq!(app.active_view, 0);
+        assert!(app.camera.is_view(StandardView::Front));
+    }
+
+    /// P3a pitfall 5: render ids are monotonic and never
+    /// reused — a recycled views index (close then reopen)
+    /// gets a fresh id, and the GPU prune retain set covers
+    /// floating windows too.
+    #[test]
+    fn floating_render_ids_monotonic_never_reused() {
+        let mut app = empty_app();
+        let tree_id = app.render_id_for(0);
+        assert!(app.new_floating_window());
+        let first = app.floating_views[0].render_id;
+        assert!(first > tree_id);
+        // Prune retain includes the floating render id.
+        app.schedule_gpu_prune();
+        let retain = app.pending_gpu_prune.clone().unwrap();
+        assert!(retain.contains(&tree_id) && retain.contains(&first));
+        assert!(app.close_active_floating());
+        app.schedule_gpu_prune();
+        let retain = app.pending_gpu_prune.clone().unwrap();
+        assert!(!retain.contains(&first), "closed id evicted");
+        // Reopen: same views index may recycle, id must not.
+        assert!(app.new_floating_window());
+        let second = app.floating_views[0].render_id;
+        assert!(second > first, "monotonic, never reused");
+        assert_ne!(
+            app.floating_views[0].viewport_id(),
+            egui::ViewportId::from_hash_of(("apus-floating-view", first)),
+            "OS window identity not reused either"
+        );
+    }
+
+    /// P3a pitfall 7: capture routing names the floating child
+    /// window while a floating viewport is active, the root
+    /// otherwise — for both screenshot paths (decision fn +
+    /// app state).
+    #[test]
+    fn capture_guard_targets_active_window() {
+        assert_eq!(capture_target_for(None), CaptureTarget::Root);
+        let id = egui::ViewportId::from_hash_of("floating-test");
+        assert_eq!(capture_target_for(Some(id)), CaptureTarget::Floating(id));
+        let mut app = empty_app();
+        assert_eq!(app.capture_target(), CaptureTarget::Root);
+        assert!(app.new_floating_window());
+        assert_eq!(
+            app.capture_target(),
+            CaptureTarget::Floating(app.floating_views[0].viewport_id())
+        );
+        app.activate_view(0);
+        assert_eq!(app.capture_target(), CaptureTarget::Root);
     }
 }

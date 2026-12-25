@@ -88,11 +88,17 @@ impl ViewportApp {
                 stage_slot: None,
             }],
             active_view: 0,
+            floating_views: Vec::new(),
+            next_render_id: 0,
+            view_render_ids: vec![None],
+            next_floating_seq: 1,
             legend_link_ranges: Default::default(),
             legend_link_key: 0,
             view_render_id: 0,
             view_interactive: true,
             suppress_next_pick_until_release: false,
+            suppress_pick_viewport: None,
+            shortcut_passes: Vec::new(),
             pending_gpu_prune: None,
             selected: SelectionSet::default(),
             selection: SelectionState::None,
@@ -1384,6 +1390,11 @@ impl ViewportApp {
 
     /// Open the double-click quick-edit popup for the entity under the cursor.
     pub(crate) fn open_quick_edit(&mut self, hit: SelectionState, anchor: egui::Pos2) {
+        // P3a pitfall 3: the popup is drawn in the root window
+        // but the anchor would be child-window coordinates.
+        if self.popup_blocked_in_floating() {
+            return;
+        }
         match hit {
             SelectionState::Node(id) => {
                 let Some((x, y, z)) = self
@@ -1482,6 +1493,10 @@ impl ViewportApp {
     /// No-op (and no popup) when the primary selection is not a node — the
     /// menu entry / command is disabled in that case, so this is a guard.
     pub(crate) fn open_support_popup(&mut self, ctx: &egui::Context) {
+        // P3a pitfall 3: see `open_quick_edit`.
+        if self.popup_blocked_in_floating() {
+            return;
+        }
         let Some(id) = self.selected.primary().node_id() else {
             return;
         };
@@ -1503,6 +1518,10 @@ impl ViewportApp {
     /// Open the Node Load popup for the primary selected node, prefilled
     /// with the node's existing load when it has one.
     pub(crate) fn open_nodal_load_popup(&mut self, ctx: &egui::Context) {
+        // P3a pitfall 3: see `open_quick_edit`.
+        if self.popup_blocked_in_floating() {
+            return;
+        }
         let Some(id) = self.selected.primary().node_id() else {
             return;
         };
@@ -1524,6 +1543,10 @@ impl ViewportApp {
     /// Open the Mem Load popup for the primary selected member, prefilled
     /// with the member's existing uniform load when it has one.
     pub(crate) fn open_member_load_popup(&mut self, ctx: &egui::Context) {
+        // P3a pitfall 3: see `open_quick_edit`.
+        if self.popup_blocked_in_floating() {
+            return;
+        }
         let Some(id) = self.selected.primary().member_id() else {
             return;
         };
@@ -2714,6 +2737,19 @@ impl ViewportApp {
 
     /// Process keyboard shortcuts (undo/redo).
     pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // P3a pitfall 2: the root callback and every floating
+        // child callback call this; key events are delivered per
+        // window, so each window must run it — but never twice
+        // for the same window in the same frame (double undo /
+        // delete).  Guard on (window, frame number).
+        let pass = (ctx.viewport_id(), ctx.cumulative_frame_nr());
+        if self.shortcut_passes.contains(&pass) {
+            return;
+        }
+        self.shortcut_passes.push(pass);
+        if self.shortcut_passes.len() > 32 {
+            self.shortcut_passes.drain(..16);
+        }
         // Only process when no widget has focus, to avoid interfering
         // with DragValue / TextEdit keyboard handling (e.g. Ctrl+Z in
         // a text field should do text undo, not model undo).

@@ -704,6 +704,7 @@ impl ViewportApp {
         }
         // Capture job: settle, then request the screenshot.  The reply
         // is routed back in `capture_on_screenshot` after the frame.
+        let mut request_shot = false;
         if let Some(job) = &mut self.capture.job {
             ctx.request_repaint();
             if job.awaiting {
@@ -712,8 +713,15 @@ impl ViewportApp {
                 job.wait -= 1;
             } else {
                 job.awaiting = true;
-                super::super::screenshot::request(ctx);
+                request_shot = true;
             }
+        }
+        if request_shot {
+            // P3a pitfall 7: capture the window holding the
+            // active viewport; the crop rect the active
+            // viewport published is in that window's
+            // coordinates, so the crop stays correct.
+            self.request_screenshot_guarded(ctx, false);
         }
     }
 

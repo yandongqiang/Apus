@@ -722,10 +722,10 @@ fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
         // display controls apply to the active viewport (accent
         // frame); each viewport keeps its own result for
         // comparison.  Linkage toggles mirror View Options.
-        if app.view_count() > 1 {
+        if app.total_view_count() > 1 {
+            // P3a: the active viewport may be a floating window.
             let pos = app
-                .view_tree
-                .leaves()
+                .all_view_indices()
                 .iter()
                 .position(|&i| i == app.active_view)
                 .unwrap_or(0)
@@ -734,7 +734,7 @@ fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 "Viewport {}/{} (active): result and display apply here; click another viewport to edit it.",
                 "视口 {}/{}（活动）：结果与显示作用于此视口；点击其他视口切换编辑。",
                 pos,
-                app.view_count()
+                app.total_view_count()
             )));
             let mut cam = app.view_prefs.camera_link;
             if ui.checkbox(&mut cam, tr("Link viewport cameras")).changed() {

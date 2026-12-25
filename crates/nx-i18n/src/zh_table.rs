@@ -2450,6 +2450,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Close", "关闭"),
     ("Close All", "全部关闭"),
     ("Close Project", "关闭项目"),
+    ("Close Window", "关闭窗口"),
     (
         "Closed-form J — computed instantly (no FEM).",
         "闭合解 J — 即时计算（无需 FEM）。",
@@ -14343,5 +14344,75 @@ pub(super) static ZH: &[(&str, &str)] = &[
     (
         "reaction / displacement / beam force tables for every case, combination (max / min with RS / moving terms), RS and moving-load case (max / min) + eigenvalue (with Sturm check), participation mass, buckling, influence line and tracer tables; plate / solid / beam section stress tables via the sub-entries and the Results CSV export; per-column filter, header sort, column visibility/order and filtered CSV/TSV export on every table; concurrent reaction / joint force tables for moving-load cases via the X2 concurrent groups (partial)",
         "每个工况、组合（最大值/最小值，含反应谱/移动项）、反应谱与移动荷载工况（最大值/最小值）的反力/位移/梁内力表 + 特征值（带 Sturm 校验）、参与质量、屈曲、影响线与追踪表；板/实体/梁截面应力表经子条目与结果 CSV 导出；每表逐列过滤、表头排序、列显隐/顺序与过滤后 CSV/TSV 导出；移动荷载工况的并发反力/节点力表经 X2 并发组（partial）",
+    ),
+    (
+        "P3a floating window: copies the active viewport (camera / display / result) into its own OS window (egui immediate child viewport) and activates it; floating + tree viewports share the GUI-editable cap (View Options, default 8), refused with a hint at the cap; native OS decorations (partial: root window keeps its custom title bar); child holds viewport + vertical legend only, dialogs / command palette / tables stay in the root window (partial); quick-edit / boundary popups disabled in floating windows with a hint (partial); camera / legend linkage, Next/Previous cycling and layout persistence including floating windows land in P3b (partial); immediate hosting couples repaint with the root window (partial); main-window-minimized behaviour unverified on Windows; Civil NX MDI semantics unverified",
+        "P3a 浮动窗口：把活动视口（相机/显示/结果）复制到独立 OS 窗口（egui immediate 子视口）并激活；浮动与树内视口共用 GUI 可编辑上限（视图选项默认 8），达上限拒绝+提示；原生 OS 边框（partial：主窗口保留自绘标题栏）；子窗口只含视口+竖排图例，对话框/命令面板/表格仍在主窗口（partial）；quick-edit/boundary 弹窗浮动内禁用+提示（partial）；相机/图例联动、Next/Previous 循环、布局持久化含浮动窗口 P3b（partial）；immediate 宿主与主窗口重绘耦合（partial）；主窗口最小化行为 Windows 未核实；Civil NX MDI 语义未核实",
+    ),
+    (
+        "P3a: closes the active floating window only (OS close button / Alt+F4 too); tree viewports close through Close Viewport; active falls back to the first tree viewport",
+        "P3a：只关活动浮动窗口（OS 关闭按钮/Alt+F4 同路）；树内视口用 Close Viewport 关闭；活动回退树内第一视口",
+    ),
+    (
+        "P3a: closes every floating window, active falls back to the tree; root window stays",
+        "P3a：关闭全部浮动窗口，活动回退树内；主窗口保留",
+    ),
+    (
+        "P3b: merges into the existing Next Viewport cycle extended over tree + floating viewports with Focus raise; not a second Next command",
+        "P3b：并入既有 Next Viewport 循环并扩域到树内+浮动视口，带 Focus 抬升；不新增第二个 Next 命令",
+    ),
+    (
+        "P3b: reverse of the Next Viewport cycle including floating viewports",
+        "P3b：Next Viewport 循环反向，含浮动视口",
+    ),
+    (
+        "not planned (P3 decision): OS window management supersedes MDI cascade; egui has no monitor enumeration to clamp cascade offsets on-screen",
+        "不做（P3 决定）：OS 窗口管理取代 MDI 层叠；egui 无显示器枚举，层叠偏移无法钳制在屏内",
+    ),
+    (
+        "P3b degraded mapping (partial then): maps to Two Viewports / Split Right in-tree tiling; true OS-window tiling not planned",
+        "P3b 降级映射（届时 partial）：映射到双视口/右拆分的树内平铺；真 OS 窗口平铺不做",
+    ),
+    (
+        "P3b degraded mapping (partial then): maps to Split Down in-tree tiling; true OS-window tiling not planned",
+        "P3b 降级映射（届时 partial）：映射到下拆分的树内平铺；真 OS 窗口平铺不做",
+    ),
+    (
+        "extra (U4c1: 2x2 grid, draggable splitters; U4c2 adds per-view result comparison, camera/legend linkage, free splitting and layout save; P3a floating windows live in the Window panel, linkage/persistence including them lands in P3b)",
+        "extra（U4c1：2x2 网格、可拖分隔条；U4c2 增加每视口结果对比、相机/图例联动、自由拆分与布局保存；P3a 浮动窗口在 Window 面板，含浮动的联动/持久化 P3b）",
+    ),
+    (
+        "extra (U4c2: inactive viewports follow the active camera; default off, View Options; floating viewports join linkage in P3b, partial until then)",
+        "extra（U4c2：非活动视口跟随活动相机；默认关，视图选项；浮动视口 P3b 加入联动，此前 partial）",
+    ),
+    (
+        "extra (U4c2: viewports showing the same field share one colour range; default on, manual range wins; floating viewports join linkage in P3b, partial until then)",
+        "extra（U4c2：显示同一物理量的视口共用一档色标；默认开，手动范围优先；浮动视口 P3b 加入联动，此前 partial）",
+    ),
+    (
+        "extra (U4c2 free splitting; viewport cap in View Options, default 8, shared with P3a floating windows)",
+        "extra（U4c2 自由拆分；视口上限在视图选项，默认 8，与 P3a 浮动窗口共用）",
+    ),
+    (
+        "extra (U4c2; P3b extends the cycle over floating viewports as Window Next)",
+        "extra（U4c2；P3b 把循环扩到浮动视口，即 Window Next）",
+    ),
+    ("No floating window is active", "没有活动的浮动窗口"),
+    ("No floating windows", "没有浮动窗口"),
+    (
+        "Close Window closes the floating window",
+        "用 Close Window 关闭浮动窗口",
+    ),
+    (
+        "Split applies to the main window viewports",
+        "拆分只作用于主窗口视口",
+    ),
+    (
+        "Quick-edit / boundary popups are not available in a floating window yet; use the main window.",
+        "浮动窗口暂不支持快速编辑/边界弹窗；请在主窗口操作。",
+    ),
+    (
+        "extra (not a Civil NX command): dockable panes + single tree viewport; P3a floating windows stay open, closing them on reset lands in P3b (partial)",
+        "extra（非 Civil NX 命令）：可停靠面板+树内单视口；P3a 浮动窗口保持打开，重置时关闭浮动窗口 P3b（partial）",
     ),
 ];

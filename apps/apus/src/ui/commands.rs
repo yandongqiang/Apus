@@ -198,6 +198,14 @@ pub enum Command {
     CloseViewport,
     /// Activate the next viewport (U4c2).
     CycleViewport,
+    /// New Window (P3a): copy the active viewport into a
+    /// floating OS window and activate it.
+    NewWindow,
+    /// Close (P3a): close the active floating window only
+    /// (tree leaves use Close Viewport).
+    CloseWindow,
+    /// Close All (P3a): close every floating window.
+    CloseAllWindows,
     /// Workspace preset: 1 modeling / 2 analysis / 3 design /
     /// 4 results (U4c2).
     WorkspacePreset(u8),
@@ -375,7 +383,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 384] = [
+    pub const ALL: [Command; 387] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -452,6 +460,9 @@ impl Command {
         Command::SplitViewportDown,
         Command::CloseViewport,
         Command::CycleViewport,
+        Command::NewWindow,
+        Command::CloseWindow,
+        Command::CloseAllWindows,
         Command::WorkspacePreset(1),
         Command::WorkspacePreset(2),
         Command::WorkspacePreset(3),
@@ -829,6 +840,9 @@ impl Command {
             Command::SplitViewportDown => "view.split_down".into(),
             Command::CloseViewport => "view.close_viewport".into(),
             Command::CycleViewport => "view.cycle_viewport".into(),
+            Command::NewWindow => "view.new_window".into(),
+            Command::CloseWindow => "view.close_window".into(),
+            Command::CloseAllWindows => "view.close_all_windows".into(),
             Command::WorkspacePreset(n) => format!("view.workspace_preset.{n}"),
             Command::UnitSystem => "project.unit_system".into(),
             Command::DefineUcs => "project.define_ucs".into(),
@@ -969,6 +983,9 @@ impl Command {
             Command::SplitViewportDown => "Split Viewport Down".into(),
             Command::CloseViewport => "Close Viewport".into(),
             Command::CycleViewport => "Next Viewport".into(),
+            Command::NewWindow => "New Window".into(),
+            Command::CloseWindow => "Close Window".into(),
+            Command::CloseAllWindows => "Close All".into(),
             Command::WorkspacePreset(2) => "Workspace: Analysis".into(),
             Command::WorkspacePreset(3) => "Workspace: Design".into(),
             Command::WorkspacePreset(4) => "Workspace: Results".into(),
@@ -1097,6 +1114,9 @@ impl Command {
             | Command::SplitViewportDown
             | Command::CloseViewport
             | Command::CycleViewport
+            | Command::NewWindow
+            | Command::CloseWindow
+            | Command::CloseAllWindows
             | Command::WorkspacePreset(_) => CommandCategory::View,
             Command::UnitSystem
             | Command::DefineUcs
@@ -1461,12 +1481,32 @@ impl ViewportApp {
                 .node_id()
                 .is_none()
                 .then_some("Select a node first"),
-            Command::SplitViewportRight | Command::SplitViewportDown => (self.view_count()
+            Command::SplitViewportRight | Command::SplitViewportDown => {
+                if self.active_is_floating() {
+                    Some("Split applies to the main window viewports")
+                } else {
+                    (self.total_view_count() >= self.view_prefs.max_viewports.max(1) as usize)
+                        .then_some("Viewport limit reached (View Options)")
+                }
+            }
+            Command::NewWindow => (self.total_view_count()
                 >= self.view_prefs.max_viewports.max(1) as usize)
                 .then_some("Viewport limit reached (View Options)"),
-            Command::CloseViewport | Command::CycleViewport => {
-                (self.view_count() < 2).then_some("Only one viewport")
+            Command::CloseWindow => {
+                (!self.active_is_floating()).then_some("No floating window is active")
             }
+            Command::CloseAllWindows => self
+                .floating_views
+                .is_empty()
+                .then_some("No floating windows"),
+            Command::CloseViewport => {
+                if self.active_is_floating() {
+                    Some("Close Window closes the floating window")
+                } else {
+                    (self.view_count() < 2).then_some("Only one viewport")
+                }
+            }
+            Command::CycleViewport => (self.view_count() < 2).then_some("Only one viewport"),
             Command::AddMemberLoad => self
                 .selected
                 .primary()
@@ -1513,7 +1553,9 @@ impl ViewportApp {
                 self.do_save_as();
             }
             Command::ClearProject => self.request_clear(),
-            Command::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::Exit => {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close)
+            }
             // ── Edit ──
             Command::Undo => self.do_undo(),
             Command::Redo => self.do_redo(),
@@ -1632,13 +1674,30 @@ impl ViewportApp {
                 self.close_active_view();
             }
             Command::CycleViewport => self.cycle_view(),
+            Command::NewWindow => {
+                self.new_floating_window();
+            }
+            Command::CloseWindow => {
+                self.close_active_floating();
+            }
+            Command::CloseAllWindows => {
+                self.close_all_floating();
+            }
             Command::WorkspacePreset(n) => self.apply_workspace_preset(n),
             Command::RenderQuality => {
                 self.open_preferences(super::preferences::PrefSection::Render)
             }
             Command::ToggleFullScreen => {
-                let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+                // P3a pitfall 4: fullscreen is a root-window
+                // command even when issued from a floating
+                // window's callback / context menu.
+                let full = ctx.viewport_for(egui::ViewportId::ROOT, |state| {
+                    state.input.viewport().fullscreen.unwrap_or(false)
+                });
+                ctx.send_viewport_cmd_to(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportCommand::Fullscreen(!full),
+                );
             }
             Command::UnitSystem => self.open_unit_dialog(),
             Command::DefineUcs => self.open_ucs_dialog(),
@@ -1697,7 +1756,7 @@ impl ViewportApp {
             Command::AddNodeLoad => self.open_nodal_load_popup(ctx),
             Command::AddMemberLoad => self.open_member_load_popup(ctx),
             // ── Tools ──
-            Command::Screenshot => super::screenshot::request(ctx),
+            Command::Screenshot => self.request_screenshot_guarded(ctx, false),
             Command::TogglePalette => super::palette::toggle(self),
             Command::About => self.open_about(),
             Command::CheckUpdates => self.check_updates_now(ctx),
@@ -1856,19 +1915,19 @@ mod tests {
     }
 
     /// GUI round G1: empty query opens with favourites then recent, every
-    /// command exactly once (320 reachable); unknown ids are skipped.
+    /// command exactly once (387 reachable); unknown ids are skipped.
     #[test]
     fn search_ranked_puts_favorites_then_recent_first() {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 384);
+        assert_eq!(out.len(), 387);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 384, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 387, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);

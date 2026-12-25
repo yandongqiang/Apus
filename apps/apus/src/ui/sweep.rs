@@ -458,7 +458,10 @@ pub fn step(app: &mut ViewportApp, ctx: &egui::Context) {
                             sw.overflows,
                             sw.not_open
                         );
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        ctx.send_viewport_cmd_to(
+                            egui::ViewportId::ROOT,
+                            egui::ViewportCommand::Close,
+                        );
                         return;
                     };
                     close_dialogs(app);
@@ -495,7 +498,7 @@ pub fn step(app: &mut ViewportApp, ctx: &egui::Context) {
                         sw.phase = Phase::Wait(n - 1);
                         return;
                     }
-                    super::screenshot::request(ctx);
+                    app.request_screenshot_guarded(ctx, false);
                     sw.phase = Phase::Await(0);
                     return;
                 }

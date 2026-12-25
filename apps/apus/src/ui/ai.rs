@@ -1463,7 +1463,7 @@ impl ViewportApp {
     /// palette); the reply is drained in `ai_tick`.
     pub(crate) fn ai_request_screenshot(&mut self, ctx: &egui::Context) {
         self.ai.open = true;
-        super::screenshot::request_ai(ctx);
+        self.request_screenshot_guarded(ctx, true);
     }
 
     /// Preview the picker template through the same dry-run /
@@ -2173,7 +2173,7 @@ fn show_panel_body(app: &mut ViewportApp, ui: &mut egui::Ui) {
             .clicked()
         {
             let ctx = ui.ctx().clone();
-            super::screenshot::request_ai(&ctx);
+            app.request_screenshot_guarded(&ctx, true);
         }
         if app.ai.attachment.is_some() && ui.button(tr("Remove screenshot")).clicked() {
             app.ai.attachment = None;

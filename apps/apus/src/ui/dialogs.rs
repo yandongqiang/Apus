@@ -70,7 +70,7 @@ pub fn show_exit_while_running_dialog(app: &mut ViewportApp, ctx: &egui::Context
                     app.cancel_job();
                     app.exit_job_dialog = false;
                     app.exit_confirmed = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                 }
                 if ui.button(tr("Keep running")).clicked() {
                     app.exit_job_dialog = false;

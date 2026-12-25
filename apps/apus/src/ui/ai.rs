@@ -686,6 +686,14 @@ impl ViewportApp {
                     self.analysis_round.request =
                         Some(super::nx::analysis::AnalysisRequest::Nonlinear);
                     self.start_job(super::jobs::JobKind::AnalysisRound);
+                } else if kind == "time_history" {
+                    // TH1a: same background job as the Time History
+                    // dialog's Run button (saved settings; a legacy
+                    // record-file source errors explicitly in the
+                    // job instead of silently running synthetic).
+                    self.analysis_round.request =
+                        Some(super::nx::analysis::AnalysisRequest::TimeHistory(None));
+                    self.start_job(super::jobs::JobKind::AnalysisRound);
                 } else if kind == "pushover" {
                     // X2: same background job as the Pushover dialog's
                     // Run button (saved settings; result revision-tagged).

@@ -1231,12 +1231,11 @@ pub(crate) fn rayleigh_anchored(
 
 /// Run nonlinear time history (F4) with the stored nonlinear
 /// settings (hinges / fibre / gaps / devices / gravity preload)
-/// under a ground-acceleration record along global `dir` (0/1/2).
+/// under a TH1a excitation (ground and/or dynamic nodal loads).
 pub fn run_nonlinear_th(
     model: &EditModel,
     dt: f64,
-    accel: Vec<f64>,
-    dir: usize,
+    exc: ThExcitation,
     gamma: f64,
     beta: f64,
     zeta: f64,
@@ -1246,9 +1245,6 @@ pub fn run_nonlinear_th(
     let mass = model.mass_input()?;
     let solver = FrameSolver3D::from_model(&built.frame).map_err(|e| format!("{e}"))?;
     let (rayleigh, rayleigh_warning) = rayleigh_anchored(&solver, &mass, zeta);
-    let mut d = [0.0; 3];
-    d[dir.min(2)] = 1.0;
-    let exc = ThExcitation::Ground { dir: d, accel };
     let result = nonlinear_time_history(
         &built.frame,
         &mass,

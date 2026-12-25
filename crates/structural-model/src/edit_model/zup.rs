@@ -129,6 +129,12 @@ impl EditModel {
         for m in &mut l.masses {
             m.m = perm6(m.m);
         }
+        // TH1a dynamic nodal load components are global-axis
+        // vectors (unlike nodal loads they never live in node
+        // frames), so they always rotate.
+        for d in &mut l.dynamic.loads {
+            d.components = rot6(d.components);
+        }
         let st = &mut l.analysis.structure;
         st.dim = match st.dim {
             // Old vertical X–Y frame → X–Z; old horizontal X–Z → X–Y; old

@@ -155,7 +155,11 @@ fn runners_on_portal() {
             assert_eq!(result.times.len(), 201);
             assert!(result.peak_disp > 0.0);
             let csv = th_csv(&result, 2, 0);
-            assert_eq!(csv.lines().count(), 202);
+            // TH1a: excitation summary header + warning lines ride
+            // the CSV (pitfall 7/12), then 201 data rows + header.
+            assert!(csv.starts_with("# "), "{csv:.200}");
+            assert!(csv.contains("time_s,disp_m"));
+            assert_eq!(csv.lines().filter(|l| !l.starts_with('#')).count(), 202);
         }
         _ => panic!("wrong output"),
     }
@@ -340,4 +344,137 @@ fn rayleigh_anchoring_failure_warns() {
     let (coef, warn) = crate::nonlinear::rayleigh_anchored(&solver, &mass, 0.05);
     assert!(coef[0] > 0.0 && coef[1] > 0.0, "{coef:?}");
     assert!(warn.is_none(), "{warn:?}");
+}
+
+/// TH1a: dynamic nodal loads + embedded ground function through
+/// the model runner — superposition vs single runs, unit misuse
+/// rejection, revision bump on definition edit, record warnings.
+#[test]
+fn th1a_dynamic_loads_runner() {
+    use crate::dynamic_loads::{DynamicNodalLoad, OutsideInterval, TimeFunction, TimeFunctionUnit};
+    let mut m = build_portal_edit();
+    let roof = m.nodes()[2].id.0;
+    let roof_idx = 2usize;
+    m.edit_loads(|d| {
+        d.analysis_round.th.duration = 1.0;
+        d.analysis_round.th.dt = 0.01;
+        d.dynamic.functions.push(TimeFunction {
+            id: 1,
+            name: "Pulse".into(),
+            unit: TimeFunctionUnit::Dimensionless,
+            outside: OutsideInterval::Zero,
+            points: vec![[0.0, 0.0], [0.2, 1.0], [0.4, 0.0]],
+            source: String::new(),
+        });
+        d.dynamic.functions.push(TimeFunction {
+            id: 2,
+            name: "GM".into(),
+            unit: TimeFunctionUnit::G,
+            outside: OutsideInterval::Hold,
+            points: vec![[0.0, 0.0], [0.5, 0.2], [1.0, 0.0]],
+            source: "record.txt".into(),
+        });
+        d.dynamic.next_function_id = 3;
+        d.dynamic.loads.push(DynamicNodalLoad {
+            id: 1,
+            node: roof,
+            function: 1,
+            factor: 2.0,
+            components: [50_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            enabled: true,
+        });
+        d.dynamic.next_load_id = 2;
+    })
+    .unwrap();
+
+    let peak = |m: &EditModel| match run_time_history(m, None).unwrap() {
+        AnalysisRoundOutput::TimeHistory { result, .. } => {
+            assert!(!result.summary.is_empty(), "summary header");
+            result
+        }
+        _ => panic!("wrong output"),
+    };
+    // Ground (library, g units) + dynamic together.
+    let mut both = m.clone();
+    both.edit_loads(|d| {
+        d.analysis_round.th.source = GroundSource::Library;
+        d.analysis_round.th.ground_function = 2;
+        d.analysis_round.th.scale_to_pga = false;
+    })
+    .unwrap();
+    let r_both = peak(&both);
+    assert!(r_both.summary.contains("GM") && r_both.summary.contains("Pulse"));
+    assert!(r_both.ground_accel.iter().any(|g| g[0].abs() > 0.1));
+    // Dynamic only.
+    let mut dyn_only = both.clone();
+    dyn_only
+        .edit_loads(|d| d.analysis_round.th.ground_enabled = false)
+        .unwrap();
+    let r_dyn = peak(&dyn_only);
+    assert!(r_dyn.ground_accel.iter().all(|g| g[0] == 0.0));
+    assert!(r_dyn.peak_disp > 0.0);
+    // Ground only.
+    let mut gnd_only = both.clone();
+    gnd_only
+        .edit_loads(|d| d.analysis_round.th.dynamic_enabled = false)
+        .unwrap();
+    let r_gnd = peak(&gnd_only);
+    // Superposition: both = dyn + gnd at the roof DOF.
+    let dof = 6 * roof_idx;
+    for i in 0..r_both.times.len() {
+        let sum = r_dyn.disp[i][dof] + r_gnd.disp[i][dof];
+        assert!(
+            (r_both.disp[i][dof] - sum).abs() < 1e-10,
+            "step {i}: {} vs {sum}",
+            r_both.disp[i][dof]
+        );
+    }
+    // Both switches off: explicit error, not a silent zero run.
+    let mut off = both.clone();
+    off.edit_loads(|d| {
+        d.analysis_round.th.ground_enabled = false;
+        d.analysis_round.th.dynamic_enabled = false;
+    })
+    .unwrap();
+    assert!(run_time_history(&off, None).is_err());
+    // Dimensionless function as ground motion: rejected.
+    let mut bad = both.clone();
+    bad.edit_loads(|d| d.analysis_round.th.ground_function = 1)
+        .unwrap();
+    assert!(run_time_history(&bad, None).is_err());
+    // Definition edit bumps revision (stale results invalidate).
+    let rev = both.revision();
+    let fp = both.fingerprint();
+    both.edit_loads(|d| d.dynamic.functions[0].points[1][1] = 1.5)
+        .unwrap();
+    assert!(both.revision() > rev, "revision must bump");
+    assert_ne!(both.fingerprint(), fp, "fingerprint must change");
+    // Harmonic dynamic-amplitude entry.
+    let mut harm = m.clone();
+    harm.edit_loads(|d| d.analysis_round.harmonic.excitation = 1)
+        .unwrap();
+    match run_harmonic(&harm).unwrap() {
+        AnalysisRoundOutput::Harmonic { result, .. } => {
+            assert!(result.peak.iter().any(|p| *p > 0.0));
+            assert!(result.summary.contains("harmonic") || result.summary.contains("谐响应"));
+            let csv = harmonic_csv(&result, roof_idx, 0);
+            assert!(csv.starts_with("# "));
+        }
+        _ => panic!("wrong output"),
+    }
+    // Mass source + Rayleigh anchor helpers.
+    assert!(mass_source_summary(&m).contains("kg"));
+    let w = rayleigh_anchor_freqs(&m).unwrap();
+    assert!(w[0] > 0.0 && w[1] >= w[0]);
+    // Non-uniform record: warning + original points preserved.
+    let rec = parse_record_detailed("0.0, 0.1\n0.02, 0.2\n0.05, 0.3\n0.06, 0.1\n", 0.01).unwrap();
+    assert!(
+        rec.warnings
+            .iter()
+            .any(|w| w.contains("non-uniform") || w.contains("非均匀")),
+        "{:?}",
+        rec.warnings
+    );
+    assert_eq!(rec.points[2], [0.05, 0.3]);
+    assert!(parse_record_detailed("0.02, 0.1\n0.01, 0.2\n", 0.01).is_err());
 }

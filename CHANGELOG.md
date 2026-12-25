@@ -11,6 +11,47 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### TH1a 动力荷载入口（时间函数库 + 动力节点荷载，partial）
+
+- **时间函数库**：内嵌点列（随工程保存，不依赖外部文件），
+  每函数带单位字段（无量纲=荷载比例 / g / m/s²=地面加速度，
+  采样时换算，拒绝无量纲作地面、加速度函数作荷载比例，防
+  单位双重计量）与区间外字段（默认取零 / 保持端值，预览
+  曲线显形尾部）；点列时刻严格递增硬校验，不静默排序；
+  地面记录可导入函数库保留非均匀原始点列（解析警告：假设
+  dt、跳过行、首时刻平移、非均匀间距），旧 record_path
+  兼容保留且单位显式可选。
+- **动力节点荷载**（Dynamic Nodal Loads，partial）：节点+
+  无量纲函数+系数+六分量幅值（全局轴）+启用开关；多荷载
+  多函数与地面激励可同时叠加（求解器多 pattern 激励，
+  direct/modal/nonlinear 三路径求和；非线性时程从节点力
+  改 Cᵀp 传递，修静默截断丢失，约束行不进切线/质量仍
+  partial 并警告）；真表格（时程函数表+动力节点荷载表）。
+  无 arrival/phase 字段（相位靠函数本身），Civil NX 原生
+  字段布局未核实，板/实体节点未充分验证——均标注 partial。
+- **时程对话框**：地面/动力双开关、地面来源（合成/函数库/
+  文件）、质量来源摘要、小质量警告阈值与函数 dt 警告比
+  GUI 可编辑（默认 1 kg / 2.0，带 Reset）、Rayleigh α/β
+  只读显示（锚定振型 1–2，改 ζ）；结果 summary 明示激励
+  构成、零初值、静力工况不参与、不进荷载组合、不在施工
+  阶段内运行、Force 激励下绝对=相对与基底剪力口径，CSV
+  头同步。定义编辑 bump revision，旧结果失效。
+- **谐响应**：激励可选地面幅值 / 动力节点荷载幅值 / 两者
+  同相（partial）；稳态幅值扫频，时间函数不参与，对话框/
+  summary/CSV 明示。
+- **AI**：`time_function` / `dynamic_nodal_load` 预览确认
+  （一步撤销、引用删除拒绝、未知字段拒绝），
+  `run_analysis kind=time_history` 自动运行已保存设置；
+  模型摘要显形函数/动力荷载/时程设置。
+- **MGT**：`*APUS-TIME-FUNCTION` / `-POINT` /
+  `*APUS-DYNAMIC-NODAL-LOAD` / `*APUS-DYNAMIC-NEXT` 扩展节
+  真携带真合并（id 重编号、节点 offset、重名改名、引用
+  remap，校验失败整块保留+警告）；时程设置块仍不由 MGT
+  携带并警告；Civil 原生动力节未校准不猜测。
+- 注册表 160/310/103（573）、命令 390、表格 103。
+- partial：见上；Windows/GPU/IME/真实 AI provider 待真机
+  验收（清单见功能对照表 §98）。
+
 ### P3b 浮动窗口联动与持久化（Window 面板）
 
 - **Next / Previous 真做**：Next 并入既有 Next Viewport

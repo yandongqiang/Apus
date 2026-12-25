@@ -15,10 +15,14 @@ use egui;
 use apus::analysis_round::{
     AnalysisRoundData, AnalysisRoundOutput, CaseType, GeneratedCombo, GroundSource,
     add_vehicle_preset, apply_combinations, generate_combinations, generate_lateral_case,
-    harmonic_csv, nonlinear_th_csv, parse_record, pushover_csv, seismic_storey_forces, th_csv,
-    vehicle_presets, wind_storey_forces,
+    harmonic_csv, mass_source_summary, nonlinear_th_csv, parse_record_detailed, pushover_csv,
+    rayleigh_anchor_freqs, seismic_storey_forces, th_csv, vehicle_presets, wind_storey_forces,
 };
 use apus::app_state::AppMessage;
+use apus::dynamic_loads::{
+    DynamicLoadData, DynamicNodalLoad, OutsideInterval, TimeFunction, TimeFunctionUnit,
+    parse_points_text, points_text,
+};
 use apus::nonlinear::{
     FibrePreview, GapDef, HingeAssignDef, NonlinearSettings, fibre_preview, hysteresis_csv,
     nonlinear_csv, nonlinear_report,
@@ -54,11 +58,16 @@ pub enum AnalysisTool {
     /// Hysteresis loop viewer of the last nonlinear time-history
     /// run (PP2b; ribbon + palette only).
     Hysteresis,
+    /// TH1a time-function library (embedded polylines + unit +
+    /// outside-interval behaviour; ground records embedded).
+    TimeHistoryFunctions,
+    /// TH1a Dynamic Nodal Loads (registry 759, partial).
+    DynamicNodalLoads,
 }
 
 impl AnalysisTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [AnalysisTool; 11] = [
+    pub const ALL: [AnalysisTool; 13] = [
         AnalysisTool::TimeHistory,
         AnalysisTool::Pushover,
         AnalysisTool::Harmonic,
@@ -70,6 +79,8 @@ impl AnalysisTool {
         AnalysisTool::SectionOptimize,
         AnalysisTool::Spectrum,
         AnalysisTool::Hysteresis,
+        AnalysisTool::TimeHistoryFunctions,
+        AnalysisTool::DynamicNodalLoads,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -85,6 +96,8 @@ impl AnalysisTool {
             AnalysisTool::SectionOptimize => "Section Optimization",
             AnalysisTool::Spectrum => "Time History Spectrum (FFT)",
             AnalysisTool::Hysteresis => "Hysteresis Viewer",
+            AnalysisTool::TimeHistoryFunctions => "Time History Functions",
+            AnalysisTool::DynamicNodalLoads => "Dynamic Nodal Loads",
         }
     }
 }
@@ -106,6 +119,18 @@ pub struct AnalysisDraft {
     pub nl: NonlinearSettings,
     /// Section optimisation draft (F4, `LoadsData::optimize`).
     pub opt: OptimizeSettings,
+    /// TH1a dynamic-load draft (`LoadsData::dynamic`).
+    pub dynamic: DynamicLoadData,
+    /// Selected time-function id in the functions dialog (0 = none).
+    pub fn_sel: u32,
+    /// Point-list text of the selected function (committed on
+    /// selection change / Apply; parse errors block Apply).
+    pub fn_points: String,
+    pub fn_points_for: u32,
+    /// Record-import controls of the functions dialog.
+    pub import_path: String,
+    pub import_name: String,
+    pub import_unit: TimeFunctionUnit,
     pub csv_path: String,
     pub report_path: String,
     pub preview: Vec<GeneratedCombo>,
@@ -216,6 +241,8 @@ pub struct AnalysisState {
     /// PP2a FFT / floor-spectrum cache (the dialog clones the output
     /// every frame, so the spectrum is computed once per key).
     pub spectrum_cache: Option<SpectrumCache>,
+    /// TH1a Rayleigh anchor frequencies cache `(revision, ω1/ω2)`.
+    pub rayleigh_cache: Option<(u64, Result<[f64; 2], String>)>,
 }
 
 impl AnalysisState {
@@ -362,6 +389,18 @@ impl ViewportApp {
             data: model.loads().analysis_round.clone(),
             nl: model.loads().nonlinear.clone(),
             opt: model.loads().optimize.clone(),
+            dynamic: model.loads().dynamic.clone(),
+            fn_sel: model.loads().dynamic.functions.first().map_or(0, |f| f.id),
+            fn_points: model
+                .loads()
+                .dynamic
+                .functions
+                .first()
+                .map_or_else(String::new, |f| points_text(&f.points)),
+            fn_points_for: model.loads().dynamic.functions.first().map_or(0, |f| f.id),
+            import_path: String::new(),
+            import_name: String::new(),
+            import_unit: TimeFunctionUnit::Mps2,
             csv_path: std::env::temp_dir()
                 .join("analysis_result.csv")
                 .display()
@@ -390,16 +429,19 @@ fn apply_settings(app: &mut ViewportApp, d: &AnalysisDraft) -> bool {
     if model.loads().analysis_round == d.data
         && model.loads().nonlinear == d.nl
         && model.loads().optimize == d.opt
+        && model.loads().dynamic == d.dynamic
     {
         return true;
     }
     let data = d.data.clone();
     let nl = d.nl.clone();
     let opt = d.opt.clone();
+    let dynamic = d.dynamic.clone();
     if let Err(e) = model.edit_loads(|loads| {
         loads.analysis_round = data;
         loads.nonlinear = nl;
         loads.optimize = opt;
+        loads.dynamic = dynamic;
     }) {
         app.messages.push(AppMessage::error(e.message()));
         return false;
@@ -873,6 +915,377 @@ fn compute_spectrum_cache(
     })
 }
 
+/// Commit the point-list text into the selected function draft.
+/// Parse / ordering errors are returned, never silently fixed.
+fn commit_fn_points(d: &mut AnalysisDraft) -> Result<(), String> {
+    if d.fn_points_for == 0 {
+        return Ok(());
+    }
+    let pts = parse_points_text(&d.fn_points)?;
+    if let Some(f) = d
+        .dynamic
+        .functions
+        .iter_mut()
+        .find(|f| f.id == d.fn_points_for)
+    {
+        let old = std::mem::replace(&mut f.points, pts);
+        if let Err(e) = f.validate() {
+            f.points = old;
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// TH1a time-function library dialog body: embedded polylines with
+/// unit + outside-interval behaviour, preview with visible tails,
+/// record import into the library (unit chosen at import).
+fn time_functions_ui(ui: &mut egui::Ui, lw: f32, d: &mut AnalysisDraft) {
+    theme::section_anchor(
+        ui,
+        "Time History Functions",
+        &["analysis.time_history.functions"],
+    );
+    ui.label(theme::small(trf!(
+        "Named time functions stored embedded in the project (ground records included — no external file). Dimensionless functions scale dynamic nodal loads; g / m/s² functions are ground-acceleration histories. Outside the defined interval the value is zero (default) or held — the preview draws both tails. Points must strictly increase in time; nothing is sorted automatically (partial: Civil NX native function layout unverified).",
+        "命名时间函数内嵌保存在项目中（地面记录亦然——不依赖外部文件）。无量纲函数缩放动力节点荷载；g / m/s² 函数为地面加速度历程。区间外取零（默认）或保持端值——预览会画出两端尾部。点列时刻必须严格递增，不会自动排序（partial：Civil NX 原生函数格式未核实）。"
+    )));
+    // Function list + add/delete.
+    let mut select: Option<u32> = None;
+    ui.horizontal_wrapped(|ui| {
+        for f in &d.dynamic.functions {
+            let label = format!("{} ({})", f.name, f.unit.token());
+            if ui.selectable_label(d.fn_sel == f.id, label).clicked() {
+                select = Some(f.id);
+            }
+        }
+        if ui.button(trf!("+ Add function", "+ 新增函数")).clicked() {
+            match commit_fn_points(d) {
+                Ok(()) => {
+                    let id = d.dynamic.alloc_function_id();
+                    let mut name = format!("Function {id}");
+                    let mut k = 1;
+                    while d.dynamic.function_by_name(&name).is_some() {
+                        k += 1;
+                        name = format!("Function {id}-{k}");
+                    }
+                    d.dynamic.functions.push(TimeFunction {
+                        id,
+                        name,
+                        unit: TimeFunctionUnit::Dimensionless,
+                        outside: OutsideInterval::Zero,
+                        points: vec![[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]],
+                        source: String::new(),
+                    });
+                    select = Some(id);
+                    d.error = None;
+                }
+                Err(e) => d.error = Some(e),
+            }
+        }
+    });
+    if let Some(id) = select
+        && id != d.fn_sel
+    {
+        match commit_fn_points(d) {
+            Ok(()) => {
+                d.fn_sel = id;
+                d.fn_points_for = id;
+                d.fn_points = d
+                    .dynamic
+                    .function(id)
+                    .map_or_else(String::new, |f| points_text(&f.points));
+                d.error = None;
+            }
+            Err(e) => d.error = Some(e),
+        }
+    }
+    if d.dynamic.functions.is_empty() {
+        ui.label(theme::small(trf!(
+            "No time functions yet — add one, or import a ground record below.",
+            "尚无时间函数——请新增，或在下方导入地面记录。"
+        )));
+    }
+    // Selected function editor.
+    let sel = d.fn_sel;
+    let mut delete = false;
+    if let Some(f) = d.dynamic.functions.iter_mut().find(|f| f.id == sel) {
+        theme::form_row(ui, lw, trf!("Name", "名称"), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut f.name).desired_width(220.0));
+            if ui.button(trf!("Delete", "删除")).clicked() {
+                delete = true;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(trf!("Unit", "单位"));
+            for unit in [
+                TimeFunctionUnit::Dimensionless,
+                TimeFunctionUnit::G,
+                TimeFunctionUnit::Mps2,
+            ] {
+                ui.radio_value(&mut f.unit, unit, trs(unit.label()));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(trf!("Outside interval", "区间外"));
+            for outside in [OutsideInterval::Zero, OutsideInterval::Hold] {
+                ui.radio_value(&mut f.outside, outside, trs(outside.label()));
+            }
+        });
+        if !f.source.is_empty() {
+            ui.label(theme::small(trf!(
+                "Source: {}",
+                "来源：{}",
+                f.source.clone()
+            )));
+        }
+        ui.label(theme::small(trf!(
+            "Points, one 't, value' per line (value in the unit above):",
+            "点列，每行一个“t, value”（value 为上方所选单位）："
+        )));
+        ui.add(
+            egui::TextEdit::multiline(&mut d.fn_points)
+                .desired_width(560.0)
+                .desired_rows(8)
+                .font(egui::TextStyle::Monospace),
+        );
+        // Preview from the text when it parses, else stored points;
+        // tails extend 25% past both ends so hold vs zero is visible.
+        let pts = parse_points_text(&d.fn_points).unwrap_or_else(|_| f.points.clone());
+        if pts.len() >= 2 {
+            let (t0, t1) = (pts[0][0], pts[pts.len() - 1][0]);
+            let span = (t1 - t0).max(0.1);
+            let mut preview_fn = f.clone();
+            preview_fn.points = pts;
+            let series: Vec<[f64; 2]> = (0..=120)
+                .map(|i| {
+                    let t = t0 - 0.25 * span + 1.5 * span * i as f64 / 120.0;
+                    [t, preview_fn.value_at(t)]
+                })
+                .collect();
+            plot(ui, &series, None, None, "t (s)", trs(f.unit.label()));
+            let (peak, t_peak) = preview_fn.peak();
+            ui.label(theme::small(trf!(
+                "{} point(s), t = {:.3}..{:.3} s, peak {:.4} at t = {:.3} s{}",
+                "{} 个点，t = {:.3}..{:.3} s，峰值 {:.4}（t = {:.3} s）{}",
+                preview_fn.points.len(),
+                t0,
+                t1,
+                peak,
+                t_peak,
+                match preview_fn.min_spacing() {
+                    Some(sp) => trf!(", shortest spacing {:.4} s", "，最短点距 {:.4} s", sp),
+                    None => String::new(),
+                }
+            )));
+        }
+    }
+    if delete {
+        let refs = d.dynamic.function_refs(sel) + usize::from(d.data.th.ground_function == sel);
+        if refs > 0 {
+            d.error = Some(trf!(
+                "function is referenced by {} dynamic load(s) / the ground-motion selection — remove those first",
+                "该函数被 {} 个动力荷载/地面运动选择引用——请先移除引用",
+                refs
+            ));
+        } else {
+            d.dynamic.functions.retain(|f| f.id != sel);
+            d.fn_sel = d.dynamic.functions.first().map_or(0, |f| f.id);
+            d.fn_points_for = d.fn_sel;
+            d.fn_points = d
+                .dynamic
+                .functions
+                .first()
+                .map_or_else(String::new, |f| points_text(&f.points));
+            d.error = None;
+        }
+    }
+    ui.separator();
+    ui.strong(trf!(
+        "Import ground record into the library",
+        "将地面记录导入函数库"
+    ));
+    ui.label(theme::small(trf!(
+        "CSV/txt, one column (accel; dt from the Time History dialog) or two columns (time, accel). Non-uniform sampling is kept as-is and reported; the unit must be chosen here — it is stored with the function.",
+        "CSV/txt，单列（加速度；dt 取时程对话框）或两列（时间、加速度）。非均匀采样原样保留并报告；单位须在此选择并随函数保存。"
+    )));
+    theme::form_row(ui, lw, trf!("Record path", "记录路径"), |ui| {
+        ui.add(egui::TextEdit::singleline(&mut d.import_path).desired_width(380.0));
+    });
+    theme::form_row(ui, lw, trf!("Function name", "函数名"), |ui| {
+        ui.add(egui::TextEdit::singleline(&mut d.import_name).desired_width(220.0));
+        ui.label(trf!("(empty = file name)", "（空 = 文件名）"));
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(trf!("Record unit", "记录单位"));
+        for unit in [TimeFunctionUnit::G, TimeFunctionUnit::Mps2] {
+            ui.radio_value(&mut d.import_unit, unit, trs(unit.label()));
+        }
+        if ui.button(trf!("Import", "导入")).clicked() {
+            match commit_fn_points(d).and_then(|()| {
+                let text = std::fs::read_to_string(&d.import_path)
+                    .map_err(|e| trf!("read failed: {e}", "读取失败：{e}"))?;
+                parse_record_detailed(&text, d.data.th.dt)
+            }) {
+                Ok(rec) => {
+                    let base = if d.import_name.trim().is_empty() {
+                        std::path::Path::new(&d.import_path)
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "Ground record".to_string())
+                    } else {
+                        d.import_name.trim().to_string()
+                    };
+                    let mut name = base.clone();
+                    let mut k = 1;
+                    while d.dynamic.function_by_name(&name).is_some() {
+                        k += 1;
+                        name = format!("{base}-{k}");
+                    }
+                    let id = d.dynamic.alloc_function_id();
+                    d.dynamic.functions.push(TimeFunction {
+                        id,
+                        name: name.clone(),
+                        unit: d.import_unit,
+                        outside: OutsideInterval::Zero,
+                        points: rec.points,
+                        source: d.import_path.clone(),
+                    });
+                    d.fn_sel = id;
+                    d.fn_points_for = id;
+                    d.fn_points = d
+                        .dynamic
+                        .function(id)
+                        .map_or_else(String::new, |f| points_text(&f.points));
+                    d.error = None;
+                    d.message = Some(trf!(
+                        "Imported '{}' ({} points){} — Apply settings to save it into the project",
+                        "已导入“{}”({} 个点）{}——点“应用设置”保存到项目",
+                        name,
+                        rec.accel.len(),
+                        if rec.warnings.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; {}", rec.warnings.join("; "))
+                        }
+                    ));
+                }
+                Err(e) => d.error = Some(e),
+            }
+        }
+    });
+}
+
+/// TH1a Dynamic Nodal Loads dialog body (registry 759, partial):
+/// node + 6-component amplitude (global axes) × factor × time
+/// function; several loads may use different functions.
+fn dynamic_loads_ui(ui: &mut egui::Ui, lw: f32, d: &mut AnalysisDraft, node_ids: &[u32]) {
+    theme::section_anchor(ui, "Dynamic Nodal Loads", &["analysis.dynamic_nodal_loads"]);
+    ui.label(theme::small(trf!(
+        "Dynamic nodal load = amplitude components (global axes) × factor × dimensionless time function. Loads on different functions superpose in the time-history solver (direct / modal / nonlinear) and can act together with ground excitation. Partial: no arrival-time/phase fields (the function carries the phase), Civil NX native layout unverified, plate/solid-node loads unvalidated. Time history does not enter load combinations and does not run inside construction stages.",
+        "动力节点荷载 = 幅值分量（全局轴）× 系数 × 无量纲时间函数。不同函数的荷载在时程求解器（直接/振型/非线性）中叠加，并可与地面激励同时作用。Partial：无到达时间/相位字段（相位由函数本身携带），Civil NX 原生格式未核实，板/实体节点荷载未验证。时程不进荷载组合、不在施工阶段内运行。"
+    )));
+    let dimless: Vec<(u32, String)> = d
+        .dynamic
+        .functions
+        .iter()
+        .filter(|f| !f.unit.is_acceleration())
+        .map(|f| (f.id, f.name.clone()))
+        .collect();
+    if dimless.is_empty() {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            trf!(
+                "No dimensionless time function yet — define one in Time History Functions first.",
+                "尚无无量纲时间函数——请先在“时程函数”中定义。"
+            ),
+        );
+    }
+    let mut delete: Option<u32> = None;
+    for load in &mut d.dynamic.loads {
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("#{}", load.id));
+                ui.checkbox(&mut load.enabled, trf!("Enabled", "启用"));
+                ui.label(trf!("Node", "节点"));
+                ui.add(egui::DragValue::new(&mut load.node).range(0..=1_000_000));
+                if !node_ids.contains(&load.node) {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        trf!("node does not exist", "节点不存在"),
+                    );
+                }
+                ui.label(trf!("Function", "函数"));
+                egui::ComboBox::from_id_salt(("dyn_load_fn", load.id))
+                    .selected_text(
+                        dimless
+                            .iter()
+                            .find(|(id, _)| *id == load.function)
+                            .map(|(_, n)| n.clone())
+                            .unwrap_or_else(|| format!("#{}", load.function)),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (id, name) in &dimless {
+                            ui.selectable_value(&mut load.function, *id, name);
+                        }
+                    });
+                ui.label(trf!("Factor", "系数"));
+                ui.add(
+                    egui::DragValue::new(&mut load.factor)
+                        .range(-1.0e6..=1.0e6)
+                        .speed(0.01),
+                );
+                if ui.button(trf!("Delete", "删除")).clicked() {
+                    delete = Some(load.id);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (i, label) in ["Fx", "Fy", "Fz", "Mx", "My", "Mz"].iter().enumerate() {
+                    ui.label(format!("{label} ({})", if i < 3 { "kN" } else { "kN·m" }));
+                    let mut v = load.components[i] / 1000.0;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut v)
+                                .range(-1.0e9..=1.0e9)
+                                .speed(0.1),
+                        )
+                        .changed()
+                    {
+                        load.components[i] = v * 1000.0;
+                    }
+                }
+            });
+        });
+    }
+    if let Some(id) = delete {
+        d.dynamic.loads.retain(|l| l.id != id);
+    }
+    if ui
+        .button(trf!("+ Add dynamic nodal load", "+ 新增动力节点荷载"))
+        .clicked()
+    {
+        if let Some((fid, _)) = dimless.first() {
+            let id = d.dynamic.alloc_load_id();
+            d.dynamic.loads.push(DynamicNodalLoad {
+                id,
+                node: node_ids.first().copied().unwrap_or(0),
+                function: *fid,
+                factor: 1.0,
+                components: [0.0; 6],
+                enabled: true,
+            });
+            d.error = None;
+        } else {
+            d.error = Some(trf!(
+                "define a dimensionless time function first",
+                "请先定义无量纲时间函数"
+            ));
+        }
+    }
+    let _ = lw;
+}
+
 pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     let Some(mut d) = app.analysis_round.draft.take() else {
         return;
@@ -932,6 +1345,43 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     } else {
         None
     };
+    // TH1a dialog context: node ids, mass-source summary and the
+    // Rayleigh anchor frequencies (cached per revision; α/β scale
+    // linearly with the draft ζ at fixed anchors).
+    let node_ids: Vec<u32> = if d.tool == AnalysisTool::DynamicNodalLoads {
+        app.project
+            .model
+            .as_ref()
+            .map(|m| m.nodes().iter().map(|n| n.id.0).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mass_summary = if d.tool == AnalysisTool::TimeHistory {
+        app.project
+            .model
+            .as_ref()
+            .map(mass_source_summary)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    if d.tool == AnalysisTool::TimeHistory
+        && let (Some(model), Some(rev)) = (app.project.model.as_ref(), revision)
+        && app
+            .analysis_round
+            .rayleigh_cache
+            .as_ref()
+            .is_none_or(|(r, _)| *r != rev)
+    {
+        app.analysis_round.rayleigh_cache = Some((rev, rayleigh_anchor_freqs(model)));
+    }
+    let rayleigh_freqs = app
+        .analysis_round
+        .rayleigh_cache
+        .as_ref()
+        .filter(|(r, _)| Some(*r) == revision)
+        .map(|(_, v)| v.clone());
     let footer = |ui: &mut egui::Ui| {
         let (_, escape) = theme::footer_row(ui, |ui| {
             match tool {
@@ -978,7 +1428,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         add_vehicle = true;
                     }
                 }
-                AnalysisTool::FibreSection => {}
+                AnalysisTool::FibreSection
+                | AnalysisTool::TimeHistoryFunctions
+                | AnalysisTool::DynamicNodalLoads => {}
             }
             if ui.button(tr("Apply settings")).clicked() {
                 apply = true;
@@ -1030,8 +1482,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             "analysis.time_history.nonlinear",
                         ],
                     );
-                    ui.label(theme::small(tr(
-                        "Newmark-β direct integration (Rayleigh damping anchored at modes 1–2), modal superposition, or nonlinear direct integration (F4: hinge hysteresis / fibre elements / gap links / isolation-damping devices from the Nonlinear settings, gravity preload, adaptive sub-stepping). Ground acceleration from the built-in synthetic record or an imported CSV/txt file (1 column accel, or time+accel). Frame members only, small-displacement stiffness (partial).",
+                    ui.label(theme::small(trf!(
+                        "Newmark-β direct integration (Rayleigh damping anchored at modes 1–2), modal superposition, or nonlinear direct integration (F4: hinge hysteresis / fibre elements / gap links / isolation-damping devices from the Nonlinear settings, gravity preload, adaptive sub-stepping). Ground excitation (synthetic / embedded library function / legacy record file) and dynamic nodal loads can act together and superpose. Zero initial state; static load-case loads do not participate (nonlinear: gravity preload per Nonlinear settings). Time history does not enter load combinations and does not run inside construction stages. Frame members only, small-displacement stiffness (partial).",
+                        "Newmark-β 直接积分（Rayleigh 阻尼锚定振型 1–2）、振型叠加，或非线性直接积分（F4：非线性设置中的铰滞回/纤维单元/间隙连接/隔震阻尼装置、重力预载、自适应子步）。地面激励（合成波/内嵌函数库/旧记录文件）与动力节点荷载可同时作用并叠加。零初值；静力工况荷载不参与（非线性：重力预载按非线性设置）。时程不进荷载组合、不在施工阶段内运行。仅杆件单元、小位移刚度（partial）。"
                     )));
                     let s = &mut d.data.th;
                     ui.horizontal_wrapped(|ui| {
@@ -1048,18 +1501,76 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         ],
                     );
                     ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(
+                            &mut s.ground_enabled,
+                            trf!("Ground excitation", "地面激励"),
+                        );
+                        ui.checkbox(
+                            &mut s.dynamic_enabled,
+                            trf!("Dynamic nodal loads", "动力节点荷载"),
+                        );
+                        ui.label(theme::small(trf!(
+                            "({} defined, {} enabled — edit in Dynamic Nodal Loads)",
+                            "（已定义 {} 个，启用 {} 个——在“动力节点荷载”中编辑）",
+                            d.dynamic.loads.len(),
+                            d.dynamic.enabled_loads().count()
+                        )));
+                    });
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Direction"));
                         for (v, l) in [(0u8, "X"), (1, "Y"), (2, "Z")] {
                             ui.radio_value(&mut s.dir, v, l);
                         }
                         ui.radio_value(&mut s.source, GroundSource::Synthetic, tr("Synthetic record"));
+                        ui.radio_value(
+                            &mut s.source,
+                            GroundSource::Library,
+                            trf!("Library function", "函数库"),
+                        );
                         ui.radio_value(&mut s.source, GroundSource::File, tr("Record file"));
                     });
+                    if s.source == GroundSource::Library {
+                        let accel_fns: Vec<(u32, String)> = d
+                            .dynamic
+                            .functions
+                            .iter()
+                            .filter(|f| f.unit.is_acceleration())
+                            .map(|f| (f.id, format!("{} ({})", f.name, f.unit.token())))
+                            .collect();
+                        theme::form_row(ui, lw, trf!("Ground function", "地面函数"), |ui| {
+                            egui::ComboBox::from_id_salt("th_ground_fn")
+                                .selected_text(
+                                    accel_fns
+                                        .iter()
+                                        .find(|(id, _)| *id == s.ground_function)
+                                        .map(|(_, n)| n.clone())
+                                        .unwrap_or_else(|| {
+                                            trf!("(none — import a record)", "（无——请导入记录）")
+                                        }),
+                                )
+                                .show_ui(ui, |ui| {
+                                    for (id, name) in &accel_fns {
+                                        ui.selectable_value(&mut s.ground_function, *id, name);
+                                    }
+                                });
+                        });
+                    }
                     if s.source == GroundSource::File {
                         theme::form_row(ui, lw, tr("Record path"), |ui| {
                             ui.add(egui::TextEdit::singleline(&mut s.record_path).desired_width(380.0));
                         });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(trf!("Record unit", "记录单位"));
+                            for unit in [TimeFunctionUnit::Mps2, TimeFunctionUnit::G] {
+                                ui.radio_value(&mut s.record_unit, unit, trs(unit.label()));
+                            }
+                            ui.label(theme::small(trf!(
+                                "(legacy file; import it in Time History Functions to embed it)",
+                                "（旧文件方式；在“时程函数”中导入可内嵌保存）"
+                            )));
+                        });
                     }
+                    ui.label(theme::small(mass_summary.clone()));
                     theme::num_range_row(ui, lw, "dt (s)", &mut s.dt, 0.0001..=1.0);
                     theme::num_range_row(ui, lw, "Duration (s)", &mut s.duration, 0.1..=600.0);
                     theme::num_range_row(ui, lw, "PGA (m/s²)", &mut s.pga, 0.0..=20.0);
@@ -1067,6 +1578,60 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     theme::num_range_row(ui, lw, "Newmark γ", &mut s.gamma, 0.0..=1.0);
                     theme::num_range_row(ui, lw, "Newmark β", &mut s.beta, 0.01..=1.0);
                     theme::num_range_row(ui, lw, "Damping ratio ζ", &mut s.zeta, 0.0..=0.5);
+                    // TH1a decision 9: read-only α/β from the ζ anchor.
+                    match &rayleigh_freqs {
+                        Some(Ok(w)) => {
+                            let ray = apus::analysis_round::rayleigh_from_freqs(s.zeta, w[0], w[1]);
+                            ui.label(theme::small(trf!(
+                                "Rayleigh α = {:.6}, β = {:.6} (ζ anchored at modes 1–2: f1 = {:.3} Hz, f2 = {:.3} Hz; read-only, edit ζ above)",
+                                "Rayleigh α = {:.6}，β = {:.6}（ζ 锚定振型 1–2：f1 = {:.3} Hz，f2 = {:.3} Hz；只读，请改上方 ζ）",
+                                ray[0],
+                                ray[1],
+                                w[0] / (2.0 * std::f64::consts::PI),
+                                w[1] / (2.0 * std::f64::consts::PI)
+                            )));
+                        }
+                        Some(Err(e)) => {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                trf!(
+                                    "Rayleigh α/β unavailable: {e}",
+                                    "Rayleigh α/β 不可用：{e}"
+                                ),
+                            );
+                        }
+                        None => {}
+                    }
+                    theme::form_row(
+                        ui,
+                        lw,
+                        trf!("Function dt warning ratio (0 = off)", "函数 dt 警告比（0 = 关）"),
+                        |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut s.function_dt_warn_ratio)
+                                    .range(0.0..=100.0)
+                                    .speed(0.1),
+                            );
+                            if ui.button(trf!("Reset", "重置")).clicked() {
+                                s.function_dt_warn_ratio = 2.0;
+                            }
+                        },
+                    );
+                    theme::form_row(
+                        ui,
+                        lw,
+                        trf!("Small-mass warning (kg, 0 = off)", "小质量警告（kg，0 = 关）"),
+                        |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut s.min_mass_warn_kg)
+                                    .range(0.0..=1.0e9)
+                                    .speed(0.1),
+                            );
+                            if ui.button(trf!("Reset", "重置")).clicked() {
+                                s.min_mass_warn_kg = 1.0;
+                            }
+                        },
+                    );
                     theme::int_range_row(ui, lw, "Modes (modal)", &mut s.n_modes, 1..=200);
                     theme::section_anchor(
                         ui,
@@ -1117,6 +1682,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             .map(|(t, u)| [*t, u.get(6 * node + dir).copied().unwrap_or(0.0)])
                             .collect();
                         plot(ui, &series, None, None, "t (s)", "u (m)");
+                        if !result.summary.is_empty() {
+                            ui.label(theme::small(result.summary.clone()));
+                        }
                         ui.label(theme::small(trf!(
                             "Peak |u| = {:.4} m at t = {:.2} s",
                             "峰值 |u| = {:.4} m，t = {:.2} s",
@@ -1303,8 +1871,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     }
                 }
                 AnalysisTool::Harmonic => {
-                    ui.label(theme::small(tr(
-                        "Modal steady-state frequency sweep under ground-acceleration amplitude; amplitude/phase at the output node, resonance peaks detected. Damping ratio editable.",
+                    ui.label(theme::small(trf!(
+                        "Modal steady-state frequency sweep; amplitude/phase at the output node, resonance peaks detected. Excitation is an amplitude: ground acceleration, dynamic nodal load amplitudes, or both in phase (partial). Time functions do NOT apply here — only load factor × components; use Time History for function-shaped excitation. Damping ratio editable.",
+                        "振型稳态频率扫频；输出节点幅值/相位，共振峰检测。激励为幅值：地面加速度、动力节点荷载幅值，或两者同相叠加（partial）。时间函数在此不参与——仅系数×分量；函数形激励请用时程分析。阻尼比可编辑。"
                     )));
                     let s = &mut d.data.harmonic;
                     ui.horizontal_wrapped(|ui| {
@@ -1312,6 +1881,29 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         for (v, l) in [(0u8, "X"), (1, "Y"), (2, "Z")] {
                             ui.radio_value(&mut s.dir, v, l);
                         }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(trf!("Excitation", "激励"));
+                        ui.radio_value(
+                            &mut s.excitation,
+                            0,
+                            trf!("Ground amplitude", "地面幅值"),
+                        );
+                        ui.radio_value(
+                            &mut s.excitation,
+                            1,
+                            trf!("Dynamic nodal loads", "动力节点荷载"),
+                        );
+                        ui.radio_value(
+                            &mut s.excitation,
+                            2,
+                            trf!("Both (in phase)", "两者（同相）"),
+                        );
+                        ui.label(theme::small(trf!(
+                            "({} enabled dynamic load(s))",
+                            "（启用动力荷载 {} 个）",
+                            d.dynamic.enabled_loads().count()
+                        )));
                     });
                     theme::num_range_row(ui, lw, "f min (Hz)", &mut s.f_min, 0.0..=100.0);
                     theme::num_range_row(ui, lw, "f max (Hz)", &mut s.f_max, 0.01..=200.0);
@@ -1328,6 +1920,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             .map(|(f, a)| [*f, a.get(6 * node + dir).copied().unwrap_or(0.0)])
                             .collect();
                         plot(ui, &series, None, None, "f (Hz)", "|u| (m)");
+                        if !result.summary.is_empty() {
+                            ui.label(theme::small(result.summary.clone()));
+                        }
                         ui.label(theme::small(trf!(
                             "Resonances (Hz): {:?}",
                             "共振频率 (Hz)：{:?}",
@@ -2103,6 +2698,12 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         }
                     }
                 }
+                AnalysisTool::TimeHistoryFunctions => {
+                    time_functions_ui(ui, lw, &mut d);
+                }
+                AnalysisTool::DynamicNodalLoads => {
+                    dynamic_loads_ui(ui, lw, &mut d, &node_ids);
+                }
                 AnalysisTool::VehicleLibrary => {
                     ui.label(theme::small(tr(
                         "Axle-train and lane-load presets from secondary sources (partial). Truck + lane act together in the codes; here they are separate vehicles — combine cases by superposition. Values stay editable in the Vehicles dialog after insertion.",
@@ -2145,7 +2746,17 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     );
 
     if reset {
-        if matches!(d.tool, AnalysisTool::Nonlinear | AnalysisTool::FibreSection) {
+        if matches!(
+            d.tool,
+            AnalysisTool::TimeHistoryFunctions | AnalysisTool::DynamicNodalLoads
+        ) {
+            // Reset clears the dynamic definitions in the draft
+            // (Apply commits; Close discards).
+            d.dynamic = DynamicLoadData::default();
+            d.fn_sel = 0;
+            d.fn_points.clear();
+            d.fn_points_for = 0;
+        } else if matches!(d.tool, AnalysisTool::Nonlinear | AnalysisTool::FibreSection) {
             d.nl = NonlinearSettings::default();
         } else if d.tool == AnalysisTool::SectionOptimize {
             d.opt = OptimizeSettings::default();
@@ -2154,7 +2765,18 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
         }
         d.preview.clear();
     }
-    if apply && apply_settings(app, &d) {
+    if apply {
+        match commit_fn_points(&mut d) {
+            Ok(()) => {
+                if apply_settings(app, &d) {
+                    d.message = Some(tr("Settings applied").to_string());
+                    d.error = None;
+                }
+            }
+            Err(e) => d.error = Some(e),
+        }
+    }
+    if false && apply_settings(app, &d) {
         d.message = Some(tr("Settings applied").to_string());
         d.error = None;
     }
@@ -2352,13 +2974,23 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     if run && d.tool == AnalysisTool::Hysteresis {
         d.data.th.method = 2;
     }
-    if run && apply_settings(app, &d) {
+    if run
+        && commit_fn_points(&mut d)
+            .map_err(|e| d.error = Some(e))
+            .is_ok()
+        && apply_settings(app, &d)
+    {
         let request = match d.tool {
             AnalysisTool::TimeHistory | AnalysisTool::Spectrum | AnalysisTool::Hysteresis => {
-                if d.data.th.source == GroundSource::File {
+                if d.data.th.ground_enabled && d.data.th.source == GroundSource::File {
                     match std::fs::read_to_string(&d.data.th.record_path) {
-                        Ok(text) => match parse_record(&text, d.data.th.dt) {
-                            Ok(rec) => Some(AnalysisRequest::TimeHistory(Some(rec))),
+                        Ok(text) => match parse_record_detailed(&text, d.data.th.dt) {
+                            Ok(rec) => {
+                                if !rec.warnings.is_empty() {
+                                    d.message = Some(rec.warnings.join("; "));
+                                }
+                                Some(AnalysisRequest::TimeHistory(Some((rec.dt, rec.accel))))
+                            }
                             Err(e) => {
                                 d.error = Some(e);
                                 None
@@ -2533,6 +3165,62 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
                     .unwrap_or_else(|| m.revision());
                 app.analysis_round.store_output(rev, out);
             }
+        }
+        return;
+    }
+    if scenario.starts_with("th1a") {
+        // TH1a screenshots: portal with seeded draft definitions.
+        app.load_preset(crate::model::PresetModel::Portal);
+        let tool = match scenario.as_str() {
+            "th1a_dyn" => AnalysisTool::DynamicNodalLoads,
+            "th1a_th" => AnalysisTool::TimeHistory,
+            "th1a_harm" => AnalysisTool::Harmonic,
+            _ => AnalysisTool::TimeHistoryFunctions,
+        };
+        app.open_analysis_tool(tool);
+        app.analysis_round.pin_right = true;
+        if let Some(d) = app.analysis_round.draft.as_mut() {
+            d.dynamic.functions = vec![
+                TimeFunction {
+                    id: 1,
+                    name: "Pulse".into(),
+                    unit: TimeFunctionUnit::Dimensionless,
+                    outside: OutsideInterval::Zero,
+                    points: vec![[0.0, 0.0], [0.2, 1.0], [0.5, -0.6], [0.8, 0.0]],
+                    source: String::new(),
+                },
+                TimeFunction {
+                    id: 2,
+                    name: "ElCentro-like".into(),
+                    unit: TimeFunctionUnit::G,
+                    outside: OutsideInterval::Hold,
+                    points: vec![
+                        [0.0, 0.0],
+                        [0.5, 0.12],
+                        [1.0, -0.28],
+                        [1.5, 0.31],
+                        [2.0, -0.1],
+                        [3.0, 0.0],
+                    ],
+                    source: "record.txt".into(),
+                },
+            ];
+            d.dynamic.next_function_id = 3;
+            d.dynamic.loads = vec![DynamicNodalLoad {
+                id: 1,
+                node: 2,
+                function: 1,
+                factor: 1.5,
+                components: [80_000.0, 0.0, -20_000.0, 0.0, 5_000.0, 0.0],
+                enabled: true,
+            }];
+            d.dynamic.next_load_id = 2;
+            d.fn_sel = 1;
+            d.fn_points_for = 1;
+            d.fn_points = points_text(&d.dynamic.functions[0].points);
+            d.data.th.source = GroundSource::Library;
+            d.data.th.ground_function = 2;
+            d.data.harmonic.excitation = 2;
         }
         return;
     }

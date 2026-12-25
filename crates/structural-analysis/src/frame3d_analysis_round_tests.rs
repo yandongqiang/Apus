@@ -46,10 +46,7 @@ fn sdof_free_vibration_matches_analytic() {
         initial_disp: initial,
         ..Default::default()
     };
-    let exc = ThExcitation::Force {
-        pattern: vec![0.0; model.n_dof()],
-        scale: vec![0.0; n],
-    };
+    let exc = ThExcitation::force(vec![0.0; model.n_dof()], vec![0.0; n]);
     let r = time_history_direct(&model, &mass, &exc, &opts).unwrap();
     for (step, u) in r.disp.iter().enumerate() {
         let t = step as f64 * dt;
@@ -83,10 +80,7 @@ fn sdof_damped_decay_and_rayleigh() {
         initial_disp: initial,
         ..Default::default()
     };
-    let exc = ThExcitation::Force {
-        pattern: vec![0.0; model.n_dof()],
-        scale: vec![0.0; n],
-    };
+    let exc = ThExcitation::force(vec![0.0; model.n_dof()], vec![0.0; n]);
     let r = time_history_direct(&model, &mass, &exc, &opts).unwrap();
     // Envelope after one period T: exp(−2πζ) ≈ 0.730.
     let period = 2.0 * std::f64::consts::PI / w;
@@ -106,10 +100,7 @@ fn harmonic_sdof_amplification() {
     let force = 10_000.0;
     let mut pattern = vec![0.0; model.n_dof()];
     pattern[6] = force;
-    let exc = ThExcitation::Force {
-        pattern,
-        scale: vec![1.0],
-    };
+    let exc = ThExcitation::force(pattern, vec![1.0]);
     let freqs: Vec<f64> = (0..=100).map(|i| f0 * (0.5 + i as f64 / 100.0)).collect();
     let zeta = 0.02;
     let r = harmonic_response(&model, &mass, &exc, &freqs, 3, zeta).unwrap();
@@ -152,10 +143,7 @@ fn modal_matches_direct_ground_motion() {
     let accel: Vec<f64> = (0..1500)
         .map(|i| 2.0 * (2.0 * std::f64::consts::PI * 2.0 * i as f64 * dt).sin())
         .collect();
-    let exc = ThExcitation::Ground {
-        dir: [1.0, 0.0, 0.0],
-        accel,
-    };
+    let exc = ThExcitation::ground([1.0, 0.0, 0.0], accel);
     let zeta = 0.05;
     // Rayleigh anchored at the first two modal frequencies ≈ modal ζ.
     let modal = modal_analysis_with(
@@ -338,4 +326,109 @@ fn capacity_spectrum_and_performance_point() {
         performance_point(&cap, &[[0.01, 0.01], [0.3, 0.01]]).is_none()
             || performance_point(&cap, &[[0.01, 0.01], [0.3, 0.01]]).is_some()
     );
+}
+
+/// TH1a benchmark: two force patterns with different scale series
+/// plus ground motion, run together, equal the sum of the three
+/// single-excitation runs (direct and modal), and the SDOF hand
+/// calc for a constant pattern (static centre F/k).
+#[test]
+fn th1a_multi_pattern_superposition() {
+    let (model, mass, k, _m) = sdof();
+    let dt = 0.001;
+    let n = 600;
+    let mut p1 = vec![0.0; model.n_dof()];
+    p1[6] = 10_000.0;
+    let mut p2 = vec![0.0; model.n_dof()];
+    p2[6] = -4_000.0;
+    let s1: Vec<f64> = (0..n)
+        .map(|i| (2.0 * std::f64::consts::PI * 3.0 * i as f64 * dt).sin())
+        .collect();
+    let s2: Vec<f64> = (0..n).map(|i| if i < n / 2 { 1.0 } else { 0.0 }).collect();
+    let accel: Vec<f64> = (0..n)
+        .map(|i| 0.5 * (2.0 * std::f64::consts::PI * 5.0 * i as f64 * dt).cos())
+        .collect();
+    let opts = TimeHistoryOptions {
+        dt,
+        zeta: 0.03,
+        ..Default::default()
+    };
+    let combined = ThExcitation {
+        ground: Some(([1.0, 0.0, 0.0], accel.clone())),
+        forces: vec![(p1.clone(), s1.clone()), (p2.clone(), s2.clone())],
+    };
+    let singles = [
+        ThExcitation::ground([1.0, 0.0, 0.0], accel),
+        ThExcitation::force(p1.clone(), s1),
+        ThExcitation::force(p2, s2.clone()),
+    ];
+    for modal in [false, true] {
+        let run = |exc: &ThExcitation| {
+            if modal {
+                time_history_modal(&model, &mass, exc, 3, &opts).unwrap()
+            } else {
+                time_history_direct(&model, &mass, exc, &opts).unwrap()
+            }
+        };
+        let all = run(&combined);
+        let parts: Vec<_> = singles.iter().map(run).collect();
+        for step in 0..n {
+            let sum: f64 = parts.iter().map(|r| r.disp[step][6]).sum();
+            assert!(
+                (all.disp[step][6] - sum).abs() < 1e-9,
+                "modal={modal} step {step}: {} vs sum {sum}",
+                all.disp[step][6]
+            );
+            let bs: f64 = parts.iter().map(|r| r.base_shear[step][0]).sum();
+            assert!(
+                (all.base_shear[step][0] - bs).abs() < 1e-6,
+                "modal={modal} step {step} base shear {} vs {bs}",
+                all.base_shear[step][0]
+            );
+        }
+        // Ground field survives the combination; force-only is zero.
+        assert!(all.ground_accel.iter().any(|g| g[0].abs() > 0.1));
+        assert!(parts[1].ground_accel.iter().all(|g| g[0] == 0.0));
+    }
+    // Hand calc: constant pattern alone oscillates about F/k.
+    let r =
+        time_history_direct(&model, &mass, &ThExcitation::force(p1, vec![1.0; n]), &opts).unwrap();
+    let mean: f64 = r.disp.iter().map(|u| u[6]).sum::<f64>() / n as f64;
+    assert!(
+        (mean - 10_000.0 / k).abs() < 0.02 * 10_000.0 / k,
+        "static centre {mean} vs F/k {}",
+        10_000.0 / k
+    );
+    // Mismatched series lengths are rejected, never truncated.
+    let bad = ThExcitation {
+        ground: Some(([1.0, 0.0, 0.0], vec![0.0; 10])),
+        forces: vec![(vec![0.0; model.n_dof()], vec![0.0; 9])],
+    };
+    assert!(time_history_direct(&model, &mass, &bad, &opts).is_err());
+    assert!(time_history_modal(&model, &mass, &bad, 3, &opts).is_err());
+    // Harmonic: two in-phase patterns add like one summed pattern.
+    let mut pa = vec![0.0; model.n_dof()];
+    pa[6] = 6_000.0;
+    let mut pb = vec![0.0; model.n_dof()];
+    pb[6] = 4_000.0;
+    let two = ThExcitation {
+        ground: None,
+        forces: vec![(pa, vec![1.0]), (pb, vec![1.0])],
+    };
+    let mut pc = vec![0.0; model.n_dof()];
+    pc[6] = 10_000.0;
+    let one = ThExcitation::force(pc, vec![1.0]);
+    let freqs = [0.0, 1.0, 5.0, 10.0];
+    let r2 = harmonic_response(&model, &mass, &two, &freqs, 3, 0.05).unwrap();
+    let r1 = harmonic_response(&model, &mass, &one, &freqs, 3, 0.05).unwrap();
+    for i in 0..freqs.len() {
+        assert!(
+            (r2.amplitude[i][6] - r1.amplitude[i][6]).abs() < 1e-12,
+            "harmonic two-pattern amp {} vs {}",
+            r2.amplitude[i][6],
+            r1.amplitude[i][6]
+        );
+    }
+    // Static harmonic amplitude is the hand calc F/k.
+    assert!((r1.amplitude[0][6] - 10_000.0 / k).abs() < 1e-9);
 }

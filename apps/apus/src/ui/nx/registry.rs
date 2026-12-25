@@ -461,9 +461,14 @@ pub const DEEP_LINK_ANCHORS: &[DeepLinkAnchor] = &[
         "analysis.time_history.load_cases"
     ),
     anchor!(
-        C::AnalysisRound(An::TimeHistory),
+        C::AnalysisRound(An::TimeHistoryFunctions),
         "Time History Functions",
         "analysis.time_history.functions"
+    ),
+    anchor!(
+        C::AnalysisRound(An::DynamicNodalLoads),
+        "Dynamic Nodal Loads",
+        "analysis.dynamic_nodal_loads"
     ),
     anchor!(
         C::AnalysisRound(An::TimeHistory),
@@ -751,11 +756,6 @@ pub const DEEP_LINK_ANCHORS: &[DeepLinkAnchor] = &[
 pub const DEEP_LINK_PARTIALS: &[DeepLinkPartial] = &[
     DeepLinkPartial {
         command: C::AnalysisRound(An::TimeHistory),
-        label: "Dynamic Nodal Loads Table",
-        reason: "result table; the dialog only exports CSV histories",
-    },
-    DeepLinkPartial {
-        command: C::AnalysisRound(An::TimeHistory),
         label: "Time History Result Tables",
         reason: "result tables; the dialog only exports CSV histories",
     },
@@ -1033,13 +1033,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 388 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 388);
+        // All 390 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 390);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/388");
+        println!("commands with a Ribbon location: {located}/390");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1086,6 +1086,9 @@ mod tests {
     /// Tile Horizontally / Vertically map onto ViewLayout(2) /
     /// SplitViewportDown — three more multi-label commands:
     /// 64 / 115.
+    /// TH1a: Time History Functions / Dynamic Nodal Loads /
+    /// Dynamic Nodal Loads Table leave the TimeHistory command
+    /// for their own commands/table: redundant labels 115 -> 113.
     #[test]
     fn deep_link_head_labels_are_all_registered() {
         let multi: Vec<usize> = Command::ALL
@@ -1096,7 +1099,7 @@ mod tests {
         assert_eq!(multi.len(), 64, "multi-label commands");
         assert_eq!(
             multi.iter().map(|n| n - 1).sum::<usize>(),
-            115,
+            113,
             "redundant labels"
         );
         let dialog_src = [
@@ -1131,7 +1134,15 @@ mod tests {
                 }
             }
         }
-        assert_eq!(anchored, DEEP_LINK_ANCHORS.len());
+        // TH1a: anchors also exist for the two new single-label
+        // dynamic-load commands (not head commands).
+        assert_eq!(
+            anchored,
+            DEEP_LINK_ANCHORS
+                .iter()
+                .filter(|a| DEEP_LINK_HEAD_COMMANDS.contains(&a.command))
+                .count()
+        );
         assert_eq!(partial, DEEP_LINK_PARTIALS.len());
         // No registration points at a label the registry dropped.
         for a in DEEP_LINK_ANCHORS {
@@ -1368,7 +1379,12 @@ mod tests {
         // todo -> partial degraded mapping onto in-tree tiling,
         // Cascade stays todo (not planned, P3 decision);
         // -> 159/310/104 (573), commands 388.
-        assert_eq!((d, p, t), (159, 310, 104), "registry status counts");
+        // TH1a dynamic loads: Dynamic Nodal Loads todo -> partial,
+        // Dynamic Nodal Loads Table partial -> done (real table),
+        // Functions / Load Cases / Ground Acceleration notes
+        // updated (still partial); -> 160/310/103 (573),
+        // commands 390 (+TimeHistoryFunctions / +DynamicNodalLoads).
+        assert_eq!((d, p, t), (160, 310, 103), "registry status counts");
     }
 
     #[test]

@@ -3487,6 +3487,39 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Grid 3x3", "网格 3x3"),
     ("Grids", "网格"),
     ("Ground Acceleration", "地面加速度"),
+    (
+        "TH1a: Newmark-β direct (Rayleigh ζ anchored modes 1-2, α/β read-only) / modal / nonlinear direct; ground (synthetic / embedded library function / legacy record file) and dynamic nodal loads superpose; mass source shown, excitation summary in CSV; no multiple support, not in combinations or construction stages (partial)",
+        "TH1a：Newmark-β 直接（Rayleigh ζ 锚定振型 1–2，α/β 只读）/振型/非线性直接；地面（合成波/内嵌函数库/旧记录文件）与动力节点荷载叠加；质量来源显形，激励摘要入 CSV；无多点激励，不进组合、不在施工阶段内运行（部分实现）",
+    ),
+    (
+        "TH1a: embedded time-function library (polyline points + unit dimensionless/g/m/s² + outside-interval zero/hold, preview with tails); ground records imported into the library with chosen unit, non-uniform sampling kept and reported; Civil NX native layout unverified (partial)",
+        "TH1a：内嵌时间函数库（折线点列 + 无量纲/g/m/s² 单位 + 区间外取零/保持，预览含尾部）；地面记录选单位导入函数库，非均匀采样保留并报告；Civil NX 原生格式未核实（部分实现）",
+    ),
+    (
+        "TH1a: X/Y/Z ground acceleration from synthetic record, embedded library function (unit-checked) or legacy record file with explicit unit; dt/duration/PGA editable; superposes with dynamic nodal loads (partial)",
+        "TH1a：X/Y/Z 地面加速度来自合成波、内嵌函数库（单位校验）或显式单位的旧记录文件；dt/时长/PGA 可编辑；与动力节点荷载叠加（部分实现）",
+    ),
+    (
+        "TH1a: node + 6-component global amplitude × factor × dimensionless time function, several loads on different functions superpose (direct/modal/nonlinear, slave force via C^T); harmonic amplitude entry; no arrival-time/phase fields, Civil NX native layout unverified, plate/solid-node loads unvalidated (partial)",
+        "TH1a：节点 + 6 分量全局幅值 × 系数 × 无量纲时间函数，多荷载不同函数叠加（直接/振型/非线性，从节点力经 C^T）；谐响应幅值入口；无到达时间/相位字段，Civil NX 原生格式未核实，板/实体节点荷载未验证（部分实现）",
+    ),
+    (
+        "TH1a: real dynamic nodal load table (node/function/factor/components/enabled) + time-function table in the Table window",
+        "TH1a：真动力节点荷载表（节点/函数/系数/分量/启用）+ 表格窗口中的时间函数表",
+    ),
+    ("Dimensionless (load scale)", "无量纲（荷载比例）"),
+    (
+        "dynamic_nodal_load delete needs id",
+        "dynamic_nodal_load 删除需要 id",
+    ),
+    (
+        "dynamic_nodal_load needs node and function (or id to update)",
+        "dynamic_nodal_load 需要 node 与 function（或用 id 更新）",
+    ),
+    ("Ground acceleration (g)", "地面加速度 (g)"),
+    ("Ground acceleration (m/s²)", "地面加速度 (m/s²)"),
+    ("Zero outside interval", "区间外取零"),
+    ("Hold end value outside interval", "区间外保持端值"),
     ("Ground grid", "地面网格"),
     ("Group", "组"),
     ("Group Activation of Construction Stage", "施工阶段组激活"),
@@ -5924,6 +5957,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Time History Analysis Load Table", "时程分析荷载表格"),
     ("Time History Analysis Result Tables", "时程分析结果表格"),
     ("Time History Functions", "时程函数"),
+    ("Time History Function Table", "时程函数表格"),
     ("Time History Graph", "时程图形"),
     ("Time History Load Cases", "时程荷载工况"),
     ("Time History Result Tables", "时程结果表格"),

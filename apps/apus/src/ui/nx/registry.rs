@@ -1033,13 +1033,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 384 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 384);
+        // All 387 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 387);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/384");
+        println!("commands with a Ribbon location: {located}/387");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1351,7 +1351,13 @@ mod tests {
         // Table, General Design Table, Batch Design, Section for
         // Design); -> 154/308/111 (573), commands 384 (+18 X2
         // tools, +Redraw).
-        assert_eq!((d, p, t), (154, 308, 111), "registry status counts");
+        // P3a floating windows: Window New Window / Close /
+        // Close All todo -> done (old 2026-12-21 not-planned
+        // notes rewritten; Next/Previous/Tile/Cascade notes now
+        // carry the P3b disposition, statuses unchanged);
+        // -> 157/308/108 (573), commands 387 (+NewWindow /
+        // +CloseWindow / +CloseAllWindows).
+        assert_eq!((d, p, t), (157, 308, 108), "registry status counts");
     }
 
     #[test]

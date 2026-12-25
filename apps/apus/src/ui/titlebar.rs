@@ -64,7 +64,7 @@ pub fn show_title_bar(app: &mut ViewportApp, root: &mut egui::Ui) {
         if drag.drag_started_by(egui::PointerButton::Primary) {
             // Hand the primary-button drag to the OS so the window follows
             // the pointer without re-firing StartDrag every frame.
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::StartDrag);
         }
 
         ui.horizontal(|ui| {
@@ -228,7 +228,7 @@ fn window_controls(ctx: &egui::Context, ui: &mut egui::Ui) -> Vec<egui::Rect> {
     let mut rects = Vec::with_capacity(3);
     let response = icons::window_control_button(ui, icons::window_close, "Close", true);
     if response.clicked() {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
     }
     rects.push(response.rect);
 
@@ -240,13 +240,19 @@ fn window_controls(ctx: &egui::Context, ui: &mut egui::Ui) -> Vec<egui::Rect> {
     };
     let response = icons::window_control_button(ui, icon, tip, false);
     if response.clicked() {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        ctx.send_viewport_cmd_to(
+            egui::ViewportId::ROOT,
+            egui::ViewportCommand::Maximized(!maximized),
+        );
     }
     rects.push(response.rect);
 
     let response = icons::window_control_button(ui, icons::window_minimize, "Minimize", false);
     if response.clicked() {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        ctx.send_viewport_cmd_to(
+            egui::ViewportId::ROOT,
+            egui::ViewportCommand::Minimized(true),
+        );
     }
     rects.push(response.rect);
 
@@ -260,7 +266,10 @@ fn is_maximized(ctx: &egui::Context) -> bool {
 
 /// Flip the maximized state (used by the double-click-to-maximize gesture).
 fn toggle_maximize(ctx: &egui::Context) {
-    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized(ctx)));
+    ctx.send_viewport_cmd_to(
+        egui::ViewportId::ROOT,
+        egui::ViewportCommand::Maximized(!is_maximized(ctx)),
+    );
 }
 
 /// The glyph for the maximize/restore control: a "restore" glyph while the
@@ -499,8 +508,10 @@ pub fn show_resize_grips(ctx: &egui::Context, dark_mode: bool) {
                         .rect_filled(rect, 0.0, theme::accent_alpha(dark_mode, 70));
                 }
                 if response.is_pointer_button_down_on() {
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+                    ui.ctx().send_viewport_cmd_to(
+                        egui::ViewportId::ROOT,
+                        egui::ViewportCommand::BeginResize(dir),
+                    );
                 }
             }
         });

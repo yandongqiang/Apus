@@ -30,15 +30,27 @@ use std::path::{Path, PathBuf};
 /// The reply arrives as [`egui::Event::Screenshot`] on a later frame; the
 /// application loop handles it (see `main.rs`).
 pub fn request(ctx: &egui::Context) {
+    request_to(ctx, egui::ViewportId::ROOT);
+}
+
+/// Ask egui/eframe to capture a specific window (P3a: the
+/// floating child window holding the active viewport, whole
+/// window).  `request_screenshot` targets the *current*
+/// viewport, so the explicit-id form sends the same
+/// `ViewportCommand::Screenshot` to the named window instead.
+pub fn request_to(ctx: &egui::Context, id: egui::ViewportId) {
     // egui 0.38: the reply is a one-shot callback instead of an input event.
     // It is queued here and drained by the application loop (`take_pending`).
     let repaint = ctx.clone();
-    ctx.request_screenshot(move |image| {
-        if let Ok(mut q) = PENDING.lock() {
-            q.push(image);
-        }
-        repaint.request_repaint();
-    });
+    ctx.send_viewport_cmd_to(
+        id,
+        egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
+            if let Ok(mut q) = PENDING.lock() {
+                q.push(image);
+            }
+            repaint.request_repaint();
+        })),
+    );
 }
 
 /// Screenshot replies delivered by eframe, waiting for the application loop.
@@ -60,13 +72,21 @@ static PENDING_AI: std::sync::Mutex<Vec<std::sync::Arc<egui::ColorImage>>> =
 
 /// Ask egui/eframe to capture the window for AI attachment.
 pub fn request_ai(ctx: &egui::Context) {
+    request_ai_to(ctx, egui::ViewportId::ROOT);
+}
+
+/// AI-attachment capture of a specific window (P3a floating).
+pub fn request_ai_to(ctx: &egui::Context, id: egui::ViewportId) {
     let repaint = ctx.clone();
-    ctx.request_screenshot(move |image| {
-        if let Ok(mut q) = PENDING_AI.lock() {
-            q.push(image);
-        }
-        repaint.request_repaint();
-    });
+    ctx.send_viewport_cmd_to(
+        id,
+        egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
+            if let Ok(mut q) = PENDING_AI.lock() {
+                q.push(image);
+            }
+            repaint.request_repaint();
+        })),
+    );
 }
 
 /// Take every AI-attachment screenshot reply since the last call.

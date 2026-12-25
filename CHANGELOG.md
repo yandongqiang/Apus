@@ -11,6 +11,36 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### P3a 浮动窗口宿主骨架（Window 面板）
+
+- **New Window / Close / Close All 真做**：复制活动视口
+  （相机/显示/结果选择）到独立 OS 窗口（egui immediate
+  子视口）并激活；浮动与树内视口共用 GUI 可编辑上限
+  （视图选项默认 8），达上限拒绝+提示。Close 只关活动
+  浮动窗口（树内仍用 Close Viewport），Close All 关全部
+  浮动窗口，活动回退树内第一视口；OS 关闭（标题栏 × /
+  Alt+F4）同路回收（GPU evict）。子窗口原生边框
+  （partial：与主窗口自绘标题栏外观不一致），只含视口+
+  竖排图例；标题中英随 UI 语言。旧 Window 8 条
+  「not planned（2026-12-21）」注记作废改写；Next/
+  Previous/Tile/Cascade 注记写明 P3b 处置（状态未变）。
+- **守卫**：快捷键与 Ctrl+K/Ctrl+Shift+S 在浮动窗口聚焦
+  时可用（防同帧双触发）；首击激活拾取抑制在子回调内
+  消费（含跨窗口释放）；quick-edit/boundary 弹窗浮动内
+  禁用+提示（partial）；Exit/Fullscreen/Close 等根窗口
+  命令一律发 ROOT，不关错窗口；截图（含 AI 附件与
+  Capture 作业）按活动视口所在窗口截整窗+裁剪，绝不
+  静默错图；render id 单调永不复用，回收索引不读旧
+  GPU 目标。非活动浮动视口降质与树内一致。
+- partial：相机/图例联动、结果消失回退、Next/Previous
+  循环、布局保存/恢复含浮动窗口、Reset Layout 关浮动
+  均 P3b；对话框/命令面板/表格仍在主窗口打开；重绘与
+  主窗口耦合（浮动 orbit 连带主 UI 重绘）；主窗口最小化
+  时子窗口行为、跨屏 DPI、IME、glow 子窗口待 Windows
+  真机实测；Civil NX MDI 语义未核实。
+- 注册表 154/308/111 → 157/308/108（573），命令
+  384 → 387。
+
 ## [0.9.0] - 2026-12-25
 
 ### V1a 显示/选择/组（Shrink / Select Volume / Change Group）

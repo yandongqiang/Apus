@@ -81,6 +81,22 @@ struct ViewportApp {
     /// parked snapshots beyond the tree's leaves (shrink / close).
     views: Vec<ui::multiview::ViewState>,
     active_view: usize,
+    /// P3a floating windows: viewports living in their own OS
+    /// window (egui immediate child viewport), separate from the
+    /// split tree.  Each entry occupies a `views` index that is
+    /// not a tree leaf; `active_view` may point at one.  Linkage
+    /// traversal (camera / legend / result reconcile) and layout
+    /// persistence for floating views land in P3b (partial).
+    floating_views: Vec<ui::multiview::FloatingView>,
+    /// Monotonic GPU render-id allocator (P3a pitfall 5): ids are
+    /// never reused, so a recycled `views` index can never read a
+    /// closed viewport's GPU target while a prune is pending.
+    next_render_id: u32,
+    /// Render id per `views` index (`None` = parked / closed; a
+    /// fresh id is allocated when the index goes live again).
+    view_render_ids: Vec<Option<u32>>,
+    /// Monotonic floating-window numbering for OS titles.
+    next_floating_seq: u32,
     /// U4c2 legend linkage: union colour ranges per legend key
     /// across viewports (empty when single-view or linkage off),
     /// injected by `legend_for`; `legend_link_key` caches the
@@ -94,6 +110,16 @@ struct ViewportApp {
     /// Suppress pick / box-select until the primary button is released
     /// after activating an inactive viewport (prevents accidental selection).
     suppress_next_pick_until_release: bool,
+    /// Window the pick suppression belongs to (P3a pitfall 6):
+    /// it clears on release in that window, or on a release seen
+    /// in another window (dragged out and released there) — never
+    /// merely because the root window's pointer is up while the
+    /// button is still held in a floating window.
+    suppress_pick_viewport: Option<egui::ViewportId>,
+    /// `(window, frame)` passes `handle_shortcuts` already ran
+    /// for (P3a pitfall 2 double-trigger guard; root + floating
+    /// callbacks both call it, key events arrive per window).
+    shortcut_passes: Vec<(egui::ViewportId, u64)>,
     /// Live viewport IDs to retain when pruning closed GPU render targets.
     pending_gpu_prune: Option<Vec<u32>>,
     /// Authoritative multi-selection (Phase P6).
@@ -632,9 +658,10 @@ impl eframe::App for ViewportApp {
                     .restore_position(Some([mon.x * zoom, mon.y * zoom]))
                     .is_none()
                 {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
-                        egui::pos2(60.0, 60.0) / zoom,
-                    ));
+                    ctx.send_viewport_cmd_to(
+                        egui::ViewportId::ROOT,
+                        egui::ViewportCommand::OuterPosition(egui::pos2(60.0, 60.0) / zoom),
+                    );
                     self.messages.push(AppMessage::warning(
                         tr("The saved window position was off-screen; the window was moved back.")
                             .to_string(),
@@ -643,30 +670,13 @@ impl eframe::App for ViewportApp {
             }
         }
 
-        // Phase P7-3 C1: Ctrl+Shift+S captures the viewport.  Handled here
-        // rather than in `handle_shortcuts` (which owns the undo / redo /
-        // view keys) with the same no-text-focus guard, so the chord does
-        // not fire while a DragValue / TextEdit has focus.
-        if ctx.memory(|m| m.focused().is_none())
-            && ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::S))
-        {
-            ui::screenshot::request(ctx);
-        }
-
-        // Phase 159-A: Ctrl+Shift+P toggles the command palette;
-        // U4a adds the Ctrl+K alias (title-bar search entry too).
-        // Same no-text-focus guard as the screenshot chord; while
-        // the palette is open its search field holds focus, so
-        // these cannot re-trigger — Esc closes the palette.
-        if ctx.memory(|m| m.focused().is_none())
-            && ctx.input(|i| {
-                i.modifiers.ctrl
-                    && ((i.modifiers.shift && i.key_pressed(egui::Key::P))
-                        || (!i.modifiers.shift && i.key_pressed(egui::Key::K)))
-            })
-        {
-            ui::palette::toggle(self);
-        }
+        // Ctrl+Shift+S capture + Ctrl+Shift+P / Ctrl+K palette
+        // chords.  The same handler runs in floating-window
+        // callbacks (P3a pitfall 2), so the chords work whichever
+        // window has focus; capture is routed to the active
+        // viewport's window (pitfall 7, never a silent wrong
+        // image) and the palette still opens in the root window.
+        self.handle_window_chords(ctx);
 
         self.update_tick(ctx);
         self.ai_tick(ctx);
@@ -682,7 +692,7 @@ impl eframe::App for ViewportApp {
             && self.job_running()
             && !self.exit_confirmed
         {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::CancelClose);
             self.exit_job_dialog = true;
         }
 
@@ -774,7 +784,13 @@ impl eframe::App for ViewportApp {
         ui::viewport::show_boundary_popup(self, ctx);
 
         // ── M1 modeling panel (floats at the viewport's top-left) ──
-        if let Some((vp_rect, _)) = self.capture.viewport {
+        // P3a: the panel is a root-window Area; while a floating
+        // viewport is active `capture.viewport` holds child-window
+        // coordinates, so drawing it here would misplace it
+        // (partial: modeling panel stays in the root window).
+        if !self.active_is_floating()
+            && let Some((vp_rect, _)) = self.capture.viewport
+        {
             // A throwaway Ui on the root: the panel is an egui::Area.
             ui::draw::show_panel(self, root, vp_rect);
         }
@@ -784,6 +800,13 @@ impl eframe::App for ViewportApp {
 
         // ── Start page (GUI round G1; launch overlay / Ribbon 首页) ────
         ui::startpage::show(self, ctx);
+
+        // ── P3a floating windows (immediate child viewports) ────────────
+        // Hosted at the end of the root pass: swap each floating
+        // viewport in, show its OS window, swap back, then reclaim
+        // any window whose OS close was requested (GPU evict +
+        // active fallback happen here, in the root callback).
+        ui::multiview::show_floating_windows(self, ctx);
 
         // ── Screenshot reply (Phase P7-3 C1) ────────────────────────────
         // `ViewportCommand::Screenshot` is answered by eframe *after* the
@@ -1494,6 +1517,11 @@ fn main() -> eframe::Result {
                     && let Ok(n) = v.parse::<u8>()
                 {
                     app.apply_workspace_preset(n);
+                }
+                // P3a screenshot hook: NX_FLOATING=1 opens one
+                // floating window (copy of the active viewport).
+                if std::env::var("NX_FLOATING").as_deref() == Ok("1") {
+                    app.new_floating_window();
                 }
             }
             #[cfg(debug_assertions)]

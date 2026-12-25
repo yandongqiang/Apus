@@ -466,10 +466,27 @@ impl ViewportApp {
                 ))
             }
             AnimationSource::TimeHistory => {
-                let Some((_, AnalysisRoundOutput::TimeHistory { result, .. })) =
-                    &self.analysis_round.output
+                // X2 staleness: animate only a current-revision
+                // result; a stale one is an explicit error, never
+                // silently replayed on the edited model.
+                let revision = self.project.model.as_ref().map(|m| m.revision());
+                let Some(AnalysisRoundOutput::TimeHistory { result, .. }) = self
+                    .analysis_round
+                    .current_output(super::analysis::AnalysisOutputKind::TimeHistory, revision)
                 else {
-                    return Err("Run a time-history analysis first (Analysis tab)".into());
+                    return Err(
+                        if self
+                            .analysis_round
+                            .is_stale(super::analysis::AnalysisOutputKind::TimeHistory, revision)
+                        {
+                            trf!(
+                                "Time-history results outdated — the model changed after that run; run the time-history analysis again (Analysis tab)",
+                                "时程分析结果已过期——运行后模型已修改；请重新运行时程分析（Analysis 页签）"
+                            )
+                        } else {
+                            "Run a time-history analysis first (Analysis tab)".into()
+                        },
+                    );
                 };
                 if result.disp.len() < 2 {
                     return Err("Time-history result has too few steps".into());
@@ -488,10 +505,24 @@ impl ViewportApp {
                 ))
             }
             AnimationSource::Pushover => {
-                let Some((_, AnalysisRoundOutput::Pushover { result, .. })) =
-                    &self.analysis_round.output
+                let revision = self.project.model.as_ref().map(|m| m.revision());
+                let Some(AnalysisRoundOutput::Pushover { result, .. }) = self
+                    .analysis_round
+                    .current_output(super::analysis::AnalysisOutputKind::Pushover, revision)
                 else {
-                    return Err("Run a pushover analysis first (Analysis tab)".into());
+                    return Err(
+                        if self
+                            .analysis_round
+                            .is_stale(super::analysis::AnalysisOutputKind::Pushover, revision)
+                        {
+                            trf!(
+                                "Pushover results outdated — the model changed after that run; run the pushover analysis again (Analysis tab)",
+                                "Pushover 结果已过期——运行后模型已修改；请重新运行 Pushover 分析（Analysis 页签）"
+                            )
+                        } else {
+                            "Run a pushover analysis first (Analysis tab)".into()
+                        },
+                    );
                 };
                 if result.displacements.len() < 2 {
                     return Err("Pushover result has too few steps".into());

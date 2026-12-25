@@ -496,7 +496,7 @@ pub fn retain_views(gl: &glow::Context, live: &[u32]) {
         .collect();
     for id in dead {
         if let Some(r) = inner.renderers.remove(&id) {
-            r.destroy(gl);
+            r.destroy(&gl);
         }
     }
 }

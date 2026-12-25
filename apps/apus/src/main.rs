@@ -299,6 +299,8 @@ struct ViewportApp {
     /// Structural toolbox dialog (yan 2026-12-23; T1 first batch).
     /// Ribbon + palette only.
     toolbox: ui::nx::toolbox::ToolboxState,
+    /// X2 cheap entries (post-V1 scope check part C).
+    x2: ui::nx::x2cheap::X2State,
     /// Update check (release D3): banner + About controls, prompt only.
     update: ui::update::UpdateUi,
     /// Snap, point picking, zoom window, view history, named views and
@@ -741,6 +743,7 @@ impl eframe::App for ViewportApp {
         ui::nx::checker::show_windows(self, ctx);
         ui::nx::about::show_windows(self, ctx);
         ui::nx::toolbox::show_windows(self, ctx);
+        ui::nx::x2cheap::show_windows(self, ctx);
         ui::nx::snapview::show_windows(self, ctx);
         ui::nx::results_view::show_windows(self, ctx);
         ui::nx::capture::show_windows(self, ctx);

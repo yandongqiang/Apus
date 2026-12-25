@@ -449,6 +449,10 @@ pub struct MovingLoadData {
     /// User-edited code values (default = JTG D60-2015).
     #[serde(default, skip_serializing_if = "JtgD60Settings::is_default")]
     pub settings: JtgD60Settings,
+    /// X2: concurrent reaction / joint-force groups (recomputed
+    /// critical arrangement; partial, not carried by MGT export).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub concurrent_groups: Vec<crate::x2cheap::ConcurrentGroup>,
 }
 
 impl MovingLoadData {

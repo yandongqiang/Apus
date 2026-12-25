@@ -195,6 +195,7 @@ impl ViewportApp {
             checker_ui: Default::default(),
             about_open: false,
             toolbox: Default::default(),
+            x2: Default::default(),
             update: super::update::UpdateUi::new(settings.update.clone()),
             snapview: Default::default(),
             results_view: Default::default(),

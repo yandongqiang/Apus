@@ -14151,4 +14151,197 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "V1b: three global alpha sliders (members / plates / solids, default 1.0, GUI 0.1-1.0 with Reset) in the Inspector Display group, per-viewport (layout save / presets); alpha 1.0 keeps the unchanged opaque path; alpha < 1 goes to a single-sided transparent batch (each plate / solid face emitted once, no culling, lit from the facing side) drawn after all opaque geometry with blending on, depth test on and depth write off; excluded from the SSAO / edge prepass and the section-cut cap; transparent entities stay pickable (visible = selectable; no pick-through toggle); not in the AI command surface; partial: no depth sorting, so overlapping transparent surfaces can composite in the wrong order; per-group transparency not done (deferred); deformed shape stays opaque; selection highlight drawn opaque; software renderer only fades member lines",
         "V1b：构件/板/实体三类全局透明度滑杆（默认 1.0，检查器显示组 0.1–1.0 可调带重置），每视口独立（随布局保存/预设）；透明度 1.0 走原不透明路径不变；<1 进入单面透明批（板/实体每面只发一次、不剔除、按朝向面光照），在全部不透明几何之后绘制，开混合、开深度测试、关深度写入；不进入 SSAO/边缘预通道与剖切封口；透明实体仍可拾取（可见即可选，无穿透开关）；不进 AI 指令面；partial：不做深度排序，重叠透明面可能叠加顺序错误；按组透明未做（延后）；变形形状保持不透明；选择高亮不透明绘制；软件渲染器仅构件线变淡",
     ),
+    // X2 Apps/Design labelling notes + nonlinear-TH kind label.
+    ("Nonlinear Time History", "非线性时程分析"),
+    (
+        "mapped to the Tendon Profile dialog (2-D profile along an element chain) and the PSC wizard tendon templates; partial: no batch profile generator across members/groups",
+        "映射到 Tendon Profile 对话框（沿单元链的二维线形）与 PSC 向导束模板；partial：无跨构件/组的批量线形生成器",
+    ),
+    (
+        "mapped to Calculation Report (static generated Markdown/HTML, recomputed on demand); partial: no live/dynamic-linked report, Civil NX dynamic semantics unverified",
+        "映射到计算书 Calculation Report（静态生成 Markdown/HTML，按需重算）；partial：无实时/动态联动报告，Civil NX「动态」语义未核实",
+    ),
+    (
+        "deferred / not planned (yan decision 2026-12-25): meta-file format has no sample and its semantics are unverified; kept as a placeholder so the ribbon shape matches Civil NX, revisit if a sample is supplied",
+        "延期/不做（yan 2026-12-25 决定）：meta 文件格式无样本、语义未核实；保留占位以与 Civil NX Ribbon 形状一致，有样本再评估",
+    ),
+    (
+        "mapped to the MCT Command Shell (model command text, one undo step, uncarried data confirmed before execution); partial: no general-purpose text editor (use the OS editor), and re-saving a Civil file in another encoding is unverified (GBK/UTF-8 auto-detected on read)",
+        "映射到 MCT Command Shell（模型命令文本，一步撤销，未携带数据执行前确认）；partial：无通用文本编辑器（用操作系统编辑器），以其他编码回存 Civil 文件未核实（读取时 GBK/UTF-8 自动识别）",
+    ),
+    (
+        "mapped to Capture (viewport PNG with legend/title options, preset-view batch); partial: no image annotation or editing",
+        "映射到 Capture（视口 PNG，含图例/标题选项与预设视图批量）；partial：无图片标注/修图",
+    ),
+    (
+        "mapped to Preferences (general / view / render / snap / units / AI / updates in one dialog); partial: shortcut rebinding and Ribbon customisation not done",
+        "映射到 Preferences（通用/视图/渲染/捕捉/单位/AI/更新同一对话框）；partial：快捷键改绑与 Ribbon 自定义未做",
+    ),
+    (
+        "mapped to AI Settings (provider preset, base URL, model, masked key in the local settings file only); partial: no general API/plug-in settings, key plaintext in local settings (no OS keychain yet)",
+        "映射到 AI Settings（服务商预设、base URL、模型，key 掩码且仅存本地设置文件）；partial：无通用 API/插件设置，key 在本地设置中明文（尚无 OS 钥匙串）",
+    ),
+    (
+        "mapped to Import/Export file interchange (MGT/MCT, DXF, CSV/TSV, IFC); partial: no live connection or IPC to other software",
+        "映射到 Import/Export 文件交换（MGT/MCT、DXF、CSV/TSV、IFC）；partial：无与其他软件的实时连接/IPC",
+    ),
+    (
+        "deferred / not planned (yan decision 2026-12-25): no plug-in infrastructure; extension is via templates and the MCT/AI command schema (preview-confirm, one undo step), never in-process native DLL plug-ins; kept as a placeholder so the ribbon shape matches Civil NX",
+        "延期/不做（yan 2026-12-25 决定）：无插件基础设施；扩展走模板与 MCT/AI 命令 schema（预览确认、一步撤销），永不做进程内原生 DLL 插件；保留占位以与 Civil NX Ribbon 形状一致",
+    ),
+    (
+        "deferred / not planned (yan decision 2026-12-25): US response modification factor R belongs to the US seismic system and conflicts with the implemented GB 50011/GB 50010 basis; kept as a placeholder so the ribbon shape matches Civil NX",
+        "延期/不做（yan 2026-12-25 决定）：美式响应修正系数 R 属美式抗震体系，与已实现的 GB 50011/GB 50010 口径冲突；保留占位以与 Civil NX Ribbon 形状一致",
+    ),
+    (
+        "deferred / not planned (yan decision 2026-12-25): US strength reduction factor for RC belongs to the US system and conflicts with the implemented GB 50010 partial-factor basis (steel AISC phi / EC3 gamma are editable under Steel Design); kept as a placeholder so the ribbon shape matches Civil NX",
+        "延期/不做（yan 2026-12-25 决定）：美式混凝土强度折减系数属美式体系，与已实现的 GB 50010 分项系数口径冲突（钢结构 AISC φ/EC3 γ 在钢结构设计中可编辑）；保留占位以与 Civil NX Ribbon 形状一致",
+    ),
+    (
+        "deferred / not planned (yan decision 2026-12-25): clause source unverified (no sample or manual page); kept as a placeholder so the ribbon shape matches Civil NX",
+        "延期/不做（yan 2026-12-25 决定）：条文出处未核实（无样本/手册页）；保留占位以与 Civil NX Ribbon 形状一致",
+    ),
+    // X2 credibility fixes (pushover hinge wiring / capacity coefficients / dead TD flag).
+    (
+        "Displacement-controlled lumped-hinge pushover: bilinear hinge backbone (θy, My) → (θu, Mu) at every member end (or only at the Nonlinear dialog's assigned hinges, see below), gravity preload, mass×height or uniform pattern, capacity curve + ATC-40 style performance point. Backbone and capacity-spectrum defaults are partial (no verified FEMA 356 table); frame members only.",
+        "位移控制集中铰推覆：双线性铰骨架 (θy, My) → (θu, Mu) 设于每个单元端（或仅设于非线性对话框指定的铰，见下），重力预载，质量×高度或均匀模式，能力曲线 + ATC-40 式性能点。骨架与能力谱默认值均为 partial（无经核实的 FEMA 356 表）；仅杆系单元。",
+    ),
+    (
+        "Use Nonlinear hinge assignments (selected members)",
+        "使用非线性铰指定（选定单元）",
+    ),
+    (
+        "When on and the Nonlinear dialog hinge assignment is 'Selected members', pushover hinges only at the assigned ends/axes with the Nonlinear backbone (the My/Mu/θy/θu above then do not apply). When off, every member end hinges and the assignment is ignored (warned in the result).",
+        "开启且非线性对话框铰指定为“选定单元”时，推覆仅在指定的端/轴设铰并采用非线性骨架（上方 My/Mu/θy/θu 不适用）。关闭时每个单元端都设铰、指定被忽略（结果中警告）。",
+    ),
+    (
+        "Capacity Γ·φ_roof (partial, default 1.3)",
+        "能力谱 Γ·φ_roof（partial，默认 1.3）",
+    ),
+    (
+        "Capacity α (partial, default 0.8)",
+        "能力谱 α（partial，默认 0.8）",
+    ),
+    ("Reset capacity coefficients", "重置能力谱系数"),
+    (
+        "Pushover also uses this assignment (selected members + the backbone above) unless 'Use Nonlinear hinge assignments' is turned off in the Pushover dialog.",
+        "推覆也使用此指定（选定单元 + 上方骨架），除非在推覆对话框中关闭“使用非线性铰指定”。",
+    ),
+    (
+        "This material carries a legacy Time Dependent Material placeholder that was never used by the solver; it is ignored and will not be saved. Define creep/shrinkage in the construction-stage Time Dependent Material instead.",
+        "该材料带有旧版“时间依存材料”占位标志，求解器从未使用；现已忽略且不会保存。徐变/收缩请在施工阶段的“时间依存材料”中定义。",
+    ),
+    ("Pushover Deformations", "Pushover 变形图"),
+    (
+        "SRSS / CQC, X/Y/Z factors with SRSS or 100/30/30 direction combination; absolute results; in load combinations as ±|R| (max / min results); X2: plate (8 resultants) and solid stress/strain combined by the same SRSS/CQC rule, von Mises / principal recomputed from combined absolute components (conservative convention, partial); no accidental eccentricity / sign restore",
+        "SRSS / CQC，X/Y/Z 系数按 SRSS 或 100/30/30 方向组合；结果为绝对值；荷载组合中按 ±|R|（最大值/最小值结果）；X2：板（8 个内力分量）与实体应力/应变按同一 SRSS/CQC 规则组合，von Mises/主应力由组合后绝对值分量重算（偏保守口径，partial）；无偶然偏心/符号恢复",
+    ),
+    (
+        "Steel / Concrete DB (GB 50017, JTG 3362 verified, EN 1993 / 1992, ASTM) + User; no SRC / plastic data / other national codes; X2 removed the dead Time Dependent placeholder (old field still loads, never saved — real TD material lives under Time Dependent Material)",
+        "钢/混凝土数据库（GB 50017、JTG 3362 已核实、EN 1993/1992、ASTM）+ 自定义；无 SRC/塑性数据/其他国家规范；X2 删除了从未生效的时间依存占位标志（旧字段仍可读入、不再保存——真正的徐变/收缩材料在时间依存材料中定义）",
+    ),
+    (
+        "X2 batch transform e'=s·e+o, x'=x+Δ, all-or-nothing validation, one undo; Civil NX semantics unverified (partial)",
+        "X2 批量变换 e'=s·e+o、x'=x+Δ，整批校验、一步撤销；Civil NX 语义未核实（partial）",
+    ),
+    (
+        "X2: editable load-fraction points, Reset, one undo; applied by a synchronous repeated sub-run (≤200 steps) — the background Pushover job ignores it; Civil NX semantics unverified (partial)",
+        "X2：可编辑荷载比例点，Reset，一步撤销；由同步重复子运行应用（≤200 步）——后台 Pushover 作业不读它；Civil NX 语义未核实（partial）",
+    ),
+    (
+        "X2: moving-load cases only; critical arrangement re-traced, every row read from that one result (never splices envelope extremes); no combination / construction-stage concurrency (partial)",
+        "X2：仅移动荷载工况；重追临界布置，每行都取自同一结果（从不拼接包络极值）；无组合/施工阶段并发（partial）",
+    ),
+    (
+        "X2: moving-load cases only; critical arrangement re-traced, no envelope splicing; no combination / construction-stage concurrency (partial)",
+        "X2：仅移动荷载工况；重追临界布置，不拼接包络；无组合/施工阶段并发（partial）",
+    ),
+    (
+        "X2: one member force component along a girder line (wizard metadata or selected nodes), table + CSV, local axes; no PSC / tendon stress diagram (partial)",
+        "X2：沿主梁线的一个构件内力分量（向导元数据或选中节点），表格 + CSV，局部坐标；无 PSC/钢束应力图（partial）",
+    ),
+    (
+        "X2: one table over all design modules; every module keeps its partial flag, no verified pass (partial)",
+        "X2：一个表汇总全部设计模块；每模块保留 partial 标志，无已核实通过（partial）",
+    ),
+    (
+        "X2: peaks with times and base shear for the current linear / nonlinear run, hidden when outdated; no member-force histories (partial)",
+        "X2：当前线性/非线性运行的峰值及时刻与基底剪力，过期隐藏；无构件内力时程（partial）",
+    ),
+    (
+        "X2: per structure group scale or constant φ override (0–10), validated at Apply; no per-element / per-stage table (partial)",
+        "X2：按结构组缩放或常数 φ 覆盖（0–10），Apply 时校验；无逐单元/逐阶段表（partial）",
+    ),
+    (
+        "X2: per-element maxima over Gauss–Lobatto integration points incl. member ends (curvature, moment, axial at max curvature, yielded/total fibres); no per-fibre stress/strain (partial)",
+        "X2：逐单元在 Gauss–Lobatto 积分点（含杆端）上的最大值（曲率、弯矩、最大曲率处轴力、屈服/总纤维数）；无逐纤维应力/应变（partial）",
+    ),
+    (
+        "X2: per-mode signed + combined rows; combined values are all absolute (signs/equilibrium do not apply); nodal only, no per-mode member/plate table (partial)",
+        "X2：逐振型带符号行 + 组合行；组合值全为绝对值（符号/平衡不成立）；仅节点，无逐振型构件/板表（partial）",
+    ),
+    (
+        "X2: pushover / nonlinear global and per-member backbones with jumps to their dialogs; backbone defaults unverified (partial)",
+        "X2：pushover/非线性全局与逐构件骨架，含跳转到各自对话框；骨架默认值未核实（partial）",
+    ),
+    (
+        "X2: read-only overview of every control block with jumps to the owning dialogs and Run (partial)",
+        "X2：全部控制块的只读总览，含跳转到所属对话框与运行（partial）",
+    ),
+    (
+        "X2: section forces along one member at editable stations (default 11, Reset), min/max with location, CSV; no stress recovery (partial)",
+        "X2：一根构件在可编辑站点（默认 11，Reset）上的截面内力，最值及位置，CSV；无应力恢复（partial）",
+    ),
+    (
+        "X2: section list with member usage and A/Iy/Iz/J/depth/width + CSV; module parameters stay in their own dialogs (partial)",
+        "X2：截面清单含构件使用情况与 A/Iy/Iz/J/高度/宽度 + CSV；模块参数留在各自对话框（partial）",
+    ),
+    (
+        "X2: serial run of every configured module, unconfigured listed not dropped, per-module partial kept, no overall verdict, outdated flagged by revision (partial)",
+        "X2：串行运行每个已配置模块，未配置的列出不丢弃，逐模块保留 partial，无总体结论，按 revision 标过期（partial）",
+    ),
+    (
+        "X2: stored member end forces / plate centroid+nodal resultants / solid centroid+nodal stresses; envelope, moving and RS combined plate/solid states not listed; no Gauss-point dump (partial)",
+        "X2：已存的构件杆端力/板形心+节点内力/实体形心+节点应力；包络、移动与反应谱组合的板/实体状态不列；无 Gauss 点导出（partial）",
+    ),
+    (
+        "X2: stored step displacements — step slider, table, drift profile, all-steps CSV; viewport playback via Deformation Animation (partial)",
+        "X2：已存的逐步位移——步滑杆、表格、层间位移剖面、全步 CSV；视口回放经变形动画（partial）",
+    ),
+    (
+        "analysis round: Newmark-β / modal / nonlinear direct (F4), synthetic or imported record, plot + CSV (partial: frame only); X2: Rayleigh anchoring failure warns (dialog, summary, CSV header) instead of silently using zero damping; results revision-checked, outdated hidden and export blocked",
+        "分析轮：Newmark-β/振型/非线性直接积分（F4），合成或导入地震记录，绘图 + CSV（partial：仅框架）；X2：Rayleigh 锚定失败明确警告（对话框、摘要、CSV 表头），不再静默零阻尼；结果按 revision 校验，过期隐藏且禁止导出",
+    ),
+    (
+        "bilinear backbone My/Mu/θy/θu editable, partial defaults, no FEMA 356 table; X2 capacity-spectrum Γ·φ_roof / α GUI-editable (default 1.3 / 0.8, ATC-40 typical, partial, Reset) and echoed in dialog, summary and CSV header; F2 fibre-element pushover option (section from Fibre Section dialog)",
+        "双线性骨架 My/Mu/θy/θu 可编辑，partial 默认值，无 FEMA 356 表；X2 能力谱 Γ·φ_roof / α 可在 GUI 编辑（默认 1.3 / 0.8，ATC-40 典型值，partial，Reset），并在对话框、摘要与 CSV 表头显示；F2 纤维单元 pushover 选项（截面来自纤维截面对话框）",
+    ),
+    (
+        "construction stage and group tables; no time loads table; creep coefficient editable via Creep Coefficient for Construction Stage (X2)",
+        "施工阶段与组表格；无时间荷载表；徐变系数可经施工阶段徐变系数编辑（X2）",
+    ),
+    (
+        "displacement-controlled lumped-hinge Newton, capacity curve, hinge sequence, ATC-40 style performance point (partial; Γ·φ_roof / α editable, X2), hinge-assignment problems reported as explicit warnings",
+        "位移控制集中铰 Newton、能力曲线、铰序、ATC-40 式性能点（partial；Γ·φ_roof / α 可编辑，X2），铰指定问题以明确警告报告",
+    ),
+    (
+        "hinge assignment (all member ends, or selected member/end/axis with My override) in the Nonlinear dialog; X2: selected-member assignments now reach pushover (Nonlinear backbone My/θy/θu + per-hinge My override, switch in the Pushover dialog, off/fibre/pinned/duplicate cases warn explicitly); residual ratio and hysteresis ignored by pushover (partial)",
+        "非线性对话框中的铰指定（全部杆端，或选定构件/端/轴带 My 覆盖）；X2：选定构件指定现已进入 pushover（非线性骨架 My/θy/θu + 单铰 My 覆盖，Pushover 对话框开关，关闭/纤维/铰接端/重复均明确警告）；残余比与滞回 pushover 不读（partial）",
+    ),
+    (
+        "internal post-tension strand: Ap, duct (Table 6.2.2 μ/κ), anchor (Table 6.2.3 slip), relaxation, σl6 and σl4 constants — all editable; no pretension / bars; external duct (μ/κ rows ≥5) warns in the Tendon Property UI and stage warnings that it is computed as internal — bonded μ, σcon limit 0.75, no deviators (partial)",
+        "体内后张钢绞线：Ap、孔道（表 6.2.2 μ/κ）、锚具（表 6.2.3 回缩）、松弛、σl6 与 σl4 常量——均可编辑；无先张/钢筋；体外孔道（μ/κ 行 ≥5）在钢束特性界面与阶段警告中明示按体内束计算——粘结 μ、σcon 限值 0.75、无转向块（partial）",
+    ),
+    (
+        "re-homed (X2): M-φ preview in the Fibre Section dialog",
+        "归位（X2）：纤维截面对话框中的 M-φ 预览",
+    ),
+    (
+        "re-homed (X2): hinge / fibre control data lives in the Nonlinear dialog; no separate inelastic-result output selector",
+        "归位（X2）：铰/纤维控制数据在非线性对话框中；无单独的非弹性结果输出选择器",
+    ),
+    (
+        "reaction / displacement / beam force tables for every case, combination (max / min with RS / moving terms), RS and moving-load case (max / min) + eigenvalue (with Sturm check), participation mass, buckling, influence line and tracer tables; plate / solid / beam section stress tables via the sub-entries and the Results CSV export; per-column filter, header sort, column visibility/order and filtered CSV/TSV export on every table; concurrent reaction / joint force tables for moving-load cases via the X2 concurrent groups (partial)",
+        "每个工况、组合（最大值/最小值，含反应谱/移动项）、反应谱与移动荷载工况（最大值/最小值）的反力/位移/梁内力表 + 特征值（带 Sturm 校验）、参与质量、屈曲、影响线与追踪表；板/实体/梁截面应力表经子条目与结果 CSV 导出；每表逐列过滤、表头排序、列显隐/顺序与过滤后 CSV/TSV 导出；移动荷载工况的并发反力/节点力表经 X2 并发组（partial）",
+    ),
 ];

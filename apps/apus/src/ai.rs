@@ -4109,10 +4109,10 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
         }
         AiCommand::CreateTemplate { .. } => validate_create_template(cmd),
         AiCommand::RunAnalysis { kind } => match kind.as_deref() {
-            None | Some("static") | Some("nonlinear") => Ok(()),
+            None | Some("static") | Some("nonlinear") | Some("pushover") => Ok(()),
             Some(other) => Err(trf!(
-                "unknown run_analysis kind \"{other}\" (static/nonlinear)",
-                "未知 run_analysis 类型“{other}”（static/nonlinear）"
+                "unknown run_analysis kind \"{other}\" (static/nonlinear/pushover)",
+                "未知 run_analysis 类型“{other}”（static/nonlinear/pushover）"
             )),
         },
         AiCommand::CreateSection { name, shape, .. } => {
@@ -6624,6 +6624,11 @@ pub fn apply_batch_with_mesh(
                 run_analysis = Some(kind.to_string());
                 lines.push(if kind == "nonlinear" {
                     tr("Run nonlinear analysis").to_string()
+                } else if kind == "pushover" {
+                    trf!(
+                        "Run pushover analysis (saved Pushover settings, uniform steps)",
+                        "运行推覆分析（使用已保存的推覆设置，均匀步）"
+                    )
                 } else {
                     tr("Run analysis").to_string()
                 });
@@ -9659,7 +9664,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - import_table {{template: \"nodes\"|\"elements\", text: CSV/TSV table text, unit_scale? (default 1, 0.001 = mm), on_error?: \"abort\" (default) | \"skip\"}} (nodes columns id?,x,y,z; elements columns id?,i,j,section?,material?,type? beam|column|truss; ids are model numbers, section/material by existing library name; DXF/IFC file import is GUI-only)\n\
 - import_mgt {{text: MGT/MCT text, mode?: \"merge\" (default, renumbered append incl. boundary data) | \"replace\" (explicit only, discards current model)}} (text only, no file path; preview shows counts + coverage/warnings; *APUS-* extension sections and FRAME-RLS spring values are partial-labelled — relay that)\n\
 - export_mgt {{}} (auto-run query: MGT export section/record counts, byte size and not-carried warnings only; never returns file text or writes a file)\n\
-- run_analysis {{kind?: \"static\" (default full analysis incl. modal/buckling/p_delta/stages when configured) | \"nonlinear\"}}\n\
+- run_analysis {{kind?: \"static\" (default full analysis incl. modal/buckling/p_delta/stages when configured) | \"nonlinear\" | \"pushover\" (runs the saved Pushover settings in the background, uniform steps; read the capacity curve in Pushover Text)}}\n\
 - query_results {{kind: \"displacements\"|\"reactions\"|\"forces\"|\"design_ratios\"|\"digest\", ids?, top_n?}} (digest = structured summary with NG list)\n\
 - create_structure_group {{name, elements: [ids/refs]}}, create_boundary_group {{name, nodes: [ids/refs]}}, create_load_group {{name, case_ids: [ids]}}\n\
 - change_group {{kind: \"boundary\"|\"load\", target: existing group name, nodes?: [ids/refs] (boundary), case_ids?: [ids] (load), add_only?: true}} (batch-reassign into the target group; default exclusive move out of every other same-kind group, add_only keeps memberships; preview lists construction stages referencing affected groups + post-move counts; Shrink/Transparency/Select Volume are view operations with no AI command)\n\
@@ -10903,6 +10908,14 @@ mod tests {
         let (new_model, outcome) = apply_batch(&model, &batch).unwrap();
         assert!(outcome.changed);
         assert_eq!(outcome.run_analysis.as_deref(), Some("nonlinear"));
+        // X2: pushover run is a non-mutating auto op (like static /
+        // nonlinear); it runs the saved Pushover settings.
+        let push =
+            parse_batch_json(r#"{"commands":[{"op":"run_analysis","kind":"pushover"}]}"#).unwrap();
+        assert!(!push.commands[0].is_mutating());
+        let (_, push_out) = apply_batch(&model, &push).unwrap();
+        assert!(!push_out.changed);
+        assert_eq!(push_out.run_analysis.as_deref(), Some("pushover"));
         let a = &new_model.loads().analysis;
         assert_eq!(a.eigen.unwrap().n_modes, 6);
         assert_eq!(a.buckling.as_ref().unwrap().n_modes, 3);
@@ -10941,7 +10954,7 @@ mod tests {
             r#"{"commands":[{"op":"set_analysis","kind":"construction_stages","enabled":true}]}"#,
             r#"{"commands":[{"op":"create_combination","name":"X","terms":[{"case_id":9,"factor":1}]}]}"#,
             r#"{"commands":[{"op":"modify_combination","name":"nope","new_name":"Y"}]}"#,
-            r#"{"commands":[{"op":"run_analysis","kind":"pushover"}]}"#,
+            r#"{"commands":[{"op":"run_analysis","kind":"buckle"}]}"#,
         ] {
             let batch = parse_batch_json(bad).unwrap_or_else(|_| {
                 // Shape-level rejection is also a whole rejection.

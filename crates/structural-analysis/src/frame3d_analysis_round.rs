@@ -205,6 +205,10 @@ pub struct TimeHistoryResult {
     /// Peak |displacement| over all DOFs and steps, and its time.
     pub peak_disp: f64,
     pub peak_time: f64,
+    /// Run warnings filled by the caller layer (X2: e.g. Rayleigh
+    /// anchoring failure falling back to zero damping — the solver
+    /// itself leaves this empty).
+    pub warnings: Vec<String>,
 }
 
 fn check_options(opts: &TimeHistoryOptions, n_steps: usize) -> Result<(), FemError> {
@@ -740,12 +744,37 @@ pub struct HingeEvent {
     pub moment: f64,
 }
 
+/// One explicitly assigned pushover hinge (X2): only the listed
+/// member end / bending axis gets a hinge spring, with its own
+/// backbone.  See [`PushoverOptions::hinges`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PushoverHingeSpec {
+    /// Member index (model order).
+    pub member: usize,
+    /// 0 = i end, 1 = j end.
+    pub end: usize,
+    /// Local bending axis: 1 = y, 2 = z.
+    pub axis: usize,
+    /// Yield moment M_y (N·m), > 0.
+    pub my: f64,
+    /// Ultimate moment M_u (N·m); 0 = 1.1·M_y.
+    pub mu: f64,
+    /// Yield rotation θ_y (rad), > 0.
+    pub theta_y: f64,
+    /// Ultimate rotation θ_u (rad), ≥ θ_y.
+    pub theta_u: f64,
+}
+
 /// Pushover input.  `pattern` is the lateral nodal-force pattern (full
 /// vector); λ scales it.  `gravity` is a constant preload pattern.
-/// Hinges are rotational springs in series with every member end
-/// (both bending axes) with a bilinear backbone: elastic stiffness
-/// `M_y/θ_y`, yield at `(θ_y, M_y)`, hardening to `(θ_u, M_u)`, then
-/// perfectly plastic.  Defaults are labelled partial in the GUI — no
+/// Hinges are rotational springs in series with member ends with a
+/// bilinear backbone: elastic stiffness `M_y/θ_y`, yield at
+/// `(θ_y, M_y)`, hardening to `(θ_u, M_u)`, then perfectly plastic.
+/// By default (`hinges: None`) every unreleased member end gets a
+/// hinge on both bending axes with the global backbone below; with
+/// `hinges: Some(specs)` only the listed ends/axes get hinges, each
+/// with its own backbone (a listed hinge on a pinned end is skipped
+/// with a warning).  Defaults are labelled partial in the GUI — no
 /// FEMA 356 hinge table is verified here.
 #[derive(Debug, Clone)]
 pub struct PushoverOptions {
@@ -766,6 +795,13 @@ pub struct PushoverOptions {
     pub theta_u: f64,
     /// Displacement increments to the target.
     pub steps: usize,
+    /// Explicit hinge assignment (X2).  `None` = hinge at every
+    /// unreleased member end, both axes, global backbone.
+    /// `Some(specs)` = hinges only where listed (possibly none:
+    /// purely elastic pushover), per-hinge backbone; the global
+    /// `yield_moment` / `ultimate_moment` / `theta_*` and
+    /// `yield_moments` are then unused.
+    pub hinges: Option<Vec<PushoverHingeSpec>>,
 }
 
 impl Default for PushoverOptions {
@@ -781,12 +817,13 @@ impl Default for PushoverOptions {
             theta_y: 0.005,
             theta_u: 0.02,
             steps: 50,
+            hinges: None,
         }
     }
 }
 
 /// Pushover capacity curve and hinge sequence.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct PushoverResult {
     /// `(control displacement m, base shear N)` points.
     pub curve: Vec<[f64; 2]>,
@@ -804,6 +841,28 @@ pub struct PushoverResult {
     /// Final control displacement reached (m).
     pub final_disp: f64,
     pub warnings: Vec<String>,
+    /// Capacity-spectrum coefficients the caller used for the
+    /// Sd/Sa conversion (X2: GUI-editable, defaults Γ·φ = 1.3,
+    /// α = 0.8; carried here so dialogs/reports/CSV always show
+    /// the values actually used, never hard-coded invisibly).
+    pub capacity_gamma_phi: f64,
+    pub capacity_alpha: f64,
+}
+
+impl Default for PushoverResult {
+    fn default() -> Self {
+        Self {
+            curve: Vec::new(),
+            displacements: Vec::new(),
+            hinges: Vec::new(),
+            mechanism: false,
+            peak_shear: 0.0,
+            final_disp: 0.0,
+            warnings: Vec::new(),
+            capacity_gamma_phi: 1.3,
+            capacity_alpha: 0.8,
+        }
+    }
 }
 
 /// Dense Gaussian elimination with partial pivoting.
@@ -892,6 +951,8 @@ impl Hinge {
 ///
 /// # Errors
 /// Invalid options or a singular elastic tangent.
+// Negated comparisons below are deliberate NaN guards on user input.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<PushoverResult, FemError> {
     if opts.pattern.iter().all(|v| *v == 0.0) {
         return Err(FemError::InvalidInput(
@@ -903,10 +964,8 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
             "pushover control DOF out of range".into(),
         ));
     }
-    if !(opts.theta_y > 0.0) || !(opts.theta_u >= opts.theta_y) || opts.steps == 0 {
-        return Err(FemError::InvalidInput(
-            "pushover needs 0 < θy ≤ θu and steps ≥ 1".into(),
-        ));
+    if opts.steps == 0 {
+        return Err(FemError::InvalidInput("pushover needs steps ≥ 1".into()));
     }
     let yield_of = |mi: usize| -> f64 {
         opts.yield_moments
@@ -915,10 +974,44 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
             .filter(|v| *v > 0.0)
             .unwrap_or(opts.yield_moment)
     };
-    if !(yield_of(0) > 0.0) {
-        return Err(FemError::InvalidInput(
-            "pushover yield moment must be > 0".into(),
-        ));
+    if opts.hinges.is_none() {
+        if !(opts.theta_y > 0.0) || !(opts.theta_u >= opts.theta_y) {
+            return Err(FemError::InvalidInput("pushover needs 0 < θy ≤ θu".into()));
+        }
+        if !(yield_of(0) > 0.0) {
+            return Err(FemError::InvalidInput(
+                "pushover yield moment must be > 0".into(),
+            ));
+        }
+    } else if let Some(specs) = &opts.hinges {
+        // Explicit assignment: validate every spec up front so a bad
+        // entry errors instead of silently hinging everywhere (X2).
+        let mut seen: Vec<(usize, usize, usize)> = Vec::new();
+        for s in specs {
+            if s.member >= model.n_members() || s.end > 1 || !(1..=2).contains(&s.axis) {
+                return Err(FemError::InvalidInput(format!(
+                    "pushover hinge spec out of range: member {} end {} axis {} ({} members)",
+                    s.member,
+                    s.end,
+                    s.axis,
+                    model.n_members()
+                )));
+            }
+            if !(s.my > 0.0) || !(s.theta_y > 0.0) || !(s.theta_u >= s.theta_y) {
+                return Err(FemError::InvalidInput(format!(
+                    "pushover hinge spec member {} end {} axis {} needs My > 0 and 0 < θy ≤ θu",
+                    s.member, s.end, s.axis
+                )));
+            }
+            let key = (s.member, s.end, s.axis);
+            if seen.contains(&key) {
+                return Err(FemError::InvalidInput(format!(
+                    "duplicate pushover hinge spec: member {} end {} axis {}",
+                    s.member, s.end, s.axis
+                )));
+            }
+            seen.push(key);
+        }
     }
     let mut result = PushoverResult::default();
     if !model.shells.is_empty()
@@ -948,43 +1041,82 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
         );
     }
     let n_dof = model.n_dof();
-    // Hinges at every member end / bending axis not pinned.  A spring
-    // end still gets a hinge (series, warned above); only a pin
-    // carries no hinge moment.
+    // Hinge placement.  Default: every member end / bending axis not
+    // pinned.  Explicit (`opts.hinges`): only the listed ends/axes.
+    // A spring end still gets a hinge (series, warned above); only a
+    // pin carries no hinge moment (a listed hinge on a pin is
+    // skipped with a warning, never silently relocated).
     let mut hinges: Vec<Hinge> = Vec::new();
     let mut hinge_aug: Vec<[Option<usize>; 4]> = vec![[None; 4]; model.n_members()];
-    for (mi, m) in model.members.iter().enumerate() {
+    // (member, end, axis, my, mu, theta_y, theta_u) to place.
+    let mut placement: Vec<(usize, usize, usize, f64, f64, f64, f64)> = Vec::new();
+    match &opts.hinges {
+        None => {
+            for (mi, m) in model.members.iter().enumerate() {
+                let rel = m.releases().pin_array();
+                for end in 0..2 {
+                    for axis in 1..=2usize {
+                        if rel[end * 3 + axis] {
+                            continue;
+                        }
+                        let my = yield_of(mi);
+                        let mu = if opts.ultimate_moment > 0.0 {
+                            opts.ultimate_moment.max(my)
+                        } else {
+                            1.1 * my
+                        };
+                        placement.push((mi, end, axis, my, mu, opts.theta_y, opts.theta_u));
+                    }
+                }
+            }
+        }
+        Some(specs) => {
+            let mut skipped_pin = 0usize;
+            for s in specs {
+                let rel = model.members[s.member].releases().pin_array();
+                if rel[s.end * 3 + s.axis] {
+                    skipped_pin += 1;
+                    continue;
+                }
+                let mu = if s.mu > 0.0 {
+                    s.mu.max(s.my)
+                } else {
+                    1.1 * s.my
+                };
+                placement.push((s.member, s.end, s.axis, s.my, mu, s.theta_y, s.theta_u));
+            }
+            if skipped_pin > 0 {
+                result.warnings.push(format!(
+                    "{skipped_pin} assigned pushover hinge(s) on pinned (released) ends skipped — a pin carries no hinge moment"
+                ));
+            }
+            if placement.is_empty() {
+                result.warnings.push(
+                    "pushover has no assigned hinges — the capacity curve is purely elastic".into(),
+                );
+            }
+        }
+    }
+    for (mi, end, axis, my, mu, theta_y, theta_u) in placement {
+        let m = &model.members[mi];
         let pi = model.nodes[m.node_i].coords();
         let pj = model.nodes[m.node_j].coords();
         let axes = m.local_axes(pi, pj)?;
-        let rel = m.releases().pin_array();
-        for end in 0..2 {
-            for axis in 1..=2usize {
-                if rel[end * 3 + axis] {
-                    continue;
-                }
-                let aug = n_dof + hinges.len();
-                hinge_aug[mi][end * 2 + (axis - 1)] = Some(aug);
-                let my = yield_of(mi);
-                hinges.push(Hinge {
-                    member: mi,
-                    end,
-                    axis,
-                    node: if end == 0 { m.node_i } else { m.node_j },
-                    row: [axes.0, axes.1, axes.2][axis],
-                    aug,
-                    my,
-                    mu: if opts.ultimate_moment > 0.0 {
-                        opts.ultimate_moment.max(my)
-                    } else {
-                        1.1 * my
-                    },
-                    theta_y: opts.theta_y,
-                    theta_u: opts.theta_u,
-                    yielded: false,
-                });
-            }
-        }
+        let aug = n_dof + hinges.len();
+        hinge_aug[mi][end * 2 + (axis - 1)] = Some(aug);
+        hinges.push(Hinge {
+            member: mi,
+            end,
+            axis,
+            node: if end == 0 { m.node_i } else { m.node_j },
+            row: [axes.0, axes.1, axes.2][axis],
+            aug,
+            my,
+            mu,
+            theta_y,
+            theta_u,
+            yielded: false,
+        });
     }
     let n_aug = n_dof + hinges.len();
     if n_aug > MAX_DENSE_DOF {

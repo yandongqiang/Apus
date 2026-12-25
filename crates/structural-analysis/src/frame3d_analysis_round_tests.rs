@@ -237,6 +237,93 @@ fn pushover_portal_plastic_collapse() {
     }
 }
 
+/// X2: explicit hinge assignment reaches the pushover solver — only
+/// the listed ends hinge (here: column bases, both axes), the beam
+/// and column tops stay elastic, unlike the default all-ends mode.
+#[test]
+fn pushover_explicit_hinge_assignment() {
+    let mut model = FrameModel3D::new();
+    for (x, z) in [(0.0, 0.0), (6.0, 0.0), (0.0, 3.0), (6.0, 3.0)] {
+        model.add_node(x, 0.0, z).unwrap();
+    }
+    let col = section(2.0e11, 2.0e-4);
+    let beam = section(2.0e11, 2.0e-2);
+    model
+        .add_member(0, 2, col.clone(), [1.0, 0.0, 0.0])
+        .unwrap();
+    model.add_member(1, 3, col, [1.0, 0.0, 0.0]).unwrap();
+    model.add_member(2, 3, beam, [0.0, 0.0, 1.0]).unwrap();
+    model.fix_node(0).unwrap();
+    model.fix_node(1).unwrap();
+    let my = 1.0e5;
+    let mut pattern = vec![0.0; model.n_dof()];
+    pattern[12] = 0.5;
+    pattern[18] = 0.5;
+    let spec = |member: usize, end: usize, axis: usize| PushoverHingeSpec {
+        member,
+        end,
+        axis,
+        my,
+        mu: my,
+        theta_y: 0.002,
+        theta_u: 0.05,
+    };
+    let base = PushoverOptions {
+        pattern: pattern.clone(),
+        control_dof: 12,
+        target_disp: 0.15,
+        yield_moment: my,
+        ultimate_moment: my,
+        theta_y: 0.002,
+        theta_u: 0.05,
+        steps: 60,
+        ..Default::default()
+    };
+    // Explicit: column bases only.
+    let mut opts = base.clone();
+    opts.hinges = Some(vec![
+        spec(0, 0, 1),
+        spec(0, 0, 2),
+        spec(1, 0, 1),
+        spec(1, 0, 2),
+    ]);
+    let r = pushover(&model, &opts).unwrap();
+    assert!(!r.hinges.is_empty(), "assigned hinges must form");
+    assert!(
+        r.hinges.iter().all(|h| h.member <= 1 && h.end == 0),
+        "hinges outside the assignment: {:?}",
+        r.hinges
+            .iter()
+            .map(|h| (h.member, h.end, h.axis))
+            .collect::<Vec<_>>()
+    );
+    // No sway mechanism without top hinges: shear keeps rising past
+    // the all-ends collapse load 4·My/h.
+    assert!(
+        r.peak_shear > 4.0 * my / 3.0,
+        "peak {} should exceed all-ends collapse {}",
+        r.peak_shear,
+        4.0 * my / 3.0
+    );
+    // Empty assignment: purely elastic, warned, no hinges.
+    let mut opts = base.clone();
+    opts.hinges = Some(Vec::new());
+    let r = pushover(&model, &opts).unwrap();
+    assert!(r.hinges.is_empty());
+    assert!(
+        r.warnings.iter().any(|w| w.contains("purely elastic")),
+        "warnings {:?}",
+        r.warnings
+    );
+    // Bad specs error instead of falling back to all-ends.
+    let mut opts = base.clone();
+    opts.hinges = Some(vec![spec(9, 0, 1)]);
+    assert!(pushover(&model, &opts).is_err());
+    let mut opts = base;
+    opts.hinges = Some(vec![spec(0, 0, 1), spec(0, 0, 1)]);
+    assert!(pushover(&model, &opts).is_err());
+}
+
 #[test]
 fn capacity_spectrum_and_performance_point() {
     let curve = vec![[0.0, 0.0], [0.1, 1000.0], [0.3, 1200.0]];

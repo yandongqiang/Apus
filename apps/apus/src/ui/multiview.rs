@@ -45,6 +45,8 @@ use structural_analysis::FrameAnalysisResult3D;
 
 use crate::ViewportApp;
 
+#[cfg(test)]
+use apus::multiview::MIN_VIEW;
 use apus::multiview::{SPLITTER, clamp_frac};
 pub use apus::multiview::{SavedMultiView, SavedView, SplitNode, ViewLayout};
 
@@ -789,7 +791,6 @@ fn splitter(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apus::multiview::MIN_VIEW;
 
     fn rect(w: f32, h: f32) -> egui::Rect {
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))
@@ -1000,9 +1001,9 @@ mod tests {
         app.apply_workspace_preset(4);
         assert_eq!(app.view_count(), 2);
         assert!(app.view_prefs.camera_link && app.view_prefs.legend_link);
-        // No analysis result yet: the preset must not force a result
-        // mode onto the second viewport (Deformed only once results exist).
-        assert_ne!(app.views[1].display.mode, ResultViewMode::Deformed);
+        // GUI fixes (2383c31): no analysis result yet, so the
+        // second view stays on Model instead of an empty Deformed.
+        assert_eq!(app.views[1].display.mode, ResultViewMode::Model);
         app.apply_workspace_preset(1);
         assert_eq!(app.view_count(), 1);
         assert_eq!(app.display.mode, ResultViewMode::Model);

@@ -686,6 +686,12 @@ impl ViewportApp {
                     self.analysis_round.request =
                         Some(super::nx::analysis::AnalysisRequest::Nonlinear);
                     self.start_job(super::jobs::JobKind::AnalysisRound);
+                } else if kind == "pushover" {
+                    // X2: same background job as the Pushover dialog's
+                    // Run button (saved settings; result revision-tagged).
+                    self.analysis_round.request =
+                        Some(super::nx::analysis::AnalysisRequest::Pushover);
+                    self.start_job(super::jobs::JobKind::AnalysisRound);
                 } else {
                     self.start_job(super::jobs::JobKind::Analysis);
                 }

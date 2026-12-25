@@ -615,6 +615,13 @@ pub struct LoadsData {
         skip_serializing_if = "crate::isolation::IsolationData::is_default"
     )]
     pub isolation: crate::isolation::IsolationData,
+    /// X2: pushover increment function (cumulative step fractions;
+    /// Civil NX semantics unverified, partial).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::x2cheap::IncrementFunction::is_default"
+    )]
+    pub pushover_increment: crate::x2cheap::IncrementFunction,
 }
 
 impl LoadsData {
@@ -694,6 +701,14 @@ impl LoadsData {
         for line in &mut self.bridge.girder_lines {
             line.retain(|x| *x != n);
         }
+        self.moving
+            .concurrent_groups
+            .retain(|g| !(g.kind == 0 && g.governing_id == n));
+        for g in &mut self.moving.concurrent_groups {
+            if g.kind == 0 {
+                g.entity_ids.retain(|x| *x != n);
+            }
+        }
         self.precamber.rows.retain(|r| r.node != n);
         self.precamber.applied.retain(|(x, _)| *x != n);
     }
@@ -723,6 +738,14 @@ impl LoadsData {
         self.storey.remove_member(m);
         self.cable.remove_member(m);
         self.moving.remove_member(m);
+        self.moving
+            .concurrent_groups
+            .retain(|g| !(g.kind == 1 && g.governing_id == m));
+        for g in &mut self.moving.concurrent_groups {
+            if g.kind == 1 {
+                g.entity_ids.retain(|x| *x != m);
+            }
+        }
         self.trapezoids.retain(|l| l.member != m);
         self.element_temps.retain(|l| l.member != m);
         self.gradients.retain(|l| l.member != m);
@@ -936,6 +959,29 @@ impl LoadsData {
         }
         self.analysis.validate(cases)?;
         self.moving.validate(members)?;
+        self.pushover_increment.validate()?;
+        for g in &self.moving.concurrent_groups {
+            g.validate()?;
+            if self.moving.case(g.moving_case).is_none() {
+                return Err(trf!(
+                    "concurrent group '{}': moving load case #{} does not exist",
+                    "并发组“{}”：移动荷载工况 #{} 不存在",
+                    g.name,
+                    g.moving_case
+                ));
+            }
+            if g.kind == 0 {
+                node(g.governing_id)?;
+                for id in &g.entity_ids {
+                    node(*id)?;
+                }
+            } else {
+                member(g.governing_id)?;
+                for id in &g.entity_ids {
+                    member(*id)?;
+                }
+            }
+        }
         for c in &self.combos {
             for t in &c.dyn_terms {
                 if !t.factor.is_finite() {

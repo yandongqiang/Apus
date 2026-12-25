@@ -518,3 +518,179 @@ fn modal_performance_space_frame() {
     );
     assert!(st.passed());
 }
+
+/// X2 regression: response-spectrum shell (and solid) stresses must be
+/// modal-combined like displacements/forces, not left at mode 1.
+/// Cantilever plate (fixed at x = 0), vertical excitation, several
+/// modes: the combined centroid Mx of a root element equals the SRSS
+/// of the per-mode values and differs from the mode-1 value.
+#[test]
+fn response_spectrum_combines_shell_stresses() {
+    use structural_analysis::{ShellElement3D, ShellFormulation};
+    let mut m = FrameModel3D::new();
+    // 3 x 2 grid of nodes over [0, 2] x [0, 1], plate in the X-Y plane.
+    let mut g = [[0usize; 3]; 4];
+    for i in 0..4 {
+        for j in 0..3 {
+            g[i][j] = m
+                .add_node(i as f64 * 2.0 / 3.0, j as f64 * 0.5, 0.0)
+                .unwrap();
+        }
+    }
+    for j in 0..3 {
+        m.fix_node(g[0][j]).unwrap();
+    }
+    for i in 0..3 {
+        for j in 0..2 {
+            let sh = ShellElement3D::quad(
+                [g[i][j], g[i + 1][j], g[i + 1][j + 1], g[i][j + 1]],
+                0.05,
+                E,
+                0.3,
+                7850.0,
+                ShellFormulation::Thick,
+            )
+            .unwrap()
+            .with_local_x([1.0, 0.0, 0.0])
+            .unwrap();
+            m.add_shell(sh).unwrap();
+        }
+    }
+    let mi = MassInput {
+        density_mass_factor: 1.0,
+        member_line_mass: Vec::new(),
+        consistent: true,
+        directions: [true; 3],
+        nodal: Vec::new(),
+    };
+    let modal = modal_analysis(&m, &mi, 6, EigenOptions::default()).unwrap();
+    assert!(modal.omega.len() >= 3, "modes {}", modal.omega.len());
+    // Rising spectrum so higher modes contribute measurably (with a
+    // flat spectrum the root Mx is mode-1 dominated to ~0.04 %).
+    let sa: Vec<f64> = (0..modal.omega.len())
+        .map(|i| 2.0 * (i as f64 + 1.0).powi(2))
+        .collect();
+    let solver = FrameSolver3D::from_model(&m).unwrap();
+    for rule in [ModalCombination::Srss, ModalCombination::Cqc] {
+        let (res, per) =
+            response_spectrum(&solver, &modal, &sa, [0.0, 0.0, 1.0], 0.05, rule).unwrap();
+        assert_eq!(res.shell_results.len(), 6);
+        // Root element centroid Mx / top-face sx: combined == rule
+        // combination of the per-mode resultants, != mode 1 alone.
+        let mx_modes: Vec<f64> = per
+            .iter()
+            .map(|r| r.shell_results[0].at_centroid.resultants.mx)
+            .collect();
+        let expect = combine_modal_values(&mx_modes, &modal.omega, 0.05, rule);
+        let got = res.shell_results[0].at_centroid.resultants.mx;
+        assert!(expect > 0.0, "{rule:?} per-mode Mx {mx_modes:?}");
+        assert!(
+            rel(got, expect) < 1e-12,
+            "{rule:?} combined Mx {got} vs {expect} (mode1 {})",
+            mx_modes[0]
+        );
+        assert!(
+            rel(got, mx_modes[0].abs()) > 1e-3,
+            "{rule:?} combined Mx {got} still equals mode 1 {}",
+            mx_modes[0]
+        );
+        // Face stress recomputed from combined resultants: sx_top is
+        // membrane + bending of the combined Nx/Mx (t = 0.05).
+        let c = &res.shell_results[0].at_centroid;
+        let sx = c.resultants.nx / 0.05 + 6.0 * c.resultants.mx / 0.05_f64.powi(2);
+        assert!(rel(c.top.sx, sx) < 1e-9, "sx_top {} vs {sx}", c.top.sx);
+        // Nodal values combined too.
+        let node_modes: Vec<f64> = per
+            .iter()
+            .map(|r| r.shell_results[0].at_nodes[1].resultants.mx)
+            .collect();
+        let expect_n = combine_modal_values(&node_modes, &modal.omega, 0.05, rule);
+        assert!(rel(res.shell_results[0].at_nodes[1].resultants.mx, expect_n) < 1e-12);
+    }
+}
+
+/// X2 regression, solid side: combined solid stress components equal
+/// the SRSS of the per-mode components (cantilever hex8 block).
+#[test]
+fn response_spectrum_combines_solid_stresses() {
+    use structural_analysis::SolidElement3D;
+    let mut m = FrameModel3D::new();
+    // Two hex8 blocks along X: nodes at x = 0, 1, 2 (y, z in {0, 0.5}).
+    let mut g = [[0usize; 4]; 3];
+    for (i, x) in [0.0, 1.0, 2.0].iter().enumerate() {
+        for (j, (y, z)) in [(0.0, 0.0), (0.5, 0.0), (0.5, 0.5), (0.0, 0.5)]
+            .iter()
+            .enumerate()
+        {
+            g[i][j] = m.add_node(*x, *y, *z).unwrap();
+        }
+    }
+    for j in 0..4 {
+        m.fix_node(g[0][j]).unwrap();
+    }
+    for i in 0..2 {
+        // hex8 node order: bottom face then top face (see solid.rs);
+        // g rows are (y,z) corners, so reorder to (x,y) faces per z.
+        let nodes = [
+            g[i][0],
+            g[i + 1][0],
+            g[i + 1][1],
+            g[i][1],
+            g[i][3],
+            g[i + 1][3],
+            g[i + 1][2],
+            g[i][2],
+        ];
+        m.add_solid(SolidElement3D::hex8(nodes, E, 0.3, 7850.0).unwrap())
+            .unwrap();
+    }
+    let mi = MassInput {
+        density_mass_factor: 1.0,
+        member_line_mass: Vec::new(),
+        consistent: true,
+        directions: [true; 3],
+        nodal: Vec::new(),
+    };
+    let modal = modal_analysis(&m, &mi, 6, EigenOptions::default()).unwrap();
+    assert!(modal.omega.len() >= 2, "modes {}", modal.omega.len());
+    let sa: Vec<f64> = (0..modal.omega.len())
+        .map(|i| 2.0 * (i as f64 + 1.0).powi(2))
+        .collect();
+    let solver = FrameSolver3D::from_model(&m).unwrap();
+    let (res, per) = response_spectrum(
+        &solver,
+        &modal,
+        &sa,
+        [0.0, 0.0, 1.0],
+        0.05,
+        ModalCombination::Srss,
+    )
+    .unwrap();
+    assert_eq!(res.solid_results.len(), 2);
+    for k in 0..6 {
+        let modes: Vec<f64> = per
+            .iter()
+            .map(|r| r.solid_results[0].at_centroid.stress[k])
+            .collect();
+        let expect = combine_modal_values(&modes, &modal.omega, 0.05, ModalCombination::Srss);
+        let got = res.solid_results[0].at_centroid.stress[k];
+        assert!(
+            (got - expect).abs() <= 1e-9 * expect.abs().max(1.0),
+            "stress[{k}] combined {got} vs SRSS {expect} (modes {modes:?})"
+        );
+    }
+    // The bending stress really is multi-mode (not mode 1 alone).
+    let sxx1 = per[0].solid_results[0].at_centroid.stress[0].abs();
+    let sxx = res.solid_results[0].at_centroid.stress[0];
+    assert!(
+        sxx > 0.0 && rel(sxx, sxx1) > 1e-3,
+        "sxx {sxx} vs mode1 {sxx1}"
+    );
+    // von Mises recomputed from the combined stress state.
+    let c = &res.solid_results[0].at_centroid;
+    let [sx, sy, sz, txy, tyz, tzx] = c.stress;
+    let vm = (0.5 * ((sx - sy).powi(2) + (sy - sz).powi(2) + (sz - sx).powi(2))
+        + 3.0 * (txy * txy + tyz * tyz + tzx * tzx))
+        .sqrt();
+    assert!(rel(c.von_mises, vm) < 1e-12);
+}

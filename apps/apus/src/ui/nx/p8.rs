@@ -1289,6 +1289,12 @@ fn tendon_property_ui(ui: &mut egui::Ui, d: &mut CsDraft) {
             t.slip_end = t.table_slip();
         }
     });
+    // X2: external duct rows exist in Table 6.2.2, but the tendon is
+    // computed as internal — say so where the choice is made (the
+    // same warning rides the construction-stage result).
+    if let Some(w) = t.external_duct_warning() {
+        ui.colored_label(ui.visuals().warn_fg_color, w);
+    }
     let ft = t.table_friction();
     let ts = t.table_slip();
     egui::Grid::new("p8_tp")

@@ -531,7 +531,11 @@ impl ViewportApp {
                     }
                     Output::AnalysisRound(o) => {
                         self.messages.push(AppMessage::info(o.summary()));
-                        self.analysis_round.output = Some((job.revision, *o));
+                        // X2: per-type slot keyed by revision —
+                        // running one analysis no longer overwrites
+                        // another type's result, and consumers hide
+                        // it once the model revision moves on.
+                        self.analysis_round.store_output(job.revision, *o);
                     }
                     Output::Connections(r) => {
                         let n = r.n_ng();

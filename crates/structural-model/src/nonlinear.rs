@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use structural_analysis::{
     ConcreteParams, ControlMode, DeviceKind, DeviceLink, EigenOptions, FibreAssignment,
     FibreGeometry, FibreSection, FibreShape, FrameModel3D, FrameSolver3D, GapKind, GapLink,
-    HingeAssignment, HingeBackbone, HingeState, HysteresisModel, HysteresisParams,
+    HingeAssignment, HingeBackbone, HingeState, HysteresisModel, HysteresisParams, MassInput,
     NonlinearOptions, NonlinearThOptions, NonlinearThResult, SteelModel, SteelParams, ThExcitation,
     generate_section, hysteresis_loop, modal_analysis_with, moment_curvature, nonlinear_frame,
     nonlinear_stages, nonlinear_time_history, pm_interaction, rayleigh_from_freqs,
@@ -380,7 +380,7 @@ impl NonlinearSettings {
     }
 
     /// Backbone for a hinge whose M_y is `my_knm` (kN·m).
-    fn backbone(&self, my_knm: f64) -> HingeBackbone {
+    pub(crate) fn backbone(&self, my_knm: f64) -> HingeBackbone {
         let mu_knm = if self.mu_knm > 0.0 {
             // Scale the entered M_u with the M_y override ratio.
             self.mu_knm * my_knm / self.my_knm.max(1e-12)
@@ -1189,6 +1189,46 @@ impl NonlinearThOutput {
     }
 }
 
+/// Rayleigh coefficients anchored at modes 1–2 for damping ratio
+/// `zeta`, with an explicit warning when anchoring is not possible
+/// (X2: this used to fall back to zero damping silently).  Returns
+/// `([alpha, beta], warning)`.  With `zeta == 0` zero damping is
+/// what the user asked for, so no warning.  A single available mode
+/// anchors both coefficients at that frequency and says so.
+pub(crate) fn rayleigh_anchored(
+    solver: &FrameSolver3D,
+    mass: &MassInput,
+    zeta: f64,
+) -> ([f64; 2], Option<String>) {
+    if zeta == 0.0 {
+        return ([0.0, 0.0], None);
+    }
+    match modal_analysis_with(solver, mass, 2, EigenOptions::default()) {
+        Ok(m) if m.omega.len() >= 2 => (rayleigh_from_freqs(zeta, m.omega[0], m.omega[1]), None),
+        Ok(m) if m.omega.len() == 1 => (
+            rayleigh_from_freqs(zeta, m.omega[0], m.omega[0]),
+            Some(trf!(
+                "Rayleigh damping anchored at the only available mode (ζ = {zeta:.3}); modes away from it are damped differently",
+                "Rayleigh 阻尼仅以唯一可用振型锚定（ζ = {zeta:.3}）；远离该振型的模态阻尼与之不同"
+            )),
+        ),
+        Ok(_) => (
+            [0.0, 0.0],
+            Some(trf!(
+                "Rayleigh damping anchoring failed: no modes found (check masses) — running with ZERO damping although ζ = {zeta:.3} was requested",
+                "Rayleigh 阻尼锚定失败：未找到振型（请检查质量定义）——尽管指定了 ζ = {zeta:.3}，本次按零阻尼计算"
+            )),
+        ),
+        Err(e) => (
+            [0.0, 0.0],
+            Some(trf!(
+                "Rayleigh damping anchoring failed ({e}) — running with ZERO damping although ζ = {zeta:.3} was requested",
+                "Rayleigh 阻尼锚定失败（{e}）——尽管指定了 ζ = {zeta:.3}，本次按零阻尼计算"
+            )),
+        ),
+    }
+}
+
 /// Run nonlinear time history (F4) with the stored nonlinear
 /// settings (hinges / fibre / gaps / devices / gravity preload)
 /// under a ground-acceleration record along global `dir` (0/1/2).
@@ -1205,11 +1245,7 @@ pub fn run_nonlinear_th(
     let built = build_nonlinear(model, &s)?;
     let mass = model.mass_input()?;
     let solver = FrameSolver3D::from_model(&built.frame).map_err(|e| format!("{e}"))?;
-    let rayleigh = match modal_analysis_with(&solver, &mass, 2, EigenOptions::default()) {
-        Ok(m) if m.omega.len() >= 2 => rayleigh_from_freqs(zeta, m.omega[0], m.omega[1]),
-        Ok(m) if m.omega.len() == 1 => rayleigh_from_freqs(zeta, m.omega[0], m.omega[0]),
-        _ => [0.0, 0.0],
-    };
+    let (rayleigh, rayleigh_warning) = rayleigh_anchored(&solver, &mass, zeta);
     let mut d = [0.0; 3];
     d[dir.min(2)] = 1.0;
     let exc = ThExcitation::Ground { dir: d, accel };
@@ -1249,6 +1285,9 @@ pub fn run_nonlinear_th(
         })
         .collect();
     let mut warnings = built.warnings;
+    if let Some(w) = rayleigh_warning {
+        warnings.push(w);
+    }
     for w in &result.warnings {
         if !warnings.contains(w) {
             warnings.push(w.clone());

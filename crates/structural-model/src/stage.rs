@@ -100,6 +100,43 @@ impl Default for CsControl {
     }
 }
 
+/// X2 creep-coefficient override for one structure group
+/// (Civil NX *Creep Coefficient for Construction Stage*; semantics
+/// unverified — partial).  Mode 0 scales the TD material's
+/// code creep coefficient φ(t, t0) by `value`; mode 1 replaces it
+/// with the constant `value` for t > t0 (0 at t = t0).  Shrinkage
+/// and modulus development still come from the linked TD material
+/// (none linked = no shrinkage, modulus ratio 1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreepOverride {
+    pub group: String,
+    /// 0 = scale factor, 1 = constant φ.
+    pub mode: u8,
+    pub value: f64,
+}
+
+impl Default for CreepOverride {
+    fn default() -> Self {
+        Self {
+            group: String::new(),
+            mode: 0,
+            value: 1.0,
+        }
+    }
+}
+
+impl CreepOverride {
+    /// Effective φ given the TD material's code value.
+    pub fn apply(&self, code_phi: f64, t: f64, t0: f64) -> f64 {
+        if self.mode == 1 {
+            if t > t0 { self.value } else { 0.0 }
+        } else {
+            code_phi * self.value
+        }
+    }
+}
+
 /// All construction-stage input.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -119,6 +156,10 @@ pub struct ConstructionData {
     /// P10b: backward analysis settings / cable installation method.
     #[serde(skip_serializing_if = "crate::backward::CableInstall::is_default")]
     pub cable_install: crate::backward::CableInstall,
+    /// X2: per-structure-group creep-coefficient overrides
+    /// (partial; not carried by MGT export).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creep_overrides: Vec<CreepOverride>,
 }
 
 impl ConstructionData {
@@ -286,6 +327,50 @@ impl ConstructionData {
                     t.name
                 )
             })?;
+        }
+        // X2 creep overrides: group must exist, one per group, and
+        // overridden groups must not share an element (which φ
+        // would apply would be ambiguous — refuse, never guess).
+        {
+            let mut seen_groups = std::collections::HashSet::new();
+            let mut claimed: std::collections::HashMap<u32, &str> =
+                std::collections::HashMap::new();
+            for o in &self.creep_overrides {
+                if !seen_groups.insert(o.group.as_str()) {
+                    return Err(trf!(
+                        "creep override: group '{}' is defined twice",
+                        "徐变系数覆盖：组“{}”重复定义",
+                        o.group
+                    ));
+                }
+                if o.mode > 1 || !(o.value.is_finite() && (0.0..=10.0).contains(&o.value)) {
+                    return Err(trf!(
+                        "creep override '{}': mode 0/1 and value within [0, 10] required",
+                        "徐变系数覆盖“{}”：模式须为 0/1，数值须在 [0, 10] 内",
+                        o.group
+                    ));
+                }
+                let g = self
+                    .structure_groups
+                    .iter()
+                    .find(|g| g.name == o.group)
+                    .ok_or_else(|| {
+                        trf!(
+                            "creep override: structure group '{}' does not exist",
+                            "徐变系数覆盖：结构组“{}”不存在",
+                            o.group
+                        )
+                    })?;
+                for id in &g.ids {
+                    if let Some(other) = claimed.insert(*id, o.group.as_str()) {
+                        return Err(trf!(
+                            "creep override: element {id} is in both '{other}' and '{}' — ambiguous φ, refused",
+                            "徐变系数覆盖：单元 {id} 同时属于“{other}”和“{}”——φ 不明确，已拒绝",
+                            o.group
+                        ));
+                    }
+                }
+            }
         }
         self.tendons.validate(model)?;
         Ok(())
@@ -590,20 +675,42 @@ impl ConstructionData {
     }
 }
 
+impl ConstructionData {
+    /// X2: the creep override applying to element `member_id`
+    /// (validation guarantees at most one overridden group claims
+    /// it), if any.
+    pub fn creep_override_for(&self, member_id: u32) -> Option<&CreepOverride> {
+        self.creep_overrides.iter().find(|o| {
+            self.structure_groups
+                .iter()
+                .any(|g| g.name == o.group && g.ids.contains(&member_id))
+        })
+    }
+}
+
 /// Per-material time-dependent law with a fixed notional size (from the
-/// TD material) — adapter to the solver trait.
+/// TD material) — adapter to the solver trait.  X2: an optional
+/// per-group creep override scales/replaces φ; without a TD
+/// material only a constant-φ override can create a law.
 #[derive(Debug)]
-struct LawAdapter(TdMaterial);
+struct LawAdapter {
+    td: Option<TdMaterial>,
+    over: Option<CreepOverride>,
+}
 
 impl TimeDependentLaw for LawAdapter {
     fn creep(&self, t: f64, t0: f64) -> f64 {
-        self.0.creep(t, t0)
+        let code = self.td.as_ref().map_or(0.0, |td| td.creep(t, t0));
+        match &self.over {
+            Some(o) => o.apply(code, t, t0),
+            None => code,
+        }
     }
     fn shrinkage(&self, t: f64) -> f64 {
-        self.0.shrinkage(t)
+        self.td.as_ref().map_or(0.0, |td| td.shrinkage(t))
     }
     fn modulus_ratio(&self, t: f64) -> f64 {
-        self.0.modulus_ratio(t)
+        self.td.as_ref().map_or(1.0, |td| td.modulus_ratio(t))
     }
 }
 
@@ -707,15 +814,29 @@ impl EditModel {
         // ── Time-dependent laws per member (via material links). ─────────
         // P9: with auto notional size, one law per (TD material, section).
         let mut laws: Vec<Arc<dyn TimeDependentLaw>> = Vec::new();
-        let mut law_of: HashMap<(String, Option<u32>), usize> = HashMap::new();
+        // Key: (TD material name or "", section for h_auto,
+        // override group or "").
+        let mut law_of: HashMap<(String, Option<u32>, String), usize> = HashMap::new();
         let member_law: Vec<Option<usize>> = self
             .members()
             .iter()
             .map(|m| {
-                let (td, key_sec) = cs.member_td(self, m)?;
-                let key = (td.name.clone(), key_sec);
+                let over = cs.creep_override_for(m.id.0).cloned();
+                let td_pair = cs.member_td(self, m);
+                if td_pair.is_none() && over.is_none() {
+                    return None;
+                }
+                let (td, key_sec) = match td_pair {
+                    Some((td, sec)) => (Some(td), sec),
+                    None => (None, None),
+                };
+                let key = (
+                    td.as_ref().map_or_else(String::new, |t| t.name.clone()),
+                    key_sec,
+                    over.as_ref().map_or_else(String::new, |o| o.group.clone()),
+                );
                 Some(*law_of.entry(key).or_insert_with(|| {
-                    laws.push(Arc::new(LawAdapter(td)));
+                    laws.push(Arc::new(LawAdapter { td, over }));
                     laws.len() - 1
                 }))
             })
@@ -1048,14 +1169,27 @@ impl EditModel {
             tendon_losses,
             active,
             birth,
-            warnings: if self.boundary().linear_constraints.is_empty() {
-                Vec::new()
-            } else {
-                vec![trf!(
-                    "{} linear constraint(s) ignored in construction stages (partial: stages activate boundary groups only)",
-                    "施工阶段忽略 {} 个线性约束（partial：阶段仅激活边界组）",
-                    self.boundary().linear_constraints.len()
-                )]
+            warnings: {
+                let mut w = Vec::new();
+                if !self.boundary().linear_constraints.is_empty() {
+                    w.push(trf!(
+                        "{} linear constraint(s) ignored in construction stages (partial: stages activate boundary groups only)",
+                        "施工阶段忽略 {} 个线性约束（partial：阶段仅激活边界组）",
+                        self.boundary().linear_constraints.len()
+                    ));
+                }
+                // X2: external ducts are computed as internal tendons;
+                // warn for every referenced property so the stage
+                // report cannot silently carry external-tendon losses.
+                let td = &self.construction().tendons;
+                for p in &td.properties {
+                    if td.profiles.iter().any(|t| t.property == p.name)
+                        && let Some(warn) = p.external_duct_warning()
+                    {
+                        w.push(warn);
+                    }
+                }
+                w
             },
         }))
     }
@@ -1193,6 +1327,106 @@ pub fn p8_demo_bridge() -> EditModel {
 mod tests {
     use super::*;
     use crate::app_state::{ActiveResult, Project};
+
+    #[test]
+    fn x2_creep_override_law_validation_and_effect() {
+        // Law: scale and constant modes.
+        let o = CreepOverride {
+            group: "G".into(),
+            mode: 0,
+            value: 2.0,
+        };
+        assert_eq!(o.apply(1.5, 100.0, 7.0), 3.0);
+        let c = CreepOverride {
+            group: "G".into(),
+            mode: 1,
+            value: 1.8,
+        };
+        assert_eq!(c.apply(0.3, 100.0, 7.0), 1.8);
+        assert_eq!(c.apply(0.3, 7.0, 7.0), 0.0);
+        let law = LawAdapter {
+            td: None,
+            over: Some(c.clone()),
+        };
+        assert_eq!(law.creep(50.0, 10.0), 1.8);
+        assert_eq!(law.shrinkage(50.0), 0.0);
+        assert_eq!(law.modulus_ratio(50.0), 1.0);
+
+        // Validation: unknown group / duplicate / bad value refused.
+        let base = p8_demo_bridge();
+        let g0 = base.construction().structure_groups[0].name.clone();
+        let mut m = base.clone();
+        {
+            let mut c = m.clone();
+            c.edit_loads(|l| {
+                l.stage.creep_overrides = vec![CreepOverride {
+                    group: "nope".into(),
+                    ..Default::default()
+                }]
+            })
+            .unwrap();
+            assert!(c.construction().validate(&c).is_err());
+        }
+        {
+            let mut c = m.clone();
+            c.edit_loads(|l| {
+                l.stage.creep_overrides = vec![
+                    CreepOverride {
+                        group: g0.clone(),
+                        ..Default::default()
+                    },
+                    CreepOverride {
+                        group: g0.clone(),
+                        ..Default::default()
+                    },
+                ]
+            })
+            .unwrap();
+            assert!(c.construction().validate(&c).is_err());
+        }
+        {
+            let mut c = m.clone();
+            c.edit_loads(|l| {
+                l.stage.creep_overrides = vec![CreepOverride {
+                    group: g0.clone(),
+                    mode: 0,
+                    value: 11.0,
+                }]
+            })
+            .unwrap();
+            assert!(c.construction().validate(&c).is_err());
+        }
+
+        // Effect: scaling φ of one group changes the creep case.
+        let run = |m: EditModel| {
+            let mut p = Project::empty();
+            p.load_model("p8".into(), m);
+            p.solve().unwrap();
+            let st = p.analysis.as_ref().unwrap().stages.clone().unwrap();
+            st.cs_cases[2].1.member_end_forces[10][4]
+        };
+        let f_base = run(base.clone());
+        m.edit_loads(|l| {
+            l.stage.creep_overrides = vec![CreepOverride {
+                group: g0.clone(),
+                mode: 0,
+                value: 2.0,
+            }]
+        })
+        .unwrap();
+        m.construction().validate(&m).unwrap();
+        assert_eq!(
+            m.construction()
+                .creep_override_for(base.construction().structure_groups[0].ids[0])
+                .map(|o| o.value),
+            Some(2.0)
+        );
+        let f_over = run(m);
+        assert!(
+            (f_over - f_base).abs() > 1e-3 * f_base.abs().max(1.0),
+            "override must change creep forces: {f_base} vs {f_over}"
+        );
+    }
 
     #[test]
     fn demo_bridge_stages_run_and_round_trip() {

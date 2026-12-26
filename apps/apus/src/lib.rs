@@ -29,9 +29,10 @@ pub use structural_model::{
     dynamics, edit_history, edit_model, envelope, external_compare, ifc, ifc_import, isolation,
     loads, mgt, model, model_check, model_compare, moving, nonlinear, plate, precamber,
     prestress_data, progress, project, properties, psc_design, rebar_drawing, report, result_stats,
-    result_view, results_export, sanity, section_optimize, seismic_design, signal, soil_spring,
-    solid, spring_link_force, stage, steel_design, steel_intl_design, storey, surface_spring,
-    table_import, table_view, timber_design, ucs, units, views, wizards, x2cheap, zup,
+    result_view, results_export, rigid_force, sanity, section_optimize, seismic_design, signal,
+    soil_spring, solid, spring_link_force, stage, steel_design, steel_intl_design, storey,
+    surface_spring, table_import, table_view, timber_design, ucs, units, views, wizards, x2cheap,
+    zup,
 };
 
 /// UI language and string table (crate `nx-i18n`; path kept for the GUI).

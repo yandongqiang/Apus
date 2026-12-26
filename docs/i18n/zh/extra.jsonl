@@ -1796,7 +1796,6 @@
 {"en": "Levels", "zh": "等值线条数"}
 {"en": "Labels", "zh": "数值标注"}
 {"en": "Extrema markers (max / min)", "zh": "极值标记（最大/最小）"}
-{"en": "Lines are level sets of the nodal-averaged contour field (marching triangles); isosurfaces are not implemented (partial).", "zh": "等值线为节点平均云图场的等值线（marching triangles）；等值面未实现（partial）。"}
 {"en": "Component", "zh": "分量"}
 {"en": "No member result yet — run the analysis first.", "zh": "尚无杆件结果——请先运行分析。"}
 {"en": "Polyline points (x,y,z; …)", "zh": "折线点（x,y,z; …）"}
@@ -1819,7 +1818,6 @@
 {"en": "Along selected member", "zh": "沿所选杆件"}
 {"en": "Along polyline (contour field)", "zh": "沿折线（云图场）"}
 {"en": "extra (Civil NX: Contour legend options): per result type lock / manual min-max, divisions, symmetric ±, out-of-range colour; PP1 vertical on the right by default (horizontal optional), bar length / offsets editable, vertical legends stacked without overlap; saved in the project file", "zh": "额外功能（Civil NX：云图图例选项）：按结果类型锁定/手动最小-最大、分段、对称 ±、超限色；PP1 默认右侧竖排（可切横排），色条长度/偏移可调，竖排图例堆叠不重叠；存项目文件"}
-{"en": "extra (Civil NX: Contour): marching-triangle level lines with numeric labels on plate / solid surface contours, level count / labels / line width editable in the Probe dialog, saved in the project file (partial: nodal-averaged field, no isosurfaces)", "zh": "额外功能（Civil NX：云图）：板/实体表面云图的 marching-triangle 等值线带数值标注，条数/标注/线宽在探针对话框可调，存项目文件（partial：节点平均场，无等值面）"}
 {"en": "extra (not a Civil NX command): max / min location markers with values on the displayed contour field (partial: nodal extrema)", "zh": "额外功能（非 Civil NX 命令）：所显示云图场的最大/最小位置标记与数值（partial：节点极值）"}
 {"en": "extra (Civil NX: Plate Cutting Line Diagram): section forces along the selected member or contour-field values along an arbitrary polyline, curve + min/max + CSV export, sample count editable (partial: polyline points typed, no click-picking)", "zh": "额外功能（Civil NX：板切割线图）：沿所选杆件截面内力或沿任意折线云图场值，曲线 + 最小/最大 + CSV 导出，采样点数可调（partial：折线点手输，无点击拾取）"}
 {"en": "PP1 section-cut resultant: N / V / T / M integrated where the cut plane crosses members (section forces at the crossing) and plates (membrane / bending / shear traction along the intersection), along-cut distribution curve + CSV (partial: solids excluded, nodal resultants interpolated, sign = traction on the +normal face)", "zh": "PP1 剖切合力：剖切面穿过杆件（穿过处截面内力）与板（沿交线膜力/弯矩/剪力牵引）积分 N / V / T / M，沿剖切线分布曲线 + CSV（partial：实体不计、节点内力插值、符号为 +法向面牵引）"}
@@ -2173,3 +2171,13 @@
 {"en": "re-homed (X2): M-φ preview in the Fibre Section dialog", "zh": "归位（X2）：纤维截面对话框中的 M-φ 预览"}
 {"en": "re-homed (X2): hinge / fibre control data lives in the Nonlinear dialog; no separate inelastic-result output selector", "zh": "归位（X2）：铰/纤维控制数据在非线性对话框中；无单独的非弹性结果输出选择器"}
 {"en": "reaction / displacement / beam force tables for every case, combination (max / min with RS / moving terms), RS and moving-load case (max / min) + eigenvalue (with Sturm check), participation mass, buckling, influence line and tracer tables; plate / solid / beam section stress tables via the sub-entries and the Results CSV export; per-column filter, header sort, column visibility/order and filtered CSV/TSV export on every table; concurrent reaction / joint force tables for moving-load cases via the X2 concurrent groups (partial)", "zh": "每个工况、组合（最大值/最小值，含反应谱/移动项）、反应谱与移动荷载工况（最大值/最小值）的反力/位移/梁内力表 + 特征值（带 Sturm 校验）、参与质量、屈曲、影响线与追踪表；板/实体/梁截面应力表经子条目与结果 CSV 导出；每表逐列过滤、表头排序、列显隐/顺序与过滤后 CSV/TSV 导出；移动荷载工况的并发反力/节点力表经 X2 并发组（partial）"}
+{"en": "Isosurface (solid contour)", "zh": "等值面（实体云图）"}
+{"en": "Auto level (legend-range midpoint)", "zh": "自动等值（图例量程中点）"}
+{"en": "Triangle cap", "zh": "三角面帽"}
+{"en": "Reset isosurface", "zh": "重置等值面"}
+{"en": "Named planes", "zh": "命名平面"}
+{"en": "Save current UCS as plane", "zh": "将当前 UCS 保存为平面"}
+{"en": "Rigid Constraint Force Result Table", "zh": "Rigid 约束力结果表"}
+{"en": "Constraint class", "zh": "约束类"}
+{"en": "Coupled DOFs / equation", "zh": "耦合自由度 / 方程"}
+{"en": "Spring / link / Rigid constraint forces", "zh": "弹簧 / 连接 / Rigid 约束力"}

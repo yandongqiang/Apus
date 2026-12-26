@@ -2104,6 +2104,14 @@ impl ViewportApp {
                     AppMessage::info(msg)
                 });
             }
+            // V2b: Rigid constraint force report (do-not-add warning).
+            for (warn, msg) in a.rigid_forces.messages() {
+                self.messages.push(if warn {
+                    AppMessage::warning(msg)
+                } else {
+                    AppMessage::info(msg)
+                });
+            }
             // B1a: surface-spring lift-off report (per load case).
             for (warn, msg) in a.surface_springs.messages() {
                 self.messages.push(if warn {

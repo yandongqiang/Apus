@@ -270,6 +270,10 @@ pub struct AnalysisResult {
     /// elastic links, general-link spring types and seismic
     /// devices (equivalent-linear) per case / Add combination.
     pub spring_link_forces: crate::spring_link_force::SpringLinkForceReport,
+    /// V2b Rigid constraint force report: rigid links, Rigid-type
+    /// general links, rigid diaphragms and linear-constraint
+    /// multipliers per case / Add combination.
+    pub rigid_forces: crate::rigid_force::RigidForceReport,
     solved_revision: u64,
     solved_backend: SolverBackend,
 }
@@ -320,6 +324,7 @@ impl AnalysisResult {
             soil_springs: crate::soil_spring::SoilSpringReport::default(),
             one_way: crate::one_way::OneWayReport::default(),
             spring_link_forces: crate::spring_link_force::SpringLinkForceReport::default(),
+            rigid_forces: crate::rigid_force::RigidForceReport::default(),
             solved_revision,
             solved_backend,
         }
@@ -1460,6 +1465,12 @@ pub fn compute_analysis(
                 .any(|e| e.class.reported() && e.kind != crate::boundary::SpringKind::Linear),
         ..Default::default()
     };
+    // V2b Rigid constraint forces (same identity registry; the
+    // solver recovers multipliers from the actually-solved model).
+    let mut rigid_report = crate::rigid_force::RigidForceReport {
+        has_defs: crate::rigid_force::has_rigid_defs(edit, &identity),
+        ..Default::default()
+    };
     let n_cases = edit.n_load_cases().max(1);
     for (ci, case) in edit.load_cases().iter().enumerate() {
         crate::progress::step(
@@ -1469,14 +1480,29 @@ pub fn compute_analysis(
         let frame_model = edit
             .to_frame_model_for_case(case.id)
             .map_err(|e| e.message())?;
-        let solve =
-            |fm: &structural_analysis::FrameModel3D| -> Result<FrameAnalysisResult3D, String> {
-                let mut solver = FrameSolver3D::from_model_with_axial(fm, axial.as_deref())
-                    .map_err(|e| format!("{e}"))?;
-                solver.set_solver(backend.to_selection());
-                solver.solve().map_err(|e| format!("{e}"))
+        let solve = |fm: &structural_analysis::FrameModel3D| -> Result<
+            (
+                FrameAnalysisResult3D,
+                Vec<structural_analysis::ConstraintForce3D>,
+            ),
+            String,
+        > {
+            let mut solver = FrameSolver3D::from_model_with_axial(fm, axial.as_deref())
+                .map_err(|e| format!("{e}"))?;
+            solver.set_solver(backend.to_selection());
+            let result = solver.solve().map_err(|e| format!("{e}"))?;
+            // V2b: multipliers from the actually-solved model
+            // (slack-scaled stiffness included).
+            let forces = if rigid_report.has_defs {
+                solver
+                    .constraint_forces(&result.displacements)
+                    .map_err(|e| format!("{e}"))?
+            } else {
+                Vec::new()
             };
-        let mut result = solve(&frame_model)?;
+            Ok((result, forces))
+        };
+        let (mut result, mut constraint_forces) = solve(&frame_model)?;
         // P10 tension-only cables + B1a compression-only surface
         // springs + B2a generic one-way springs / links share one
         // active-set iteration: compressed cables, lifted face
@@ -1593,7 +1619,7 @@ pub fn compute_analysis(
                         .map_err(|e| format!("{e}"))?;
                 }
                 crate::one_way::apply_released(&registry, &mut fm, &released, sctl.slack_factor)?;
-                let r = solve(&fm).map_err(|e| {
+                let (r, cf) = solve(&fm).map_err(|e| {
                     if (face_iter && !lifted.is_empty()) || (gen_iter && !released.is_empty()) {
                         trf!(
                             "case '{}': solve failed with {} lifted surface spring(s) and {} released one-way spring/link component(s) — the structure may overturn / become a mechanism once contact is lost (add supports, check the load or the one-way sign convention q > 0 = tension): {e}",
@@ -1614,6 +1640,7 @@ pub fn compute_analysis(
                     .sum();
                 let uu: f64 = r.displacements.iter().map(|a| a * a).sum();
                 result = r;
+                constraint_forces = cf;
                 // Displacement error norm (Civil NX convergence
                 // measure).  Cable-only keeps the legacy acceptance;
                 // with face springs / one-way entries the sets must
@@ -1778,6 +1805,22 @@ pub fn compute_analysis(
             spring_link_report
                 .cases
                 .push(crate::spring_link_force::SpringLinkCaseReport {
+                    case: case.id.0,
+                    name: case.name.clone(),
+                    converged,
+                    rows,
+                });
+        }
+        if rigid_report.has_defs {
+            let rows = crate::rigid_force::recover_rows(
+                edit,
+                &identity,
+                &frame_model,
+                &constraint_forces,
+            )?;
+            rigid_report
+                .cases
+                .push(crate::rigid_force::RigidCaseReport {
                     case: case.id.0,
                     name: case.name.clone(),
                     converged,
@@ -2092,10 +2135,51 @@ pub fn compute_analysis(
             spring_link_report.combos.push((combo.id.0, rows));
         }
     }
+    // V2b combo Rigid rows: Add superposes, envelope / Abs / SRSS
+    // / interval cleared with a note row, like V2a.
+    if rigid_report.has_defs {
+        for combo in edit.combinations() {
+            let ext = edit.loads().combo(combo.id.0);
+            let kind = ext.map(|e| e.kind).unwrap_or_default();
+            let has_dyn = ext.is_some_and(|e| !e.dyn_terms.is_empty());
+            let rows = if kind == crate::loads::ComboKind::Add && !has_dyn {
+                let mut terms: Vec<(&[crate::rigid_force::RigidForceRow], f64)> = Vec::new();
+                let mut ok = true;
+                for term in &combo.terms {
+                    match rigid_report.cases.iter().find(|c| c.case == term.case.0) {
+                        Some(c) => terms.push((&c.rows, term.factor)),
+                        None => ok = false,
+                    }
+                }
+                if let Some(e) = ext {
+                    for &(id, factor) in &e.sub {
+                        match rigid_report
+                            .combos
+                            .iter()
+                            .find(|(c, _)| *c == id)
+                            .and_then(|(_, r)| r.as_ref())
+                        {
+                            Some(src) => terms.push((src, factor)),
+                            None => ok = false,
+                        }
+                    }
+                }
+                if ok {
+                    crate::rigid_force::combine_rows(&terms)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            rigid_report.combos.push((combo.id.0, rows));
+        }
+    }
     result.surface_springs = surface_report;
     result.soil_springs = soil_report;
     result.one_way = one_way_report;
     result.spring_link_forces = spring_link_report;
+    result.rigid_forces = rigid_report;
     crate::progress::step(1.0, "done")?;
     Ok(result)
 }

@@ -1399,6 +1399,106 @@ fn main() -> eframe::Result {
                 if let Some(a) = alpha_env("NX_ALPHA_SOLID") {
                     app.display.solid_alpha = a;
                 }
+                // V2b screenshot hooks: NX_V2B_DEMO=iso loads a solid
+                // box cantilever, solves, shows the von Mises contour
+                // with the isosurface on and translucent solids;
+                // =rigid loads a frame with a rigid link, a Rigid
+                // general link and a linear constraint, solves and
+                // opens the Rigid constraint force table.
+                match std::env::var("NX_V2B_DEMO").as_deref() {
+                    Ok("iso") => {
+                        let mut m = apus::edit_model::EditModel::new();
+                        let _ = m.generate_box_mesh(
+                            [0.0, 0.0, 0.0],
+                            [[4.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                            [8, 3, 3],
+                            [1.0, 1.0, 1.0],
+                            None,
+                            apus::solid::SolidIntegration::Full,
+                        );
+                        let nodes: Vec<_> = m.nodes().iter().map(|n| (n.id, n.x)).collect();
+                        for (id, x) in &nodes {
+                            if *x == 0.0 {
+                                let _ = m.fix_node(*id);
+                            } else if *x == 4.0 {
+                                let _ = m.set_nodal_load(
+                                    *id,
+                                    NodalLoadSpec::new(0.0, 0.0, -10_000.0, 0.0, 0.0, 0.0),
+                                );
+                            }
+                        }
+                        app.project.load_model("V2b isosurface demo".into(), m);
+                        app.history.clear();
+                        app.rebuild_scene();
+                        app.run_solve();
+                        app.solid_display.contour =
+                            Some(structural_analysis::SolidComponent::VonMises);
+                        app.display.solid_alpha = 0.35;
+                        app.snapview.named.post_viz.isosurface = true;
+                        app.display.show_node_labels = false;
+                        app.snapview.mark_views_saved();
+                        app.camera.set_view(apus::camera::StandardView::Iso);
+                        app.fit_view_tight(1.6);
+                    }
+                    Ok("rigid") => {
+                        let mut m = apus::edit_model::EditModel::new();
+                        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+                        let b = m.add_node(3.0, 0.0, 0.0).unwrap();
+                        let c = m.add_node(3.0, 0.0, 3.0).unwrap();
+                        let d = m.add_node(6.0, 0.0, 3.0).unwrap();
+                        let e = m.add_node(6.0, 0.0, 0.0).unwrap();
+                        let f = m.add_node(6.0, 0.0, 3.0).unwrap();
+                        for (i, j) in [(a, b), (b, c), (c, d), (d, e), (d, f)] {
+                            let _ = m.add_member(i, j);
+                        }
+                        let _ = m.set_support(a, SupportSpec::fixed());
+                        let _ = m.set_support(e, SupportSpec::fixed());
+                        let _ = m.edit_boundary(|bd| {
+                            bd.rigid_links.push(apus::boundary::RigidLink {
+                                master: c.0,
+                                slaves: vec![b.0],
+                                dofs: [true, true, true, false, false, false],
+                            });
+                            bd.general_link_properties
+                                .push(apus::boundary::GeneralLinkProperty {
+                                    id: 1,
+                                    name: "GL-R".into(),
+                                    kind: apus::boundary::GeneralLinkKind::Rigid,
+                                    k: [0.0; 6],
+                                    dofs: [true; 6],
+                                });
+                            bd.general_links.push(apus::boundary::GeneralLink {
+                                id: 7,
+                                node_i: d.0,
+                                node_j: f.0,
+                                property_id: 1,
+                                ref_vec: [0.0, 0.0, 1.0],
+                            });
+                            bd.linear_constraints
+                                .push(apus::boundary::LinearConstraint {
+                                    id: 3,
+                                    slave_node: d.0,
+                                    slave_dof: 0,
+                                    terms: vec![apus::boundary::LinearConstraintTerm {
+                                        node: c.0,
+                                        dof: 0,
+                                        coeff: 1.0,
+                                    }],
+                                });
+                            bd.next_linear_constraint_id = 4;
+                        });
+                        let _ = m.set_nodal_load(
+                            c,
+                            NodalLoadSpec::new(20_000.0, 0.0, -50_000.0, 0.0, 0.0, 0.0),
+                        );
+                        app.project.load_model("V2b rigid force demo".into(), m);
+                        app.history.clear();
+                        app.rebuild_scene();
+                        app.run_solve();
+                        app.open_table(ui::nx::panes::TableKind::ResultRigidForce);
+                    }
+                    _ => {}
+                }
                 if std::env::var("NX_OPEN").as_deref() == Ok("moving_code") {
                     app.open_moving_tool(ui::nx::p7::MovingTool::Code);
                 }

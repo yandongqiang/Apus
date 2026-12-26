@@ -36,8 +36,9 @@
 //!   row) and a component active in one case and released in
 //!   another is `mixed`, never `|=`-merged into `released`.
 //!
-//! Not covered (labelled partial): Rigid constraint forces (V2b),
-//! surface / soil springs (existing B1a / B1b tables), stage /
+//! Not covered (labelled partial): Rigid constraint forces (the
+//! V2b rigid-force table), surface / soil springs (existing B1a /
+//! B1b tables), stage /
 //! spectrum / moving-load / modal / nonlinear / time-history
 //! forces (the table lists ST + CB only; TH2a channels cover
 //! general-link time histories), envelope combinations.
@@ -472,8 +473,8 @@ impl SpringLinkForceReport {
         let mut out = vec![(
             false,
             trf!(
-                "Spring/link forces recovered per static case and Add combination (point/general springs F=-K*u on the node in node axes; elastic/general links and seismic devices F=k*delta in link axes, Fx > 0 = tension; devices equivalent-linear, partial). Released one-way components report exactly zero (residual slack force ignored). Envelope/Abs/SRSS combinations, stages, spectrum, moving load and Rigid constraint forces are not included (partial).",
-                "弹簧/连接力已逐静力工况与 Add 组合恢复（点/通用弹簧 F=-K*u，作用于节点、节点轴；弹性/一般连接与隔震装置 F=k*delta，连接局部轴，Fx > 0 = 受拉；隔震为等效线性，partial）。失活单向分量精确报零（残余脱开刚度力忽略）。包络/Abs/SRSS 组合、施工阶段、反应谱、移动荷载与 Rigid 约束力未含（partial）。"
+                "Spring/link forces recovered per static case and Add combination (point/general springs F=-K*u on the node in node axes; elastic/general links and seismic devices F=k*delta in link axes, Fx > 0 = tension; devices equivalent-linear, partial). Released one-way components report exactly zero (residual slack force ignored). Envelope/Abs/SRSS combinations, stages, spectrum and moving load are not included (partial); Rigid constraint forces are in the separate V2b table.",
+                "弹簧/连接力已逐静力工况与 Add 组合恢复（点/通用弹簧 F=-K*u，作用于节点、节点轴；弹性/一般连接与隔震装置 F=k*delta，连接局部轴，Fx > 0 = 受拉；隔震为等效线性，partial）。失活单向分量精确报零（残余脱开刚度力忽略）。包络/Abs/SRSS 组合、施工阶段、反应谱与移动荷载未含（partial）；Rigid 约束力见 V2b 独立表。"
             ),
         )];
         if self.switch_off {

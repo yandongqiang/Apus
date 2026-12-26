@@ -1,5 +1,7 @@
 //! GUI-free post-processing visualisation core (PP1, 2026-12):
 //!
+//! * **isosurface** (V2b) — marching tetrahedra over the solid
+//!   elements at one level of the current solid contour component;
 //! * **contour lines** — marching triangles over the drawn plate / solid
 //!   surface triangles (`[0,1,2]`, `[0,2,3]` for quads, exactly the
 //!   triangles the contour colours), linear interpolation of the
@@ -19,7 +21,19 @@
 //! resultants are interpolated from nodal values; solids do not
 //! contribute to the section resultant; a cut plane exactly through a
 //! node / plate edge is not counted (strict sign change); moment-traction
-//! sign follows the element local axes.  Isosurfaces are deferred.
+//! sign follows the element local axes.  The isosurface is a single
+//! level of the nodal-averaged field (scalar-then-average for von
+//! Mises / principal stresses, the surface-cloud basis), Tet10 uses
+//! its four corners only (linear, as the surface triangulation), and
+//! the tetrahedron decomposition fans from the element's smallest
+//! global node index over boundary triangles whose quad-face diagonal
+//! joins the face's smallest global node index to the opposite
+//! corner — a rule of the four shared node indices alone, so
+//! neighbouring elements (Hex–Hex and Hex–Wedge alike) triangulate a
+//! shared face identically and the surface is watertight.  The fan
+//! assumes the element is star-shaped about that corner (warped /
+//! non-convex solids are partial, as their surface cloud already
+//! is).
 
 use structural_analysis::FrameAnalysisResult3D;
 
@@ -134,6 +148,216 @@ pub fn contour_segments(
                         level,
                     });
                 }
+            }
+        }
+    }
+    out
+}
+
+// ── Isosurface (V2b marching tetrahedra) ────────────────────────────────
+
+/// One isosurface triangle (model coordinates); `normal` is the unit
+/// gradient direction of the linear field in its tetrahedron (flat
+/// shading), pointing toward increasing field values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IsoTriangle {
+    pub pts: [V3; 3],
+    pub normal: V3,
+}
+
+/// Result of [`isosurface`]: the emitted triangles (at most the cap)
+/// plus the full generated count, so truncation is explicit, never
+/// silent.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Isosurface {
+    pub triangles: Vec<IsoTriangle>,
+    /// Triangles the full surface has (before the cap).
+    pub total: usize,
+}
+
+impl Isosurface {
+    /// Triangles dropped by the cap (`0` = complete surface).
+    pub fn truncated(&self) -> usize {
+        self.total.saturating_sub(self.triangles.len())
+    }
+}
+
+/// Boundary triangles of one solid element (global node indices),
+/// quad faces split on the diagonal from the face's smallest global
+/// node index to the opposite corner — a function of the four shared
+/// node indices only, so both elements sharing a face (Hex–Hex,
+/// Hex–Wedge) choose the same diagonal.  Tet10 faces list corners
+/// only.  Empty for an unknown node count.
+pub fn solid_boundary_triangles(nodes: &[usize]) -> Vec<[usize; 3]> {
+    let Some(kind) = structural_model::solid::SolidKind::from_node_count(nodes.len()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for face in kind.faces() {
+        let g: Vec<usize> = face.iter().map(|&i| nodes[i]).collect();
+        match g.len() {
+            3 => out.push([g[0], g[1], g[2]]),
+            4 => {
+                // Diagonal: smallest global index ↔ opposite corner.
+                let m = (0..4).min_by_key(|&i| g[i]).unwrap_or(0);
+                let at = |k: usize| g[(m + k) % 4];
+                out.push([at(0), at(1), at(2)]);
+                out.push([at(0), at(2), at(3)]);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Tetrahedron decomposition of one solid element (global node
+/// indices): fan from the corner with the smallest global index over
+/// the boundary triangles not containing it (Hex8 → 6, Wedge6 → 3,
+/// Tet4 / Tet10-corner → 1).  The boundary triangulation is
+/// [`solid_boundary_triangles`], so shared faces match the neighbour
+/// exactly and the isosurface is watertight.  Empty for an unknown
+/// node count or repeated corners.
+pub fn solid_tetrahedra(nodes: &[usize]) -> Vec<[usize; 4]> {
+    let Some(kind) = structural_model::solid::SolidKind::from_node_count(nodes.len()) else {
+        return Vec::new();
+    };
+    let corners = &nodes[..kind.node_count().min(8).min(nodes.len())];
+    let corners = if nodes.len() == 10 {
+        &nodes[..4]
+    } else {
+        corners
+    };
+    let mut sorted = corners.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if sorted.len() != corners.len() {
+        return Vec::new();
+    }
+    let apex = *corners.iter().min().unwrap_or(&0);
+    solid_boundary_triangles(nodes)
+        .into_iter()
+        .filter(|t| !t.contains(&apex))
+        .map(|t| [apex, t[0], t[1], t[2]])
+        .collect()
+}
+
+/// Gradient of the linear field through tet corners `p` / values `v`
+/// (`None` for a degenerate tet).
+fn tet_gradient(p: &[V3; 4], v: &[f64; 4]) -> Option<V3> {
+    let (e1, e2, e3) = (sub(p[1], p[0]), sub(p[2], p[0]), sub(p[3], p[0]));
+    let det = dot(e1, cross(e2, e3));
+    if !det.is_finite() || det == 0.0 {
+        return None;
+    }
+    let g = add(
+        add(
+            scale(cross(e2, e3), v[1] - v[0]),
+            scale(cross(e3, e1), v[2] - v[0]),
+        ),
+        scale(cross(e1, e2), v[3] - v[0]),
+    );
+    Some(scale(g, 1.0 / det))
+}
+
+/// Single-level isosurface of the nodal field `values` over the given
+/// solid elements (node-index lists into `positions` / `values`),
+/// marching tetrahedra with the decomposition of
+/// [`solid_tetrahedra`].  Edge crossings are interpolated from the
+/// smaller global node index, so a crossing shared by neighbouring
+/// tetrahedra is bit-identical (watertight).  Elements with a
+/// missing / non-finite corner value are skipped.  At most `cap`
+/// triangles are emitted; [`Isosurface::total`] always counts the
+/// full surface so the caller can hint the truncation explicitly.
+pub fn isosurface<'a>(
+    solids: impl Iterator<Item = &'a [usize]>,
+    positions: &[V3],
+    values: &[f64],
+    level: f64,
+    cap: usize,
+) -> Isosurface {
+    let mut out = Isosurface::default();
+    if !level.is_finite() {
+        return out;
+    }
+    for nodes in solids {
+        for tet in solid_tetrahedra(nodes) {
+            let (mut p, mut v) = ([[0.0; 3]; 4], [0.0; 4]);
+            let mut ok = true;
+            for k in 0..4 {
+                match (positions.get(tet[k]), values.get(tet[k])) {
+                    (Some(&pos), Some(&val))
+                        if pos.iter().all(|c| c.is_finite()) && val.is_finite() =>
+                    {
+                        p[k] = pos;
+                        v[k] = val;
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let above: Vec<usize> = (0..4).filter(|&k| v[k] > level).collect();
+            if above.is_empty() || above.len() == 4 {
+                continue;
+            }
+            // Crossing of the level set with tet edge (i, j),
+            // interpolated from the smaller global node index so
+            // neighbours sharing the edge agree bit-for-bit.
+            let cross_pt = |i: usize, j: usize| -> V3 {
+                let (a, b) = if tet[i] <= tet[j] { (i, j) } else { (j, i) };
+                let t = (v[a] - level) / (v[a] - v[b]);
+                lerp(p[a], p[b], t)
+            };
+            let grad = tet_gradient(&p, &v);
+            let emit = |pts: [V3; 3], out: &mut Isosurface| {
+                let n = cross(sub(pts[1], pts[0]), sub(pts[2], pts[0]));
+                if norm(n) == 0.0 {
+                    return; // level exactly through a corner: no area
+                }
+                out.total += 1;
+                if out.triangles.len() >= cap {
+                    return;
+                }
+                let normal = grad
+                    .and_then(unit)
+                    .unwrap_or_else(|| unit(n).unwrap_or([0.0, 0.0, 1.0]));
+                // Wind toward increasing field (normal = gradient).
+                let pts = if dot(n, normal) < 0.0 {
+                    [pts[0], pts[2], pts[1]]
+                } else {
+                    pts
+                };
+                out.triangles.push(IsoTriangle { pts, normal });
+            };
+            if above.len() == 1 || above.len() == 3 {
+                let lone = if above.len() == 1 {
+                    above[0]
+                } else {
+                    (0..4).find(|k| !above.contains(k)).unwrap_or(0)
+                };
+                let others: Vec<usize> = (0..4).filter(|&k| k != lone).collect();
+                let pts = [
+                    cross_pt(lone, others[0]),
+                    cross_pt(lone, others[1]),
+                    cross_pt(lone, others[2]),
+                ];
+                emit(pts, &mut out);
+            } else {
+                // 2 / 2: quad through the four mixed edges.
+                let below: Vec<usize> = (0..4).filter(|k| !above.contains(k)).collect();
+                let (a, b, c, d) = (above[0], above[1], below[0], below[1]);
+                let (ac, ad, bc, bd) = (
+                    cross_pt(a, c),
+                    cross_pt(a, d),
+                    cross_pt(b, c),
+                    cross_pt(b, d),
+                );
+                emit([ac, bc, bd], &mut out);
+                emit([ac, bd, ad], &mut out);
             }
         }
     }
@@ -644,6 +868,251 @@ mod tests {
         let mut bad = vals.clone();
         bad[0] = f64::NAN;
         assert_eq!(contour_segments(&faces, &pos, &bad, &[0.5]).len(), 0);
+    }
+
+    /// V2b decomposition: Hex8 → 6 tets, Wedge6 → 3, Tet4 / Tet10
+    /// (corners only) → 1; the quad-face diagonal joins the face's
+    /// smallest global node to the opposite corner, so two hexes
+    /// sharing a face — and a hex / wedge pair sharing a quad face —
+    /// triangulate it identically (the watertightness rule).
+    #[test]
+    fn isosurface_decomposition_and_shared_face_diagonal() {
+        assert_eq!(solid_tetrahedra(&[0, 1, 2, 3, 4, 5, 6, 7]).len(), 6);
+        assert_eq!(solid_tetrahedra(&[0, 1, 2, 3, 4, 5]).len(), 3);
+        assert_eq!(solid_tetrahedra(&[0, 1, 2, 3]).len(), 1);
+        // Tet10: mid-edge nodes 4..10 never enter the decomposition.
+        let t10 = solid_tetrahedra(&[10, 20, 30, 40, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(t10, vec![[10, 20, 30, 40]]);
+        assert!(solid_tetrahedra(&[0, 1, 2]).is_empty());
+        assert!(solid_tetrahedra(&[0, 1, 2, 2]).is_empty());
+
+        // Diagonal of a quad face = smallest global index to the
+        // opposite corner, independent of the cycle start / direction.
+        let diag = |nodes: &[usize], face: [usize; 4]| -> (usize, usize) {
+            let tris: Vec<[usize; 3]> = solid_boundary_triangles(nodes)
+                .into_iter()
+                .filter(|t| t.iter().all(|n| face.contains(n)))
+                .collect();
+            assert_eq!(tris.len(), 2, "{tris:?}");
+            let shared: Vec<usize> = tris[0]
+                .iter()
+                .copied()
+                .filter(|n| tris[1].contains(n))
+                .collect();
+            assert_eq!(shared.len(), 2);
+            (shared[0].min(shared[1]), shared[0].max(shared[1]))
+        };
+        // Two unit cubes side by side sharing the face [1, 2, 6, 5].
+        let a = [0, 1, 2, 3, 4, 5, 6, 7];
+        let b = [1, 8, 9, 2, 5, 12, 13, 6];
+        assert_eq!(diag(&a, [1, 2, 6, 5]), (1, 6));
+        assert_eq!(diag(&b, [1, 2, 6, 5]), (1, 6));
+        // Hex–wedge interface: shared quad cycle [5, 2, 9, 7]
+        // (hex side face [0,1,5,4], wedge quad [0,1,4,3]); the
+        // smallest node 2 joins the opposite corner 7 on both sides.
+        let hex = [5, 2, 20, 21, 7, 9, 22, 23];
+        let wedge = [5, 2, 30, 7, 9, 31];
+        assert_eq!(diag(&hex, [5, 2, 9, 7]), (2, 7));
+        assert_eq!(diag(&wedge, [5, 2, 9, 7]), (2, 7));
+    }
+
+    /// V2b benchmark: a linear field's isosurface is the exact plane
+    /// (every vertex on it, normals parallel to the gradient), over
+    /// a 2×2×2 hex block it is watertight (every interior edge shared
+    /// by exactly two triangles with opposite winding, boundary
+    /// edges on the block surface), and the cap counts the full
+    /// surface while truncating explicitly.
+    #[test]
+    fn isosurface_linear_field_plane_watertight_and_cap() {
+        // 3×3×3 nodes, 2×2×2 hexes over [0,2]³.
+        let idx = |i: usize, j: usize, k: usize| i + 3 * j + 9 * k;
+        let mut pos = vec![[0.0; 3]; 27];
+        for k in 0..3 {
+            for j in 0..3 {
+                for i in 0..3 {
+                    pos[idx(i, j, k)] = [i as f64, j as f64, k as f64];
+                }
+            }
+        }
+        let mut solids: Vec<Vec<usize>> = Vec::new();
+        for k in 0..2 {
+            for j in 0..2 {
+                for i in 0..2 {
+                    solids.push(vec![
+                        idx(i, j, k),
+                        idx(i + 1, j, k),
+                        idx(i + 1, j + 1, k),
+                        idx(i, j + 1, k),
+                        idx(i, j, k + 1),
+                        idx(i + 1, j, k + 1),
+                        idx(i + 1, j + 1, k + 1),
+                        idx(i, j + 1, k + 1),
+                    ]);
+                }
+            }
+        }
+        // v = x + 0.3y + 0.7z, level 1.9 (inside, off the nodes).
+        let vals: Vec<f64> = pos.iter().map(|p| p[0] + 0.3 * p[1] + 0.7 * p[2]).collect();
+        let iso = isosurface(solids.iter().map(Vec::as_slice), &pos, &vals, 1.9, 100_000);
+        assert!(iso.total > 8 && iso.truncated() == 0, "{iso:?}");
+        let grad = unit([1.0, 0.3, 0.7]).unwrap();
+        for t in &iso.triangles {
+            for p in t.pts {
+                assert!(
+                    (p[0] + 0.3 * p[1] + 0.7 * p[2] - 1.9).abs() < 1e-12,
+                    "vertex off the plane: {p:?}"
+                );
+            }
+            assert!(
+                (dot(t.normal, grad) - 1.0).abs() < 1e-12,
+                "normal not the gradient: {:?}",
+                t.normal
+            );
+        }
+        // Watertight: undirected edge counts are 1 (boundary, on the
+        // block surface) or 2 (interior, opposite winding).
+        let key = |p: V3| {
+            (
+                (p[0] * 1e9).round() as i64,
+                (p[1] * 1e9).round() as i64,
+                (p[2] * 1e9).round() as i64,
+            )
+        };
+        let mut edges: std::collections::HashMap<((i64, i64, i64), (i64, i64, i64)), Vec<i32>> =
+            Default::default();
+        for t in &iso.triangles {
+            for e in 0..3 {
+                let (a, b) = (key(t.pts[e]), key(t.pts[(e + 1) % 3]));
+                let (lo, hi, dir) = if a <= b { (a, b, 1) } else { (b, a, -1) };
+                edges.entry((lo, hi)).or_default().push(dir);
+            }
+        }
+        let mut boundary = 0;
+        for ((lo, hi), dirs) in &edges {
+            match dirs.len() {
+                1 => {
+                    boundary += 1;
+                    // Boundary edge lies in one block face plane.
+                    let on_face = (0..3).any(|c| {
+                        let (a, b) = ([lo.0, lo.1, lo.2][c], [hi.0, hi.1, hi.2][c]);
+                        a == b && (a == 0 || a == 2_000_000_000)
+                    });
+                    assert!(on_face, "boundary edge off the surface: {lo:?}-{hi:?}");
+                }
+                2 => assert_eq!(dirs[0] + dirs[1], 0, "same winding on shared edge"),
+                n => panic!("edge shared by {n} triangles"),
+            }
+        }
+        assert!(boundary > 0);
+        // Cap: full count kept, truncation explicit.
+        let capped = isosurface(solids.iter().map(Vec::as_slice), &pos, &vals, 1.9, 3);
+        assert_eq!(capped.triangles.len(), 3);
+        assert_eq!(capped.total, iso.total);
+        assert_eq!(capped.truncated(), iso.total - 3);
+        // Level outside the field / NaN corner: nothing, no panic.
+        assert_eq!(
+            isosurface(solids.iter().map(Vec::as_slice), &pos, &vals, 99.0, 10).total,
+            0
+        );
+        let mut bad = vals.clone();
+        bad[13] = f64::NAN;
+        let partial = isosurface(solids.iter().map(Vec::as_slice), &pos, &bad, 1.9, 100_000);
+        assert!(partial.total < iso.total);
+    }
+
+    /// V2b benchmark: box cantilever (4×1×1 hex mesh, fixed at
+    /// x = 0, tip load −Z) — the von Mises isosurface at the legend
+    /// midpoint exists, stays inside the box, and reaches the outer
+    /// surface (boundary edges on the box faces, where the surface
+    /// cloud contour runs), on the same nodal-averaged field.
+    #[test]
+    fn isosurface_box_cantilever_von_mises_meets_surface() {
+        use structural_model::edit_model::{EditModel, NodalLoadSpec, SupportSpec};
+        let mut m = EditModel::new();
+        m.generate_box_mesh(
+            [0.0, 0.0, 0.0],
+            [[4.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [4, 2, 2],
+            [1.0, 1.0, 1.0],
+            None,
+            structural_model::solid::SolidIntegration::Full,
+        )
+        .unwrap();
+        let nodes: Vec<_> = m.nodes().iter().map(|n| (n.id, n.x)).collect();
+        for (id, x) in &nodes {
+            if *x == 0.0 {
+                m.set_support(*id, SupportSpec::fixed()).unwrap();
+            } else if *x == 4.0 {
+                m.set_nodal_load(*id, NodalLoadSpec::new(0.0, 0.0, -10_000.0, 0.0, 0.0, 0.0))
+                    .unwrap();
+            }
+        }
+        let scene = ViewportScene::from_edit_model(&m);
+        let solids = crate::scene::SolidScene::from_edit_model(&m);
+        let r = m.to_frame_model().unwrap().solve().unwrap();
+        assert_eq!(r.solid_results.len(), solids.ids.len());
+        let values = crate::hover::nodal_averaged_solid_values(
+            &r,
+            structural_analysis::SolidComponent::VonMises,
+            scene.node_positions.len(),
+        );
+        let (lo, hi) = values
+            .iter()
+            .filter(|v| v.is_finite())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+                (a.min(v), b.max(v))
+            });
+        assert!(hi > lo && lo >= 0.0, "von Mises range {lo}..{hi}");
+        let level = 0.5 * (lo + hi);
+        let iso = isosurface(
+            solids.nodes.iter().map(Vec::as_slice),
+            &scene.node_positions,
+            &values,
+            level,
+            100_000,
+        );
+        assert!(iso.total > 0 && iso.truncated() == 0);
+        for t in &iso.triangles {
+            for p in t.pts {
+                assert!(
+                    (-1e-9..=4.0 + 1e-9).contains(&p[0])
+                        && (-1e-9..=1.0 + 1e-9).contains(&p[1])
+                        && (-1e-9..=1.0 + 1e-9).contains(&p[2]),
+                    "vertex outside the box: {p:?}"
+                );
+            }
+        }
+        // Boundary edges (used once) lie on the box surface: the
+        // isosurface meets the surface cloud contour there.
+        let key = |p: V3| {
+            (
+                (p[0] * 1e9).round() as i64,
+                (p[1] * 1e9).round() as i64,
+                (p[2] * 1e9).round() as i64,
+            )
+        };
+        let mut count: std::collections::HashMap<_, usize> = Default::default();
+        for t in &iso.triangles {
+            for e in 0..3 {
+                let (a, b) = (key(t.pts[e]), key(t.pts[(e + 1) % 3]));
+                *count
+                    .entry(if a <= b { (a, b) } else { (b, a) })
+                    .or_default() += 1;
+            }
+        }
+        let boundary: Vec<_> = count.iter().filter(|&(_, &n)| n == 1).collect();
+        assert!(!boundary.is_empty(), "isosurface never reaches the surface");
+        for ((lo_e, hi_e), _) in &boundary {
+            let on_face = [0, 1, 2].iter().any(|&c| {
+                let (a, b) = ([lo_e.0, lo_e.1, lo_e.2][c], [hi_e.0, hi_e.1, hi_e.2][c]);
+                a == b && (a == 0 || a == 1_000_000_000 || a == 4_000_000_000)
+            });
+            assert!(on_face, "boundary edge off the box surface");
+        }
+        // The surface cloud contour at the same level exists on the
+        // same field (the line the isosurface boundary follows).
+        let segs = contour_segments(&solids.faces, &scene.node_positions, &values, &[level]);
+        assert!(!segs.is_empty());
     }
 
     #[test]

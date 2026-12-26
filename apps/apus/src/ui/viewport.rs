@@ -170,6 +170,8 @@ pub(crate) fn frame_geometry(
             .as_ref()
             .map(|m| m.construction().structure_groups.as_slice())
             .unwrap_or(&[]),
+        // V2b isosurface settings (Probe dialog, project file).
+        post_viz: app.snapview.named.post_viz.sanitised(),
     };
     cache.geometry(&inputs, &app.camera, aspect)
 }
@@ -922,6 +924,26 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                         pal,
                     );
                     legend_stack = apus::result_view::legend_stack_offset(&leg);
+                }
+            }
+            // V2b isosurface status hints (truncation / opaque
+            // solids / no data / custom field): explicit, top-left,
+            // never a silent blank.  Same text as the Probe dialog.
+            if !clean {
+                let hints = super::nx::results_view::isosurface_hints(app);
+                if !hints.is_empty() {
+                    let font = egui::FontId::proportional(12.0);
+                    let mut y = rect.top() + 8.0;
+                    for hint in &hints {
+                        let galley = painter.layout_no_wrap(hint.clone(), font.clone(), pal.label);
+                        let bg = egui::Rect::from_min_size(
+                            egui::pos2(rect.left() + 6.0, y - 2.0),
+                            galley.size() + egui::vec2(8.0, 4.0),
+                        );
+                        painter.rect_filled(bg, 3.0, pal.bg.gamma_multiply(0.85));
+                        painter.galley(egui::pos2(rect.left() + 10.0, y), galley, pal.label);
+                        y += bg.height() + 2.0;
+                    }
                 }
             }
             // PP1 probe path (beam axis / polyline) while its dialog is open.

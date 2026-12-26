@@ -1557,7 +1557,8 @@ pub(crate) fn result_rows(
     if kind == T::ResultSpringForce || kind == T::ResultLinkForce {
         // V2a spring / link forces: ST + Add CB only; envelope /
         // Abs / SRSS combinations cleared with a note row; stage /
-        // spectrum / moving / Rigid forces not included (partial).
+        // spectrum / moving not included (partial); Rigid forces
+        // are the separate V2b table below.
         let spring_table = kind == T::ResultSpringForce;
         let in_table = |c: apus::spring_link_force::SpringLinkClass| {
             use apus::spring_link_force::SpringLinkClass as C;
@@ -1602,8 +1603,8 @@ pub(crate) fn result_rows(
             )
         } else {
             trf!(
-                "Elastic/general links + seismic devices: F=k*delta in link local axes, Fx>0 tension (swapping i/j flips delta); devices equivalent-linear (partial); released one-way components exactly 0 (slack residual ignored); ST + Add CB only — envelope/Abs/SRSS cleared, stage/spectrum/moving/Rigid constraint force not included (partial)",
-                "弹性/一般连接与隔震装置：F=k*delta，连接局部轴，Fx>0 受拉（交换 i/j 翻转 delta）；隔震为等效线性（partial）；失活单向分量精确为 0（残余脱开力忽略）；仅 ST + Add CB——包络/Abs/SRSS 清空，阶段/谱/移动/Rigid 约束力未含（partial）"
+                "Elastic/general links + seismic devices: F=k*delta in link local axes, Fx>0 tension (swapping i/j flips delta); devices equivalent-linear (partial); released one-way components exactly 0 (slack residual ignored); ST + Add CB only — envelope/Abs/SRSS cleared, stage/spectrum/moving not included (partial); Rigid constraint forces in the Rigid Constraint Force Result Table",
+                "弹性/一般连接与隔震装置：F=k*delta，连接局部轴，Fx>0 受拉（交换 i/j 翻转 delta）；隔震为等效线性（partial）；失活单向分量精确为 0（残余脱开力忽略）；仅 ST + Add CB——包络/Abs/SRSS 清空，阶段/谱/移动未含（partial）；Rigid 约束力见 Rigid 约束力结果表"
             )
         };
         let mut rows: Vec<Vec<String>> = Vec::new();
@@ -1692,6 +1693,116 @@ pub(crate) fn result_rows(
             } else {
                 s("(no elastic/general links or seismic devices — Boundary > Elastic/General Link)")
             };
+            rows.push(row);
+        }
+        return (h, rows, None);
+    }
+    if kind == T::ResultRigidForce {
+        // V2b Rigid constraint forces: force on the slave, global
+        // axes (linear-constraint multipliers in the slave node
+        // frame); uncoupled DOFs —, never 0; ST + Add CB only,
+        // envelope cleared; the master reaction already includes
+        // the constraint force (do-not-add warning in the note).
+        let mut h = vec![
+            s("Constraint class"),
+            s("ID"),
+            s("Name"),
+            s("Master"),
+            s("Slave"),
+            s("Load"),
+            s("Type"),
+            s("Coupled DOFs / equation"),
+        ];
+        for a in 0..6 {
+            h.push(u.header(
+                ["FX", "FY", "FZ", "MX", "MY", "MZ"][a],
+                if a < 3 {
+                    Quantity::Force
+                } else {
+                    Quantity::Moment
+                },
+            ));
+        }
+        h.push(s("Status"));
+        let note = trf!(
+            "Force on the slave, global axes (linear-constraint multiplier in the slave node frame, equation shown); uncoupled DOF = — (not 0); master support reaction already includes the constraint force — do NOT add this table to the reaction table; ST + Add CB only — envelope/Abs/SRSS cleared, stage/spectrum/moving not included (partial)",
+            "作用于从节点、全局轴（线性约束乘子为从节点坐标系，方程见行内）；未耦合自由度 = —（非 0）；主节点支座反力已包含约束力——勿将本表与反力表相加；仅 ST + Add CB——包络/Abs/SRSS 清空，阶段/谱/移动未含（partial）"
+        );
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut note_row = vec![s(""); h.len()];
+        let mut chunk = String::new();
+        let mut col = 0usize;
+        for ch in note.chars() {
+            chunk.push(ch);
+            if chunk.chars().count() >= 14 && col + 1 < h.len() {
+                note_row[col] = std::mem::take(&mut chunk);
+                col += 1;
+            }
+        }
+        note_row[col] = chunk;
+        rows.push(note_row);
+        let rep = &an.rigid_forces;
+        let push_rows = |rows: &mut Vec<Vec<String>>,
+                         name: &str,
+                         ty: &str,
+                         converged: bool,
+                         src: &[apus::rigid_force::RigidForceRow]| {
+            for r in src {
+                let mut row = vec![
+                    r.class.label(),
+                    r.id.to_string(),
+                    r.name.clone(),
+                    r.master.map_or_else(|| s("-"), |j| j.to_string()),
+                    r.slave.to_string(),
+                    name.to_string(),
+                    s(ty),
+                    r.detail.clone(),
+                ];
+                for a in 0..6 {
+                    row.push(match r.force[a] {
+                        Some(v) => fmt_num(u.to_display(
+                            if a < 3 {
+                                Quantity::Force
+                            } else {
+                                Quantity::Moment
+                            },
+                            v,
+                        )),
+                        None => s("—"),
+                    });
+                }
+                row.push(if converged {
+                    s("active")
+                } else {
+                    trf!("active (not converged)", "active（未收敛）")
+                });
+                rows.push(row);
+            }
+        };
+        for c in &rep.cases {
+            push_rows(&mut rows, &c.name, "ST", c.converged, &c.rows);
+        }
+        for combo in &an.combinations {
+            match rep
+                .combos
+                .iter()
+                .find(|(id, _)| *id == combo.combination.0)
+                .and_then(|(_, r)| r.as_ref())
+            {
+                Some(src) => push_rows(&mut rows, &combo.name, "CB", true, src),
+                None => {
+                    let mut row = vec![s(""); h.len()];
+                    row[5] = combo.name.clone();
+                    row[6] = s("CB");
+                    let n = h.len();
+                    row[n - 1] = s("cleared (envelope/Abs/SRSS: no concurrent constraint force)");
+                    rows.push(row);
+                }
+            }
+        }
+        if rows.len() == 1 {
+            let mut row = vec![s(""); h.len()];
+            row[0] = s("(no rigid links / Rigid general links / diaphragms / linear constraints)");
             rows.push(row);
         }
         return (h, rows, None);

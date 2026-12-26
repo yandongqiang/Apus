@@ -550,6 +550,9 @@ fn analysis_tables(app: &mut ViewportApp, d: &IoDraft) -> Result<Vec<ResultTable
         tables.push(results_export::spring_force_table(model, an));
         tables.push(results_export::link_force_table(model, an));
     }
+    if d.inc_spring_link && an.rigid_forces.has_defs {
+        tables.push(results_export::rigid_force_table(model, an));
+    }
     Ok(tables)
 }
 
@@ -1221,7 +1224,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         ui.checkbox(&mut d.inc_solid, tr("Solid + beam section stress"));
                         ui.checkbox(&mut d.inc_envelope, tr("Combination envelope"));
                         ui.checkbox(&mut d.inc_soil, tr("Soil pressure"));
-                        ui.checkbox(&mut d.inc_spring_link, tr("Spring / link forces"));
+                        ui.checkbox(&mut d.inc_spring_link, tr("Spring / link / Rigid constraint forces"));
                         ui.checkbox(&mut d.inc_design, tr("Design results"));
                     });
                 }

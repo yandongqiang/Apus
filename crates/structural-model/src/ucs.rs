@@ -96,6 +96,18 @@ impl Ucs {
         self.x_axis[1].atan2(self.x_axis[0]).to_degrees()
     }
 
+    /// Finite origin and orthonormal x / y axes (hand-edited
+    /// project files cannot smuggle in a degenerate UCS).
+    pub fn is_valid(&self) -> bool {
+        let unit = |v: Vec3| (length(v) - 1.0).abs() <= 1e-6;
+        self.origin.iter().all(|c| c.is_finite())
+            && self.x_axis.iter().all(|c| c.is_finite())
+            && self.y_axis.iter().all(|c| c.is_finite())
+            && unit(self.x_axis)
+            && unit(self.y_axis)
+            && dot(self.x_axis, self.y_axis).abs() <= 1e-6
+    }
+
     pub fn is_global(&self) -> bool {
         *self == Self::GLOBAL
     }

@@ -3011,6 +3011,57 @@ impl FrameSolver3D {
         self.model.node_frame_to_global(v);
     }
 
+    /// V2b constraint forces of a solved displacement field
+    /// (global axes, as in [`FrameAnalysisResult3D::displacements`]):
+    /// one [`ConstraintForce3D`] per direct constraint row, in
+    /// [`FrameModel3D::constraint_direct_rows`] order.  The residual
+    /// `r = K·u − f` uses this solver's actually-assembled stiffness
+    /// (one-way slack scaling / P-Δ geometric stiffness included)
+    /// and load vector; chain back-substitution
+    /// ([`constraint_multipliers`]) attributes it per owner.  The
+    /// master support reaction already includes these forces (the
+    /// `Cᵀ` merge in recovery) — do not add them again.
+    pub fn constraint_forces(
+        &self,
+        displacements_global: &[f64],
+    ) -> Result<Vec<ConstraintForce3D>, FemError> {
+        let rows = self.model.constraint_direct_rows()?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        if displacements_global.len() != self.n_dof {
+            return Err(FemError::InvalidInput(format!(
+                "constraint-force recovery needs {} displacements, got {}",
+                self.n_dof,
+                displacements_global.len()
+            )));
+        }
+        // Global -> node frames (inverse of node_frame_to_global).
+        let mut u = displacements_global.to_vec();
+        for (n, r) in &self.model.node_axes {
+            for blk in 0..2 {
+                let b = n * 6 + blk * 3;
+                let x = [u[b], u[b + 1], u[b + 2]];
+                for a in 0..3 {
+                    u[b + a] = r[a][0] * x[0] + r[a][1] * x[1] + r[a][2] * x[2];
+                }
+            }
+        }
+        let ku = self.k_original.matvec(&u);
+        let residual: Vec<f64> = (0..self.n_dof).map(|i| ku[i] - self.f_full[i]).collect();
+        let mu = constraint_multipliers(&rows, &residual)?;
+        Ok(rows
+            .iter()
+            .zip(mu)
+            .map(|(row, force)| ConstraintForce3D {
+                slave_node: row.slave_node,
+                slave_dof: row.slave_dof,
+                owner: row.owner,
+                force,
+            })
+            .collect())
+    }
+
     /// Borrow the underlying model.
     pub fn model(&self) -> &FrameModel3D {
         &self.model
@@ -4782,6 +4833,101 @@ fn reduce_by_constraints(
 /// `Σ c·u_a` over independent DOFs; `None` for an independent DOF.
 pub type DependentDofs = Vec<Option<Vec<(usize, f64)>>>;
 
+/// Owner of a direct constraint row (V2b constraint-force recovery):
+/// the rigid link (index into [`FrameModel3D::links`]) or linear
+/// constraint (index into [`FrameModel3D::linear_constraints`])
+/// that constrains the slave DOF.  Every slave DOF has at most one
+/// owner (doubly-constrained slaves are rejected).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConstraintOwner {
+    RigidLink(usize),
+    LinearConstraint(usize),
+}
+
+/// One direct (unresolved) constraint row `u[slave] = Σ coeff ·
+/// u[term]`, DOFs in node frames (node local axes when set, else
+/// global).  Terms may themselves be slave DOFs (chains).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DirectConstraintRow {
+    pub slave_node: usize,
+    pub slave_dof: usize,
+    /// `(node, dof, coefficient)` terms.
+    pub terms: Vec<(usize, usize, f64)>,
+    pub owner: ConstraintOwner,
+}
+
+/// Recovered constraint force of one slave DOF (V2b): the force /
+/// moment the constraint exerts **on the slave node**, in the slave
+/// node's frame (global axes when it has no local axes).  The
+/// master support reaction already includes this force through the
+/// `Cᵀ` residual merge — adding the two double-counts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConstraintForce3D {
+    pub slave_node: usize,
+    pub slave_dof: usize,
+    pub owner: ConstraintOwner,
+    pub force: f64,
+}
+
+/// Constraint multipliers `μ` from the full residual `r = K·u − f`
+/// (node frames) and the direct constraint rows, by chain
+/// back-substitution.  With constraint rows `b_g = e_g − Σ C·e_a`,
+/// equilibrium is `K·u = f + Bᵀμ`, so at a slave DOF
+/// `r_g = μ_g − Σ_{h ∋ g} C_hg·μ_h` (the downstream constraints
+/// whose terms include `g` also exert force on it), hence
+/// `μ_g = r_g + Σ C_hg·μ_h`, evaluated downstream-first.  `μ_g` is
+/// the force the constraint exerts on the slave DOF.  Returns one
+/// multiplier per row, in row order.
+pub fn constraint_multipliers(
+    rows: &[DirectConstraintRow],
+    residual: &[f64],
+) -> Result<Vec<f64>, FemError> {
+    // Downstream rows per slave DOF: (row index, coefficient).
+    let mut downstream: std::collections::HashMap<usize, Vec<(usize, f64)>> = Default::default();
+    for (h, row) in rows.iter().enumerate() {
+        for &(node, dof, coeff) in &row.terms {
+            downstream
+                .entry(node * 6 + dof)
+                .or_default()
+                .push((h, coeff));
+        }
+    }
+    fn solve(
+        g: usize,
+        rows: &[DirectConstraintRow],
+        residual: &[f64],
+        downstream: &std::collections::HashMap<usize, Vec<(usize, f64)>>,
+        memo: &mut [Option<f64>],
+        visiting: &mut [bool],
+    ) -> Result<f64, FemError> {
+        if let Some(mu) = memo[g] {
+            return Ok(mu);
+        }
+        if visiting[g] {
+            return Err(FemError::InvalidModel(
+                "constraints form a cycle (constraint-force recovery)".into(),
+            ));
+        }
+        visiting[g] = true;
+        let row = &rows[g];
+        let slave = row.slave_node * 6 + row.slave_dof;
+        let mut mu = residual.get(slave).copied().unwrap_or(0.0);
+        if let Some(down) = downstream.get(&slave) {
+            for &(h, coeff) in down {
+                mu += coeff * solve(h, rows, residual, downstream, memo, visiting)?;
+            }
+        }
+        visiting[g] = false;
+        memo[g] = Some(mu);
+        Ok(mu)
+    }
+    let mut memo = vec![None; rows.len()];
+    let mut visiting = vec![false; rows.len()];
+    (0..rows.len())
+        .map(|g| solve(g, rows, residual, &downstream, &mut memo, &mut visiting))
+        .collect()
+}
+
 impl FrameModel3D {
     /// Master–slave constraint rows of all rigid links **and** B3b
     /// linear constraints, merged into one direct table and chains
@@ -4804,9 +4950,63 @@ impl FrameModel3D {
             return Ok(Vec::new());
         }
         let n = self.n_dof();
+        let (direct, _owners) = self.direct_constraint_table()?;
+
+        // Resolve chains: substitute dependent masters until only
+        // independent DOFs remain.  0 = unvisited, 1 = in progress, 2 = done.
+        let mut state = vec![0u8; n];
+        let mut resolved: Vec<Option<Vec<(usize, f64)>>> = vec![None; n];
+        fn expand(
+            g: usize,
+            direct: &[Option<Vec<(usize, f64)>>],
+            state: &mut [u8],
+            resolved: &mut [Option<Vec<(usize, f64)>>],
+        ) -> Result<(), FemError> {
+            if state[g] == 2 || direct[g].is_none() {
+                return Ok(());
+            }
+            if state[g] == 1 {
+                return Err(FemError::InvalidModel(format!(
+                    "constraints form a cycle through node {} {} \
+                     (rigid link / linear constraint)",
+                    g / 6,
+                    DOF_NAMES[g % 6]
+                )));
+            }
+            state[g] = 1;
+            let mut acc: std::collections::BTreeMap<usize, f64> = std::collections::BTreeMap::new();
+            for &(a, c) in direct[g].as_ref().into_iter().flatten() {
+                if direct[a].is_some() {
+                    expand(a, direct, state, resolved)?;
+                    for &(b, cb) in resolved[a].as_ref().into_iter().flatten() {
+                        *acc.entry(b).or_insert(0.0) += c * cb;
+                    }
+                } else {
+                    *acc.entry(a).or_insert(0.0) += c;
+                }
+            }
+            resolved[g] = Some(acc.into_iter().filter(|&(_, v)| v != 0.0).collect());
+            state[g] = 2;
+            Ok(())
+        }
+        for g in 0..n {
+            expand(g, &direct, &mut state, &mut resolved)?;
+        }
+        Ok(resolved)
+    }
+
+    /// Direct (unresolved) constraint table plus the owner of each
+    /// slave DOF (V2b: constraint-force recovery needs the direct
+    /// rows and their owners; [`Self::constraints`] resolves chains
+    /// away).  Same validation as `constraints`.
+    fn direct_constraint_table(
+        &self,
+    ) -> Result<(DependentDofs, Vec<Option<ConstraintOwner>>), FemError> {
+        let n = self.n_dof();
         let id3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let mut direct: DependentDofs = vec![None; n];
-        for link in &self.links {
+        let mut owners: Vec<Option<ConstraintOwner>> = vec![None; n];
+        for (link_index, link) in self.links.iter().enumerate() {
             let Link3D::Rigid {
                 master,
                 slave,
@@ -4897,13 +5097,14 @@ impl FrameModel3D {
                     .map(|c| (self.dof_index(master, c), m6[d][c]))
                     .collect();
                 direct[gd] = Some(row);
+                owners[gd] = Some(ConstraintOwner::RigidLink(link_index));
             }
         }
 
         // B3b linear constraints join the same direct table, so the
         // chain resolution / cycle detection below covers mixed
         // rigid + linear chains and duplicate slaves uniformly.
-        for c in &self.linear_constraints {
+        for (constraint_index, c) in self.linear_constraints.iter().enumerate() {
             self.check_node(c.slave_node)?;
             if c.slave_dof >= 6 || c.terms.is_empty() {
                 return Err(FemError::InvalidModel(
@@ -4931,49 +5132,42 @@ impl FrameModel3D {
                 row.push((self.dof_index(node, dof), coeff));
             }
             direct[gd] = Some(row);
+            owners[gd] = Some(ConstraintOwner::LinearConstraint(constraint_index));
         }
 
-        // Resolve chains: substitute dependent masters until only
-        // independent DOFs remain.  0 = unvisited, 1 = in progress, 2 = done.
-        let mut state = vec![0u8; n];
-        let mut resolved: Vec<Option<Vec<(usize, f64)>>> = vec![None; n];
-        fn expand(
-            g: usize,
-            direct: &[Option<Vec<(usize, f64)>>],
-            state: &mut [u8],
-            resolved: &mut [Option<Vec<(usize, f64)>>],
-        ) -> Result<(), FemError> {
-            if state[g] == 2 || direct[g].is_none() {
-                return Ok(());
-            }
-            if state[g] == 1 {
-                return Err(FemError::InvalidModel(format!(
-                    "constraints form a cycle through node {} {} \
-                     (rigid link / linear constraint)",
-                    g / 6,
-                    DOF_NAMES[g % 6]
-                )));
-            }
-            state[g] = 1;
-            let mut acc: std::collections::BTreeMap<usize, f64> = std::collections::BTreeMap::new();
-            for &(a, c) in direct[g].as_ref().into_iter().flatten() {
-                if direct[a].is_some() {
-                    expand(a, direct, state, resolved)?;
-                    for &(b, cb) in resolved[a].as_ref().into_iter().flatten() {
-                        *acc.entry(b).or_insert(0.0) += c * cb;
-                    }
-                } else {
-                    *acc.entry(a).or_insert(0.0) += c;
-                }
-            }
-            resolved[g] = Some(acc.into_iter().filter(|&(_, v)| v != 0.0).collect());
-            state[g] = 2;
-            Ok(())
+        Ok((direct, owners))
+    }
+
+    /// Direct constraint rows with owners (V2b), ordered rigid
+    /// links first (link order, then slave DOF), then linear
+    /// constraints (list order).  Empty when the model has neither.
+    pub fn constraint_direct_rows(&self) -> Result<Vec<DirectConstraintRow>, FemError> {
+        if self.linear_constraints.is_empty()
+            && !self.links.iter().any(|l| matches!(l, Link3D::Rigid { .. }))
+        {
+            return Ok(Vec::new());
         }
-        for g in 0..n {
-            expand(g, &direct, &mut state, &mut resolved)?;
-        }
-        Ok(resolved)
+        let (direct, owners) = self.direct_constraint_table()?;
+        let mut rows: Vec<DirectConstraintRow> = direct
+            .iter()
+            .enumerate()
+            .filter_map(|(gd, terms)| {
+                let terms = terms.as_ref()?;
+                let owner = owners[gd]?;
+                Some(DirectConstraintRow {
+                    slave_node: gd / 6,
+                    slave_dof: gd % 6,
+                    terms: terms.iter().map(|&(a, c)| (a / 6, a % 6, c)).collect(),
+                    owner,
+                })
+            })
+            .collect();
+        let rank = |o: ConstraintOwner| match o {
+            ConstraintOwner::RigidLink(i) => (0, i),
+            ConstraintOwner::LinearConstraint(i) => (1, i),
+        };
+        rows.sort_by_key(|r| (rank(r.owner), r.slave_node, r.slave_dof));
+        Ok(rows)
     }
 
     /// Compatibility alias of [`FrameModel3D::constraints`] (the

@@ -1140,6 +1140,8 @@ pub struct UcsDraft {
     pub on_x: Vec3,
     pub in_xy: Vec3,
     pub activate: bool,
+    /// V2b Named Plane name being typed.
+    pub plane_name: String,
 }
 
 /// A table cell being edited.
@@ -1204,6 +1206,7 @@ impl ViewportApp {
             on_x: l(apus::project::add(s.ucs.origin, s.ucs.x_axis)),
             in_xy: l(apus::project::add(s.ucs.origin, s.ucs.y_axis)),
             activate: true,
+            plane_name: String::new(),
         });
     }
 
@@ -1462,8 +1465,16 @@ fn ucs_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
     };
     let units = app.settings_now().units;
     let lu = units.label(Quantity::Length);
+    let planes: Vec<String> = app
+        .snapview
+        .named
+        .named_planes
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
     let mut open = true;
     let (mut ok, mut cancel, mut reset) = (false, false, false);
+    let (mut save_plane, mut activate_plane, mut delete_plane) = (false, None, None);
     egui::Window::new(tr("Define UCS"))
         .id(egui::Id::unique("nx_ucs_dialog"))
         .collapsible(false)
@@ -1505,6 +1516,43 @@ fn ucs_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
                 cancel = ui.button(tr("Cancel")).clicked();
                 reset = ui.button(tr("Reset to GCS")).clicked();
             });
+            // V2b Named Plane minimal: named UCS list stored with
+            // the project; activate sets the project UCS and turns
+            // the camera to the plane normal.  Drawing stays on the
+            // axis-aligned work plane (partial).
+            ui.separator();
+            ui.label(theme::body(tr("Named planes")).strong());
+            if planes.is_empty() {
+                ui.label(
+                    theme::small(tr("(no named planes)"))
+                        .color(ui.visuals().weak_text_color()),
+                );
+            }
+            for name in &planes {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(name);
+                    if ui.button(tr("Activate")).clicked() {
+                        activate_plane = Some(name.clone());
+                    }
+                    if ui.button(tr("Delete")).clicked() {
+                        delete_plane = Some(name.clone());
+                    }
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.plane_name)
+                        .hint_text(tr("Plane name"))
+                        .desired_width(140.0),
+                );
+                save_plane = ui.button(tr("Save current UCS as plane")).clicked();
+            });
+            ui.label(
+                theme::small(tr(
+                    "Partial: activation sets the UCS and camera normal; drawing stays on the axis-aligned work plane (no arbitrary-plane drawing, no UCS grid).",
+                ))
+                .color(ui.visuals().weak_text_color()),
+            );
         });
     let si = |v: Vec3| v.map(|c| units.from_display(Quantity::Length, c));
     if ok {
@@ -1534,6 +1582,54 @@ fn ucs_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
         s.ucs = Ucs::GLOBAL;
         s.coord_mode = CoordMode::Gcs;
         app.apply_settings(s, "Reset UCS to GCS");
+    }
+    if save_plane {
+        let ucs = app.settings_now().ucs;
+        match app.snapview.named.save_plane(&d.plane_name, ucs) {
+            Ok(replaced) => {
+                app.messages.push(AppMessage::info(if replaced {
+                    trf!(
+                        "Named plane '{}' replaced",
+                        "命名平面 '{}' 已替换",
+                        d.plane_name.trim()
+                    )
+                } else {
+                    trf!(
+                        "Named plane '{}' saved",
+                        "命名平面 '{}' 已保存",
+                        d.plane_name.trim()
+                    )
+                }));
+                d.plane_name.clear();
+            }
+            Err(e) => app.messages.push(AppMessage::error(e.message())),
+        }
+    }
+    if let Some(name) = activate_plane {
+        if let Some(plane) = app.snapview.named.plane(&name).cloned() {
+            let mut s = app.settings_now();
+            s.ucs = plane.ucs;
+            s.coord_mode = CoordMode::Ucs;
+            app.apply_settings(s, "Activate named plane");
+            app.camera.look_along_normal(plane.ucs.z_axis());
+            app.messages.push(AppMessage::info(trf!(
+                "Named plane '{}' active (UCS + camera normal; drawing stays axis-aligned, partial)",
+                "命名平面 '{}' 已激活（UCS + 相机法向；绘图仍为轴对齐工作平面，partial）",
+                name
+            )));
+        }
+    }
+    if let Some(name) = delete_plane {
+        match app.snapview.named.remove_plane(&name) {
+            Ok(()) => {
+                app.messages.push(AppMessage::info(trf!(
+                    "Named plane '{}' deleted",
+                    "命名平面 '{}' 已删除",
+                    name
+                )));
+            }
+            Err(e) => app.messages.push(AppMessage::error(e.message())),
+        }
     }
     app.p2.ucs_dialog = if ok || cancel || reset || !open {
         None

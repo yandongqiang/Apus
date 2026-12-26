@@ -263,6 +263,10 @@ pub struct TimeHistoryOptions {
     pub rayleigh: [f64; 2],
     /// Modal damping ratio ζ (modal superposition / harmonic).
     pub zeta: f64,
+    /// GD per-mode damping ratios (group damping); empty = uniform
+    /// `zeta`.  When non-empty it replaces `zeta` in modal
+    /// superposition (mutual exclusion — never superposed).
+    pub zeta_per_mode: Vec<f64>,
     /// Initial displacement (full vector; empty = zero).
     pub initial_disp: Vec<f64>,
     /// Initial velocity (full vector; empty = zero).
@@ -329,6 +333,7 @@ impl Default for TimeHistoryOptions {
             beta: 0.25,
             rayleigh: [0.0, 0.0],
             zeta: 0.05,
+            zeta_per_mode: Vec::new(),
             initial_disp: Vec::new(),
             initial_vel: Vec::new(),
             force_channels: Vec::new(),
@@ -916,7 +921,8 @@ pub fn time_history_modal(
         let mv0 = matvec(&sys.m, &v0);
         let mut q = dot(phi, &mu0);
         let mut qd = dot(phi, &mv0);
-        let c = 2.0 * opts.zeta * w;
+        let zeta_i = opts.zeta_per_mode.get(mi).copied().unwrap_or(opts.zeta);
+        let c = 2.0 * zeta_i * w;
         let k = w * w;
         let mut qdd = modal_load(mi, 0) - c * qd - k * q;
         let k_hat = k + 1.0 / (bet * dt * dt) + gam * c / (bet * dt);
@@ -953,6 +959,7 @@ pub fn time_history_modal(
         .collect();
     let omega = modal.omega.clone();
     let zeta = opts.zeta;
+    let zeta_per_mode = opts.zeta_per_mode.clone();
     let damping_force = |_vel_full: &[f64], vel_r: &[f64]| -> Vec<f64> {
         let mv_r = matvec(&sys.m, vel_r);
         let mut out = vec![0.0; sys.n_dof];
@@ -960,7 +967,8 @@ pub fn time_history_modal(
             if omega[mi] <= 0.0 {
                 continue;
             }
-            let coeff = 2.0 * zeta * omega[mi] * dot(phi, &mv_r);
+            let zeta_i = zeta_per_mode.get(mi).copied().unwrap_or(zeta);
+            let coeff = 2.0 * zeta_i * omega[mi] * dot(phi, &mv_r);
             if coeff != 0.0 {
                 for (j, v) in m_phi[mi].iter().enumerate() {
                     out[j] += coeff * v;
@@ -1020,16 +1028,35 @@ pub fn harmonic_response(
     n_modes: usize,
     zeta: f64,
 ) -> Result<HarmonicResult, FemError> {
+    harmonic_response_per_mode(model, mass, exc, freqs_hz, n_modes, &[zeta])
+}
+
+/// GD: harmonic sweep with per-mode damping ratios `zeta[i]`
+/// (group damping; a single entry = uniform).  Replaces the
+/// uniform ratio — never superposed.
+pub fn harmonic_response_per_mode(
+    model: &FrameModel3D,
+    mass: &MassInput,
+    exc: &ThExcitation,
+    freqs_hz: &[f64],
+    n_modes: usize,
+    zeta: &[f64],
+) -> Result<HarmonicResult, FemError> {
     if freqs_hz.is_empty() || freqs_hz.iter().any(|f| !f.is_finite() || *f < 0.0) {
         return Err(FemError::InvalidInput(
             "harmonic frequencies must be finite and ≥ 0".into(),
         ));
     }
-    if !(zeta > 0.0 && zeta < 1.0) {
+    if zeta.is_empty() || zeta.iter().any(|z| !(*z > 0.0 && *z < 1.0)) {
         return Err(FemError::InvalidInput(
             "harmonic damping ratio zeta must be in (0, 1)".into(),
         ));
     }
+    let zeta_of = |mi: usize| {
+        zeta.get(mi)
+            .copied()
+            .unwrap_or_else(|| zeta[zeta.len() - 1])
+    };
     // TH1a: amplitudes are the first series values (harmonic
     // excitation has no time function — the caller labels this).
     // TH2b: each force pattern carries a phase (degrees); the
@@ -1079,7 +1106,7 @@ pub fn harmonic_response(
                 continue;
             }
             // q = (lf_re + i·lf_im) / (wi² − w² + 2iζ·wi·w)
-            let (dr, di) = (wi * wi - w * w, 2.0 * zeta * wi * w);
+            let (dr, di) = (wi * wi - w * w, 2.0 * zeta_of(mi) * wi * w);
             let den = dr * dr + di * di;
             if den <= 0.0 {
                 continue;

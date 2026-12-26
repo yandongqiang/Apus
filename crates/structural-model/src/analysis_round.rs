@@ -21,7 +21,8 @@ use structural_analysis::{
     EigenOptions, ForceChannelKind, ForceChannelSpec, FrameSolver3D, HarmonicResult,
     PushoverHingeSpec, PushoverOptions, PushoverResult, ThExcitation, ThForcePattern,
     TimeHistoryOptions, TimeHistoryResult, capacity_spectrum, harmonic_response,
-    modal_analysis_with, performance_point, pushover, time_history_direct, time_history_modal,
+    harmonic_response_per_mode, modal_analysis_with, performance_point, pushover,
+    time_history_direct, time_history_modal,
 };
 
 use crate::dynamic_loads::{DynamicLoadData, ResultChannel, TimeFunction, TimeFunctionUnit};
@@ -1336,14 +1337,34 @@ fn assemble_th_excitation(
         2 => trf!("nonlinear direct", "非线性直接积分"),
         _ => trf!("direct Newmark", "直接 Newmark"),
     };
+    let damping_desc = match crate::group_damping::damping_source_note(
+        &model.analysis_control().group_damping,
+    ) {
+        Some(note) => format!(
+            "{note}{}",
+            if s.method == 1 {
+                trf!("; per-mode ζ in modal superposition", "；振型叠加逐振型 ζ")
+            } else {
+                trf!(
+                    "; direct/nonlinear use the equivalent Rayleigh pair anchored at the group-damping ζ1/ζ2 of modes 1-2 (partial approximation)",
+                    "；直接/非线性法用等效 Rayleigh 对锚定振型 1–2 的组阻尼 ζ1/ζ2（partial 近似）"
+                )
+            }
+        ),
+        None => trf!(
+            "damping ζ = {:.4} (Rayleigh anchored modes 1-2 for direct/nonlinear)",
+            "阻尼 ζ = {:.4}（直接/非线性法 Rayleigh 锚定振型 1–2）",
+            s.zeta
+        ),
+    };
     let summary = trf!(
-        "excitation: {}; method {}; dt {:.6} s, {} steps; damping ζ = {:.4} (Rayleigh anchored modes 1-2 for direct/nonlinear); zero initial state{}{}; time history is not in load combinations and does not run inside construction stages{}",
-        "激励：{}；方法 {}；dt {:.6} s，共 {} 步；阻尼 ζ = {:.4}（直接/非线性法 Rayleigh 锚定振型 1–2）；零初值{}{}；时程不进荷载组合、不在施工阶段内运行{}",
+        "excitation: {}; method {}; dt {:.6} s, {} steps; {}; zero initial state{}{}; time history is not in load combinations and does not run inside construction stages{}",
+        "激励：{}；方法 {}；dt {:.6} s，共 {} 步；{}；零初值{}{}；时程不进荷载组合、不在施工阶段内运行{}",
         summary_parts.join(" + "),
         method,
         dt,
         n_steps,
-        s.zeta,
+        damping_desc,
         if n_time_varying > 0 {
             trf!(
                 ", time varying static load function = total load history (not an increment on a balanced static state; pattern includes nodal + member equivalent nodal + plate/solid surface loads and case self weight when on)",
@@ -1424,6 +1445,37 @@ fn assemble_th_excitation(
     })
 }
 
+/// GD: per-mode group-damping ratios for the first `n_modes`
+/// modes, or `None` when group damping is disabled.  Returns
+/// (zeta per mode, omega per mode, warnings).
+fn gd_modal_zeta(
+    model: &EditModel,
+    frame: &structural_analysis::FrameModel3D,
+    mass: &structural_analysis::MassInput,
+    n_modes: usize,
+) -> Result<Option<(Vec<f64>, Vec<f64>, Vec<String>)>, String> {
+    if !model.analysis_control().group_damping.enabled {
+        return Ok(None);
+    }
+    let solver = FrameSolver3D::from_model(frame).map_err(|e| format!("{e}"))?;
+    let modal = modal_analysis_with(&solver, mass, n_modes.max(1), EigenOptions::default())
+        .map_err(|e| trf!("group damping modal analysis: {e}", "组阻尼模态分析：{e}"))?;
+    let gd = crate::group_damping::modal_group_damping(model, &modal, mass)?;
+    Ok(gd.map(|gd| (gd.zeta, modal.omega.clone(), gd.warnings)))
+}
+
+/// GD equivalent Rayleigh pair from the first two modal ratios
+/// (direct / nonlinear time history, partial approximation).
+fn gd_equivalent_rayleigh(zeta: &[f64], omega: &[f64]) -> [f64; 2] {
+    match (zeta.first(), omega.first(), zeta.get(1), omega.get(1)) {
+        (Some(&z1), Some(&w1), Some(&z2), Some(&w2)) => {
+            crate::group_damping::equivalent_rayleigh(z1, w1, z2, w2)
+        }
+        (Some(&z1), Some(&w1), _, _) => crate::group_damping::equivalent_rayleigh(z1, w1, z1, w1),
+        _ => [0.0, 0.0],
+    }
+}
+
 /// Run the time-history analysis from the stored settings.  `record`
 /// is the legacy ground-motion file content (the GUI reads the
 /// file; the runner stays IO-free).  TH1a: ground and dynamic
@@ -1446,6 +1498,12 @@ pub fn run_time_history(
     let assembled = assemble_th_excitation(model, &frame, record)?;
     let dir = (s.dir.min(2)) as usize;
     if s.method == 2 {
+        // GD: equivalent Rayleigh pair replaces the uniform-ζ
+        // anchoring (mutual exclusion).
+        let gd = gd_modal_zeta(model, &frame, &mass, 2)?;
+        let rayleigh_override = gd
+            .as_ref()
+            .map(|(zeta, omega, _)| gd_equivalent_rayleigh(zeta, omega));
         let mut output = run_nonlinear_th(
             model,
             assembled.dt,
@@ -1454,7 +1512,15 @@ pub fn run_time_history(
             s.beta,
             s.zeta,
             assembled.force_channels,
+            rayleigh_override,
         )?;
+        if let Some((_, _, gd_warnings)) = &gd {
+            for w in gd_warnings {
+                if !output.warnings.contains(w) {
+                    output.warnings.push(w.clone());
+                }
+            }
+        }
         output.warnings.insert(0, assembled.summary);
         for w in assembled.warnings {
             if !output.warnings.contains(&w) {
@@ -1472,13 +1538,25 @@ pub fn run_time_history(
     // damping (X2).  Modal superposition applies ζ per mode and
     // does not use these coefficients, so it does not warn.
     let solver = FrameSolver3D::from_model(&frame).map_err(|e| format!("{e}"))?;
-    let (rayleigh, rayleigh_warning) = rayleigh_anchored(&solver, &mass, s.zeta);
+    // GD: group damping replaces uniform ζ / Rayleigh (mutual
+    // exclusion).  Modal superposition takes per-mode ratios;
+    // direct integration takes the equivalent Rayleigh pair
+    // anchored at ζ1/ζ2 (partial approximation, summary-stated).
+    let gd = gd_modal_zeta(model, &frame, &mass, s.n_modes as usize)?;
+    let (rayleigh, rayleigh_warning, zeta_per_mode) = match &gd {
+        Some((zeta, omega, _)) => (gd_equivalent_rayleigh(zeta, omega), None, zeta.clone()),
+        None => {
+            let (r, w) = rayleigh_anchored(&solver, &mass, s.zeta);
+            (r, w, Vec::new())
+        }
+    };
     let opts = TimeHistoryOptions {
         dt: assembled.dt,
         gamma: s.gamma,
         beta: s.beta,
         rayleigh,
         zeta: s.zeta,
+        zeta_per_mode,
         force_channels: assembled.force_channels.clone(),
         ..Default::default()
     };
@@ -1494,6 +1572,9 @@ pub fn run_time_history(
         && let Some(w) = rayleigh_warning
     {
         result.warnings.push(w);
+    }
+    if let Some((_, _, gd_warnings)) = &gd {
+        result.warnings.extend(gd_warnings.iter().cloned());
     }
     Ok(AnalysisRoundOutput::TimeHistory {
         node: node_index(model, s.out_node),
@@ -1554,8 +1635,35 @@ pub fn run_harmonic(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
     let freqs: Vec<f64> = (0..n)
         .map(|i| s.f_min + (s.f_max - s.f_min) * i as f64 / (n - 1) as f64)
         .collect();
-    let mut result = harmonic_response(&frame, &mass, &exc, &freqs, s.n_modes as usize, s.zeta)
-        .map_err(|e| format!("{e}"))?;
+    // GD: per-mode group-damping ratios replace the uniform
+    // harmonic ζ (mutual exclusion).  A zero modal ratio is
+    // floored for the sweep and stated, never silent.
+    let gd = gd_modal_zeta(model, &frame, &mass, s.n_modes as usize)?;
+    let mut gd_note = String::new();
+    let mut result = match &gd {
+        Some((zeta, _, gd_warnings)) => {
+            let floored: Vec<f64> = zeta.iter().map(|z| z.max(1e-6)).collect();
+            gd_note = format!(
+                "; {}{}",
+                crate::group_damping::damping_source_note(&model.analysis_control().group_damping,)
+                    .unwrap_or_default(),
+                if floored.iter().zip(zeta).any(|(f, z)| f != z) {
+                    trf!(
+                        "; zero modal ratio floored to 1e-6 for the sweep",
+                        "；零振型阻尼比在扫频中钳制为 1e-6"
+                    )
+                } else {
+                    String::new()
+                }
+            );
+            if !gd_warnings.is_empty() {
+                gd_note.push_str(&format!("; {}", gd_warnings.join("; ")));
+            }
+            harmonic_response_per_mode(&frame, &mass, &exc, &freqs, s.n_modes as usize, &floored)
+        }
+        None => harmonic_response(&frame, &mass, &exc, &freqs, s.n_modes as usize, s.zeta),
+    }
+    .map_err(|e| format!("{e}"))?;
     result.summary = trf!(
         "harmonic excitation: {} (steady-state amplitude sweep; time functions do not apply{})",
         "谐响应激励：{}（稳态幅值扫频；时间函数不参与{}）",
@@ -1573,6 +1681,7 @@ pub fn run_harmonic(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
             trf!("; load factor and components only", "；仅幅值系数与分量")
         }
     );
+    result.summary.push_str(&gd_note);
     if s.excitation != 0 {
         result.summary.push_str(&trf!(
             "; dynamic-load phase in degrees, positive = load leads the ground reference (phase 0), complex factor e^{{iφ}}",

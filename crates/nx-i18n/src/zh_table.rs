@@ -14015,6 +14015,39 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ),
     ("level must be finite", "level 须为有限值"),
     (
+        "set_group_damping needs a field to set",
+        "set_group_damping 需要指定要设置的字段",
+    ),
+    (
+        "group damping kind must be strain_energy or mass_stiffness",
+        "组阻尼 kind 须为 strain_energy 或 mass_stiffness",
+    ),
+    (
+        "group damping base values out of range",
+        "组阻尼基础值超出范围",
+    ),
+    ("too many group damping entries", "组阻尼条目过多"),
+    (
+        "group damping entry needs a group name",
+        "组阻尼条目需要组名",
+    ),
+    (
+        "group damping entry values out of range",
+        "组阻尼条目值超出范围",
+    ),
+    (
+        "GD: per-structure-group alpha/beta (C_g = alpha*M_g + beta*K_g, GUI-editable + Reset, base values for ungrouped shares); modal zeta from group mass/stiffness shares; replaces uniform zeta/Rayleigh in RS CQC, modal TH, harmonic and (equivalent Rayleigh pair anchored at zeta1/zeta2, partial) direct/nonlinear TH — mutual exclusion, never superposed; partial: Civil native fields unverified, member mass lumped, strain energy from nodal shape + end forces",
+        "GD：逐结构组 α/β（C_g = α·M_g + β·K_g，GUI 可编辑 + Reset，未分组份额取基础值）；振型 ζ 由组质量/刚度份额计算；在反应谱 CQC、振型叠加时程、谐响应中替代统一 ζ/Rayleigh，直接/非线性时程用等效 Rayleigh 对锚定 ζ1/ζ2（partial）——互斥，绝不叠加；partial：Civil 原生字段未核实，单元质量均分，应变能由节点振型+端内力估算",
+    ),
+    (
+        "GD: per-structure-group modal damping ratio weighted by modal strain-energy share (GUI-editable + Reset, base zeta for ungrouped/plate/solid/spring shares); replaces uniform zeta/Rayleigh in RS CQC, modal TH, harmonic and (equivalent Rayleigh pair anchored at zeta1/zeta2, partial) direct/nonlinear TH — mutual exclusion, never superposed; partial: Civil native fields unverified, releases/eccentricity approximated, spectrum ordinates unchanged (no damping correction)",
+        "GD：逐结构组振型阻尼比按振型应变能份额加权（GUI 可编辑 + Reset，未分组/板/实体/弹簧份额取基础 ζ）；在反应谱 CQC、振型叠加时程、谐响应中替代统一 ζ/Rayleigh，直接/非线性时程用等效 Rayleigh 对锚定 ζ1/ζ2（partial）——互斥，绝不叠加；partial：Civil 原生字段未核实，释放/偏心近似，反应谱谱值不变（无阻尼修正）",
+    ),
+    (
+        "GD: per-mode damping ratio table (period/frequency/zeta + CSV) from the last modal run with group damping enabled, warnings shown, stale hidden; partial: same approximations as the definition",
+        "GD：上次启用组阻尼的模态运行逐振型阻尼比表（周期/频率/ζ + CSV），警告显示，过期隐藏；partial：近似口径同定义",
+    ),
+    (
         "W1: standalone project of the chosen stage (end of stage) — inactive members and inactive boundary-group supports/springs removed through the delete cascade, stage list cleared, current model untouched; partial: load cases/combinations kept whole (loads not pruned by stage), tendon/age state not baked, plates/solids stay (no structure groups)",
         "W1：所选阶段（阶段末）的独立项目——非激活单元与非激活边界组支座/弹簧经删除级联移除，阶段表清空，当前模型不动；partial：荷载工况/组合整表保留（荷载不按阶段剪除），预应力/龄期状态不烘焙，板/实体保留（无结构组）",
     ),

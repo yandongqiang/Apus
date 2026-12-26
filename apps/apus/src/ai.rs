@@ -1683,6 +1683,18 @@ pub const DESIGN_KINDS: [&str; 10] = [
 /// Template kinds (round 3).
 pub const TEMPLATE_KINDS: [&str; 4] = ["frame", "continuous_bridge", "truss", "bent"];
 
+/// GD one group-damping entry in `set_group_damping`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiGroupDampingEntry {
+    pub group: String,
+    #[serde(default)]
+    pub alpha: Option<f64>,
+    #[serde(default)]
+    pub beta: Option<f64>,
+    #[serde(default)]
+    pub zeta: Option<f64>,
+}
+
 /// One typed AI command (schema v1, extended in rounds 2–3).
 /// Unknown fields are rejected by
 /// [`parse_batch_value`] before deserialisation, so a hallucinated
@@ -2784,6 +2796,27 @@ pub enum AiCommand {
         #[serde(default)]
         delete: Option<bool>,
     },
+    /// GD group damping (preview-confirm): enable/disable, kind
+    /// ("strain_energy" | "mass_stiffness"), per-group entries
+    /// (replace the whole entry list when given), base values, or
+    /// `clear: true` resets to disabled defaults.  When enabled it
+    /// replaces uniform ζ / Rayleigh (mutual exclusion).
+    SetGroupDamping {
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        entries: Option<Vec<AiGroupDampingEntry>>,
+        #[serde(default)]
+        base_zeta: Option<f64>,
+        #[serde(default)]
+        base_alpha: Option<f64>,
+        #[serde(default)]
+        base_beta: Option<f64>,
+        #[serde(default)]
+        clear: Option<bool>,
+    },
     /// Result sanity summary (PP4b, auto-run, read-only): equilibrium
     /// balance + magnitude outliers + adjacency jumps of the current
     /// result.  No paths / external data are accepted.
@@ -2873,6 +2906,7 @@ impl AiCommand {
             AiCommand::SetGroupAlpha { .. } => "set_group_alpha",
             AiCommand::SetIsosurface { .. } => "set_isosurface",
             AiCommand::NamedPlane { .. } => "named_plane",
+            AiCommand::SetGroupDamping { .. } => "set_group_damping",
         }
     }
 }
@@ -3135,6 +3169,16 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         "set_group_alpha" => &["op", "group", "alpha", "clear"],
         "set_isosurface" => &["op", "enabled", "level", "clear_level", "alpha"],
         "named_plane" => &["op", "name", "origin", "x_axis", "y_axis", "delete"],
+        "set_group_damping" => &[
+            "op",
+            "enabled",
+            "kind",
+            "entries",
+            "base_zeta",
+            "base_alpha",
+            "base_beta",
+            "clear",
+        ],
         "model_summary" => &["op"],
         "query_sanity" => &["op", "top_n"],
         "create_section" => &[
@@ -4058,6 +4102,59 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 ];
                 if norm(&cross) < 1e-9 * norm(x) * norm(y) {
                     return Err(tr("named_plane axes must not be parallel").to_string());
+                }
+            }
+            Ok(())
+        }
+        AiCommand::SetGroupDamping {
+            enabled,
+            kind,
+            entries,
+            base_zeta,
+            base_alpha,
+            base_beta,
+            clear,
+        } => {
+            if *clear != Some(true)
+                && enabled.is_none()
+                && kind.is_none()
+                && entries.is_none()
+                && base_zeta.is_none()
+                && base_alpha.is_none()
+                && base_beta.is_none()
+            {
+                return Err(tr("set_group_damping needs a field to set").to_string());
+            }
+            if let Some(k) = kind
+                && k != "strain_energy"
+                && k != "mass_stiffness"
+            {
+                return Err(
+                    tr("group damping kind must be strain_energy or mass_stiffness").to_string(),
+                );
+            }
+            let zeta_ok = |z: f64| z.is_finite() && (0.0..1.0).contains(&z);
+            let coeff_ok = |v: f64| v.is_finite() && v >= 0.0;
+            if base_zeta.is_some_and(|z| !zeta_ok(z))
+                || base_alpha.is_some_and(|v| !coeff_ok(v))
+                || base_beta.is_some_and(|v| !coeff_ok(v))
+            {
+                return Err(tr("group damping base values out of range").to_string());
+            }
+            if let Some(entries) = entries {
+                if entries.len() > 200 {
+                    return Err(tr("too many group damping entries").to_string());
+                }
+                for e in entries {
+                    if e.group.trim().is_empty() || e.group.len() > 128 {
+                        return Err(tr("group damping entry needs a group name").to_string());
+                    }
+                    if e.zeta.is_some_and(|z| !zeta_ok(z))
+                        || e.alpha.is_some_and(|v| !coeff_ok(v))
+                        || e.beta.is_some_and(|v| !coeff_ok(v))
+                    {
+                        return Err(tr("group damping entry values out of range").to_string());
+                    }
                 }
             }
             Ok(())
@@ -7854,6 +7951,84 @@ pub fn apply_batch_with_mesh(
                     ));
                 }
             }
+            AiCommand::SetGroupDamping {
+                enabled,
+                kind,
+                entries,
+                base_zeta,
+                base_alpha,
+                base_beta,
+                clear,
+            } => {
+                use structural_model::dynamics::{
+                    GroupDampingData, GroupDampingEntry, GroupDampingKind,
+                };
+                let mut gd = if *clear == Some(true) {
+                    GroupDampingData::default()
+                } else {
+                    m.analysis_control().group_damping.clone()
+                };
+                if let Some(v) = enabled {
+                    gd.enabled = *v;
+                }
+                if let Some(k) = kind {
+                    gd.kind = if k == "mass_stiffness" {
+                        GroupDampingKind::MassStiffness
+                    } else {
+                        GroupDampingKind::StrainEnergy
+                    };
+                }
+                if let Some(v) = base_zeta {
+                    gd.base_zeta = *v;
+                }
+                if let Some(v) = base_alpha {
+                    gd.base_alpha = *v;
+                }
+                if let Some(v) = base_beta {
+                    gd.base_beta = *v;
+                }
+                if let Some(entries) = entries {
+                    let mut resolved = Vec::new();
+                    for e in entries {
+                        let name = e.group.trim();
+                        if !m
+                            .loads()
+                            .stage
+                            .structure_groups
+                            .iter()
+                            .any(|g| g.name == name)
+                        {
+                            return Err(step(trf!(
+                                "structure group \"{name}\" does not exist",
+                                "结构组“{name}”不存在"
+                            )));
+                        }
+                        resolved.push(GroupDampingEntry {
+                            group: name.to_string(),
+                            alpha: e.alpha.unwrap_or(0.0),
+                            beta: e.beta.unwrap_or(0.0),
+                            zeta: e.zeta.unwrap_or(0.05),
+                        });
+                    }
+                    gd.entries = resolved;
+                }
+                gd.validate().map_err(step)?;
+                let desc = structural_model::group_damping::damping_source_note(&gd);
+                m.edit_loads(|l| l.analysis.group_damping = gd.clone())
+                    .map_err(|e| step(e.message()))?;
+                lines.push(match desc {
+                    Some(d) => trf!(
+                        "Set group damping: {} ({} entr(ies); partial approximations — relay them)",
+                        "设置组阻尼：{}（{} 条目；partial 近似——请转述）",
+                        d,
+                        gd.entries.len()
+                    ),
+                    None => trf!(
+                        "Group damping disabled (uniform ζ / Rayleigh settings apply again)",
+                        "组阻尼已禁用（恢复统一 ζ / Rayleigh 设置）"
+                    ),
+                });
+            }
             AiCommand::SetGroupAlpha {
                 group,
                 alpha,
@@ -9841,6 +10016,26 @@ pub fn model_summary(model: &EditModel) -> String {
                 th.zeta
             ));
         }
+        // GD group damping state (mutual exclusion with zeta).
+        let gd = &model.analysis_control().group_damping;
+        if gd.enabled {
+            out.push_str(&format!(
+                "group damping: ENABLED ({:?}, {} entr(ies), base zeta {}, base alpha {}, base beta {}) — replaces uniform zeta/Rayleigh in RS/time-history/harmonic (partial)\n",
+                gd.kind,
+                gd.entries.len(),
+                gd.base_zeta,
+                gd.base_alpha,
+                gd.base_beta
+            ));
+            for e in gd.entries.iter().take(50) {
+                out.push_str(&format!(
+                    "  group '{}': alpha {}, beta {}, zeta {}\n",
+                    e.group, e.alpha, e.beta, e.zeta
+                ));
+            }
+        } else {
+            out.push_str("group damping: disabled\n");
+        }
     }
     {
         // B3a end fixity counts + semi-rigid detail (capped).
@@ -11234,6 +11429,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - set_group_alpha {{group: structure-group name, alpha?: 0.1-1, clear?: true}} (per-group member transparency, members only partial; view state, preview-confirm)\n\
 - set_isosurface {{enabled?, level?: SI value, clear_level?: true (legend midpoint), alpha?: 0.1-1}} (solid isosurface display, nodal-averaged partial; project-view state, preview-confirm)\n\
 - named_plane {{name, origin?: [x,y,z], x_axis?: [x,y,z], y_axis?: [x,y,z], delete?: true}} (named plane define/update/delete; arbitrary-plane drawing partial; project-view state, preview-confirm)\n\
+- set_group_damping {{enabled?, kind?: \"strain_energy\"|\"mass_stiffness\", entries?: [{{group: structure-group name, alpha?, beta?, zeta?}}] (replaces entry list), base_zeta?, base_alpha?, base_beta?, clear?: true}} (per-structure-group damping; when enabled it REPLACES uniform zeta/Rayleigh in RS/time-history/harmonic — mutual exclusion, never superposed; partial approximations, preview-confirm)\n\
 - create_structure_group {{name, elements: [ids/refs]}}, create_boundary_group {{name, nodes: [ids/refs]}}, create_load_group {{name, case_ids: [ids]}}\n\
 - change_group {{kind: \"boundary\"|\"load\", target: existing group name, nodes?: [ids/refs] (boundary), case_ids?: [ids] (load), add_only?: true}} (batch-reassign into the target group; default exclusive move out of every other same-kind group, add_only keeps memberships; preview lists construction stages referencing affected groups + post-move counts; Shrink/Transparency/Select Volume are view operations with no AI command)\n\
 - create_stage {{name, duration_days, elements_on?: [{{group, age_days? (default 7)}}], elements_off?: [group names], boundaries_on?/boundaries_off?: [group names], loads_on?/loads_off?: [group names], extra_steps_days?: [days within duration]}} (groups must exist; create them first in the same batch)\n\
@@ -12262,6 +12458,52 @@ mod tests {
             r#"{"commands":[{"op":"named_plane","name":"P","origin":[0,0,0],"x_axis":[1,0,0],"y_axis":[2,0,0]}]}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn gd_set_group_damping() {
+        let mut model = fixture_model();
+        model
+            .edit_loads(|l| {
+                l.stage
+                    .structure_groups
+                    .push(structural_model::stage::NamedGroup {
+                        name: "G1".into(),
+                        ids: vec![0],
+                    });
+            })
+            .unwrap();
+        let batch = parse_batch_json(
+            r#"{"commands":[{"op":"set_group_damping","enabled":true,"kind":"strain_energy","entries":[{"group":"G1","zeta":0.02}],"base_zeta":0.05}]}"#,
+        )
+        .unwrap();
+        assert!(batch.commands[0].is_mutating());
+        let (m2, out) = apply_batch(&model, &batch).unwrap();
+        let gd = &m2.analysis_control().group_damping;
+        assert!(gd.enabled && gd.entries.len() == 1);
+        assert!((gd.entries[0].zeta - 0.02).abs() < 1e-12);
+        assert!(
+            out.lines
+                .iter()
+                .any(|l| l.contains("group damping") || l.contains("组阻尼"))
+        );
+        assert!(model_summary(&m2).contains("group damping: ENABLED"));
+        // Unknown group rejected wholly; bad kind / zeta rejected at parse.
+        let bad = parse_batch_json(
+            r#"{"commands":[{"op":"set_group_damping","enabled":true,"entries":[{"group":"nope","zeta":0.02}]}]}"#,
+        )
+        .unwrap();
+        assert!(apply_batch(&model, &bad).is_err());
+        assert!(
+            parse_batch_json(r#"{"commands":[{"op":"set_group_damping","kind":"banana"}]}"#)
+                .is_err()
+        );
+        assert!(
+            parse_batch_json(
+                r#"{"commands":[{"op":"set_group_damping","entries":[{"group":"G1","zeta":1.5}]}]}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

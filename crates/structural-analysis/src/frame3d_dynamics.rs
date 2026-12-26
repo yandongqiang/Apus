@@ -1796,6 +1796,24 @@ pub fn cqc_coefficient(wi: f64, wj: f64, zi: f64, zj: f64) -> f64 {
 
 /// Combine per-mode values `v[i]` by SRSS or CQC.
 pub fn combine_modal_values(v: &[f64], omega: &[f64], damping: f64, rule: ModalCombination) -> f64 {
+    combine_modal_values_per_mode(v, omega, &vec![damping; v.len()], rule)
+}
+
+/// GD: combine per-mode values with per-mode damping ratios
+/// `zeta[i]` (group damping); CQC correlation uses `zeta_i`,
+/// `zeta_j`.  Missing entries fall back to the last value (or
+/// 0.05 when empty).
+pub fn combine_modal_values_per_mode(
+    v: &[f64],
+    omega: &[f64],
+    zeta: &[f64],
+    rule: ModalCombination,
+) -> f64 {
+    let z = |i: usize| {
+        zeta.get(i)
+            .copied()
+            .unwrap_or_else(|| zeta.last().copied().unwrap_or(0.05))
+    };
     match rule {
         ModalCombination::Srss => v.iter().map(|x| x * x).sum::<f64>().sqrt(),
         ModalCombination::Cqc => {
@@ -1805,7 +1823,7 @@ pub fn combine_modal_values(v: &[f64], omega: &[f64], damping: f64, rule: ModalC
                     let rho = if i == j {
                         1.0
                     } else {
-                        cqc_coefficient(omega[i], omega[j], damping, damping)
+                        cqc_coefficient(omega[i], omega[j], z(i), z(j))
                     };
                     s += v[i] * rho * v[j];
                 }
@@ -1839,6 +1857,29 @@ pub fn response_spectrum(
     damping: f64,
     rule: ModalCombination,
 ) -> Result<(FrameAnalysisResult3D, Vec<FrameAnalysisResult3D>), FemError> {
+    response_spectrum_per_mode(
+        solver,
+        modal,
+        sa,
+        dir,
+        &vec![damping; modal.omega.len()],
+        rule,
+    )
+}
+
+/// GD: response spectrum with per-mode damping ratios `zeta[i]`
+/// (group damping) in the CQC correlation.  The spectral ordinates
+/// `sa` are unchanged — the spectrum function stays defined at its
+/// own damping; no generic damping correction is applied
+/// (labelled partial by callers).
+pub fn response_spectrum_per_mode(
+    solver: &FrameSolver3D,
+    modal: &ModalResult,
+    sa: &[f64],
+    dir: [f64; 3],
+    zeta: &[f64],
+    rule: ModalCombination,
+) -> Result<(FrameAnalysisResult3D, Vec<FrameAnalysisResult3D>), FemError> {
     let nm = modal.omega.len();
     if sa.len() < nm {
         return Err(FemError::InvalidInput(format!(
@@ -1867,7 +1908,7 @@ pub fn response_spectrum(
         for (b, r) in buf.iter_mut().zip(&per_mode) {
             *b = get(r);
         }
-        combine_modal_values(&buf, omega, damping, rule)
+        combine_modal_values_per_mode(&buf, omega, zeta, rule)
     };
     for i in 0..out.displacements.len() {
         out.displacements[i] = fold(&|r| r.displacements[i]);
@@ -1893,7 +1934,7 @@ pub fn response_spectrum(
                 for (b, r) in buf.iter_mut().zip(&per_mode) {
                     *b = get(r)[k];
                 }
-                *c = combine_modal_values(buf, omega, damping, rule);
+                *c = combine_modal_values_per_mode(buf, omega, zeta, rule);
             }
             crate::shell::ShellPointResult::from_resultants(
                 crate::shell::ShellStressResultants {
@@ -1932,11 +1973,11 @@ pub fn response_spectrum(
                 for (b, r) in buf.iter_mut().zip(&per_mode) {
                     *b = get(r).0[k];
                 }
-                stress[k] = combine_modal_values(buf, omega, damping, rule);
+                stress[k] = combine_modal_values_per_mode(buf, omega, zeta, rule);
                 for (b, r) in buf.iter_mut().zip(&per_mode) {
                     *b = get(r).1[k];
                 }
-                strain[k] = combine_modal_values(buf, omega, damping, rule);
+                strain[k] = combine_modal_values_per_mode(buf, omega, zeta, rule);
             }
             crate::solid::SolidPointResult::from_stress_strain(stress, strain)
         };

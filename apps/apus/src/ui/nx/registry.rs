@@ -928,6 +928,7 @@ use super::capture::CaptureTool as Cap;
 use super::composite::CompositeTool as Cp;
 use super::concrete::ConcreteTool as Cd;
 use super::connections::ConnTool as Cn;
+use super::gd::GdTool as Gd;
 use super::general::GenTool as G;
 use super::io::IoTool as Io;
 use super::p2::ModelOp as Op;
@@ -1049,13 +1050,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 409 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 409);
+        // All 412 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 412);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/409");
+        println!("commands with a Ribbon location: {located}/412");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1425,7 +1426,10 @@ mod tests {
         // Tables, Moment Magnifier, Scale Up Factor for Column);
         // Print Meta Files marked not planned;
         // -> 160/334/79 (573), commands 409 (+17 W1).
-        assert_eq!((d, p, t), (160, 334, 79), "registry status counts");
+        // GD group damping: 3 todo -> partial (mass/stiffness,
+        // strain-energy, modal ratio table);
+        // -> 160/337/76 (573), commands 412 (+3 GD).
+        assert_eq!((d, p, t), (160, 337, 76), "registry status counts");
     }
 
     #[test]

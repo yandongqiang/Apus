@@ -528,8 +528,8 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Damping",
                         &[
-                            todo("Group Damping : Element Mass & Stiffness Proportional", 6),
-                            todo("Group Damping : Strain Energy Proportional", 6),
+                            part("Group Damping : Element Mass & Stiffness Proportional", C::Gd(Gd::MassStiffness), 6, "GD: per-structure-group alpha/beta (C_g = alpha*M_g + beta*K_g, GUI-editable + Reset, base values for ungrouped shares); modal zeta from group mass/stiffness shares; replaces uniform zeta/Rayleigh in RS CQC, modal TH, harmonic and (equivalent Rayleigh pair anchored at zeta1/zeta2, partial) direct/nonlinear TH — mutual exclusion, never superposed; partial: Civil native fields unverified, member mass lumped, strain energy from nodal shape + end forces"),
+                            part("Group Damping : Strain Energy Proportional", C::Gd(Gd::StrainEnergy), 6, "GD: per-structure-group modal damping ratio weighted by modal strain-energy share (GUI-editable + Reset, base zeta for ungrouped/plate/solid/spring shares); replaces uniform zeta/Rayleigh in RS CQC, modal TH, harmonic and (equivalent Rayleigh pair anchored at zeta1/zeta2, partial) direct/nonlinear TH — mutual exclusion, never superposed; partial: Civil native fields unverified, releases/eccentricity approximated, spectrum ordinates unchanged (no damping correction)"),
                         ],
                     ),
                     panel(
@@ -988,7 +988,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Damping",
                         &[
-                            todo("Modal Damping Ratio based on Group Damping", 5),
+                            part("Modal Damping Ratio based on Group Damping", C::Gd(Gd::ModalRatio), 5, "GD: per-mode damping ratio table (period/frequency/zeta + CSV) from the last modal run with group damping enabled, warnings shown, stale hidden; partial: same approximations as the definition"),
                         ],
                     ),
                     panel(

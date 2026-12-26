@@ -44,6 +44,7 @@ pub mod edit_model;
 pub mod envelope;
 pub mod external_compare;
 pub mod free_mesh;
+pub mod group_damping;
 pub mod ifc;
 pub mod ifc_import;
 pub mod isolation;

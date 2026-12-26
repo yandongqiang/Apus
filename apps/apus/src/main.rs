@@ -330,6 +330,7 @@ struct ViewportApp {
     x2: ui::nx::x2cheap::X2State,
     /// W1 cheap entries (post-V2 scope check).
     w1: ui::nx::w1::W1State,
+    gd: ui::nx::gd::GdState,
     /// Update check (release D3): banner + About controls, prompt only.
     update: ui::update::UpdateUi,
     /// Snap, point picking, zoom window, view history, named views and
@@ -758,6 +759,7 @@ impl eframe::App for ViewportApp {
         ui::nx::toolbox::show_windows(self, ctx);
         ui::nx::x2cheap::show_windows(self, ctx);
         ui::nx::w1::show_windows(self, ctx);
+        ui::nx::gd::show_windows(self, ctx);
         ui::nx::snapview::show_windows(self, ctx);
         ui::nx::results_view::show_windows(self, ctx);
         ui::nx::capture::show_windows(self, ctx);
@@ -1554,6 +1556,8 @@ fn main() -> eframe::Result {
             ui::draw::apply_demo(&mut app);
             #[cfg(debug_assertions)]
             ui::nx::w1::apply_demo(&mut app);
+            #[cfg(debug_assertions)]
+            ui::nx::gd::apply_demo(&mut app);
             // NX_PRESET=composite|seismic loads that sample model
             // through the same path as File > New / Sample models
             // (quick-wins round screenshot hook).

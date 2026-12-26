@@ -757,9 +757,41 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     .iter()
                     .map(|g| g.name.clone())
                     .collect();
+                // GD: a single structure-group rename migrates the
+                // group-damping entry in the same undo step (a
+                // deletion leaves the entry, which then errors
+                // explicitly at run time — never silently dropped).
+                let gd_rename: Option<(String, String)> = if d.tool == StageTool::StructureGroup {
+                    let removed: Vec<&String> = old_groups
+                        .iter()
+                        .filter(|n| !new_groups.contains(n))
+                        .collect();
+                    let added: Vec<&String> = new_groups
+                        .iter()
+                        .filter(|n| !old_groups.contains(n))
+                        .collect();
+                    if removed.len() == 1 && added.len() == 1 {
+                        Some((removed[0].clone(), added[0].clone()))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 if app.commit_prop(
                     trf!("{}: applied", "{}：已应用", apus::i18n::trs(d.tool.label())),
-                    |m| m.edit_loads(|l| l.stage = data),
+                    |m| {
+                        m.edit_loads(|l| {
+                            l.stage = data;
+                            if let Some((from, to)) = &gd_rename {
+                                for e in &mut l.analysis.group_damping.entries {
+                                    if &e.group == from {
+                                        e.group = to.clone();
+                                    }
+                                }
+                            }
+                        })
+                    },
                 ) {
                     d.error = None;
                     // Only the structure-group dialog can rename /

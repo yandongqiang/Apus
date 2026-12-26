@@ -25,6 +25,7 @@ pub use solids::{MeshCounts, ModelMeshQuality, QualityRow};
 mod free_mesh;
 pub mod id_refs;
 pub use free_mesh::{AdaptiveRow, OptimizeReport, RefineReport, TriQualitySummary};
+mod copy_carry;
 mod ops;
 pub use gen_ops::{CurveKind, GEN_OP_ERRORS, ProjectTarget, curve_points};
 mod props;
@@ -710,6 +711,11 @@ pub struct EditModel {
     /// Solid elements and their face pressure loads.
     solids: crate::solid::SolidData,
     revision: u64,
+    /// X3b: warnings from the most recent copy operation (classes
+    /// that could not carry onto the copies).  Transient UI state:
+    /// not persisted, not part of the fingerprint, drained with
+    /// [`EditModel::take_copy_warnings`].
+    copy_warnings: Vec<String>,
 }
 
 impl Default for EditModel {
@@ -744,6 +750,7 @@ impl EditModel {
             plates: Default::default(),
             solids: Default::default(),
             revision: 0,
+            copy_warnings: Vec::new(),
         }
     }
 
@@ -791,6 +798,7 @@ impl EditModel {
             plates: Default::default(),
             solids: Default::default(),
             revision: 0,
+            copy_warnings: Vec::new(),
         }
     }
 
@@ -857,6 +865,7 @@ impl EditModel {
             plates: Default::default(),
             solids: Default::default(),
             revision: 0,
+            copy_warnings: Vec::new(),
         }
     }
 
@@ -866,6 +875,13 @@ impl EditModel {
     /// to detect stale analysis results without manual stale-flag bookkeeping.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Drain the X3b copy-carry warnings of the most recent copy
+    /// operation (empty when everything carried, or when the copy
+    /// options that would cover a class were off).
+    pub fn take_copy_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.copy_warnings)
     }
 
     /// Display settings (units, UCS, coordinate mode).

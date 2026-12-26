@@ -1879,6 +1879,26 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Allowable Tensile Stress", "容许拉应力"),
     ("Also copy supports and loads", "同时复制支承和荷载"),
     (
+        "Also copy supports, loads and attributes",
+        "同时复制支承、荷载与属性",
+    ),
+    (
+        "Copies also receive supports, springs, links, nodal/member/dynamic loads, masses, settlements, groups and design parameters (vectors transformed with the copy). Classes that cannot carry (links copied at one end only, tendon profiles, lanes, storey assignment) are named in the result message. Off by default.",
+        "复制实体同时获得支承、弹簧、连接、节点/单元/动力荷载、质量、沉降、组与设计参数（向量随复制变换）。无法携带的类别（仅复制一端的连接、预应力筋线形、车道、楼层归属）会在结果消息中列明。默认关闭。",
+    ),
+    (
+        "Section/material/releases plus end offsets, design parameters, structure groups, PSC/cable/hinge assignments",
+        "截面/材料/释放及端部偏心、设计参数、结构组、PSC/索/铰指定",
+    ),
+    (
+        "Supports, springs, elastic/general/seismic/rigid links, linear constraints, node axes, boundary groups, soil springs, gaps (links need both ends selected)",
+        "支承、弹簧、弹性/一般/隔震/刚性连接、线性约束、节点轴、边界组、土弹簧、间隙（连接需同时选择两端）",
+    ),
+    (
+        "Nodal/member/dynamic loads, temperatures, settlements, masses, body forces, pretensions, pressures",
+        "节点/单元/动力荷载、温度、沉降、质量、体力、初拉力、面压力",
+    ),
+    (
         "Alt+left drag: slide section cut",
         "Alt+左键拖动：滑动剖切面",
     ),
@@ -4188,6 +4208,36 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Merge Elements", "合并单元"),
     ("Merge Nodes", "合并节点"),
     ("Merge data file", "合并数据文件"),
+    (
+        "X3b: independent entry merging an Apus project (.saproject) or Civil MGT/MCT/JSON file into the current model (renumbered append, load cases renamed on clash); dry-run preview lists added counts and every uncarried block (stages/tendons, design settings, tapered groups, solids counted, never silent), confirmation tick, one undo step; partial: merge subset as Import merge, no coincident-node stitching of the two models",
+        "X3b：独立入口，将 Apus 项目（.saproject）或 Civil MGT/MCT/JSON 合并进当前模型（重编号追加、工况重名改名）；干运行预览列出新增计数与全部未携带块（施工阶段/预应力筋、设计设置、变截面组、实体计数，绝不静默），勾选确认，一步撤销；partial：合并子集同导入合并，两模型重合节点不自动缝合",
+    ),
+    (
+        "extra (not a Civil NX command); MODELING M2: copy the mixed selection (nodes / elements / plates / solids) at equal spacing, Ctrl+D, ghost preview + dry-run counts, property / boundary / load carry-over options (X3b: supports, springs, links, dynamic loads, masses, settlements, groups, design parameters carry per the id-reference registry; links need both ends, tendon profiles/lanes/storey assignment warn instead of silently dropping), coincident-node reuse tolerance",
+        "扩展（非 Civil NX 命令）；建模 M2：等间距复制混合选择集（节点/单元/板/实体），Ctrl+D，幽灵预览+干运行计数，属性/边界/荷载携带选项（X3b：支承、弹簧、连接、动力荷载、质量、沉降、组、设计参数按 id 引用登记携带；连接需两端同选，预应力筋线形/车道/楼层归属警告而非静默丢弃），重合节点复用容差",
+    ),
+    (
+        "extra (not a Civil NX command); MODELING M2: rotate-copy the mixed selection about an axis, step or total angle, ghost preview, carry-over options as Linear Array (X3b full carry with per-class warnings)",
+        "扩展（非 Civil NX 命令）；建模 M2：绕轴旋转复制混合选择集，步距角或总角度，幽灵预览，携带选项同线性阵列（X3b 全携带并逐类警告）",
+    ),
+    ("Merge", "合并"),
+    ("Preview merge", "预览合并"),
+    (
+        "Preview ready — review the warnings, tick the confirmation, then Merge",
+        "预览已就绪——请查看警告、勾选确认后再合并",
+    ),
+    (
+        "Preview is stale — the file path changed; preview again",
+        "预览已过期——文件路径已变更；请重新预览",
+    ),
+    (
+        "Tick the confirmation first — review the preview warnings",
+        "请先勾选确认——并查看预览警告",
+    ),
+    (
+        "Merge another data file into the current model: an Apus project (.saproject) or a Civil MGT/MCT/JSON file is appended with renumbered ids (load cases renamed on clash). Preview first — the counts and every block the merge cannot carry are listed before anything is applied; the merge is one undo step. Partial: stages/tendons, design settings, tapered groups and solids of the source are not merged and are counted in the warnings.",
+        "将另一个数据文件合并进当前模型：Apus 项目（.saproject）或 Civil MGT/MCT/JSON 文件以重编号方式追加（工况重名时改名）。先预览——应用前列出新增计数与所有无法携带的数据块；合并为一步撤销。partial：源文件的施工阶段/预应力筋、设计设置、变截面组与实体不合并，并在警告中计数。",
+    ),
     ("Merged {} element(s)", "已合并 {} 个单元"),
     ("Merged {} node(s)", "已合并 {} 个节点"),
     ("Mesh", "网格划分"),

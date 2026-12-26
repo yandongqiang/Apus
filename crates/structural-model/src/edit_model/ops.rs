@@ -6,7 +6,7 @@
 //! All geometry is in global SI coordinates; the UI converts UCS / display
 //! units before calling.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::{EditError, EditMember, EditModel, EditNode, MemberId, MemberPointLoad3D, NodeId};
 use crate::project::{Vec3, add, cross, dot, length, normalize, scale, sub};
@@ -22,11 +22,12 @@ pub enum CopyMode {
     Move,
     /// Create `times` successive copies (copy k uses k × the transform).
     Copy { times: u32 },
-    /// Like [`CopyMode::Copy`], but newly created nodes also receive the
-    /// source node's support and nodal loads, and copied elements their
-    /// member loads (Civil NX *copy node / element attributes*).  Nodal load
-    /// vectors are rotated with the transform; member loads are local and are
-    /// copied unchanged.  Existing (reused) nodes are never overwritten.
+    /// Like [`CopyMode::Copy`], but the copies also receive every
+    /// carried attribute class (X3b, see `super::copy_carry`):
+    /// supports, springs, links, nodal/member/dynamic loads, masses,
+    /// settlements, groups, design parameters and more, with
+    /// explicit warnings for the classes that cannot carry.
+    /// Existing (reused) nodes are never overwritten.
     CopyWithAttributes { times: u32 },
 }
 
@@ -91,9 +92,9 @@ pub struct ElementParamChange {
 
 /// An affine point transform plus its linear part for direction vectors.
 #[derive(Clone, Copy)]
-struct Xform {
-    m: [[f64; 3]; 3],
-    t: Vec3,
+pub(crate) struct Xform {
+    pub(crate) m: [[f64; 3]; 3],
+    pub(crate) t: Vec3,
 }
 
 impl Xform {
@@ -109,10 +110,10 @@ impl Xform {
             ..Self::identity()
         }
     }
-    fn lin(&self, v: Vec3) -> Vec3 {
+    pub(crate) fn lin(&self, v: Vec3) -> Vec3 {
         [dot(self.m[0], v), dot(self.m[1], v), dot(self.m[2], v)]
     }
-    fn apply(&self, p: Vec3) -> Vec3 {
+    pub(crate) fn apply(&self, p: Vec3) -> Vec3 {
         add(self.lin(p), self.t)
     }
     /// `self ∘ other`.
@@ -268,108 +269,6 @@ impl EditModel {
         id
     }
 
-    /// Copy `src`'s support and nodal loads onto the new node `dst`
-    /// (load vectors rotated by the linear part of `x`).
-    fn carry_node_attributes(&mut self, src: NodeId, dst: NodeId, x: &Xform) {
-        if let Some(spec) = self
-            .supports
-            .iter()
-            .find(|(n, _)| *n == src)
-            .map(|(_, s)| *s)
-        {
-            self.supports.push((dst, spec));
-        }
-        let loads: Vec<_> = self
-            .nodal_loads
-            .iter()
-            .filter(|(n, _, _)| *n == src)
-            .map(|(_, l, c)| (*l, *c))
-            .collect();
-        for (l, c) in loads {
-            let f = x.lin([l.fx, l.fy, l.fz]);
-            let m = x.lin([l.mx, l.my, l.mz]);
-            self.nodal_loads.push((
-                dst,
-                super::NodalLoadSpec {
-                    fx: f[0],
-                    fy: f[1],
-                    fz: f[2],
-                    mx: m[0],
-                    my: m[1],
-                    mz: m[2],
-                },
-                c,
-            ));
-        }
-        // L2 nodal temperatures follow the copied node.
-        let temps: Vec<_> = self
-            .loads
-            .nodal_temps
-            .iter()
-            .filter(|t| t.node == src.0)
-            .map(|t| {
-                let mut t = t.clone();
-                t.node = dst.0;
-                t
-            })
-            .collect();
-        self.loads.nodal_temps.extend(temps);
-    }
-
-    /// Copy the (local) member loads of `src` onto the new member `dst`.
-    fn carry_member_loads(&mut self, src: MemberId, dst: MemberId) {
-        let uni: Vec<_> = self
-            .member_uniform_loads
-            .iter()
-            .filter(|(m, _, _)| *m == src)
-            .map(|(_, l, c)| (dst, *l, *c))
-            .collect();
-        self.member_uniform_loads.extend(uni);
-        let pts: Vec<_> = self
-            .member_point_loads
-            .iter()
-            .filter(|(m, _, _)| *m == src)
-            .map(|(_, l, c)| (dst, *l, *c))
-            .collect();
-        self.member_point_loads.extend(pts);
-        // L2 beam moment loads.  Under a reflection the local z axis
-        // flips and moments are pseudovectors: local x/y components
-        // change sign, local z keeps it.  Global-direction records
-        // keep their value (partial: exact only when the mirror
-        // normal is parallel to the direction).
-        let moms: Vec<_> = self
-            .loads
-            .moment_loads
-            .iter()
-            .filter(|l| l.member == src.0)
-            .map(|l| {
-                let mut l = l.clone();
-                l.member = dst.0;
-                // (no reflection on this path: values copy as-is)
-                if matches!(
-                    l.dir,
-                    crate::loads::LoadDir::LocalX | crate::loads::LoadDir::LocalY
-                ) {
-                    l.kind = match l.kind {
-                        crate::loads::BeamMomentKind::Point { xi, m } => {
-                            crate::loads::BeamMomentKind::Point { xi, m: -m }
-                        }
-                        crate::loads::BeamMomentKind::Distributed { xi1, xi2, m1, m2 } => {
-                            crate::loads::BeamMomentKind::Distributed {
-                                xi1,
-                                xi2,
-                                m1: -m1,
-                                m2: -m2,
-                            }
-                        }
-                    };
-                }
-                l
-            })
-            .collect();
-        self.loads.moment_loads.extend(moms);
-    }
-
     fn member_nodes_of(&self, ids: &[MemberId]) -> Result<Vec<NodeId>, EditError> {
         let mut set = BTreeSet::new();
         for &id in ids {
@@ -456,20 +355,36 @@ impl EditModel {
             }
             CopyMode::Copy { times } | CopyMode::CopyWithAttributes { times } => {
                 let carry = matches!(mode, CopyMode::CopyWithAttributes { .. });
+                let mut carry_state = super::copy_carry::CopyCarry::default();
                 for k in 1..=times {
                     let xk = x.power(k);
+                    let mut node_map: HashMap<NodeId, NodeId> = HashMap::new();
+                    let mut fresh: HashSet<NodeId> = HashSet::new();
                     for (&src, p) in ids.iter().zip(&pts) {
                         let q = xk.apply(*p);
                         check_vec(q, "transformed coordinates")?;
                         if self.find_node_at(q, MERGE_TOL).is_none() {
                             let nid = self.push_node(q);
-                            if carry {
-                                self.carry_node_attributes(src, nid, &xk);
-                            }
+                            node_map.insert(src, nid);
+                            fresh.insert(nid);
                             created.push(nid);
                         }
                     }
+                    if carry {
+                        // X3b: every carried class, warnings for the rest.
+                        self.carry_copy_batch(
+                            &node_map,
+                            &fresh,
+                            &HashMap::new(),
+                            &xk,
+                            CopyOptions::default(),
+                            k,
+                            times,
+                            &mut carry_state,
+                        );
+                    }
                 }
+                self.copy_warnings = carry_state.warnings;
             }
         }
         self.bump_revision();
@@ -505,15 +420,19 @@ impl EditModel {
         self.transform_nodes(ids, Xform::rotation(center, axis, angle_deg)?, mode)
     }
 
-    /// *Mirror Nodes* in a plane.  `Copy` creates one mirrored copy.
+    /// *Mirror Nodes* in a plane.  `copy` creates one mirrored copy;
+    /// `copy_attrs` also carries attributes (X3b).
     pub fn mirror_nodes(
         &mut self,
         ids: &[NodeId],
         point: Vec3,
         normal: Vec3,
         copy: bool,
+        copy_attrs: bool,
     ) -> Result<Vec<NodeId>, EditError> {
-        let mode = if copy {
+        let mode = if copy && copy_attrs {
+            CopyMode::CopyWithAttributes { times: 1 }
+        } else if copy {
             CopyMode::Copy { times: 1 }
         } else {
             CopyMode::Move
@@ -665,19 +584,22 @@ impl EditModel {
                     .map(|&n| (n, self.node_pos(n).unwrap()))
                     .collect();
                 let mut created = Vec::new();
+                let mut carry_state = super::copy_carry::CopyCarry::default();
                 for k in 1..=times {
                     let xk = x.power(k);
                     let mut map: HashMap<NodeId, NodeId> = HashMap::new();
+                    let mut fresh: HashSet<NodeId> = HashSet::new();
                     for &n in &nodes {
                         let q = xk.apply(pts[&n]);
                         check_vec(q, "transformed coordinates")?;
                         let existed = self.find_node_at(q, MERGE_TOL);
                         let nid = existed.unwrap_or_else(|| self.push_node(q));
-                        if carry && existed.is_none() {
-                            self.carry_node_attributes(n, nid, &xk);
+                        if existed.is_none() {
+                            fresh.insert(nid);
                         }
                         map.insert(n, nid);
                     }
+                    let mut member_map: HashMap<MemberId, MemberId> = HashMap::new();
                     for p in &protos {
                         let (i, j) = (map[&p.node_i], map[&p.node_j]);
                         if i == j || self.has_member_between(i, j) {
@@ -686,12 +608,23 @@ impl EditModel {
                         let axis = sub(self.node_pos(j)?, self.node_pos(i)?);
                         let rv = Self::fix_ref_vec(axis, xk.lin(p.ref_vec));
                         let nid = self.push_member_like(p, i, j, rv);
-                        if carry {
-                            self.carry_member_loads(p.id, nid);
-                        }
+                        member_map.insert(p.id, nid);
                         created.push(nid);
                     }
+                    if carry {
+                        self.carry_copy_batch(
+                            &map,
+                            &fresh,
+                            &member_map,
+                            &xk,
+                            CopyOptions::default(),
+                            k,
+                            times,
+                            &mut carry_state,
+                        );
+                    }
                 }
+                self.copy_warnings = carry_state.warnings;
                 self.bump_revision();
                 Ok(created)
             }
@@ -728,15 +661,19 @@ impl EditModel {
         self.transform_members(ids, Xform::rotation(center, axis, angle_deg)?, mode)
     }
 
-    /// *Mirror Elements* in a plane (`copy` = one mirrored copy).
+    /// *Mirror Elements* in a plane (`copy` = one mirrored copy;
+    /// `copy_attrs` also carries attributes, X3b).
     pub fn mirror_members(
         &mut self,
         ids: &[MemberId],
         point: Vec3,
         normal: Vec3,
         copy: bool,
+        copy_attrs: bool,
     ) -> Result<Vec<MemberId>, EditError> {
-        let mode = if copy {
+        let mode = if copy && copy_attrs {
+            CopyMode::CopyWithAttributes { times: 1 }
+        } else if copy {
             CopyMode::Copy { times: 1 }
         } else {
             CopyMode::Move
@@ -1839,16 +1776,22 @@ impl EditSelection {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CopyOptions {
     /// Section / material / density / releases (members), thickness /
-    /// material / kind (plates), material / integration (solids).
-    /// Off = model defaults on the copies.
+    /// material / kind (plates), material / integration (solids),
+    /// plus (X3b) end offsets, design parameters, structure groups,
+    /// PSC/cable/hinge/fibre assignments.  Off = model defaults on
+    /// the copies and no parameter carry.
     pub properties: bool,
-    /// Supports of copied nodes (existing reused nodes are never
-    /// overwritten).  Oblique mirror planes keep the global-axis
-    /// constraint pattern unchanged (partial).
+    /// Boundary data of the copies (X3b): supports, point/general
+    /// springs, elastic/general/seismic links, rigid links, linear
+    /// constraints, node axes, boundary groups, soil springs, gaps.
+    /// Existing reused nodes are never overwritten; pairwise links
+    /// carry only when both ends are copied (else warned).
     pub boundary: bool,
-    /// Nodal / member / plate-pressure / solid-pressure loads.
-    /// Vectors are transformed (moments as pseudovectors; member local
-    /// `qz`/`fz` flip under a reflection).
+    /// Loads of the copies (X3b): nodal/member/dynamic loads,
+    /// temperatures, settlements, masses, body forces, pretensions,
+    /// plate/solid pressures.  Vectors are transformed (moments as
+    /// pseudovectors; member local `qz`/`fz` flip under a
+    /// reflection).
     pub loads: bool,
     /// A copied node this close (m) to an existing node reuses it, so
     /// arrays connect to the existing model.
@@ -1906,6 +1849,10 @@ pub struct TransformOutcome {
     pub solids: Vec<u32>,
     /// Copies skipped because an identical entity already existed.
     pub skipped_duplicates: usize,
+    /// X3b: classes that could not carry onto the copies (one
+    /// warning per class, bilingual).  Empty when everything the
+    /// enabled copy options cover was carried.
+    pub warnings: Vec<String>,
 }
 
 impl TransformOutcome {
@@ -1937,7 +1884,7 @@ pub enum ExtendTarget {
 }
 
 impl Xform {
-    fn det(&self) -> f64 {
+    pub(crate) fn det(&self) -> f64 {
         let m = &self.m;
         m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
             - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
@@ -2224,17 +2171,14 @@ impl EditModel {
                 } else {
                     Vec::new()
                 };
-                // B1b: soil-spring definitions follow copied pile
-                // members under the same `opts.boundary`.
-                let soil_protos = if opts.boundary {
-                    self.boundary.soil_springs.clone()
-                } else {
-                    Vec::new()
-                };
+                // X3b: soil-spring definitions (B1b) and every other
+                // registered class carry in `carry_copy_batch`.
+                let mut carry_state = super::copy_carry::CopyCarry::default();
                 for k in 1..=times {
                     let xk = x.power(k);
                     let flip = xk.det() < 0.0;
                     let mut map: HashMap<NodeId, NodeId> = HashMap::new();
+                    let mut fresh: HashSet<NodeId> = HashSet::new();
                     for &n in &nodes {
                         let q = xk.apply(pts[&n]);
                         check_vec(q, "transformed coordinates")?;
@@ -2242,7 +2186,7 @@ impl EditModel {
                         let nid = existed.unwrap_or_else(|| self.push_node(q));
                         if existed.is_none() {
                             out.nodes.push(nid);
-                            self.carry_node_attrs_m2(n, nid, &xk, opts);
+                            fresh.insert(nid);
                         }
                         map.insert(n, nid);
                     }
@@ -2273,12 +2217,22 @@ impl EditModel {
                             });
                             id
                         };
-                        if opts.loads {
-                            self.carry_member_loads_m2(p.id, nid, flip);
-                        }
                         member_map.insert(p.id, nid);
                         out.members.push(nid);
                     }
+                    // X3b: carry every registered class onto this
+                    // copy step (plate/solid pressures and surface
+                    // springs follow below, as before).
+                    self.carry_copy_batch(
+                        &map,
+                        &fresh,
+                        &member_map,
+                        &xk,
+                        opts,
+                        k,
+                        times,
+                        &mut carry_state,
+                    );
                     let mut plate_map: HashMap<u32, u32> = HashMap::new();
                     for p in &plate_protos {
                         let mut ns: Vec<u32> = p.nodes.iter().map(|&n| map[&NodeId(n)].0).collect();
@@ -2420,33 +2374,6 @@ impl EditModel {
                         }
                         self.boundary.surface_springs.push(nd);
                     }
-                    // B1b: cloned definitions for the copied piles.
-                    // ground_z follows the transformed elevation
-                    // (exact for translation / horizontal mirror;
-                    // b0x/b0y are not swapped under rotation —
-                    // partial, edit after a 90° copy).
-                    for def in &soil_protos {
-                        let members: Vec<u32> = def
-                            .members
-                            .iter()
-                            .filter_map(|m| member_map.get(&MemberId(*m)).map(|n| n.0))
-                            .collect();
-                        if members.is_empty() {
-                            continue;
-                        }
-                        let mut nd = def.clone();
-                        nd.id = self.boundary.alloc_soil_spring_id();
-                        nd.name = if def.name.is_empty() {
-                            format!("Soil spring {} (copy)", def.id)
-                        } else if times > 1 {
-                            format!("{} (copy {})", def.name, k)
-                        } else {
-                            format!("{} (copy)", def.name)
-                        };
-                        nd.members = members;
-                        nd.ground_z = xk.apply([0.0, 0.0, def.ground_z])[2];
-                        self.boundary.soil_springs.push(nd);
-                    }
                     for p in &solid_protos {
                         let mut ns: Vec<u32> = p.nodes.iter().map(|&n| map[&NodeId(n)].0).collect();
                         let perm = if flip {
@@ -2525,6 +2452,8 @@ impl EditModel {
                         out.solids.push(id);
                     }
                 }
+                out.warnings = carry_state.warnings;
+                self.copy_warnings = out.warnings.clone();
                 if out.created() == 0 {
                     // Every copy coincided with an existing entity:
                     // report the skipped count, change nothing (no
@@ -2535,124 +2464,6 @@ impl EditModel {
         }
         self.bump_revision();
         Ok(out)
-    }
-
-    /// Boundary / nodal-load carry-over with the M2 options split.
-    fn carry_node_attrs_m2(&mut self, src: NodeId, dst: NodeId, x: &Xform, opts: CopyOptions) {
-        if opts.boundary {
-            if let Some(spec) = self
-                .supports
-                .iter()
-                .find(|(n, _)| *n == src)
-                .map(|(_, s)| *s)
-            {
-                self.supports.push((dst, spec));
-            }
-        }
-        if opts.loads {
-            let loads: Vec<_> = self
-                .nodal_loads
-                .iter()
-                .filter(|(n, _, _)| *n == src)
-                .map(|(_, l, c)| (*l, *c))
-                .collect();
-            for (l, c) in loads {
-                let f = x.lin([l.fx, l.fy, l.fz]);
-                // Moments are pseudovectors: det · M · m.
-                let m0 = x.lin([l.mx, l.my, l.mz]);
-                let s = x.det().signum();
-                self.nodal_loads.push((
-                    dst,
-                    super::NodalLoadSpec {
-                        fx: f[0],
-                        fy: f[1],
-                        fz: f[2],
-                        mx: s * m0[0],
-                        my: s * m0[1],
-                        mz: s * m0[2],
-                    },
-                    c,
-                ));
-            }
-            // L2 nodal temperatures follow the copied node.
-            let temps: Vec<_> = self
-                .loads
-                .nodal_temps
-                .iter()
-                .filter(|t| t.node == src.0)
-                .map(|t| {
-                    let mut t = t.clone();
-                    t.node = dst.0;
-                    t
-                })
-                .collect();
-            self.loads.nodal_temps.extend(temps);
-        }
-    }
-
-    /// Member-load carry-over; under a reflection the local frame's
-    /// z flips, so `qz` / `fz` change sign.
-    fn carry_member_loads_m2(&mut self, src: MemberId, dst: MemberId, flip: bool) {
-        let s = if flip { -1.0 } else { 1.0 };
-        let uni: Vec<_> = self
-            .member_uniform_loads
-            .iter()
-            .filter(|(m, _, _)| *m == src)
-            .map(|(_, l, c)| {
-                let mut l = *l;
-                l.qz *= s;
-                (dst, l, *c)
-            })
-            .collect();
-        self.member_uniform_loads.extend(uni);
-        let pts: Vec<_> = self
-            .member_point_loads
-            .iter()
-            .filter(|(m, _, _)| *m == src)
-            .map(|(_, l, c)| {
-                let mut l = *l;
-                l.fz *= s;
-                (dst, l, *c)
-            })
-            .collect();
-        self.member_point_loads.extend(pts);
-        // L2 beam moment loads.  Under a reflection the local z axis
-        // flips and moments are pseudovectors: local x/y components
-        // change sign, local z keeps it.  Global-direction records
-        // keep their value (partial: exact only when the mirror
-        // normal is parallel to the direction).
-        let moms: Vec<_> = self
-            .loads
-            .moment_loads
-            .iter()
-            .filter(|l| l.member == src.0)
-            .map(|l| {
-                let mut l = l.clone();
-                l.member = dst.0;
-                if flip
-                    && matches!(
-                        l.dir,
-                        crate::loads::LoadDir::LocalX | crate::loads::LoadDir::LocalY
-                    )
-                {
-                    l.kind = match l.kind {
-                        crate::loads::BeamMomentKind::Point { xi, m } => {
-                            crate::loads::BeamMomentKind::Point { xi, m: -m }
-                        }
-                        crate::loads::BeamMomentKind::Distributed { xi1, xi2, m1, m2 } => {
-                            crate::loads::BeamMomentKind::Distributed {
-                                xi1,
-                                xi2,
-                                m1: -m1,
-                                m2: -m2,
-                            }
-                        }
-                    };
-                }
-                l
-            })
-            .collect();
-        self.loads.moment_loads.extend(moms);
     }
 
     /// *Split Elements at Ratio*: split each element at `ratio`
@@ -2912,7 +2723,7 @@ mod tests {
             .unwrap();
         assert!(near(p(&m, b), [0.0, 4.0, 0.0]));
         let c = m
-            .mirror_nodes(&[b], [0.0; 3], [0.0, 1.0, 0.0], true)
+            .mirror_nodes(&[b], [0.0; 3], [0.0, 1.0, 0.0], true, false)
             .unwrap();
         assert!(near(p(&m, c[0]), [0.0, -4.0, 0.0]));
         m.scale_nodes(&[b], [0.0; 3], [1.0, 0.5, 1.0]).unwrap();
@@ -3106,7 +2917,7 @@ mod tests {
         let b = m.add_node(1.0, 2.0, 0.0).unwrap();
         let e = m.add_member(a, b).unwrap();
         let c = m
-            .mirror_members(&[e], [0.0; 3], [1.0, 0.0, 0.0], true)
+            .mirror_members(&[e], [0.0; 3], [1.0, 0.0, 0.0], true, false)
             .unwrap();
         let mm = m.member(c[0]).unwrap();
         assert!(near(p(&m, mm.node_i), [-1.0, 0.0, 0.0]));

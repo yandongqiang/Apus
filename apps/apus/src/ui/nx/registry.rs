@@ -1048,13 +1048,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 391 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 391);
+        // All 392 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 392);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/391");
+        println!("commands with a Ribbon location: {located}/392");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1408,7 +1408,11 @@ mod tests {
         // / Train deferred notes; -> 160/313/100 (573),
         // commands 391 (+ResultFunctions; 760 lives in the Time
         // History dialog, no new command).
-        assert_eq!((d, p, t), (160, 313, 100), "registry status counts");
+        // X3b: Merge data file todo -> partial (independent entry,
+        // preview/confirm, uncarried warnings); copy carry-over
+        // notes on Linear/Polar Array updated (statuses unchanged);
+        // -> 160/314/99 (573), commands 392 (+MergeDataFile).
+        assert_eq!((d, p, t), (160, 314, 99), "registry status counts");
     }
 
     #[test]

@@ -6435,6 +6435,7 @@ pub fn apply_batch_with_mesh(
                     )
                     .map_err(|e| step(e.message()))?;
                 lines.push(array_line("Linear array", "线性阵列", &out));
+                lines.extend(out.warnings.iter().map(|w| format!("  {w}")));
             }
             AiCommand::PolarArray {
                 elements,
@@ -6463,6 +6464,7 @@ pub fn apply_batch_with_mesh(
                     )
                     .map_err(|e| step(e.message()))?;
                 lines.push(array_line("Polar array", "极坐标阵列", &out));
+                lines.extend(out.warnings.iter().map(|w| format!("  {w}")));
             }
             AiCommand::MirrorSelection {
                 elements,
@@ -6496,6 +6498,7 @@ pub fn apply_batch_with_mesh(
                         array_copy_options(*copy_boundary, *copy_loads),
                     )
                     .map_err(|e| step(e.message()))?;
+                lines.extend(out.warnings.iter().map(|w| format!("  {w}")));
                 lines.push(if keep {
                     array_line("Mirror selection", "镜像选择集", &out)
                 } else {
@@ -6930,8 +6933,8 @@ pub fn apply_batch_with_mesh(
                 run_analysis = Some(kind.to_string());
                 lines.push(if kind == "time_history" {
                     trf!(
-                        "Run time-history analysis (saved Time History settings; ground + dynamic nodal loads)",
-                        "运行时程分析（使用已保存的时程设置；地面+动力节点荷载）"
+                        "Run time-history analysis (saved Time History settings; ground + dynamic nodal + time-varying static loads)",
+                        "运行时程分析（使用已保存的时程设置；地面+动力节点+时变静力荷载）"
                     )
                 } else if kind == "nonlinear" {
                     tr("Run nonlinear analysis").to_string()
@@ -11703,7 +11706,8 @@ mod tests {
         assert!(batch.has_mutations());
         let (m, out) = apply_batch(&model, &batch).unwrap();
         assert!(out.changed);
-        assert_eq!(out.lines.len(), 3);
+        // 3 operation lines plus X3b copy-carry warning line(s).
+        assert!(out.lines.len() >= 3, "{:?}", out.lines);
         // 2 + 2*2 (array) + 1 (mirror; beam 0 mirrored x:0..6 -> 6..0
         // coincides with itself, skipped) + 1 (polar) = 6 or 7.
         assert!(m.members().len() >= 6, "{}", m.members().len());

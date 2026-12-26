@@ -493,6 +493,8 @@ pub fn run_model_op(
             | ModelOp::TranslateElements
             | ModelOp::RotateNodes
             | ModelOp::RotateElements
+            | ModelOp::MirrorNodes
+            | ModelOp::MirrorElements
     );
     let mode = if st.copy && st.copy_attrs && carries {
         CopyMode::CopyWithAttributes { times: st.times }
@@ -578,12 +580,12 @@ pub fn run_model_op(
             )
         }
         ModelOp::MirrorNodes => {
-            m.mirror_nodes(&nodes, plane_pt, axis_g, st.copy)
+            m.mirror_nodes(&nodes, plane_pt, axis_g, st.copy, st.copy_attrs)
                 .map_err(e)?;
             trf!("Mirrored {} node(s)", "已镜像 {} 个节点", nodes.len())
         }
         ModelOp::MirrorElements => {
-            m.mirror_members(&elems, plane_pt, axis_g, st.copy)
+            m.mirror_members(&elems, plane_pt, axis_g, st.copy, st.copy_attrs)
                 .map_err(e)?;
             trf!("Mirrored {} element(s)", "已镜像 {} 个单元", elems.len())
         }
@@ -815,6 +817,14 @@ pub fn run_model_op(
                 elems.len()
             )
         }
+    };
+    // X3b: classes that could not carry onto the copies are named
+    // in the result message, never silently dropped.
+    let copy_warnings = m.take_copy_warnings();
+    let message = if copy_warnings.is_empty() {
+        message
+    } else {
+        format!("{message} — {}", copy_warnings.join("; "))
     };
     if m.revision() == model.revision() {
         return Err("Nothing changed".into());
@@ -1716,6 +1726,7 @@ fn op_params(ui: &mut egui::Ui, st: &mut ModelOpState, lu: &str) {
             ui.label(trf!("Plane offset ({lu})", "平面偏移（{lu}）"));
             ui.add(egui::DragValue::new(&mut st.plane_offset).speed(0.1));
             ui.end_row();
+            copy_attrs_row(ui, st);
         }
         ModelOp::ScaleNodes => {
             vec_row_pick(
@@ -1983,16 +1994,22 @@ fn op_params(ui: &mut egui::Ui, st: &mut ModelOpState, lu: &str) {
     }
 }
 
-/// "Also copy supports and loads" (only meaningful for copies).
+/// "Also copy supports, loads and attributes" (only meaningful
+/// for copies; X3b carry-over).
 fn copy_attrs_row(ui: &mut egui::Ui, st: &mut ModelOpState) {
     ui.label(tr("Attributes"));
     ui.add_enabled(
         st.copy,
-        egui::Checkbox::new(&mut st.copy_attrs, tr("Also copy supports and loads")),
+        egui::Checkbox::new(
+            &mut st.copy_attrs,
+            tr("Also copy supports, loads and attributes"),
+        ),
     )
     .on_hover_text(tr(
-        "New nodes get the source node's support and nodal loads (rotated with the copy); \
-         copied elements get the source element's member loads. Off by default.",
+        "Copies also receive supports, springs, links, nodal/member/dynamic loads, masses, \
+         settlements, groups and design parameters (vectors transformed with the copy). \
+         Classes that cannot carry (links copied at one end only, tendon profiles, lanes, \
+         storey assignment) are named in the result message. Off by default.",
     ));
     ui.end_row();
 }
@@ -2002,9 +2019,18 @@ fn copy_attrs_row(ui: &mut egui::Ui, st: &mut ModelOpState) {
 fn copy_options_rows(ui: &mut egui::Ui, st: &mut ModelOpState, lu: &str) {
     ui.label(tr("Copy options"));
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut st.copy_props, tr("Properties"));
-        ui.checkbox(&mut st.copy_boundary, tr("Boundary"));
-        ui.checkbox(&mut st.copy_loads, tr("Loads"));
+        ui.checkbox(&mut st.copy_props, tr("Properties"))
+            .on_hover_text(tr(
+                "Section/material/releases plus end offsets, design parameters, structure groups, PSC/cable/hinge assignments",
+            ));
+        ui.checkbox(&mut st.copy_boundary, tr("Boundary"))
+            .on_hover_text(tr(
+                "Supports, springs, elastic/general/seismic/rigid links, linear constraints, node axes, boundary groups, soil springs, gaps (links need both ends selected)",
+            ));
+        ui.checkbox(&mut st.copy_loads, tr("Loads"))
+            .on_hover_text(tr(
+                "Nodal/member/dynamic loads, temperatures, settlements, masses, body forces, pretensions, pressures",
+            ));
     });
     ui.end_row();
     ui.label(trf!("Coincident tolerance ({lu})", "重合容差（{lu}）"));

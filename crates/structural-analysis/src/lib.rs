@@ -177,9 +177,10 @@ pub use crate::frame3d::{
     rayleigh_from_freqs, response_spectrum, sturm_count, time_history_direct, time_history_modal,
 };
 pub use crate::frame3d::{
-    Dof3D, EndFixity, EndReleases3D, FrameAnalysisResult3D, FrameElement3D, FrameMemberLoad,
-    FrameModel3D, FrameNode3D, FrameSection3D, FrameSolver3D, LinearConstraint3D, Link3D,
-    NodeSpring3D, SpringDirection, Taper3D, TaperVariation,
+    ConstraintForce3D, ConstraintOwner, DirectConstraintRow, Dof3D, EndFixity, EndReleases3D,
+    FrameAnalysisResult3D, FrameElement3D, FrameMemberLoad, FrameModel3D, FrameNode3D,
+    FrameSection3D, FrameSolver3D, LinearConstraint3D, Link3D, NodeSpring3D, SpringDirection,
+    Taper3D, TaperVariation, constraint_multipliers,
 };
 pub use crate::load::{LoadCase, LoadCombination, LoadCombinationTerm, LoadSource};
 pub use crate::postprocessing::{

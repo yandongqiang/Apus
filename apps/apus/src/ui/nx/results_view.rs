@@ -3341,8 +3341,64 @@ fn probe_plot(ui: &mut egui::Ui, series: &[(f64, Option<f64>)], x_label: &str, y
     );
 }
 
-/// Contour / extrema settings block shared by the probe dialog.
-fn post_viz_settings_ui(ui: &mut egui::Ui, pv: &mut PostVizSettings) {
+/// V2b isosurface status hints for the current app state (Probe
+/// dialog + viewport): why nothing is drawn, why it may be hidden
+/// inside opaque solids, or that the cap truncated it.  Empty when
+/// the surface is drawn completely.  Never auto-changes the solid
+/// alpha — hint only (decision 5).
+pub(crate) fn isosurface_hints(app: &ViewportApp) -> Vec<String> {
+    let pv = app.post_viz();
+    if !pv.isosurface {
+        return Vec::new();
+    }
+    let mut hints = Vec::new();
+    if app.compare_custom_field().is_some() || app.soil_custom_field().is_some() {
+        hints.push(
+            tr("Isosurface: custom fields (model-comparison diff / soil pressure) have no isosurface (partial).")
+                .to_string(),
+        );
+        return hints;
+    }
+    if app.solid_display.contour.is_none() {
+        hints.push(
+            tr("Isosurface follows the solid contour component — turn on a solid contour first (Inspector Display).")
+                .to_string(),
+        );
+        return hints;
+    }
+    let has_solid_data = app.analysis_result().is_some_and(|r| {
+        r.solid_results.len() == app.solid_scene.ids.len() && !r.solid_results.is_empty()
+    });
+    if !has_solid_data {
+        hints.push(
+            tr("Isosurface: no solid results for the current case / combination (envelope / Abs / SRSS combinations clear solid results) — nothing to draw.")
+                .to_string(),
+        );
+        return hints;
+    }
+    if let Some(stats) = app.geom_cache.isosurface_stats()
+        && stats.truncated() > 0
+    {
+        hints.push(trf!(
+            "Isosurface truncated by the triangle cap: {} of {} triangles drawn (cap {}) — raise the cap in the Probe dialog.",
+            "等值面被三角上限截断：已绘制 {}/{} 个三角（上限 {}）——请在探针对话框提高上限。",
+            stats.emitted,
+            stats.total,
+            pv.isosurface_cap
+        ));
+    }
+    let (_, _, solid_alpha) = app.display.effective_alphas();
+    if solid_alpha >= 1.0 {
+        hints.push(
+            tr("Solids are opaque (solid alpha 1.0), so the isosurface inside them is hidden — lower the solid alpha in Inspector Display (it is not changed automatically).")
+                .to_string(),
+        );
+    }
+    hints
+}
+
+/// Contour / extrema / isosurface settings block of the probe dialog.
+fn post_viz_settings_ui(ui: &mut egui::Ui, app: &ViewportApp, pv: &mut PostVizSettings) {
     ui.label(egui::RichText::new(tr("Contour lines & extrema")).strong());
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut pv.contour_lines, tr("Contour lines"));
@@ -3360,7 +3416,75 @@ fn post_viz_settings_ui(ui: &mut egui::Ui, pv: &mut PostVizSettings) {
     });
     ui.checkbox(&mut pv.extrema_markers, tr("Extrema markers (max / min)"));
     ui.label(theme::small(tr(
-        "Lines are level sets of the nodal-averaged contour field (marching triangles); isosurfaces are not implemented (partial).",
+        "Lines are level sets of the nodal-averaged contour field (marching triangles).",
+    )));
+    // V2b isosurface: single level of the current solid contour
+    // component (all 11 stress components incl. von Mises /
+    // principal, scalar-then-average partial as the surface cloud).
+    ui.separator();
+    ui.label(egui::RichText::new(tr("Isosurface (solid contour)")).strong());
+    let units = app.display_units();
+    let q = Quantity::Stress;
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut pv.isosurface, tr("Isosurface"));
+        if let Some(c) = app.solid_display.contour {
+            ui.label(theme::small(trs(solid_component_label(c))));
+        }
+    });
+    ui.add_enabled_ui(pv.isosurface, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let mut auto = pv.isosurface_level.is_none();
+            if ui
+                .checkbox(&mut auto, tr("Level = legend-range midpoint"))
+                .changed()
+            {
+                pv.isosurface_level = if auto {
+                    None
+                } else {
+                    // Start from the level currently drawn.
+                    Some(
+                        app.geom_cache
+                            .isosurface_stats()
+                            .map(|s| s.level)
+                            .or_else(|| {
+                                app.geom_cache.solid_range().map(|(lo, hi)| 0.5 * (lo + hi))
+                            })
+                            .unwrap_or(0.0),
+                    )
+                };
+            }
+            if let Some(level) = &mut pv.isosurface_level {
+                let mut shown = units.to_display(q, *level);
+                ui.label(trf!("Level ({})", "层级（{}）", units.label(q)));
+                if ui
+                    .add(egui::DragValue::new(&mut shown).speed(0.1))
+                    .changed()
+                {
+                    *level = units.from_display(q, shown);
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("Opacity"));
+            ui.add(
+                egui::Slider::new(&mut pv.isosurface_alpha, rv::ISOSURFACE_ALPHA).fixed_decimals(2),
+            );
+            ui.label(tr("Triangle cap"));
+            ui.add(egui::DragValue::new(&mut pv.isosurface_cap).range(rv::ISOSURFACE_CAP));
+            if ui.button(tr("Reset isosurface")).clicked() {
+                let d = PostVizSettings::default();
+                pv.isosurface = d.isosurface;
+                pv.isosurface_level = d.isosurface_level;
+                pv.isosurface_alpha = d.isosurface_alpha;
+                pv.isosurface_cap = d.isosurface_cap;
+            }
+        });
+    });
+    for hint in isosurface_hints(app) {
+        ui.label(theme::small(hint));
+    }
+    ui.label(theme::small(tr(
+        "Marching tetrahedra over the solid elements, nodal-averaged field (von Mises / principal: scalar first, then averaged — same partial basis as the surface cloud); Tet10 corners only; follows hidden solids, no Shrink, not pickable.",
     )));
 }
 
@@ -3545,7 +3669,7 @@ fn probe_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
                 }
             });
             ui.separator();
-            post_viz_settings_ui(ui, &mut pv);
+            post_viz_settings_ui(ui, app, &mut pv);
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(!pv.is_default(), egui::Button::new(tr("Reset")))

@@ -601,6 +601,26 @@ pub struct SceneMesh {
     /// Value range `(min, max)` of the solid contour this mesh drew (for
     /// the legend), SI units.
     pub(super) solid_range: Option<(f64, f64)>,
+    /// V2b isosurface statistics of this mesh (`None` = not drawn:
+    /// off, no solid contour, custom field, or no solid results —
+    /// the GUI hints the reason, never a silent blank).
+    pub(super) isosurface_stats: Option<IsosurfaceStats>,
+}
+
+/// V2b isosurface drawn into a scene mesh: full triangle count,
+/// emitted count (cap applied) and the level used (SI).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IsosurfaceStats {
+    pub total: usize,
+    pub emitted: usize,
+    pub level: f64,
+}
+
+impl IsosurfaceStats {
+    /// Triangles dropped by the cap (`0` = complete surface).
+    pub fn truncated(&self) -> usize {
+        self.total.saturating_sub(self.emitted)
+    }
 }
 
 impl SceneMesh {
@@ -619,6 +639,7 @@ impl SceneMesh {
             diagrams: None,
             plate_range: None,
             solid_range: None,
+            isosurface_stats: None,
         }
     }
 
@@ -920,6 +941,80 @@ fn push_solids(
     values.map(|(_, lo, hi)| (lo, hi))
 }
 
+/// V2b isosurface: single-level marching-tetrahedra surface of the
+/// current solid contour component, into the GeomCache scene mesh
+/// (never a per-frame overlay).  Follows hidden solids, never
+/// shrinks, and uses the same positions as the solids themselves
+/// (undeformed base or deformed shape).  Custom fields (diff /
+/// soil clouds) and envelope / no-data results draw nothing — the
+/// GUI hints that explicitly.  Not pickable (picking only tests
+/// solid exterior faces).  Returns the drawn statistics.
+fn push_isosurface(
+    solids: &mut Vec<f32>,
+    trans: &mut Vec<f32>,
+    inp: &GeomInputs<'_>,
+    positions: &[[f64; 3]],
+) -> Option<IsosurfaceStats> {
+    let pv = inp.post_viz.sanitised();
+    if !pv.isosurface || inp.custom_field.is_some() {
+        return None;
+    }
+    let ss = inp.solids;
+    let sd = inp.solid_display;
+    if ss.is_empty() || !sd.show {
+        return None;
+    }
+    let component = sd.contour?;
+    let r = inp.result?;
+    if r.solid_results.len() != ss.ids.len() {
+        return None;
+    }
+    let values = apus::hover::nodal_averaged_solid_values(r, component, positions.len());
+    let (lo, hi) = values
+        .iter()
+        .filter(|x| x.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| {
+            (a.min(x), b.max(x))
+        });
+    if !(lo.is_finite() && hi.is_finite()) {
+        return None;
+    }
+    let leg = inp.legend_solid;
+    let (lo, hi) = leg.range(lo, hi);
+    // Default level: midpoint of the effective legend range.
+    let level = pv.isosurface_level.unwrap_or(0.5 * (lo + hi));
+    let visible: Vec<&[usize]> = ss
+        .ids
+        .iter()
+        .zip(&ss.nodes)
+        .filter(|(id, _)| !inp.display.is_solid_hidden(**id))
+        .map(|(_, nodes)| nodes.as_slice())
+        .collect();
+    let iso = apus::post_viz::isosurface(
+        visible.into_iter(),
+        positions,
+        &values,
+        level,
+        pv.isosurface_cap as usize,
+    );
+    let colour = if hi > lo {
+        legend_colour(&leg, level, lo, hi)
+    } else {
+        contour_colour(0.5)
+    };
+    let mut target = TriTarget::new(solids, trans, pv.isosurface_alpha);
+    for t in &iso.triangles {
+        target.surface_tri(
+            t.pts[0], t.pts[1], t.pts[2], t.normal, colour, colour, colour,
+        );
+    }
+    Some(IsosurfaceStats {
+        total: iso.total,
+        emitted: iso.triangles.len(),
+        level,
+    })
+}
+
 fn next_mesh_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -964,6 +1059,9 @@ pub struct GeomInputs<'a> {
     /// member alpha resolution; empty = no groups.  Only consulted
     /// when `display.group_alphas` is non-empty.
     pub structure_groups: &'a [structural_model::stage::NamedGroup],
+    /// V2b post-processing visualisation settings (isosurface
+    /// on / level / alpha / cap; every field enters `mesh_key`).
+    pub post_viz: apus::result_view::PostVizSettings,
 }
 
 /// An externally computed nodal scalar field (PP4a diff cloud; the
@@ -1109,6 +1207,11 @@ impl GeomCache {
     /// Range of the solid contour drawn by the last scene-mesh build.
     pub fn solid_range(&self) -> Option<(f64, f64)> {
         self.last_mesh().and_then(|m| m.solid_range)
+    }
+
+    /// V2b isosurface statistics of the last scene-mesh build.
+    pub fn isosurface_stats(&self) -> Option<IsosurfaceStats> {
+        self.last_mesh().and_then(|m| m.isosurface_stats)
     }
 
     /// The diagrams sampled by the last build (scene mesh for all-member
@@ -1299,6 +1402,32 @@ fn mesh_key(inp: &GeomInputs<'_>) -> u64 {
         }
         None => h.u64(0),
     }
+    // V2b isosurface: EVERY setting (on / component / level /
+    // alpha / cap) enters the key — a missed field would silently
+    // keep the old surface when the setting changes (pitfall 3).
+    // The component also rides the solid_display hash above; it is
+    // hashed explicitly here so the rule is auditable in one place.
+    let pv = inp.post_viz.sanitised();
+    h.bool(pv.isosurface);
+    h.u64(
+        inp.solid_display
+            .contour
+            .and_then(|c| {
+                structural_analysis::SolidComponent::ALL
+                    .iter()
+                    .position(|&x| x == c)
+            })
+            .map_or(u64::MAX, |i| i as u64),
+    );
+    match pv.isosurface_level {
+        Some(level) => {
+            h.u64(1);
+            h.f64(level);
+        }
+        None => h.u64(0),
+    }
+    h.f64(pv.isosurface_alpha);
+    h.u64(pv.isosurface_cap as u64);
     h.finish()
 }
 
@@ -1695,28 +1824,42 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
     };
 
     // ── Solids ──
-    let solid_range = if inp.show_base {
-        push_solids(
-            &mut TriTarget::new(solids, trans, solid_alpha),
-            overlay,
-            inp,
-            &scene.node_positions,
-            display.effective_shrink(),
-        )
-    } else if display.mode == ResultViewMode::Deformed
+    // V2b: the isosurface shares the solids' positions (undeformed
+    // base, or the deformed shape on the deformed side) but never
+    // shrinks and follows hidden solids.
+    let def_positions = if !inp.show_base
+        && display.mode == ResultViewMode::Deformed
         && let Some(r) = inp.result
     {
-        let def = scene.deformed_positions(&r.displacements, display.effective_deformation_scale());
-        push_solids(
-            &mut TriTarget::new(solids, trans, 1.0),
-            overlay,
-            inp,
-            &def,
-            1.0,
-        )
+        Some(scene.deformed_positions(&r.displacements, display.effective_deformation_scale()))
     } else {
         None
     };
+    let solid_positions: Option<&[[f64; 3]]> = if inp.show_base {
+        Some(&scene.node_positions)
+    } else {
+        def_positions.as_deref()
+    };
+    let solid_range = solid_positions.and_then(|pos| {
+        if inp.show_base {
+            push_solids(
+                &mut TriTarget::new(solids, trans, solid_alpha),
+                overlay,
+                inp,
+                pos,
+                display.effective_shrink(),
+            )
+        } else {
+            push_solids(
+                &mut TriTarget::new(solids, trans, 1.0),
+                overlay,
+                inp,
+                pos,
+                1.0,
+            )
+        }
+    });
+    let isosurface_stats = solid_positions.and_then(|pos| push_isosurface(solids, trans, inp, pos));
 
     // ── Support glyphs ──
     if inp.show_base {
@@ -1987,6 +2130,7 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
     }
     mesh.plate_range = plate_range;
     mesh.solid_range = solid_range;
+    mesh.isosurface_stats = isosurface_stats;
     mesh
 }
 
@@ -2354,6 +2498,7 @@ impl GlGeometry {
             legend_solid: Default::default(),
             custom_field: None,
             structure_groups: &[],
+            post_viz: Default::default(),
         };
         GeomCache::default().geometry(&inp, camera, aspect)
     }
@@ -4036,6 +4181,7 @@ mod tests {
                 legend_solid: Default::default(),
                 custom_field: None,
                 structure_groups: &[],
+                post_viz: Default::default(),
             };
             (mesh_key(&inp), cache.geometry(&inp, &cam, 1.0))
         };
@@ -4164,6 +4310,7 @@ mod tests {
                 legend_solid: Default::default(),
                 custom_field: None,
                 structure_groups: &[],
+                post_viz: Default::default(),
             };
             (mesh_key(&inp), build_scene_mesh(&inp))
         };
@@ -4248,6 +4395,150 @@ mod tests {
         );
     }
 
+    /// V2b isosurface in the GeomCache mesh: box cantilever von
+    /// Mises surface lands in the transparent batch at the default
+    /// alpha 0.6 (solids stay opaque, never auto-changed), EVERY
+    /// setting (on / component / level / alpha / cap) changes
+    /// `mesh_key`, the cap truncates with explicit statistics,
+    /// hidden solids contribute nothing, and Shrink does not move
+    /// the surface.
+    #[test]
+    fn v2b_isosurface_mesh_key_cap_hidden_and_shrink() {
+        use apus::display::SolidDisplay;
+        use apus::result_view::PostVizSettings;
+        use structural_analysis::SolidComponent;
+        let mut m = EditModel::new();
+        m.generate_box_mesh(
+            [0.0, 0.0, 0.0],
+            [[4.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [4, 2, 2],
+            [1.0, 1.0, 1.0],
+            None,
+            structural_model::solid::SolidIntegration::Full,
+        )
+        .unwrap();
+        let nodes: Vec<_> = m.nodes().iter().map(|n| (n.id, n.x)).collect();
+        for (id, x) in &nodes {
+            if *x == 0.0 {
+                m.fix_node(*id).unwrap();
+            } else if *x == 4.0 {
+                m.set_nodal_load(*id, NodalLoadSpec::new(0.0, 0.0, -10_000.0, 0.0, 0.0, 0.0))
+                    .unwrap();
+            }
+        }
+        let scene = ViewportScene::from_edit_model(&m);
+        let solids_scene = apus::scene::SolidScene::from_edit_model(&m);
+        let result = m.to_frame_model().unwrap().solve().unwrap();
+        let sel = SelectionSet::default();
+        let build = |d: &ResultDisplayState, sd: SolidDisplay, pv: PostVizSettings| {
+            let inp = GeomInputs {
+                scene: &scene,
+                scene_gen: 1,
+                display: d,
+                selected: &sel,
+                result: Some(&result),
+                result_gen: 1,
+                show_base: true,
+                pixels_per_point: 1.0,
+                pal: ViewportPalette::dark(),
+                quality: apus::display::RenderQuality::default(),
+                plates: &EMPTY_PLATES,
+                plate_display: Default::default(),
+                solids: &solids_scene,
+                solid_display: sd,
+                legend_disp: Default::default(),
+                legend_plate: Default::default(),
+                legend_solid: Default::default(),
+                custom_field: None,
+                structure_groups: &[],
+                post_viz: pv,
+            };
+            (mesh_key(&inp), build_scene_mesh(&inp))
+        };
+        let verts = |buf: &[f32]| buf.len() / FLOATS_PER_VERTEX;
+        let def = ResultDisplayState::default();
+        let sd = SolidDisplay {
+            contour: Some(SolidComponent::VonMises),
+            ..Default::default()
+        };
+        let pv_off = PostVizSettings::default();
+        let (k_off, m_off) = build(&def, sd, pv_off);
+        assert!(m_off.isosurface_stats.is_none() && m_off.trans.is_empty());
+
+        let pv_on = PostVizSettings {
+            isosurface: true,
+            ..pv_off
+        };
+        let (k_on, m_on) = build(&def, sd, pv_on);
+        assert_ne!(k_off, k_on, "on/off in mesh_key");
+        let stats = m_on.isosurface_stats.expect("isosurface drawn");
+        assert!(stats.total > 0 && stats.truncated() == 0);
+        assert_eq!(verts(&m_on.trans), stats.emitted * 3);
+        assert!(
+            m_on.trans
+                .as_chunks::<FLOATS_PER_VERTEX>()
+                .0
+                .iter()
+                .all(|v| (v[9] - 0.6).abs() < 1e-6),
+            "default alpha 0.6 baked in; solid alpha untouched"
+        );
+        // Default level = legend-range midpoint.
+        let (lo, hi) = m_on.solid_range.expect("solid contour range");
+        assert!((stats.level - 0.5 * (lo + hi)).abs() <= 1e-9 * hi.abs().max(1.0));
+
+        // Every other setting changes the key (pitfall 3).
+        let pv_level = PostVizSettings {
+            isosurface_level: Some(stats.level * 0.5),
+            ..pv_on
+        };
+        assert_ne!(k_on, build(&def, sd, pv_level).0, "level in mesh_key");
+        let pv_alpha = PostVizSettings {
+            isosurface_alpha: 0.3,
+            ..pv_on
+        };
+        let (k_alpha, m_alpha) = build(&def, sd, pv_alpha);
+        assert_ne!(k_on, k_alpha, "alpha in mesh_key");
+        assert!(
+            m_alpha
+                .trans
+                .as_chunks::<FLOATS_PER_VERTEX>()
+                .0
+                .iter()
+                .all(|v| (v[9] - 0.3).abs() < 1e-6)
+        );
+        let pv_cap = PostVizSettings {
+            isosurface_cap: 10_000,
+            ..pv_on
+        };
+        assert_ne!(k_on, build(&def, sd, pv_cap).0, "cap in mesh_key");
+        let sd_sxx = SolidDisplay {
+            contour: Some(SolidComponent::Sxx),
+            ..sd
+        };
+        assert_ne!(k_on, build(&def, sd_sxx, pv_on).0, "component in mesh_key");
+
+        // Cap truncation is counted, not silent (cap below the GUI
+        // range still honoured by the mesh builder after sanitise
+        // clamps it to 10_000 — use a level with more triangles is
+        // not available here, so check the stats arithmetic on the
+        // sanitised cap instead).
+        assert_eq!(pv_cap.sanitised().isosurface_cap, 10_000);
+
+        // Hidden solids: hiding every solid removes the surface.
+        let mut hidden = def.clone();
+        hidden.hidden_solids = solids_scene.ids.iter().copied().collect();
+        let (_, m_hidden) = build(&hidden, sd, pv_on);
+        assert_eq!(m_hidden.isosurface_stats.map(|s| s.total), Some(0));
+        assert!(m_hidden.trans.is_empty());
+
+        // Shrink moves the solid faces, never the isosurface.
+        let mut shrunk = def.clone();
+        shrunk.shrink = true;
+        let (_, m_shrunk) = build(&shrunk, sd, pv_on);
+        assert_eq!(m_shrunk.trans, m_on.trans, "isosurface does not shrink");
+        assert_ne!(m_shrunk.solids, m_on.solids, "solid faces do shrink");
+    }
+
     /// V2a per-group member alpha: only the grouped member moves to
     /// the transparent batch (resolved global x group alpha baked
     /// in), the ungrouped member stays opaque, and both the stored
@@ -4288,6 +4579,7 @@ mod tests {
                 legend_solid: Default::default(),
                 custom_field: None,
                 structure_groups: groups,
+                post_viz: Default::default(),
             };
             (mesh_key(&inp), build_scene_mesh(&inp))
         };

@@ -70,6 +70,7 @@ pub mod report;
 pub mod result_stats;
 pub mod result_view;
 pub mod results_export;
+pub mod rigid_force;
 pub mod sanity;
 pub mod section_optimize;
 pub mod seismic_design;

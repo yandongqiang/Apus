@@ -306,3 +306,186 @@ fn harmonic_slave_amplitude_and_phase_sign() {
         "neg coeff phase flips by pi",
     );
 }
+
+// ── V2b constraint-force recovery benchmarks ────────────────────────
+
+fn solve_with_forces(m: &FrameModel3D) -> (FrameAnalysisResult3D, Vec<ConstraintForce3D>) {
+    let solver = FrameSolver3D::from_model(m).unwrap();
+    let r = solver.solve().unwrap();
+    let forces = solver.constraint_forces(&r.displacements).unwrap();
+    (r, forces)
+}
+
+#[test]
+fn v2b_constraint_force_single_rigid_link() {
+    // u1 = u0 (rigid, ux only), springs k, F = 100 kN on the slave:
+    // u = F/2k, residual at the slave r1 = k·u − F = −F/2, so the
+    // constraint exerts −50 kN on the slave (spring −50, load +100,
+    // constraint −50).  Uncoupled DOFs produce no rows.
+    let mut m = spring_nodes(2);
+    m.add_link(Link3D::Rigid {
+        master: 0,
+        slave: 1,
+        dofs: [true, false, false, false, false, false],
+    })
+    .unwrap();
+    m.add_nodal_load(1, 1.0e5, 0.0, 0.0, 0.0, 0.0, 0.0).unwrap();
+    let rows = m.constraint_direct_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].owner, ConstraintOwner::RigidLink(0));
+    assert_eq!((rows[0].slave_node, rows[0].slave_dof), (1, 0));
+    let (_r, forces) = solve_with_forces(&m);
+    assert_eq!(forces.len(), 1);
+    close(
+        forces[0].force,
+        -5.0e4,
+        1e-6,
+        "rigid constraint force on slave",
+    );
+}
+
+#[test]
+fn v2b_constraint_force_master_reaction_not_double_counted() {
+    // Master ux fixed, load F on the slave, u = 0: constraint force
+    // on the slave is −F and the merged master reaction is also −F
+    // (it already includes the constraint force).  External balance
+    // is load + reaction = 0; adding the constraint force again
+    // would give −2F.
+    let mut m = spring_nodes(2);
+    m.fix_dof(0, Dof3D::Ux, 0.0).unwrap();
+    m.add_link(Link3D::Rigid {
+        master: 0,
+        slave: 1,
+        dofs: [true, false, false, false, false, false],
+    })
+    .unwrap();
+    m.add_nodal_load(1, 1.0e5, 0.0, 0.0, 0.0, 0.0, 0.0).unwrap();
+    let (r, forces) = solve_with_forces(&m);
+    close(forces[0].force, -1.0e5, 1e-6, "constraint force = -F");
+    close(
+        r.reactions[0],
+        -1.0e5,
+        1e-6,
+        "master reaction already includes it",
+    );
+    close(
+        1.0e5 + r.reactions[0],
+        0.0,
+        1e-6,
+        "external balance without double count",
+    );
+}
+
+#[test]
+fn v2b_constraint_force_chain_back_substitution() {
+    // u1 = u0 (rigid), u2 = 3·u1 (LC), F = 110 kN on node 2,
+    // u = (0.003, 0.003, 0.009), k = 1e7.
+    // r2 = 9e4 − 11e4 = −2e4 ⇒ μ_LC = −20 kN.
+    // r1 = 3e4; μ_rigid = r1 + 3·μ_LC = 3e4 − 6e4 = −30 kN
+    // (node 1: spring −30, rigid-on-slave −30, LC master side
+    // −3·μ_LC = +60; sum 0).
+    let mut m = spring_nodes(3);
+    m.add_link(Link3D::Rigid {
+        master: 0,
+        slave: 1,
+        dofs: [true, false, false, false, false, false],
+    })
+    .unwrap();
+    m.add_linear_constraint(lc(2, vec![(1, 0, 3.0)])).unwrap();
+    m.add_nodal_load(2, 1.1e5, 0.0, 0.0, 0.0, 0.0, 0.0).unwrap();
+    let (_r, forces) = solve_with_forces(&m);
+    assert_eq!(forces.len(), 2);
+    let rigid = forces
+        .iter()
+        .find(|f| f.owner == ConstraintOwner::RigidLink(0))
+        .unwrap();
+    let lin = forces
+        .iter()
+        .find(|f| f.owner == ConstraintOwner::LinearConstraint(0))
+        .unwrap();
+    close(lin.force, -2.0e4, 1e-6, "LC multiplier");
+    close(
+        rigid.force,
+        -3.0e4,
+        1e-6,
+        "rigid force after back-substitution",
+    );
+}
+
+#[test]
+fn v2b_constraint_force_linear_coefficient_two() {
+    // u_s = 2·u_m, F = 100 kN on the slave, u_m = 0.004,
+    // u_s = 0.008: r_s = 8e4 − 1e5 = −2e4 ⇒ μ = −20 kN
+    // (master: spring −40, constraint master side −2μ = +40).
+    let mut m = spring_nodes(2);
+    m.add_linear_constraint(lc(1, vec![(0, 0, 2.0)])).unwrap();
+    m.add_nodal_load(1, 1.0e5, 0.0, 0.0, 0.0, 0.0, 0.0).unwrap();
+    let (_r, forces) = solve_with_forces(&m);
+    assert_eq!(forces.len(), 1);
+    assert_eq!(forces[0].owner, ConstraintOwner::LinearConstraint(0));
+    close(forces[0].force, -2.0e4, 1e-6, "LC multiplier, coeff 2");
+}
+
+#[test]
+fn v2b_constraint_force_slave_local_axes() {
+    // Slave local x along global +Y.  Master fully fixed, rigid
+    // link coupling all DOFs, nodal load in the slave node frame
+    // Fx = 100 kN (global +Y): u = 0 and the constraint force on
+    // the slave is −100 kN in its local x, zero elsewhere — rows
+    // are reported in the slave node frame.
+    let mut m = FrameModel3D::new();
+    m.add_node(0.0, 0.0, 0.0).unwrap();
+    m.add_node(1.0, 0.0, 0.0).unwrap();
+    for dof in [
+        Dof3D::Ux,
+        Dof3D::Uy,
+        Dof3D::Uz,
+        Dof3D::Rx,
+        Dof3D::Ry,
+        Dof3D::Rz,
+    ] {
+        m.fix_dof(0, dof, 0.0).unwrap();
+    }
+    m.set_node_axes(1, [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+        .unwrap();
+    m.add_link(Link3D::Rigid {
+        master: 0,
+        slave: 1,
+        dofs: [true; 6],
+    })
+    .unwrap();
+    m.add_nodal_load(1, 1.0e5, 0.0, 0.0, 0.0, 0.0, 0.0).unwrap();
+    let (_r, forces) = solve_with_forces(&m);
+    assert_eq!(forces.len(), 6);
+    for f in &forces {
+        let expect = if f.slave_dof == 0 { -1.0e5 } else { 0.0 };
+        close(f.force, expect, 1e-6, "slave-frame constraint force");
+    }
+}
+
+#[test]
+fn v2b_constraint_multipliers_pure_chain() {
+    // Synthetic rows: u1 = 2·u0 (row A), u2 = −3·u1 + 0.5·u0
+    // (row B).  Residual r1 = 10, r2 = 4 ⇒ μ_B = 4,
+    // μ_A = r1 + (−3)·μ_B = 10 − 12 = −2.
+    let rows = vec![
+        DirectConstraintRow {
+            slave_node: 1,
+            slave_dof: 0,
+            terms: vec![(0, 0, 2.0)],
+            owner: ConstraintOwner::LinearConstraint(0),
+        },
+        DirectConstraintRow {
+            slave_node: 2,
+            slave_dof: 0,
+            terms: vec![(1, 0, -3.0), (0, 0, 0.5)],
+            owner: ConstraintOwner::LinearConstraint(1),
+        },
+    ];
+    let mut residual = vec![0.0; 18];
+    residual[6] = 10.0;
+    residual[12] = 4.0;
+    let mu = constraint_multipliers(&rows, &residual).unwrap();
+    close(mu[1], 4.0, 1e-12, "downstream multiplier");
+    close(mu[0], -2.0, 1e-12, "back-substituted multiplier");
+}

@@ -439,6 +439,24 @@ impl Camera3D {
         self.elevation = el;
     }
 
+    /// Turn the camera to look along `-normal` (eye on the
+    /// `+normal` side, V2b Named Plane activation), keeping the
+    /// target and distance.  Elevation is kept just inside
+    /// `±π/2` like the Top / Bottom presets; a vertical normal
+    /// keeps the current azimuth.
+    pub fn look_along_normal(&mut self, normal: Vec3) {
+        let len = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+        if !(len.is_finite() && len > 1e-300) {
+            return;
+        }
+        let n = [normal[0] / len, normal[1] / len, normal[2] / len];
+        self.elevation = n[2].clamp(-1.0, 1.0).asin().clamp(-1.55, 1.55);
+        if n[0].hypot(n[1]) > 1e-9 {
+            // Eye direction [cos el·cos az, −cos el·sin az, sin el].
+            self.azimuth = (-n[1]).atan2(n[0]);
+        }
+    }
+
     /// Reset to default orientation while keeping the target.
     pub fn reset(&mut self) {
         self.azimuth = std::f64::consts::FRAC_PI_4;
@@ -1552,6 +1570,32 @@ mod tests {
         c.set_view(StandardView::Front);
         c.orbit(0.01, 0.0);
         assert!(!c.is_view(StandardView::Front));
+    }
+
+    /// V2b Named Plane: eye ends up on the +normal side, looking
+    /// along -normal; vertical normals clamp elevation and keep
+    /// the azimuth.
+    #[test]
+    fn look_along_normal_faces_the_plane() {
+        let mut c = Camera3D::default();
+        let n = [0.3, -0.4, 0.5];
+        let len = (0.09f64 + 0.16 + 0.25).sqrt();
+        let n = [n[0] / len, n[1] / len, n[2] / len];
+        c.look_along_normal(n);
+        let (f, _, _) = c.basis();
+        for a in 0..3 {
+            assert!((f[a] + n[a]).abs() < 1e-9, "forward {f:?} vs -normal");
+        }
+        let az = c.azimuth;
+        c.look_along_normal([0.0, 0.0, 1.0]);
+        assert_eq!(c.elevation, 1.55);
+        assert_eq!(c.azimuth, az);
+        c.look_along_normal([0.0, 0.0, -1.0]);
+        assert_eq!(c.elevation, -1.55);
+        // Degenerate normal is a no-op.
+        let (az, el) = (c.azimuth, c.elevation);
+        c.look_along_normal([0.0, 0.0, 0.0]);
+        assert_eq!((c.azimuth, c.elevation), (az, el));
     }
 
     /// Bottom looks up +Z (eye below the target).

@@ -646,6 +646,23 @@ pub struct PostVizSettings {
     pub probe_samples: u32,
     /// Sampling points of the stress-distribution curve along a cut.
     pub section_samples: u32,
+    /// V2b: draw the single-level isosurface of the current solid
+    /// contour component (marching tetrahedra over the solid
+    /// elements, nodal-averaged field — same partial basis as the
+    /// surface cloud).  Off by default.
+    pub isosurface: bool,
+    /// V2b isosurface level (SI, same quantity as the solid
+    /// contour); `None` = the midpoint of the effective legend
+    /// range (the default, follows case / legend changes).
+    pub isosurface_level: Option<f64>,
+    /// V2b isosurface opacity (GUI 0.1..=1.0, default 0.6; the
+    /// solid alpha is never changed automatically — the GUI only
+    /// hints when the solids are opaque and hide the surface).
+    pub isosurface_alpha: f64,
+    /// V2b isosurface triangle cap (GUI-editable; over-cap
+    /// surfaces are counted and truncated with an explicit hint,
+    /// never silently).
+    pub isosurface_cap: u32,
 }
 
 impl Default for PostVizSettings {
@@ -658,6 +675,10 @@ impl Default for PostVizSettings {
             extrema_markers: true,
             probe_samples: 41,
             section_samples: 41,
+            isosurface: false,
+            isosurface_level: None,
+            isosurface_alpha: 0.6,
+            isosurface_cap: 100_000,
         }
     }
 }
@@ -668,6 +689,10 @@ pub const CONTOUR_LEVELS: std::ops::RangeInclusive<u32> = 1..=24;
 pub const PROBE_SAMPLES: std::ops::RangeInclusive<u32> = 5..=201;
 /// Contour line width accepted by the GUI (points).
 pub const CONTOUR_WIDTH: std::ops::RangeInclusive<f32> = 0.5..=3.0;
+/// V2b isosurface opacity accepted by the GUI.
+pub const ISOSURFACE_ALPHA: std::ops::RangeInclusive<f64> = 0.1..=1.0;
+/// V2b isosurface triangle cap accepted by the GUI.
+pub const ISOSURFACE_CAP: std::ops::RangeInclusive<u32> = 10_000..=1_000_000;
 
 impl PostVizSettings {
     pub fn is_default(&self) -> bool {
@@ -692,6 +717,16 @@ impl PostVizSettings {
             section_samples: self
                 .section_samples
                 .clamp(*PROBE_SAMPLES.start(), *PROBE_SAMPLES.end()),
+            isosurface_level: self.isosurface_level.filter(|v| v.is_finite()),
+            isosurface_alpha: if self.isosurface_alpha.is_finite() {
+                self.isosurface_alpha
+                    .clamp(*ISOSURFACE_ALPHA.start(), *ISOSURFACE_ALPHA.end())
+            } else {
+                Self::default().isosurface_alpha
+            },
+            isosurface_cap: self
+                .isosurface_cap
+                .clamp(*ISOSURFACE_CAP.start(), *ISOSURFACE_CAP.end()),
             ..self
         }
     }
@@ -977,5 +1012,29 @@ mod tests {
         assert_eq!(bad.contour_width, d.contour_width);
         assert_eq!(bad.probe_samples, 201);
         assert_eq!(bad.section_samples, 5);
+        // V2b isosurface defaults: off, auto level (legend-range
+        // midpoint), alpha 0.6, cap 100,000.
+        assert!(!d.isosurface && d.isosurface_level.is_none());
+        assert_eq!(d.isosurface_alpha, 0.6);
+        assert_eq!(d.isosurface_cap, 100_000);
+        let bad = PostVizSettings {
+            isosurface: true,
+            isosurface_level: Some(f64::NAN),
+            isosurface_alpha: 5.0,
+            isosurface_cap: 1,
+            ..d
+        }
+        .sanitised();
+        assert_eq!(bad.isosurface_level, None);
+        assert_eq!(bad.isosurface_alpha, 1.0);
+        assert_eq!(bad.isosurface_cap, 10_000);
+        let bad = PostVizSettings {
+            isosurface_alpha: f64::NAN,
+            isosurface_cap: u32::MAX,
+            ..d
+        }
+        .sanitised();
+        assert_eq!(bad.isosurface_alpha, 0.6);
+        assert_eq!(bad.isosurface_cap, 1_000_000);
     }
 }

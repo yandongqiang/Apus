@@ -11,6 +11,8 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-26
+
 ### V2a 逐组透明 + 按组隐藏 + 弹簧/连接力表
 
 - **逐组透明**（Transparency/Display partial 注记缩短）：
@@ -50,6 +52,56 @@ are labelled in the UI/reports and are all GUI-editable.
   392 不变、表格 108、测试 3165/0/10；版本不 bump（0.12.0 在 V2b
   折叠），[0.11.0] 及更早节不动。partial：Civil NX
   原生逐组透明/连接力表字段未核实；Windows/GPU/IME
+  待真机验收。
+
+### V2b 等值面 + Rigid 约束力表 + Named Plane（折叠 0.12.0）
+
+- **实体等值面**（Contour Lines partial 注记更新，Probe
+  设置区）：当前实体云图 11 个应力分量（含 von Mises/
+  主应力，标量后平均 partial 与云图同口径）的单层
+  marching tetrahedra 等值面。剖分对角线按全局节点序
+  确定性规则（共享四边形面两侧一致，含 Hex–Wedge
+  界面；水密性有基准锁定），Tet10 仅角点线性。等值
+  GUI 可编辑（默认图例量程中点、自动/手动切换）、
+  不透明度默认 0.6（0.1..=1.0）、三角面帽默认
+  100,000（10,000..=1,000,000，超帽计数 + 明示截断，
+  存 `PostVizSettings`，带 Reset）；全部设置（开关/
+  分量/等值/透明/帽）进 mesh_key，进 GeomCache 网格
+  非逐帧 overlay。跟随隐藏实体、无 Shrink、变形位置
+  与实体同侧；实体不透明仅提示绝不自动改
+  solid_alpha；包络/无实体结果/自定义场（差异/土）
+  明示无等值面；不可拾取；竖排图例沿用。partial：
+  节点平均场、Tet10 角点、非凸/翘曲实体剖分近似、
+  自定义场不含。
+- **Rigid 约束力表**（General Link/Rigid Link/Linear
+  Constraints/Result Tables 注记更新）：刚性连接、
+  一般连接 Rigid 型、刚性楼板与线性约束乘子逐静力
+  工况 + Add 组合恢复，表格窗口新增 Rigid 约束力
+  表（108→109）+ 结果 CSV。求解器由完整残差
+  r=K·u−f 按直接约束行链式回代乘子（单链/链式/
+  部分掩码/局部轴手算基准锁定），身份经 V2a 登记表
+  + 线性约束表 release 路径正式校验，漂移报错绝不
+  张冠李戴。力作用于从节点、全局轴（从节点局部轴
+  旋转回全局；线性约束乘子为从节点坐标系、方程
+  行内明示）；未耦合自由度显示 — 非 0；**主节点
+  支座反力已包含约束力，勿与反力表相加**（表头/
+  CSV 标题/求解日志三处警告）。partial：包络/Abs/
+  SRSS 组合清空留说明行；阶段/反应谱/移动/模态/
+  非线性/时程不含。
+- **Named Plane 最小版**（todo→partial，Define UCS
+  注记缩短）：Define UCS 对话框内命名 UCS 列表
+  （保存当前 UCS/同名替换/激活/删除），存项目文件
+  `ProjectViews.named_planes`（additive，旧文件可读、
+  空表不写）；激活设项目 UCS + 相机转平面法向。
+  partial：绘图仍为轴对齐工作平面（无任意平面
+  绘图、无 UCS 网格）。
+- **发版折叠**：Unreleased（V2a/V2b）折叠为
+  [0.12.0] - 2026-12-26（合并时日期可能需调整），
+  版本 0.11.0→0.12.0（Cargo.toml/lock 工作区包 +
+  README 中英同步），[0.11.0] 及更早节不动。注册表
+  160/317/96（573）、命令 392 不变、表格 109、测试
+  3182/0/10。partial：Civil NX 原生等值面/
+  约束力表/Named Plane 字段未核实；Windows/GPU/IME
   待真机验收。
 
 ## [0.11.0] - 2026-12-26

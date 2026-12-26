@@ -58,6 +58,16 @@ pub struct NamedView {
     pub view: ViewState,
 }
 
+/// A saved, named plane (V2b Named Plane minimal): a named UCS.
+/// Activating it makes it the project UCS (display / input) and
+/// turns the camera to its normal; viewport drawing stays on the
+/// axis-aligned work plane (partial, labelled in the dialog).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NamedPlane {
+    pub name: String,
+    pub ucs: crate::ucs::Ucs,
+}
+
 /// Why a named-view edit was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NamedViewError {
@@ -90,6 +100,10 @@ impl NamedViewError {
 #[serde(default)]
 pub struct ProjectViews {
     pub named: Vec<NamedView>,
+    /// Named planes (V2b; additive, older files load with none,
+    /// empty is not written).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub named_planes: Vec<NamedPlane>,
     /// View Options for C.S. (results round; not written at defaults).
     #[serde(skip_serializing_if = "crate::result_view::CsViewOptions::is_default")]
     pub cs: crate::result_view::CsViewOptions,
@@ -147,6 +161,7 @@ pub struct ProjectViews {
 impl ProjectViews {
     pub fn is_empty(&self) -> bool {
         self.named.is_empty()
+            && self.named_planes.is_empty()
             && self.cs.is_default()
             && self.legends.values().all(|l| l.is_default())
             && self.tables.values().all(|t| t.is_default())
@@ -249,10 +264,47 @@ impl ProjectViews {
             .unwrap_or_default()
     }
 
+    /// Named plane by name.
+    pub fn plane(&self, name: &str) -> Option<&NamedPlane> {
+        self.named_planes.iter().find(|p| p.name == name)
+    }
+
+    /// Save `ucs` as a named plane; an existing plane of that name
+    /// is replaced.  Returns `true` when it replaced one.
+    pub fn save_plane(&mut self, name: &str, ucs: crate::ucs::Ucs) -> Result<bool, NamedViewError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(NamedViewError::EmptyName);
+        }
+        if !ucs.is_valid() {
+            return Err(NamedViewError::InvalidView);
+        }
+        if let Some(p) = self.named_planes.iter_mut().find(|p| p.name == name) {
+            p.ucs = ucs;
+            return Ok(true);
+        }
+        self.named_planes.push(NamedPlane {
+            name: name.to_string(),
+            ucs,
+        });
+        Ok(false)
+    }
+
+    pub fn remove_plane(&mut self, name: &str) -> Result<(), NamedViewError> {
+        let before = self.named_planes.len();
+        self.named_planes.retain(|p| p.name != name);
+        if self.named_planes.len() == before {
+            return Err(NamedViewError::NotFound(name.to_string()));
+        }
+        Ok(())
+    }
+
     /// Drop entries with invalid numbers (hand-edited files).
     pub fn sanitized(mut self) -> Self {
         self.named
             .retain(|v| v.view.is_valid() && !v.name.trim().is_empty());
+        self.named_planes
+            .retain(|p| p.ucs.is_valid() && !p.name.trim().is_empty());
         self.tables = self
             .tables
             .into_iter()
@@ -440,5 +492,35 @@ mod tests {
             Err(NamedViewError::NotFound("Deck".into()))
         );
         assert_eq!(p.named.len(), 1);
+    }
+
+    #[test]
+    fn named_planes_additive_persistence() {
+        // Older files without the field load with no planes; an
+        // empty list is not written (byte-identical default files).
+        let old: ProjectViews = serde_json::from_str("{}").unwrap();
+        assert!(old.named_planes.is_empty() && old.is_empty());
+        assert!(
+            !serde_json::to_string(&old)
+                .unwrap()
+                .contains("named_planes")
+        );
+        let mut p = ProjectViews::default();
+        let ucs = crate::ucs::Ucs::from_origin_angle([1.0, 2.0, 3.0], 30.0).unwrap();
+        assert_eq!(p.save_plane("Deck", ucs), Ok(false));
+        assert_eq!(p.save_plane(" Deck ", crate::ucs::Ucs::GLOBAL), Ok(true));
+        assert_eq!(p.plane("Deck").unwrap().ucs, crate::ucs::Ucs::GLOBAL);
+        assert_eq!(p.save_plane("", ucs), Err(NamedViewError::EmptyName));
+        assert!(!p.is_empty());
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("named_planes"));
+        let back: ProjectViews = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, p);
+        // Hand-edited degenerate UCS is dropped by sanitized().
+        let mut bad = p.clone();
+        bad.named_planes[0].ucs.x_axis = [0.0, 0.0, 0.0];
+        assert!(bad.sanitized().named_planes.is_empty());
+        p.remove_plane("Deck").unwrap();
+        assert!(p.is_empty());
     }
 }

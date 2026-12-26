@@ -721,8 +721,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "三维 / X-Z / Y-Z 平面框架 / X-Y 平面（面外自由度约束），重力加速度可编辑，自重转质量带 GUI 可编辑系数（默认 1.0，构件/板/实体，B3c），一致/集中质量；重力方向固定 −Z（Z 向上，同 Civil NX）；无 Constraint RZ / 梁顶对齐选项",
     ),
     (
-        "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T M_r r_free (effective masses sum to the total) and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect), Define Constraint Label Direction not implemented",
-        "B3b 子集：u_从 = Σ 系数·u_项，无常数项，系数在节点局部坐标系（无则整体），精确消元并与刚性连接合并（混合链解析，环/从自由度重复约束拒绝），变长项对话框+表格+AI linear_constraint；模态参与 φᵀM_r r_free（有效质量合计为总质量）、时程从节点输出精确；partial：施工阶段/非线性/Pushover 忽略并警告，MGT 以 *APUS-LINEAR-CONSTRAINT 扩展段携带（X1b，非 Civil 方言），Define Constraint Label Direction 未实现",
+        "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T M_r r_free (effective masses sum to the total) and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect), Define Constraint Label Direction not implemented; V2b multiplier in the Rigid constraint force table + CSV (slave node frame, equation in-row; ST + Add CB, envelope cleared)",
+        "B3b 子集：u_从 = Σ 系数·u_项，无常数项，系数在节点局部坐标系（无则整体），精确消元并与刚性连接合并（混合链解析，环/从自由度重复约束拒绝），变长项对话框+表格+AI linear_constraint；模态参与 φᵀM_r r_free（有效质量合计为总质量）、时程从节点输出精确；partial：施工阶段/非线性/Pushover 忽略并警告，MGT 以 *APUS-LINEAR-CONSTRAINT 扩展段携带（X1b，非 Civil 方言），Define Constraint Label Direction 未实现；V2b 乘子进 Rigid 约束力表+CSV（从节点坐标系、方程行内；仅 ST + Add CB，包络清空）",
     ),
     (
         "B3c weak-form corner hinge: selected plate edges hinged about their tangents by generalised condensation (corner normal moments vanish exactly, mid-edge normal moment residual shrinks O(h^2) under refinement, shared corners partly soften adjacent edges); bulk dialog on selected plates + table + AI set_plate_release + model-check mechanism hint; partial: no edge springs, mass matrix not condensed, MGT carries releases + plate kind in *APUS-PLATE-RELEASE (X1b), a released edge held by nothing else is a rotation mechanism",
@@ -3438,8 +3438,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("General Link Properties Table", "一般连接特性值表格"),
     ("General link", "一般连接"),
     (
-        "B2b named property layer: General / Rigid / Comp.-only / Tens.-only types truly effective (comp./tens. iterated per component on \u{3b4} since B2a, rigid = exact master\u{2013}slave); bulk assign pairs selected nodes in order, editing a property changes every link, referenced-property and duplicate-name deletes hard-rejected; partial: Hook / Cable types not offered (gap needs the nonlinear dialog), existing elastic / rigid links not migrated; MGT carries general links in *APUS-* extension sections (X1a, not Civil dialect); V2a general-link force result table + CSV for spring types (F=k*delta, Fx>0 tension, released exactly 0; Rigid constraint force not yet, V2b)",
-        "B2b 命名属性层：General / Rigid / 仅受压 / 仅受拉四类型真生效（仅受压/仅受拉自 B2a 起按 \u{3b4} 逐分量迭代，Rigid 为精确主从约束）；批量赋予按所选节点顺序两两配对，改属性全部连接同步，被引用属性删除与同名硬拒绝；partial：Hook / Cable 类型不提供（间隙需非线性对话框），现有弹性/刚性连接不迁移，MGT 以 *APUS-* 扩展段携带一般连接（X1a，非 Civil 方言）；V2a 一般连接弹簧类力结果表+CSV（F=k*delta，Fx>0 受拉，失活精确为 0；Rigid 约束力未做，V2b）",
+        "B2b named property layer: General / Rigid / Comp.-only / Tens.-only types truly effective (comp./tens. iterated per component on \u{3b4} since B2a, rigid = exact master\u{2013}slave); bulk assign pairs selected nodes in order, editing a property changes every link, referenced-property and duplicate-name deletes hard-rejected; partial: Hook / Cable types not offered (gap needs the nonlinear dialog), existing elastic / rigid links not migrated; MGT carries general links in *APUS-* extension sections (X1a, not Civil dialect); V2a general-link force result table + CSV for spring types (F=k*delta, Fx>0 tension, released exactly 0; V2b Rigid constraint force result table + CSV for the Rigid type (force on the slave, global axes, uncoupled DOF \u{2014}, master reaction already includes it \u{2014} do not add; ST + Add CB, envelope cleared)",
+        "B2b 命名属性层：General / Rigid / 仅受压 / 仅受拉四类型真生效（仅受压/仅受拉自 B2a 起按 \u{3b4} 逐分量迭代，Rigid 为精确主从约束）；批量赋予按所选节点顺序两两配对，改属性全部连接同步，被引用属性删除与同名硬拒绝；partial：Hook / Cable 类型不提供（间隙需非线性对话框），现有弹性/刚性连接不迁移，MGT 以 *APUS-* 扩展段携带一般连接（X1a，非 Civil 方言）；V2a 一般连接弹簧类力结果表+CSV（F=k*delta，Fx>0 受拉，失活精确为 0）；V2b Rigid 型约束力结果表+CSV（作用于从节点、全局轴、未耦合 \u{2014}、主节点反力已含勿相加；仅 ST + Add CB，包络清空）",
     ),
     (
         "supports, point / general / surface / soil spring, elastic / rigid / general link (properties + assignments), end release, end offset tables (read-only)",
@@ -6348,8 +6348,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ),
     ("X, Y (horizontal)", "X、Y（水平）"),
     (
-        "X-Y plane by origin + angle, or three points; no named UCS list / UCS grid",
-        "按原点 + 角度定义 X-Y 平面，或三点定义；无命名 UCS 列表 / UCS 网格",
+        "X-Y plane by origin + angle, or three points; V2b named planes in the same dialog (activate = UCS + camera normal); no UCS grid",
+        "按原点 + 角度定义 X-Y 平面，或三点定义；V2b 同对话框命名平面（激活 = UCS + 相机法向）；无 UCS 网格",
     ),
     ("X-Y plane: origin + angle", "X-Y 平面：原点 + 角度"),
     ("Z (vertical)", "Z（竖向）"),
@@ -6897,10 +6897,6 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "全部已登记节点 id 引用跟随（X3a 登记表）",
     ),
     ("exact", "精确"),
-    (
-        "exact master–slave constraint (slave DOFs eliminated), DOF mask, chains",
-        "精确主从约束（消去从属自由度）、自由度掩码、链式约束",
-    ),
     (
         "exclude effects acting at tensioning (self weight at stressing)",
         "扣除张拉时已作用的效应（张拉时的自重）",
@@ -13423,10 +13419,6 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Levels", "等值线条数"),
     ("Labels", "数值标注"),
     ("Extrema markers (max / min)", "极值标记（最大/最小）"),
-    (
-        "Lines are level sets of the nodal-averaged contour field (marching triangles); isosurfaces are not implemented (partial).",
-        "等值线为节点平均云图场的等值线（marching triangles）；等值面未实现（partial）。",
-    ),
     ("Component", "分量"),
     (
         "No member result yet — run the analysis first.",
@@ -13471,8 +13463,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "额外功能（Civil NX：云图图例选项）：按结果类型锁定/手动最小-最大、分段、对称 ±、超限色；PP1 默认右侧竖排（可切横排），色条长度/偏移可调，竖排图例堆叠不重叠；存项目文件",
     ),
     (
-        "extra (Civil NX: Contour): marching-triangle level lines with numeric labels on plate / solid surface contours, level count / labels / line width editable in the Probe dialog, saved in the project file (partial: nodal-averaged field, no isosurfaces)",
-        "额外功能（Civil NX：云图）：板/实体表面云图的 marching-triangle 等值线带数值标注，条数/标注/线宽在探针对话框可调，存项目文件（partial：节点平均场，无等值面）",
+        "extra (Civil NX: Contour): marching-triangle level lines with numeric labels on plate / solid surface contours, level count / labels / line width editable in the Probe dialog, saved in the project file (partial: nodal-averaged field); V2b single-layer isosurface of the solid contour in the Probe dialog (marching tetrahedra, deterministic shared-face diagonal, level/opacity/triangle cap editable, follows hidden solids, no Shrink, not pickable; partial: scalar-then-average basis, Tet10 corners only, custom fields excluded, envelope has no solid field)",
+        "额外功能（Civil NX：云图）：板/实体表面云图的 marching-triangle 等值线带数值标注，条数/标注/线宽在探针对话框可调，存项目文件（partial：节点平均场）；V2b 探针对话框实体云图单层等值面（marching tetrahedra、共享面对角线确定性、等值/不透明度/三角面帽可调、跟随隐藏实体、无 Shrink、不可拾取；partial：标量后平均口径、Tet10 仅角点、自定义场不含、包络无实体场）",
     ),
     (
         "extra (not a Civil NX command): max / min location markers with values on the displayed contour field (partial: nodal extrema)",
@@ -14526,8 +14518,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "归位（X2）：铰/纤维控制数据在非线性对话框中；无单独的非弹性结果输出选择器",
     ),
     (
-        "reaction / displacement / beam force tables for every case, combination (max / min with RS / moving terms), RS and moving-load case (max / min) + eigenvalue (with Sturm check), participation mass, buckling, influence line and tracer tables; plate / solid / beam section stress tables via the sub-entries and the Results CSV export; per-column filter, header sort, column visibility/order and filtered CSV/TSV export on every table; concurrent reaction / joint force tables for moving-load cases via the X2 concurrent groups (partial); V2a spring force + elastic/general link force result tables (point/general springs, elastic/general-link spring types, seismic devices equivalent-linear; ST + Add CB, envelope cleared with note row, stage/spectrum/moving/Rigid partial)",
-        "每个工况、组合（最大值/最小值，含反应谱/移动项）、反应谱与移动荷载工况（最大值/最小值）的反力/位移/梁内力表 + 特征值（带 Sturm 校验）、参与质量、屈曲、影响线与追踪表；板/实体/梁截面应力表经子条目与结果 CSV 导出；每表逐列过滤、表头排序、列显隐/顺序与过滤后 CSV/TSV 导出；移动荷载工况的并发反力/节点力表经 X2 并发组（partial）；V2a 弹簧力与弹性/一般连接力结果表（点/通用弹簧、弹性/一般连接弹簧类、隔震装置等效线性；ST + Add CB，包络清空留说明行，阶段/谱/移动/Rigid partial）",
+        "reaction / displacement / beam force tables for every case, combination (max / min with RS / moving terms), RS and moving-load case (max / min) + eigenvalue (with Sturm check), participation mass, buckling, influence line and tracer tables; plate / solid / beam section stress tables via the sub-entries and the Results CSV export; per-column filter, header sort, column visibility/order and filtered CSV/TSV export on every table; concurrent reaction / joint force tables for moving-load cases via the X2 concurrent groups (partial); V2a spring force + elastic/general link force result tables (point/general springs, elastic/general-link spring types, seismic devices equivalent-linear; ST + Add CB, envelope cleared with note row, stage/spectrum/moving partial); V2b Rigid constraint force result table + CSV (rigid links, Rigid general links, diaphragms, linear-constraint multipliers; force on the slave, global axes, uncoupled \u{2014}; master reaction already includes it \u{2014} do not add; ST + Add CB, envelope cleared)",
+        "每个工况、组合（最大值/最小值，含反应谱/移动项）、反应谱与移动荷载工况（最大值/最小值）的反力/位移/梁内力表 + 特征值（带 Sturm 校验）、参与质量、屈曲、影响线与追踪表；板/实体/梁截面应力表经子条目与结果 CSV 导出；每表逐列过滤、表头排序、列显隐/顺序与过滤后 CSV/TSV 导出；移动荷载工况的并发反力/节点力表经 X2 并发组（partial）；V2a 弹簧力与弹性/一般连接力结果表（点/通用弹簧、弹性/一般连接弹簧类、隔震装置等效线性；ST + Add CB，包络清空留说明行，阶段/谱/移动 partial）；V2b Rigid 约束力结果表+CSV（刚性连接、一般连接 Rigid 型、刚性楼板、线性约束乘子；作用于从节点、全局轴、未耦合 \u{2014}；主节点反力已含勿相加；仅 ST + Add CB，包络清空）",
     ),
     (
         "P3a floating window: copies the active viewport (camera / display / result) into its own OS window (egui immediate child viewport) and activates it; floating + tree viewports share the GUI-editable cap (View Options, default 8), refused with a hint at the cap; native OS decorations (partial: root window keeps its custom title bar); child holds viewport + vertical legend only, dialogs / command palette / tables stay in the root window (partial); quick-edit / boundary popups disabled in floating windows with a hint (partial); camera / legend linkage, Next/Previous cycling and layout persistence including floating windows land in P3b (partial); immediate hosting couples repaint with the root window (partial); main-window-minimized behaviour unverified on Windows; Civil NX MDI semantics unverified",
@@ -14675,5 +14667,64 @@ pub(super) static ZH: &[(&str, &str)] = &[
     (
         "(no elastic/general links or seismic devices — Boundary > Elastic/General Link)",
         "（无弹性/一般连接或隔震装置——Boundary > 弹性/一般连接）",
+    ),
+    // V2b isosurface / Rigid constraint forces / Named Plane.
+    ("Isosurface (solid contour)", "等值面（实体云图）"),
+    (
+        "Auto level (legend-range midpoint)",
+        "自动等值（图例量程中点）",
+    ),
+    ("Level", "等值"),
+    ("Triangle cap", "三角面帽"),
+    ("Reset isosurface", "重置等值面"),
+    ("Named planes", "命名平面"),
+    ("(no named planes)", "（无命名平面）"),
+    ("Plane name", "平面名称"),
+    ("Save current UCS as plane", "将当前 UCS 保存为平面"),
+    (
+        "Partial: activation sets the UCS and camera normal; drawing stays on the axis-aligned work plane (no arbitrary-plane drawing, no UCS grid).",
+        "partial：激活设定 UCS 并将相机转至平面法向；绘图仍在轴对齐工作平面（无任意平面绘图、无 UCS 网格）。",
+    ),
+    ("Rigid Constraint Force Result Table", "Rigid 约束力结果表"),
+    ("Constraint class", "约束类"),
+    ("Slave", "从节点"),
+    ("Coupled DOFs / equation", "耦合自由度 / 方程"),
+    (
+        "Spring / link / Rigid constraint forces",
+        "弹簧 / 连接 / Rigid 约束力",
+    ),
+    (
+        "cleared (envelope/Abs/SRSS: no concurrent constraint force)",
+        "已清空（包络/Abs/SRSS：无并发约束力）",
+    ),
+    (
+        "(no rigid links / Rigid general links / diaphragms / linear constraints)",
+        "（无刚性连接 / 一般连接 Rigid 型 / 刚性楼板 / 线性约束）",
+    ),
+    (
+        "V2b minimal: named UCS list in the Define UCS dialog, stored in the project file (additive field, older files load); activate sets the project UCS and turns the camera to the plane normal; partial: drawing stays on the axis-aligned work plane (no arbitrary-plane drawing, no UCS grid)",
+        "V2b 最小版：Define UCS 对话框命名 UCS 列表，存项目文件（additive 字段，旧文件可读）；激活设定项目 UCS 并将相机转至平面法向；partial：绘图仍在轴对齐工作平面（无任意平面绘图、无 UCS 网格）",
+    ),
+    (
+        "exact master–slave constraint (slave DOFs eliminated), DOF mask, chains; V2b constraint force result table + CSV (force on the slave, global axes, uncoupled DOF —, chain back-substitution; master reaction already includes it — do not add; ST + Add CB, envelope cleared)",
+        "精确主从约束（从自由度消去）、自由度掩码、链式；V2b 约束力结果表+CSV（作用于从节点、全局轴、未耦合 —、链式回代；主节点反力已含勿相加；仅 ST + Add CB，包络清空）",
+    ),
+    ("Isosurface", "等值面"),
+    (
+        "Isosurface follows the solid contour component — turn on a solid contour first (Inspector Display).",
+        "等值面跟随实体云图分量——请先开启实体云图（检查器显示组）。",
+    ),
+    (
+        "Isosurface: custom fields (model-comparison diff / soil pressure) have no isosurface (partial).",
+        "等值面：自定义场（模型对比差异 / 土压力）无等值面（partial）。",
+    ),
+    (
+        "Isosurface: no solid results for the current case / combination (envelope / Abs / SRSS combinations clear solid results) — nothing to draw.",
+        "等值面：当前工况/组合无实体结果（包络/Abs/SRSS 组合清空实体结果）——无可绘制。",
+    ),
+    ("Level = legend-range midpoint", "等值 = 图例量程中点"),
+    (
+        "Solids are opaque (solid alpha 1.0), so the isosurface inside them is hidden — lower the solid alpha in Inspector Display (it is not changed automatically).",
+        "实体不透明（实体 alpha 1.0），内部等值面不可见——请在检查器显示组调低实体 alpha（不会自动修改）。",
     ),
 ];

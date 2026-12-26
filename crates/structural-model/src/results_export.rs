@@ -466,7 +466,7 @@ fn spring_link_force_table(an: &AnalysisResult, spring_table: bool) -> ResultTab
         title: if spring_table {
             "Point/general spring forces (F=-K*u on node, node axes; released components exactly 0, slack residual ignored; ST + Add CB only, partial)".into()
         } else {
-            "Elastic/general link + seismic device forces (F=k*delta, link local axes, Fx>0 tension; devices equivalent-linear partial; released components exactly 0, slack residual ignored; ST + Add CB only, Rigid/stage/spectrum/moving not included, partial)".into()
+            "Elastic/general link + seismic device forces (F=k*delta, link local axes, Fx>0 tension; devices equivalent-linear partial; released components exactly 0, slack residual ignored; ST + Add CB only, stage/spectrum/moving not included, partial; Rigid constraint forces in the separate V2b table)".into()
         },
         header,
         rows,
@@ -481,6 +481,90 @@ pub fn spring_force_table(_model: &EditModel, an: &AnalysisResult) -> ResultTabl
 /// V2a elastic / general link + seismic device forces.
 pub fn link_force_table(_model: &EditModel, an: &AnalysisResult) -> ResultTable {
     spring_link_force_table(an, false)
+}
+
+/// V2b Rigid constraint forces (rigid links, Rigid-type general
+/// links, rigid diaphragms, linear-constraint multipliers): force
+/// on the slave, global axes (LC multiplier in the slave node
+/// frame), uncoupled DOF `—`; the master reaction already
+/// includes the constraint force — do not add.  ST + Add CB only,
+/// envelope combinations cleared with a note row.
+pub fn rigid_force_table(_model: &EditModel, an: &AnalysisResult) -> ResultTable {
+    let mut header: Vec<String> = [
+        "Constraint class",
+        "ID",
+        "Name",
+        "Master",
+        "Slave",
+        "Load",
+        "Type",
+        "Coupled DOFs / equation",
+    ]
+    .iter()
+    .map(|h| h.to_string())
+    .collect();
+    header.extend(
+        ["FX", "FY", "FZ", "MX", "MY", "MZ"]
+            .iter()
+            .map(|h| format!("{h} (N/N·m)")),
+    );
+    header.push("Status".into());
+    let rep = &an.rigid_forces;
+    let mut rows = Vec::new();
+    let push = |rows: &mut Vec<Vec<String>>,
+                name: &str,
+                ty: &str,
+                converged: bool,
+                src: &[crate::rigid_force::RigidForceRow]| {
+        for r in src {
+            let mut row = vec![
+                r.class.label(),
+                r.id.to_string(),
+                r.name.clone(),
+                r.master.map_or_else(|| "-".into(), |j| j.to_string()),
+                r.slave.to_string(),
+                name.to_string(),
+                ty.into(),
+                r.detail.clone(),
+            ];
+            row.extend(r.force.iter().map(|v| match v {
+                Some(v) => fmt(*v),
+                None => "—".into(),
+            }));
+            row.push(if converged {
+                "active".into()
+            } else {
+                "active (not converged)".into()
+            });
+            rows.push(row);
+        }
+    };
+    for c in &rep.cases {
+        push(&mut rows, &c.name, "ST", c.converged, &c.rows);
+    }
+    for combo in &an.combinations {
+        match rep
+            .combos
+            .iter()
+            .find(|(id, _)| *id == combo.combination.0)
+            .and_then(|(_, r)| r.as_ref())
+        {
+            Some(src) => push(&mut rows, &combo.name, "CB", true, src),
+            None => {
+                let mut row = vec![String::new(); header.len()];
+                row[5] = combo.name.clone();
+                row[6] = "CB".into();
+                let n = header.len();
+                row[n - 1] = "cleared (envelope/Abs/SRSS: no concurrent constraint force)".into();
+                rows.push(row);
+            }
+        }
+    }
+    ResultTable {
+        title: "Rigid constraint forces (force on the slave, global axes; linear-constraint multiplier in the slave node frame; uncoupled DOF —; master reaction already includes the constraint force, do NOT add to the reaction table; ST + Add CB only, envelope cleared, stage/spectrum/moving not included, partial)".into(),
+        header,
+        rows,
+    }
 }
 
 /// Beam end forces (local) of every case / combination.

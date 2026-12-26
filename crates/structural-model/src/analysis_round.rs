@@ -103,6 +103,9 @@ pub struct ThSettings {
     /// TH1a: dynamic nodal loads switch.
     #[serde(default = "yes")]
     pub dynamic_enabled: bool,
+    /// TH1b: time varying static loads switch (760).
+    #[serde(default = "yes")]
+    pub time_varying_enabled: bool,
     /// TH1a: ground function id when `source == Library` (0 = none).
     #[serde(default)]
     pub ground_function: u32,
@@ -176,6 +179,7 @@ impl Default for ThSettings {
             floor_count: default_floor_count(),
             ground_enabled: true,
             dynamic_enabled: true,
+            time_varying_enabled: true,
             ground_function: 0,
             record_unit: default_record_unit(),
             function_dt_warn_ratio: default_dt_warn_ratio(),
@@ -876,10 +880,11 @@ struct AssembledExcitation {
     warnings: Vec<String>,
 }
 
-/// Build the time-history excitation from the stored settings
-/// (TH1a): ground (synthetic / legacy file / embedded library
-/// function) and/or dynamic nodal loads, sampled on one grid.
-/// `record` is the legacy file content read by the GUI.
+/// Build the time-history excitation from the stored settings:
+/// ground (synthetic / legacy file / embedded library function),
+/// dynamic nodal loads (TH1a) and/or time varying static loads
+/// (TH1b), sampled on one grid.  `record` is the legacy file
+/// content read by the GUI.
 fn assemble_th_excitation(
     model: &EditModel,
     frame: &structural_analysis::FrameModel3D,
@@ -887,10 +892,10 @@ fn assemble_th_excitation(
 ) -> Result<AssembledExcitation, String> {
     let s = &model.loads().analysis_round.th;
     let dyn_data: &DynamicLoadData = &model.loads().dynamic;
-    if !s.ground_enabled && !s.dynamic_enabled {
+    if !s.ground_enabled && !s.dynamic_enabled && !s.time_varying_enabled {
         return Err(trf!(
-            "time history: both ground excitation and dynamic nodal loads are switched off — enable at least one",
-            "时程分析：地面激励与动力节点荷载均已关闭——请至少启用一项"
+            "time history: ground excitation, dynamic nodal loads and time varying static loads are all switched off — enable at least one",
+            "时程分析：地面激励、动力节点荷载与时变静力荷载均已关闭——请至少启用一项"
         ));
     }
     let mut warnings = Vec::new();
@@ -1006,25 +1011,139 @@ fn assemble_th_excitation(
             let pattern = dynamic_pattern(model, frame, load)?;
             exc.forces.push((pattern, f.sample(dt, n_steps)));
         }
-        if exc.forces.is_empty() && exc.ground.is_none() {
-            return Err(trf!(
-                "time history: no enabled dynamic nodal loads and ground excitation is off — nothing excites the structure",
-                "时程分析：没有启用的动力节点荷载且地面激励已关闭——无激励作用于结构"
-            ));
-        }
-        if !exc.forces.is_empty() {
+        if !used.is_empty() {
             summary_parts.push(trf!(
                 "{} dynamic nodal load(s) on function(s) {}",
                 "{} 个动力节点荷载，函数 {}",
-                exc.forces.len(),
+                dyn_data.enabled_loads().count(),
                 used.join(", ")
             ));
-        } else if s.ground_enabled {
+        } else if s.ground_enabled || s.time_varying_enabled {
             warnings.push(trf!(
-                "dynamic nodal loads are enabled but none are defined/enabled — ground excitation only",
-                "动力节点荷载已启用但没有定义/启用的荷载——本次仅地面激励"
+                "dynamic nodal loads are enabled but none are defined/enabled — they do not participate in this run",
+                "动力节点荷载已启用但没有定义/启用的荷载——本次不参与"
             ));
         }
+    }
+    // TH1b Time Varying Static Loads (760): the whole static
+    // case's assembled load vector (nodal + member equivalent
+    // nodal + plate/solid surface + self weight when the case
+    // has it on) × factor × dimensionless function, through the
+    // same multi-pattern channel.  The function is the total
+    // history from the zero initial state (decision 4).
+    let mut n_time_varying = 0usize;
+    if s.time_varying_enabled {
+        let mut used: Vec<String> = Vec::new();
+        for load in dyn_data.enabled_time_varying() {
+            let f = dyn_data.function(load.function).ok_or_else(|| {
+                trf!(
+                    "time varying static load #{}: time function #{} does not exist",
+                    "时变静力荷载 #{}：时间函数 #{} 不存在",
+                    load.id,
+                    load.function
+                )
+            })?;
+            if f.unit.is_acceleration() {
+                return Err(trf!(
+                    "time varying static load #{}: function '{}' is a ground-acceleration function; a dimensionless scale function is required",
+                    "时变静力荷载 #{}：函数“{}”是地面加速度函数；需要无量纲比例函数",
+                    load.id,
+                    f.name
+                ));
+            }
+            let case_def = model.load_case(LoadCaseId(load.case)).ok_or_else(|| {
+                trf!(
+                    "time varying static load #{}: load case #{} does not exist",
+                    "时变静力荷载 #{}：荷载工况 #{} 不存在",
+                    load.id,
+                    load.case
+                )
+            })?;
+            if !used.contains(&f.name) {
+                used.push(f.name.clone());
+                function_grid_warnings(f, dt, s.function_dt_warn_ratio, &mut warnings);
+            }
+            let case_frame = model
+                .to_frame_model_for_case(LoadCaseId(load.case))
+                .map_err(|e| e.message())?;
+            let solver = FrameSolver3D::from_model(&case_frame).map_err(|e| format!("{e}"))?;
+            let mut pattern = solver.load_vector_node_frame();
+            if pattern.len() != frame.n_dof() {
+                return Err(trf!(
+                    "time varying static load #{}: case '{}' load vector size {} does not match the model ({} DOF)",
+                    "时变静力荷载 #{}：工况“{}”荷载向量长度 {} 与模型不一致（{} 自由度）",
+                    load.id,
+                    case_def.name,
+                    pattern.len(),
+                    frame.n_dof()
+                ));
+            }
+            for v in &mut pattern {
+                *v *= load.factor;
+            }
+            if pattern.iter().all(|v| *v == 0.0) {
+                warnings.push(trf!(
+                    "time varying static load #{}: load case '{}' has a zero assembled load vector — it excites nothing (check the case loads / self-weight switch)",
+                    "时变静力荷载 #{}：荷载工况“{}”组装荷载向量为零——不产生激励（请检查工况荷载/自重开关）",
+                    load.id,
+                    case_def.name
+                ));
+            }
+            // Prescribed displacements are BCs, not loads: they
+            // cannot ride the force pattern — say so, never drop
+            // them silently.
+            let n_settle = model
+                .loads()
+                .settlements
+                .iter()
+                .filter(|x| x.case == load.case)
+                .count();
+            if n_settle > 0 {
+                warnings.push(trf!(
+                    "time varying static load #{}: load case '{}' has {} specified displacement(s) — prescribed displacements do not enter the time-varying pattern (partial)",
+                    "时变静力荷载 #{}：荷载工况“{}”有 {} 个支座强制位移——强制位移不进入时变荷载 pattern（partial）",
+                    load.id,
+                    case_def.name,
+                    n_settle
+                ));
+            }
+            if f.value_at(0.0) != 0.0 {
+                warnings.push(trf!(
+                    "time varying static load #{}: function '{}' starts at {:.6} ≠ 0 — the case load is applied suddenly from the zero initial state (the function is the total history, not an increment on a balanced state)",
+                    "时变静力荷载 #{}：函数“{}”初值 {:.6} ≠ 0——工况荷载将从零初值突加（函数为总历程，不是平衡态上的增量）",
+                    load.id,
+                    f.name,
+                    f.value_at(0.0)
+                ));
+            }
+            summary_parts.push(trf!(
+                "time varying static case '{}' × {:.6} on function '{}'",
+                "时变静力工况“{}”× {:.6}，函数“{}”",
+                case_def.name,
+                load.factor,
+                f.name
+            ));
+            exc.forces.push((pattern, f.sample(dt, n_steps)));
+            n_time_varying += 1;
+        }
+        if n_time_varying == 0 && (s.ground_enabled || s.dynamic_enabled) {
+            warnings.push(trf!(
+                "time varying static loads are enabled but none are defined/enabled — they do not participate in this run",
+                "时变静力荷载已启用但没有定义/启用的荷载——本次不参与"
+            ));
+        }
+        if n_time_varying > 0 && s.method == 2 {
+            warnings.push(trf!(
+                "nonlinear time history with time varying static loads: the gravity preload (Nonlinear settings) and the time-varying case load both act — if they are the same case the load is counted twice",
+                "非线性时程含时变静力荷载：重力预载（非线性设置）与时变工况荷载同时作用——若为同一工况，荷载会被重复计量"
+            ));
+        }
+    }
+    if exc.ground.is_none() && exc.forces.is_empty() {
+        return Err(trf!(
+            "time history: no excitation — ground is off and no enabled dynamic nodal / time varying static loads are defined",
+            "时程分析：无激励——地面激励已关闭，且没有定义/启用的动力节点荷载或时变静力荷载"
+        ));
     }
     // Pitfall 5/8/12 caliber, always stated with the result.
     let method = match s.method {
@@ -1033,13 +1152,24 @@ fn assemble_th_excitation(
         _ => trf!("direct Newmark", "直接 Newmark"),
     };
     let summary = trf!(
-        "excitation: {}; method {}; dt {:.6} s, {} steps; damping ζ = {:.4} (Rayleigh anchored modes 1-2 for direct/nonlinear); zero initial state, static load-case loads not included{}; time history is not in load combinations and does not run inside construction stages{}",
-        "激励：{}；方法 {}；dt {:.6} s，共 {} 步；阻尼 ζ = {:.4}（直接/非线性法 Rayleigh 锚定振型 1–2）；零初值，静力工况荷载不参与{}；时程不进荷载组合、不在施工阶段内运行{}",
+        "excitation: {}; method {}; dt {:.6} s, {} steps; damping ζ = {:.4} (Rayleigh anchored modes 1-2 for direct/nonlinear); zero initial state{}{}; time history is not in load combinations and does not run inside construction stages{}",
+        "激励：{}；方法 {}；dt {:.6} s，共 {} 步；阻尼 ζ = {:.4}（直接/非线性法 Rayleigh 锚定振型 1–2）；零初值{}{}；时程不进荷载组合、不在施工阶段内运行{}",
         summary_parts.join(" + "),
         method,
         dt,
         n_steps,
         s.zeta,
+        if n_time_varying > 0 {
+            trf!(
+                ", time varying static load function = total load history (not an increment on a balanced static state; pattern includes nodal + member equivalent nodal + plate/solid surface loads and case self weight when on)",
+                "，时变静力荷载函数为总荷载历程（不是平衡静力态上的增量；pattern 含节点荷载+梁荷载等效节点力+板/实体面荷载及工况自重（开启时））"
+            )
+        } else {
+            trf!(
+                ", static load-case loads not included",
+                "，静力工况荷载不参与"
+            )
+        },
         if s.method == 2 {
             trf!(
                 " (nonlinear gravity preload per Nonlinear settings)",
@@ -1223,6 +1353,16 @@ pub fn run_harmonic(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
             trf!("; load factor and components only", "；仅幅值系数与分量")
         }
     );
+    // TH1b: time varying static loads have no harmonic amplitude
+    // entry — never ignore them silently.
+    let n_tv = model.loads().dynamic.enabled_time_varying().count();
+    if n_tv > 0 {
+        result.summary.push_str(&trf!(
+            "; {} enabled time varying static load(s) do not participate in the harmonic sweep (partial)",
+            "；{} 个启用的时变静力荷载不参与谐响应扫频（partial）",
+            n_tv
+        ));
+    }
     Ok(AnalysisRoundOutput::Harmonic {
         node: node_index(model, s.out_node),
         dir,

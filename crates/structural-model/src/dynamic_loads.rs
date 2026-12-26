@@ -1,5 +1,7 @@
-//! TH1a dynamic-load definitions: the time-function library and
-//! Dynamic Nodal Loads (Civil NX registry 759, partial).
+//! TH1 dynamic-load definitions: the time-function library,
+//! Dynamic Nodal Loads (registry 759, TH1a), Time Varying Static
+//! Loads (760, TH1b) and Result Functions / Concurrent Result
+//! Groups (762/763, TH1b) — all partial vs Civil NX.
 //!
 //! A [`TimeFunction`] is a named polyline `(t, value)` stored
 //! **embedded** in the project (ground records included — no
@@ -257,6 +259,141 @@ pub struct DynamicNodalLoad {
     pub enabled: bool,
 }
 
+/// One Time Varying Static Load (TH1b, registry 760, partial):
+/// a whole static load case × factor × dimensionless time
+/// function.  The function is the **total** load history and the
+/// run starts from the zero initial state (TH1 decision 4) — a
+/// non-zero ordinate at t = 0 is therefore a sudden application,
+/// not a pre-balanced static state; the dialog and the result
+/// summary say so.  The pattern is the case's assembled nodal
+/// load vector (nodal loads + member-load equivalent nodal loads
+/// + plate/solid surface loads + self weight when the case has
+/// it on); prescribed displacements / settlements of the case do
+/// not enter the pattern (warned at run time).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimeVaryingStaticLoad {
+    pub id: u32,
+    /// Static load case id.
+    pub case: u32,
+    /// Time function id (dimensionless).
+    pub function: u32,
+    #[serde(default = "one")]
+    pub factor: f64,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+/// Channel of a Result Function (TH1b, registry 762, partial):
+/// displacement-class histories only — internal-force / reaction
+/// histories are not stored by the solver, so those channels do
+/// not exist here (labelled, never faked from peaks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ResultChannel {
+    #[default]
+    Disp,
+    Vel,
+    AccelRel,
+    AccelAbs,
+    BaseShear,
+}
+
+impl ResultChannel {
+    pub const ALL: [ResultChannel; 5] = [
+        ResultChannel::Disp,
+        ResultChannel::Vel,
+        ResultChannel::AccelRel,
+        ResultChannel::AccelAbs,
+        ResultChannel::BaseShear,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ResultChannel::Disp => "Displacement (relative)",
+            ResultChannel::Vel => "Velocity (relative)",
+            ResultChannel::AccelRel => "Acceleration (relative)",
+            ResultChannel::AccelAbs => "Acceleration (absolute)",
+            ResultChannel::BaseShear => "Base shear",
+        }
+    }
+
+    pub fn unit(self) -> &'static str {
+        match self {
+            ResultChannel::Disp => "m",
+            ResultChannel::Vel => "m/s",
+            ResultChannel::AccelRel | ResultChannel::AccelAbs => "m/s²",
+            ResultChannel::BaseShear => "N",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            ResultChannel::Disp => "DISP",
+            ResultChannel::Vel => "VEL",
+            ResultChannel::AccelRel => "ACCEL-REL",
+            ResultChannel::AccelAbs => "ACCEL-ABS",
+            ResultChannel::BaseShear => "BASE-SHEAR",
+        }
+    }
+
+    pub fn from_token(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "DISP" | "DISPLACEMENT" => Some(ResultChannel::Disp),
+            "VEL" | "VELOCITY" => Some(ResultChannel::Vel),
+            "ACCEL-REL" | "ACCEL" => Some(ResultChannel::AccelRel),
+            "ACCEL-ABS" => Some(ResultChannel::AccelAbs),
+            "BASE-SHEAR" | "BASESHEAR" => Some(ResultChannel::BaseShear),
+            _ => None,
+        }
+    }
+
+    /// Largest valid direction index: 0..=5 (DX..RZ) for the
+    /// nodal channels, 0..=2 (X/Y/Z) for base shear.
+    pub fn max_dir(self) -> u8 {
+        match self {
+            ResultChannel::BaseShear => 2,
+            _ => 5,
+        }
+    }
+}
+
+/// Direction label DX..RZ.
+pub fn dir_label(dir: u8) -> &'static str {
+    ["DX", "DY", "DZ", "RX", "RY", "RZ"]
+        .get(dir as usize)
+        .copied()
+        .unwrap_or("?")
+}
+
+/// One named Result Function (TH1b, registry 762, partial):
+/// channel × node × direction of the last time-history run.
+/// `node` is ignored for base shear (stored 0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResultFunction {
+    pub id: u32,
+    pub name: String,
+    #[serde(default)]
+    pub channel: ResultChannel,
+    #[serde(default)]
+    pub node: u32,
+    #[serde(default)]
+    pub dir: u8,
+}
+
+/// One Concurrent Result Group (TH1b, registry 763, partial):
+/// at the governing result function's peak instant, every member
+/// function is read at that same instant (concurrent values,
+/// never a splice of individual peaks).  Distinct from the
+/// moving-load concurrent groups (X2) — different domain, the
+/// registry notes say so.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConcurrentResultGroup {
+    pub id: u32,
+    pub name: String,
+    /// Governing result-function id (must be in `members`).
+    pub governing: u32,
+    pub members: Vec<u32>,
+}
+
 fn one() -> f64 {
     1.0
 }
@@ -265,17 +402,36 @@ fn yes() -> bool {
     true
 }
 
-/// Time-function library + dynamic nodal loads (TH1a).
+/// Time-function library + dynamic nodal loads (TH1a) + time
+/// varying static loads / result functions / concurrent result
+/// groups (TH1b).  One block so project save, MGT carrying,
+/// merge and revision bumping cover every class together — no
+/// class can be silently dropped by forgetting a second field.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DynamicLoadData {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub functions: Vec<TimeFunction>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loads: Vec<DynamicNodalLoad>,
+    /// TH1b Time Varying Static Loads (760).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub time_varying: Vec<TimeVaryingStaticLoad>,
+    /// TH1b Result Functions (762).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub result_functions: Vec<ResultFunction>,
+    /// TH1b Concurrent Result Groups (763).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub concurrent_groups: Vec<ConcurrentResultGroup>,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub next_function_id: u32,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub next_load_id: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub next_time_varying_id: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub next_result_function_id: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub next_concurrent_group_id: u32,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -287,8 +443,14 @@ impl Default for DynamicLoadData {
         Self {
             functions: Vec::new(),
             loads: Vec::new(),
+            time_varying: Vec::new(),
+            result_functions: Vec::new(),
+            concurrent_groups: Vec::new(),
             next_function_id: 1,
             next_load_id: 1,
+            next_time_varying_id: 1,
+            next_result_function_id: 1,
+            next_concurrent_group_id: 1,
         }
     }
 }
@@ -299,8 +461,14 @@ impl DynamicLoadData {
         // delete-all + save/reload does not reuse ids.
         self.functions.is_empty()
             && self.loads.is_empty()
+            && self.time_varying.is_empty()
+            && self.result_functions.is_empty()
+            && self.concurrent_groups.is_empty()
             && self.next_function_id <= 1
             && self.next_load_id <= 1
+            && self.next_time_varying_id <= 1
+            && self.next_result_function_id <= 1
+            && self.next_concurrent_group_id <= 1
     }
 
     pub fn function(&self, id: u32) -> Option<&TimeFunction> {
@@ -315,9 +483,39 @@ impl DynamicLoadData {
         self.loads.iter().find(|l| l.id == id)
     }
 
-    /// Number of dynamic loads referencing a function.
+    pub fn time_varying_load(&self, id: u32) -> Option<&TimeVaryingStaticLoad> {
+        self.time_varying.iter().find(|l| l.id == id)
+    }
+
+    pub fn result_function(&self, id: u32) -> Option<&ResultFunction> {
+        self.result_functions.iter().find(|f| f.id == id)
+    }
+
+    pub fn result_function_by_name(&self, name: &str) -> Option<&ResultFunction> {
+        self.result_functions.iter().find(|f| f.name == name)
+    }
+
+    pub fn concurrent_group(&self, id: u32) -> Option<&ConcurrentResultGroup> {
+        self.concurrent_groups.iter().find(|g| g.id == id)
+    }
+
+    /// Number of loads referencing a function (dynamic nodal +
+    /// time varying static; TH1b).
     pub fn function_refs(&self, id: u32) -> usize {
         self.loads.iter().filter(|l| l.function == id).count()
+            + self
+                .time_varying
+                .iter()
+                .filter(|l| l.function == id)
+                .count()
+    }
+
+    /// Number of concurrent groups referencing a result function.
+    pub fn result_function_refs(&self, id: u32) -> usize {
+        self.concurrent_groups
+            .iter()
+            .filter(|g| g.members.contains(&id))
+            .count()
     }
 
     pub fn alloc_function_id(&mut self) -> u32 {
@@ -336,13 +534,55 @@ impl DynamicLoadData {
         id
     }
 
+    pub fn alloc_time_varying_id(&mut self) -> u32 {
+        let id = self.next_time_varying_id.max(
+            self.time_varying
+                .iter()
+                .map(|l| l.id + 1)
+                .max()
+                .unwrap_or(1),
+        );
+        self.next_time_varying_id = id + 1;
+        id
+    }
+
+    pub fn alloc_result_function_id(&mut self) -> u32 {
+        let id = self.next_result_function_id.max(
+            self.result_functions
+                .iter()
+                .map(|f| f.id + 1)
+                .max()
+                .unwrap_or(1),
+        );
+        self.next_result_function_id = id + 1;
+        id
+    }
+
+    pub fn alloc_concurrent_group_id(&mut self) -> u32 {
+        let id = self.next_concurrent_group_id.max(
+            self.concurrent_groups
+                .iter()
+                .map(|g| g.id + 1)
+                .max()
+                .unwrap_or(1),
+        );
+        self.next_concurrent_group_id = id + 1;
+        id
+    }
+
     /// Enabled loads in definition order.
     pub fn enabled_loads(&self) -> impl Iterator<Item = &DynamicNodalLoad> {
         self.loads.iter().filter(|l| l.enabled)
     }
 
-    /// Validate references and values against the node id set.
-    pub fn validate(&self, nodes: &[u32]) -> Result<(), String> {
+    /// Enabled time varying static loads in definition order.
+    pub fn enabled_time_varying(&self) -> impl Iterator<Item = &TimeVaryingStaticLoad> {
+        self.time_varying.iter().filter(|l| l.enabled)
+    }
+
+    /// Validate references and values against the node / load
+    /// case id sets.
+    pub fn validate(&self, nodes: &[u32], cases: &[u32]) -> Result<(), String> {
         let mut seen = std::collections::HashSet::new();
         for f in &self.functions {
             f.validate()?;
@@ -402,13 +642,452 @@ impl DynamicLoadData {
                 ));
             }
         }
+        // TH1b Time Varying Static Loads.
+        let mut seen = std::collections::HashSet::new();
+        for l in &self.time_varying {
+            if !seen.insert(l.id) {
+                return Err(trf!(
+                    "time varying static load id {} is duplicated",
+                    "时变静力荷载 id {} 重复",
+                    l.id
+                ));
+            }
+            if !cases.contains(&l.case) {
+                return Err(trf!(
+                    "time varying static load #{}: load case #{} does not exist",
+                    "时变静力荷载 #{}：荷载工况 #{} 不存在",
+                    l.id,
+                    l.case
+                ));
+            }
+            let Some(f) = self.function(l.function) else {
+                return Err(trf!(
+                    "time varying static load #{}: time function #{} does not exist",
+                    "时变静力荷载 #{}：时间函数 #{} 不存在",
+                    l.id,
+                    l.function
+                ));
+            };
+            if f.unit.is_acceleration() {
+                return Err(trf!(
+                    "time varying static load #{}: function '{}' is a ground-acceleration function; time varying static loads need a dimensionless scale function (amplitude would be counted twice)",
+                    "时变静力荷载 #{}：函数“{}”是地面加速度函数；时变静力荷载需要无量纲比例函数（否则幅值会被重复计量）",
+                    l.id,
+                    f.name
+                ));
+            }
+            if !l.factor.is_finite() {
+                return Err(trf!(
+                    "time varying static load #{}: factor must be finite",
+                    "时变静力荷载 #{}：系数必须为有限值",
+                    l.id
+                ));
+            }
+        }
+        // TH1b Result Functions.
+        let mut seen = std::collections::HashSet::new();
+        for f in &self.result_functions {
+            if !seen.insert(f.id) {
+                return Err(trf!(
+                    "result function id {} is duplicated",
+                    "结果函数 id {} 重复",
+                    f.id
+                ));
+            }
+            if f.name.trim().is_empty() {
+                return Err(trf!(
+                    "result function #{}: name must not be empty",
+                    "结果函数 #{}：名称不能为空",
+                    f.id
+                ));
+            }
+            if self
+                .result_functions
+                .iter()
+                .filter(|g| g.name == f.name)
+                .count()
+                > 1
+            {
+                return Err(trf!(
+                    "result function name '{}' is duplicated",
+                    "结果函数名“{}”重复",
+                    f.name
+                ));
+            }
+            if f.dir > f.channel.max_dir() {
+                return Err(trf!(
+                    "result function '{}': direction {} is invalid for {} (0..={})",
+                    "结果函数“{}”：方向 {} 对 {} 无效（0..={}）",
+                    f.name,
+                    f.dir,
+                    f.channel.token(),
+                    f.channel.max_dir()
+                ));
+            }
+            if f.channel != ResultChannel::BaseShear && !nodes.contains(&f.node) {
+                return Err(trf!(
+                    "result function '{}': node {} does not exist",
+                    "结果函数“{}”：节点 {} 不存在",
+                    f.name,
+                    f.node
+                ));
+            }
+        }
+        // TH1b Concurrent Result Groups.
+        let mut seen = std::collections::HashSet::new();
+        for g in &self.concurrent_groups {
+            if !seen.insert(g.id) {
+                return Err(trf!(
+                    "concurrent result group id {} is duplicated",
+                    "并发结果组 id {} 重复",
+                    g.id
+                ));
+            }
+            if g.name.trim().is_empty() {
+                return Err(trf!(
+                    "concurrent result group #{}: name must not be empty",
+                    "并发结果组 #{}：名称不能为空",
+                    g.id
+                ));
+            }
+            if self
+                .concurrent_groups
+                .iter()
+                .filter(|h| h.name == g.name)
+                .count()
+                > 1
+            {
+                return Err(trf!(
+                    "concurrent result group name '{}' is duplicated",
+                    "并发结果组名“{}”重复",
+                    g.name
+                ));
+            }
+            if g.members.is_empty() {
+                return Err(trf!(
+                    "concurrent result group '{}': at least one member result function is required",
+                    "并发结果组“{}”：至少需要一个成员结果函数",
+                    g.name
+                ));
+            }
+            let mut member_seen = std::collections::HashSet::new();
+            for m in &g.members {
+                if !member_seen.insert(*m) {
+                    return Err(trf!(
+                        "concurrent result group '{}': member #{} is duplicated",
+                        "并发结果组“{}”：成员 #{} 重复",
+                        g.name,
+                        m
+                    ));
+                }
+                if self.result_function(*m).is_none() {
+                    return Err(trf!(
+                        "concurrent result group '{}': result function #{} does not exist",
+                        "并发结果组“{}”：结果函数 #{} 不存在",
+                        g.name,
+                        m
+                    ));
+                }
+            }
+            if !g.members.contains(&g.governing) {
+                return Err(trf!(
+                    "concurrent result group '{}': governing result function #{} must be a member",
+                    "并发结果组“{}”：主控结果函数 #{} 必须是成员之一",
+                    g.name,
+                    g.governing
+                ));
+            }
+        }
         Ok(())
     }
 
-    /// Drop loads on a deleted node (node-deletion upkeep).
+    /// Drop loads / result functions on a deleted node
+    /// (node-deletion upkeep); concurrent groups lose the member
+    /// and are dropped when their governing function goes or no
+    /// member remains.
     pub fn remove_node(&mut self, n: u32) {
         self.loads.retain(|l| l.node != n);
+        let gone: Vec<u32> = self
+            .result_functions
+            .iter()
+            .filter(|f| f.channel != ResultChannel::BaseShear && f.node == n)
+            .map(|f| f.id)
+            .collect();
+        if !gone.is_empty() {
+            self.result_functions.retain(|f| !gone.contains(&f.id));
+            for g in &mut self.concurrent_groups {
+                g.members.retain(|m| !gone.contains(m));
+            }
+            self.concurrent_groups
+                .retain(|g| !gone.contains(&g.governing) && !g.members.is_empty());
+        }
     }
+
+    /// Drop time varying static loads of a deleted load case
+    /// (case-deletion upkeep).
+    pub fn remove_case(&mut self, case: u32) {
+        self.time_varying.retain(|l| l.case != case);
+    }
+}
+
+/// One result function evaluated on a time-history run (TH1b).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResultFunctionValue {
+    pub id: u32,
+    pub name: String,
+    pub channel: ResultChannel,
+    pub node: u32,
+    pub dir: u8,
+    /// Full sampled series (same length as `times`).
+    pub series: Vec<f64>,
+    /// Signed value at the largest-|value| sample.
+    pub peak: f64,
+    pub peak_time: f64,
+    pub peak_index: usize,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// Extract one result function's series from stored histories.
+/// `node_index` maps a node id to its history row index.
+/// Rotational directions read the stored rotational DOFs;
+/// absolute acceleration adds the ground component only for
+/// translational directions (ground rotation is not stored —
+/// for RX..RZ absolute = relative, labelled in the dialog).
+pub fn result_function_series(
+    f: &ResultFunction,
+    hist: &crate::signal::ThHistories<'_>,
+    node_index: &dyn Fn(u32) -> Option<usize>,
+) -> Result<Vec<f64>, String> {
+    use crate::signal::ThChannel;
+    let n = hist.times.len();
+    if f.channel == ResultChannel::BaseShear {
+        return Ok(hist
+            .base_shear
+            .iter()
+            .map(|b| b[(f.dir.min(2)) as usize])
+            .collect());
+    }
+    let idx = node_index(f.node).ok_or_else(|| {
+        trf!(
+            "result function '{}': node {} does not exist",
+            "结果函数“{}”：节点 {} 不存在",
+            f.name,
+            f.node
+        )
+    })?;
+    if f.dir <= 2 {
+        let ch = match f.channel {
+            ResultChannel::Disp => ThChannel::Disp,
+            ResultChannel::Vel => ThChannel::Vel,
+            ResultChannel::AccelRel => ThChannel::AccelRel,
+            ResultChannel::AccelAbs => ThChannel::AccelAbs,
+            ResultChannel::BaseShear => unreachable!(),
+        };
+        return Ok(hist.channel(ch, idx, f.dir as usize));
+    }
+    let dof = 6 * idx + f.dir as usize;
+    let rows: &[Vec<f64>] = match f.channel {
+        ResultChannel::Disp => hist.disp,
+        ResultChannel::Vel => hist.vel,
+        _ => hist.accel,
+    };
+    let mut out: Vec<f64> = rows
+        .iter()
+        .map(|r| r.get(dof).copied().unwrap_or(0.0))
+        .collect();
+    out.resize(n, 0.0);
+    Ok(out)
+}
+
+/// Evaluate every result function (peak = largest |value| sample,
+/// first such sample on ties).
+pub fn evaluate_result_functions(
+    data: &DynamicLoadData,
+    hist: &crate::signal::ThHistories<'_>,
+    node_index: &dyn Fn(u32) -> Option<usize>,
+) -> Result<Vec<ResultFunctionValue>, String> {
+    let mut out = Vec::new();
+    for f in &data.result_functions {
+        let series = result_function_series(f, hist, node_index)?;
+        let (mut peak, mut peak_index) = (0.0f64, 0usize);
+        let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+        for (i, v) in series.iter().enumerate() {
+            if v.abs() > peak.abs() {
+                peak = *v;
+                peak_index = i;
+            }
+            min = min.min(*v);
+            max = max.max(*v);
+        }
+        if series.is_empty() {
+            min = 0.0;
+            max = 0.0;
+        }
+        out.push(ResultFunctionValue {
+            id: f.id,
+            name: f.name.clone(),
+            channel: f.channel,
+            node: f.node,
+            dir: f.dir,
+            peak,
+            peak_time: hist.times.get(peak_index).copied().unwrap_or(0.0),
+            peak_index,
+            min,
+            max,
+            series,
+        });
+    }
+    Ok(out)
+}
+
+/// One concurrent-group row: a member's value at the governing
+/// peak instant next to its own peak (TH1b, registry 763).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConcurrentRow {
+    pub group_id: u32,
+    pub group_name: String,
+    pub governing_id: u32,
+    pub governing_name: String,
+    pub peak_time: f64,
+    pub peak_index: usize,
+    pub member_id: u32,
+    pub member_name: String,
+    pub channel: ResultChannel,
+    pub node: u32,
+    pub dir: u8,
+    /// Member value at the governing peak instant.
+    pub concurrent: f64,
+    /// Member's own peak (signed, largest |value|).
+    pub own_peak: f64,
+    pub own_peak_time: f64,
+}
+
+/// Concurrent values for every group: all members read at the
+/// governing function's peak sample — one instant, never a
+/// splice of individual peaks.
+pub fn evaluate_concurrent_groups(
+    data: &DynamicLoadData,
+    values: &[ResultFunctionValue],
+) -> Vec<ConcurrentRow> {
+    let mut out = Vec::new();
+    for g in &data.concurrent_groups {
+        let Some(gov) = values.iter().find(|v| v.id == g.governing) else {
+            continue;
+        };
+        for m in &g.members {
+            let Some(v) = values.iter().find(|v| v.id == *m) else {
+                continue;
+            };
+            out.push(ConcurrentRow {
+                group_id: g.id,
+                group_name: g.name.clone(),
+                governing_id: gov.id,
+                governing_name: gov.name.clone(),
+                peak_time: gov.peak_time,
+                peak_index: gov.peak_index,
+                member_id: v.id,
+                member_name: v.name.clone(),
+                channel: v.channel,
+                node: v.node,
+                dir: v.dir,
+                concurrent: v.series.get(gov.peak_index).copied().unwrap_or(0.0),
+                own_peak: v.peak,
+                own_peak_time: v.peak_time,
+            });
+        }
+    }
+    out
+}
+
+fn csv_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c == ',' || c == '\n' || c == '\r' {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Result-functions CSV (TH1b): comment header with the run
+/// summary + partial caliber, peak table, concurrent table,
+/// then the wide time series (t + one column per function).
+pub fn result_functions_csv(
+    data: &DynamicLoadData,
+    hist: &crate::signal::ThHistories<'_>,
+    node_index: &dyn Fn(u32) -> Option<usize>,
+    summary: &str,
+) -> Result<String, String> {
+    let values = evaluate_result_functions(data, hist, node_index)?;
+    let concurrent = evaluate_concurrent_groups(data, &values);
+    let mut out = String::new();
+    out.push_str("# Result Functions / Concurrent Result Groups (TH1b, partial)\n");
+    out.push_str(
+        "# displacement/velocity/acceleration/base-shear channels only; internal-force and reaction histories are not stored\n",
+    );
+    if !summary.is_empty() {
+        for line in summary.lines() {
+            out.push_str(&format!("# {line}\n"));
+        }
+    }
+    out.push_str("# peaks: name, channel, node, dir, unit, peak, peak_time_s, min, max\n");
+    for v in &values {
+        out.push_str(&format!(
+            "# {}, {}, {}, {}, {}, {:.10e}, {:.6}, {:.10e}, {:.10e}\n",
+            csv_name(&v.name),
+            v.channel.token(),
+            v.node,
+            dir_label(v.dir),
+            v.channel.unit(),
+            v.peak,
+            v.peak_time,
+            v.min,
+            v.max
+        ));
+    }
+    out.push_str(
+        "# concurrent (same instant as governing peak): group, governing, peak_time_s, member, channel, node, dir, unit, concurrent, own_peak, own_peak_time_s\n",
+    );
+    for r in &concurrent {
+        out.push_str(&format!(
+            "# {}, {}, {:.6}, {}, {}, {}, {}, {}, {:.10e}, {:.10e}, {:.6}\n",
+            csv_name(&r.group_name),
+            csv_name(&r.governing_name),
+            r.peak_time,
+            csv_name(&r.member_name),
+            r.channel.token(),
+            r.node,
+            dir_label(r.dir),
+            r.channel.unit(),
+            r.concurrent,
+            r.own_peak,
+            r.own_peak_time
+        ));
+    }
+    let mut header = vec!["t_s".to_string()];
+    for v in &values {
+        header.push(format!(
+            "{} [{} {} {}]",
+            csv_name(&v.name),
+            v.channel.token(),
+            dir_label(v.dir),
+            v.channel.unit()
+        ));
+    }
+    out.push_str(&header.join(","));
+    out.push('\n');
+    for (i, t) in hist.times.iter().enumerate() {
+        let mut row = vec![format!("{t:.6}")];
+        for v in &values {
+            row.push(format!("{:.10e}", v.series.get(i).copied().unwrap_or(0.0)));
+        }
+        out.push_str(&row.join(","));
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// Parse the point-list text used by the function dialog:
@@ -561,19 +1240,175 @@ mod tests {
             components: [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             enabled: true,
         });
-        assert!(d.validate(&[7]).is_ok());
-        assert!(d.validate(&[8]).is_err(), "missing node");
+        assert!(d.validate(&[7], &[0]).is_ok());
+        assert!(d.validate(&[8], &[0]).is_err(), "missing node");
         // Acceleration function on a dynamic load: rejected.
         d.functions[0].unit = TimeFunctionUnit::G;
-        assert!(d.validate(&[7]).is_err());
+        assert!(d.validate(&[7], &[0]).is_err());
         d.functions[0].unit = TimeFunctionUnit::Dimensionless;
         d.loads[0].function = 99;
-        assert!(d.validate(&[7]).is_err(), "missing function");
+        assert!(d.validate(&[7], &[0]).is_err(), "missing function");
         // Node deletion drops its loads.
         d.loads[0].function = fid;
         d.remove_node(7);
         assert!(d.loads.is_empty());
         assert!(!d.is_default(), "function remains");
+    }
+
+    fn th1b_data() -> DynamicLoadData {
+        let mut d = DynamicLoadData::default();
+        let fid = d.alloc_function_id();
+        d.functions.push(TimeFunction {
+            id: fid,
+            name: "Ramp".into(),
+            unit: TimeFunctionUnit::Dimensionless,
+            outside: OutsideInterval::Hold,
+            points: vec![[0.0, 0.0], [1.0, 1.0]],
+            source: String::new(),
+        });
+        let tv = d.alloc_time_varying_id();
+        d.time_varying.push(TimeVaryingStaticLoad {
+            id: tv,
+            case: 3,
+            function: fid,
+            factor: 2.0,
+            enabled: true,
+        });
+        for (name, channel, node, dir) in [
+            ("Ux7", ResultChannel::Disp, 7, 0),
+            ("Vx7", ResultChannel::Vel, 7, 0),
+            ("AxAbs7", ResultChannel::AccelAbs, 7, 0),
+            ("Rz7", ResultChannel::Disp, 7, 5),
+            ("VxBase", ResultChannel::BaseShear, 0, 0),
+        ] {
+            let id = d.alloc_result_function_id();
+            d.result_functions.push(ResultFunction {
+                id,
+                name: name.into(),
+                channel,
+                node,
+                dir,
+            });
+        }
+        let gid = d.alloc_concurrent_group_id();
+        d.concurrent_groups.push(ConcurrentResultGroup {
+            id: gid,
+            name: "G1".into(),
+            governing: 1,
+            members: vec![1, 2, 5],
+        });
+        d
+    }
+
+    #[test]
+    fn th1b_validation_and_upkeep() {
+        let mut d = th1b_data();
+        assert!(d.validate(&[7], &[3]).is_ok());
+        assert!(d.validate(&[7], &[4]).is_err(), "missing case");
+        assert!(d.validate(&[8], &[3]).is_err(), "missing result node");
+        // Acceleration function on a time varying load: rejected.
+        d.functions[0].unit = TimeFunctionUnit::G;
+        assert!(d.validate(&[7], &[3]).is_err());
+        d.functions[0].unit = TimeFunctionUnit::Dimensionless;
+        // Base-shear direction beyond Z, governing not a member,
+        // duplicate member: all hard errors.
+        d.result_functions[4].dir = 3;
+        assert!(d.validate(&[7], &[3]).is_err());
+        d.result_functions[4].dir = 0;
+        d.concurrent_groups[0].governing = 3;
+        assert!(d.validate(&[7], &[3]).is_err());
+        d.concurrent_groups[0].governing = 1;
+        d.concurrent_groups[0].members.push(2);
+        assert!(d.validate(&[7], &[3]).is_err());
+        d.concurrent_groups[0].members.pop();
+        assert_eq!(d.function_refs(1), 1, "time varying ref counted");
+        assert_eq!(d.result_function_refs(2), 1);
+        // Case deletion drops the time varying load only.
+        d.remove_case(3);
+        assert!(d.time_varying.is_empty());
+        assert_eq!(d.result_functions.len(), 5);
+        // Node deletion drops nodal result functions and the group
+        // whose governing went; base shear survives.
+        d.remove_node(7);
+        assert_eq!(d.result_functions.len(), 1);
+        assert_eq!(d.result_functions[0].channel, ResultChannel::BaseShear);
+        assert!(d.concurrent_groups.is_empty());
+    }
+
+    /// TH1b benchmark: channel extraction against a hand-built
+    /// history (disp/vel/abs-accel/rotation/base-shear) and the
+    /// concurrent group read at the governing peak instant.
+    #[test]
+    fn result_function_channels_and_concurrent() {
+        let d = th1b_data();
+        let times = vec![0.0, 0.5, 1.0, 1.5];
+        // One node (index 0), 6 DOFs: Ux peaks at t=1.0 (-3),
+        // Rz is a separate ramp.
+        let disp = vec![
+            vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.1],
+            vec![-3.0, 0.0, 0.0, 0.0, 0.0, 0.2],
+            vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.3],
+        ];
+        let vel = vec![
+            vec![5.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![-1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![0.25, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![-4.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ];
+        let accel = vec![
+            vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            vec![4.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ];
+        let ground = vec![
+            [0.5, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let shear = vec![
+            [10.0, 0.0, 0.0],
+            [20.0, 0.0, 0.0],
+            [-30.0, 0.0, 0.0],
+            [40.0, 0.0, 0.0],
+        ];
+        let hist = crate::signal::ThHistories {
+            times: &times,
+            disp: &disp,
+            vel: &vel,
+            accel: &accel,
+            ground_accel: &ground,
+            base_shear: &shear,
+        };
+        let node_index = |id: u32| (id == 7).then_some(0);
+        let values = evaluate_result_functions(&d, &hist, &node_index).unwrap();
+        assert_eq!(values[0].series, vec![0.0, 1.0, -3.0, 2.0]);
+        assert_eq!((values[0].peak, values[0].peak_time), (-3.0, 1.0));
+        assert_eq!((values[0].min, values[0].max), (-3.0, 2.0));
+        // Absolute accel = relative + ground (X).
+        assert_eq!(values[2].series, vec![1.5, 2.5, 2.0, 4.0]);
+        // Rotational displacement reads the RZ DOF.
+        assert_eq!(values[3].series, vec![0.0, 0.1, 0.2, 0.3]);
+        assert_eq!(values[4].series, vec![10.0, 20.0, -30.0, 40.0]);
+        // Concurrent: governing Ux7 peaks at index 2 (t=1.0);
+        // Vx7 concurrent = 0.25 (not its own peak 5.0 at t=0),
+        // base shear concurrent = -30 (not 40).
+        let rows = evaluate_concurrent_groups(&d, &values);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r.peak_time == 1.0 && r.peak_index == 2));
+        assert_eq!(rows[0].concurrent, -3.0);
+        assert_eq!((rows[1].concurrent, rows[1].own_peak), (0.25, 5.0));
+        assert_eq!((rows[2].concurrent, rows[2].own_peak), (-30.0, 40.0));
+        // CSV carries peaks, concurrent rows and the wide series.
+        let csv = result_functions_csv(&d, &hist, &node_index, "excitation: test").unwrap();
+        assert!(csv.contains("# excitation: test"));
+        assert!(csv.contains("Ux7 [DISP DX m]"));
+        assert!(csv.contains("G1, Ux7, 1.000000, Vx7"));
+        assert_eq!(csv.lines().filter(|l| !l.starts_with('#')).count(), 5);
+        // Unknown node is an error, never a zero series.
+        assert!(evaluate_result_functions(&d, &hist, &|_| None).is_err());
     }
 
     #[test]

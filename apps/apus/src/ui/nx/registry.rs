@@ -472,6 +472,21 @@ pub const DEEP_LINK_ANCHORS: &[DeepLinkAnchor] = &[
     ),
     anchor!(
         C::AnalysisRound(An::TimeHistory),
+        "Time Varying Static Loads",
+        "analysis.time_history.time_varying"
+    ),
+    anchor!(
+        C::AnalysisRound(An::ResultFunctions),
+        "Define Result Functions",
+        "analysis.result_functions"
+    ),
+    anchor!(
+        C::AnalysisRound(An::ResultFunctions),
+        "Define Concurrent Result Groups",
+        "analysis.concurrent_result_groups"
+    ),
+    anchor!(
+        C::AnalysisRound(An::TimeHistory),
         "Ground Acceleration",
         "analysis.time_history.ground"
     ),
@@ -1033,13 +1048,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 390 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 390);
+        // All 391 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 391);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/390");
+        println!("commands with a Ribbon location: {located}/391");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1089,6 +1104,9 @@ mod tests {
     /// TH1a: Time History Functions / Dynamic Nodal Loads /
     /// Dynamic Nodal Loads Table leave the TimeHistory command
     /// for their own commands/table: redundant labels 115 -> 113.
+    /// TH1b: ResultFunctions carries Define Result Functions +
+    /// Define Concurrent Result Groups and TimeHistory gains
+    /// Time Varying Static Loads: 65 / 115.
     #[test]
     fn deep_link_head_labels_are_all_registered() {
         let multi: Vec<usize> = Command::ALL
@@ -1096,10 +1114,10 @@ mod tests {
             .map(|&c| command_label_count(c))
             .filter(|&n| n >= 2)
             .collect();
-        assert_eq!(multi.len(), 64, "multi-label commands");
+        assert_eq!(multi.len(), 65, "multi-label commands");
         assert_eq!(
             multi.iter().map(|n| n - 1).sum::<usize>(),
-            113,
+            115,
             "redundant labels"
         );
         let dialog_src = [
@@ -1134,7 +1152,7 @@ mod tests {
                 }
             }
         }
-        // TH1a: anchors also exist for the two new single-label
+        // TH1a/TH1b: anchors also exist for the single-label
         // dynamic-load commands (not head commands).
         assert_eq!(
             anchored,
@@ -1384,7 +1402,13 @@ mod tests {
         // Functions / Load Cases / Ground Acceleration notes
         // updated (still partial); -> 160/310/103 (573),
         // commands 390 (+TimeHistoryFunctions / +DynamicNodalLoads).
-        assert_eq!((d, p, t), (160, 310, 103), "registry status counts");
+        // TH1b: Time Varying Static Loads / Define Result
+        // Functions / Define Concurrent Result Groups todo ->
+        // partial (displacement-class subset), Multiple Support
+        // / Train deferred notes; -> 160/313/100 (573),
+        // commands 391 (+ResultFunctions; 760 lives in the Time
+        // History dialog, no new command).
+        assert_eq!((d, p, t), (160, 313, 100), "registry status counts");
     }
 
     #[test]

@@ -20,8 +20,10 @@ use apus::analysis_round::{
 };
 use apus::app_state::AppMessage;
 use apus::dynamic_loads::{
-    DynamicLoadData, DynamicNodalLoad, OutsideInterval, TimeFunction, TimeFunctionUnit,
-    parse_points_text, points_text,
+    ConcurrentResultGroup, DynamicLoadData, DynamicNodalLoad, OutsideInterval, ResultChannel,
+    ResultFunction, TimeFunction, TimeFunctionUnit, TimeVaryingStaticLoad, dir_label,
+    evaluate_concurrent_groups, evaluate_result_functions, parse_points_text, points_text,
+    result_functions_csv,
 };
 use apus::nonlinear::{
     FibrePreview, GapDef, HingeAssignDef, NonlinearSettings, fibre_preview, hysteresis_csv,
@@ -63,11 +65,14 @@ pub enum AnalysisTool {
     TimeHistoryFunctions,
     /// TH1a Dynamic Nodal Loads (registry 759, partial).
     DynamicNodalLoads,
+    /// TH1b Result Functions + Concurrent Result Groups
+    /// (registry 762/763, displacement-class subset, partial).
+    ResultFunctions,
 }
 
 impl AnalysisTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [AnalysisTool; 13] = [
+    pub const ALL: [AnalysisTool; 14] = [
         AnalysisTool::TimeHistory,
         AnalysisTool::Pushover,
         AnalysisTool::Harmonic,
@@ -81,6 +86,7 @@ impl AnalysisTool {
         AnalysisTool::Hysteresis,
         AnalysisTool::TimeHistoryFunctions,
         AnalysisTool::DynamicNodalLoads,
+        AnalysisTool::ResultFunctions,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -98,6 +104,7 @@ impl AnalysisTool {
             AnalysisTool::Hysteresis => "Hysteresis Viewer",
             AnalysisTool::TimeHistoryFunctions => "Time History Functions",
             AnalysisTool::DynamicNodalLoads => "Dynamic Nodal Loads",
+            AnalysisTool::ResultFunctions => "Define Result Functions",
         }
     }
 }
@@ -127,6 +134,9 @@ pub struct AnalysisDraft {
     /// selection change / Apply; parse errors block Apply).
     pub fn_points: String,
     pub fn_points_for: u32,
+    /// Selected result-function id in the result-functions
+    /// dialog (0 = none; TH1b).
+    pub rf_sel: u32,
     /// Record-import controls of the functions dialog.
     pub import_path: String,
     pub import_name: String,
@@ -213,7 +223,7 @@ impl AnalysisOutputKind {
 fn tool_kinds(tool: AnalysisTool) -> &'static [AnalysisOutputKind] {
     use AnalysisOutputKind as K;
     match tool {
-        AnalysisTool::TimeHistory | AnalysisTool::Spectrum => {
+        AnalysisTool::TimeHistory | AnalysisTool::Spectrum | AnalysisTool::ResultFunctions => {
             &[K::TimeHistory, K::NonlinearTimeHistory]
         }
         AnalysisTool::Hysteresis => &[K::NonlinearTimeHistory],
@@ -297,7 +307,7 @@ impl AnalysisState {
         revision: Option<u64>,
     ) -> Option<&AnalysisRoundOutput> {
         match tool {
-            AnalysisTool::TimeHistory | AnalysisTool::Spectrum => {
+            AnalysisTool::TimeHistory | AnalysisTool::Spectrum | AnalysisTool::ResultFunctions => {
                 self.current_time_history(revision)
             }
             _ => tool_kinds(tool)
@@ -398,6 +408,12 @@ impl ViewportApp {
                 .first()
                 .map_or_else(String::new, |f| points_text(&f.points)),
             fn_points_for: model.loads().dynamic.functions.first().map_or(0, |f| f.id),
+            rf_sel: model
+                .loads()
+                .dynamic
+                .result_functions
+                .first()
+                .map_or(0, |f| f.id),
             import_path: String::new(),
             import_name: String::new(),
             import_unit: TimeFunctionUnit::Mps2,
@@ -1084,8 +1100,8 @@ fn time_functions_ui(ui: &mut egui::Ui, lw: f32, d: &mut AnalysisDraft) {
         let refs = d.dynamic.function_refs(sel) + usize::from(d.data.th.ground_function == sel);
         if refs > 0 {
             d.error = Some(trf!(
-                "function is referenced by {} dynamic load(s) / the ground-motion selection — remove those first",
-                "该函数被 {} 个动力荷载/地面运动选择引用——请先移除引用",
+                "function is referenced by {} dynamic/time-varying load(s) / the ground-motion selection — remove those first",
+                "该函数被 {} 个动力/时变荷载/地面运动选择引用——请先移除引用",
                 refs
             ));
         } else {
@@ -1286,6 +1302,422 @@ fn dynamic_loads_ui(ui: &mut egui::Ui, lw: f32, d: &mut AnalysisDraft, node_ids:
     let _ = lw;
 }
 
+/// Borrowed histories + summary of a time-history-family output
+/// (TH1b result functions read either run kind).
+fn th_histories(output: &AnalysisRoundOutput) -> (Option<apus::signal::ThHistories<'_>>, String) {
+    use apus::signal::ThHistories;
+    match output {
+        AnalysisRoundOutput::TimeHistory { result, .. } => (
+            Some(ThHistories {
+                times: &result.times,
+                disp: &result.disp,
+                vel: &result.vel,
+                accel: &result.accel,
+                ground_accel: &result.ground_accel,
+                base_shear: &result.base_shear,
+            }),
+            result.summary.clone(),
+        ),
+        AnalysisRoundOutput::NonlinearTimeHistory { output, .. } => {
+            let r = &output.result;
+            (
+                Some(ThHistories {
+                    times: &r.times,
+                    disp: &r.disp,
+                    vel: &r.vel,
+                    accel: &r.accel,
+                    ground_accel: &r.ground_accel,
+                    base_shear: &r.base_shear,
+                }),
+                output.warnings.first().cloned().unwrap_or_default(),
+            )
+        }
+        _ => (None, String::new()),
+    }
+}
+
+/// TH1b Time Varying Static Loads editor (registry 760, partial),
+/// inside the Time History dialog (no separate command): static
+/// case × factor × dimensionless function, function = total
+/// history from the zero initial state.
+fn time_varying_ui(
+    ui: &mut egui::Ui,
+    lw: f32,
+    dynamic: &mut DynamicLoadData,
+    error: &mut Option<String>,
+    cases: &[(u32, String)],
+) {
+    theme::section_anchor(
+        ui,
+        "Time Varying Static Loads",
+        &["analysis.time_history.time_varying"],
+    );
+    ui.label(theme::small(trf!(
+        "Time varying static load = whole static load case × factor × dimensionless time function. The function is the total load history from the zero initial state (a non-zero first ordinate applies the case suddenly — it is not an increment on a balanced static state). The pattern includes nodal loads, member-load equivalent nodal loads, plate/solid surface loads and the case self weight when on; specified displacements do not enter it (partial). Superposes with ground excitation and dynamic nodal loads; not in load combinations or construction stages.",
+        "时变静力荷载 = 整个静力工况 × 系数 × 无量纲时间函数。函数为从零初值出发的总荷载历程（首值非零即突加工况荷载——不是平衡静力态上的增量）。pattern 含节点荷载、梁荷载等效节点力、板/实体面荷载及工况自重（开启时）；支座强制位移不进入（partial）。与地面激励、动力节点荷载叠加；不进荷载组合、不在施工阶段内运行。"
+    )));
+    let dimless: Vec<(u32, String)> = dynamic
+        .functions
+        .iter()
+        .filter(|f| !f.unit.is_acceleration())
+        .map(|f| (f.id, f.name.clone()))
+        .collect();
+    if dimless.is_empty() {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            trf!(
+                "No dimensionless time function yet — define one in Time History Functions first.",
+                "尚无无量纲时间函数——请先在“时程函数”中定义。"
+            ),
+        );
+    }
+    let mut delete: Option<u32> = None;
+    for load in &mut dynamic.time_varying {
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("#{}", load.id));
+                ui.checkbox(&mut load.enabled, trf!("Enabled", "启用"));
+                ui.label(trf!("Load case", "荷载工况"));
+                egui::ComboBox::from_id_salt(("tv_case", load.id))
+                    .selected_text(
+                        cases
+                            .iter()
+                            .find(|(id, _)| *id == load.case)
+                            .map(|(_, n)| n.clone())
+                            .unwrap_or_else(|| format!("#{}", load.case)),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (id, name) in cases {
+                            ui.selectable_value(&mut load.case, *id, name);
+                        }
+                    });
+                ui.label(trf!("Function", "函数"));
+                egui::ComboBox::from_id_salt(("tv_fn", load.id))
+                    .selected_text(
+                        dimless
+                            .iter()
+                            .find(|(id, _)| *id == load.function)
+                            .map(|(_, n)| n.clone())
+                            .unwrap_or_else(|| format!("#{}", load.function)),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (id, name) in &dimless {
+                            ui.selectable_value(&mut load.function, *id, name);
+                        }
+                    });
+                ui.label(trf!("Factor", "系数"));
+                ui.add(
+                    egui::DragValue::new(&mut load.factor)
+                        .range(-1.0e6..=1.0e6)
+                        .speed(0.01),
+                );
+                if ui.button(trf!("Delete", "删除")).clicked() {
+                    delete = Some(load.id);
+                }
+            });
+        });
+    }
+    if let Some(id) = delete {
+        dynamic.time_varying.retain(|l| l.id != id);
+    }
+    if ui
+        .button(trf!("+ Add time varying static load", "+ 新增时变静力荷载"))
+        .clicked()
+    {
+        if let (Some((fid, _)), Some((cid, _))) = (dimless.first(), cases.first()) {
+            let id = dynamic.alloc_time_varying_id();
+            dynamic.time_varying.push(TimeVaryingStaticLoad {
+                id,
+                case: *cid,
+                function: *fid,
+                factor: 1.0,
+                enabled: true,
+            });
+            *error = None;
+        } else {
+            *error = Some(trf!(
+                "define a dimensionless time function and a load case first",
+                "请先定义无量纲时间函数与荷载工况"
+            ));
+        }
+    }
+    let _ = lw;
+}
+
+/// TH1b Result Functions + Concurrent Result Groups dialog
+/// (registry 762/763, partial): displacement-class channels only
+/// (internal-force histories are not stored), peaks and
+/// concurrent values at the governing peak instant, curve of
+/// the selected function, CSV export from the footer.
+fn result_functions_ui(
+    ui: &mut egui::Ui,
+    lw: f32,
+    d: &mut AnalysisDraft,
+    node_ids: &[u32],
+    output: &Option<AnalysisRoundOutput>,
+) {
+    theme::section_anchor(
+        ui,
+        "Define Result Functions",
+        &["analysis.result_functions"],
+    );
+    ui.label(theme::small(trf!(
+        "Named result functions read displacement / velocity / acceleration (relative or absolute) / base-shear histories of the last time-history run. Internal-force and reaction histories are not stored, so those channels do not exist (partial). Rotational absolute acceleration equals relative (ground rotation is not stored). Concurrent groups read every member at the governing function's peak instant — one instant, never spliced peaks; distinct from the moving-load concurrent groups. Editing definitions and Apply bumps the model revision and invalidates the old result — run again after applying.",
+        "命名结果函数读取最近一次时程运行的位移/速度/加速度（相对或绝对）/基底剪力历程。内力与反力时程未存储，故无此类通道（partial）。转动绝对加速度等于相对加速度（地面转动未存储）。并发组在主控函数峰值时刻读取全部成员——同一瞬时，绝不拼接各自峰值；与移动荷载并发组不同域。编辑定义并“应用设置”会 bump 模型 revision 并使旧结果失效——应用后请重新运行。"
+    )));
+    // Definition list.
+    let mut delete_rf: Option<u32> = None;
+    for f in &mut d.dynamic.result_functions {
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut d.rf_sel, f.id, format!("#{}", f.id));
+                ui.add(egui::TextEdit::singleline(&mut f.name).desired_width(140.0));
+                egui::ComboBox::from_id_salt(("rf_channel", f.id))
+                    .selected_text(trs(f.channel.label()))
+                    .show_ui(ui, |ui| {
+                        for ch in ResultChannel::ALL {
+                            if ui
+                                .selectable_value(&mut f.channel, ch, trs(ch.label()))
+                                .changed()
+                                && ch == ResultChannel::BaseShear
+                            {
+                                f.node = 0;
+                                if f.dir > 2 {
+                                    f.dir = 0;
+                                }
+                            }
+                        }
+                    });
+                if f.channel != ResultChannel::BaseShear {
+                    ui.label(trf!("Node", "节点"));
+                    ui.add(egui::DragValue::new(&mut f.node).range(0..=1_000_000));
+                    if !node_ids.contains(&f.node) {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            trf!("node does not exist", "节点不存在"),
+                        );
+                    }
+                }
+                egui::ComboBox::from_id_salt(("rf_dir", f.id))
+                    .selected_text(dir_label(f.dir))
+                    .show_ui(ui, |ui| {
+                        for dir in 0..=f.channel.max_dir() {
+                            ui.selectable_value(&mut f.dir, dir, dir_label(dir));
+                        }
+                    });
+                if ui.button(trf!("Delete", "删除")).clicked() {
+                    delete_rf = Some(f.id);
+                }
+            });
+        });
+    }
+    if let Some(id) = delete_rf {
+        let refs = d.dynamic.result_function_refs(id);
+        if refs > 0 {
+            d.error = Some(trf!(
+                "result function is referenced by {} concurrent result group(s) — remove those first",
+                "该结果函数被 {} 个并发结果组引用——请先移除引用",
+                refs
+            ));
+        } else {
+            d.dynamic.result_functions.retain(|f| f.id != id);
+            if d.rf_sel == id {
+                d.rf_sel = d.dynamic.result_functions.first().map_or(0, |f| f.id);
+            }
+            d.error = None;
+        }
+    }
+    if ui
+        .button(trf!("+ Add result function", "+ 新增结果函数"))
+        .clicked()
+    {
+        let id = d.dynamic.alloc_result_function_id();
+        let mut name = format!("Result {id}");
+        let mut k = 1;
+        while d.dynamic.result_function_by_name(&name).is_some() {
+            k += 1;
+            name = format!("Result {id}-{k}");
+        }
+        d.dynamic.result_functions.push(ResultFunction {
+            id,
+            name,
+            channel: ResultChannel::Disp,
+            node: node_ids.first().copied().unwrap_or(0),
+            dir: 0,
+        });
+        d.rf_sel = id;
+        d.error = None;
+    }
+    ui.separator();
+    theme::section_anchor(
+        ui,
+        "Define Concurrent Result Groups",
+        &["analysis.concurrent_result_groups"],
+    );
+    let rf_list: Vec<(u32, String)> = d
+        .dynamic
+        .result_functions
+        .iter()
+        .map(|f| (f.id, f.name.clone()))
+        .collect();
+    let mut delete_group: Option<u32> = None;
+    for g in &mut d.dynamic.concurrent_groups {
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("#{}", g.id));
+                ui.add(egui::TextEdit::singleline(&mut g.name).desired_width(140.0));
+                ui.label(trf!("Governing", "主控"));
+                egui::ComboBox::from_id_salt(("cg_gov", g.id))
+                    .selected_text(
+                        rf_list
+                            .iter()
+                            .find(|(id, _)| *id == g.governing)
+                            .map(|(_, n)| n.clone())
+                            .unwrap_or_else(|| format!("#{}", g.governing)),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (id, name) in &rf_list {
+                            if ui.selectable_value(&mut g.governing, *id, name).changed()
+                                && !g.members.contains(id)
+                            {
+                                g.members.push(*id);
+                            }
+                        }
+                    });
+                if ui.button(trf!("Delete", "删除")).clicked() {
+                    delete_group = Some(g.id);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(trf!("Members", "成员"));
+                for (id, name) in &rf_list {
+                    let mut on = g.members.contains(id);
+                    if ui.checkbox(&mut on, name).changed() {
+                        if on {
+                            g.members.push(*id);
+                        } else if *id != g.governing {
+                            g.members.retain(|m| m != id);
+                        }
+                    }
+                }
+            });
+        });
+    }
+    if let Some(id) = delete_group {
+        d.dynamic.concurrent_groups.retain(|g| g.id != id);
+    }
+    if ui
+        .button(trf!("+ Add concurrent result group", "+ 新增并发结果组"))
+        .clicked()
+    {
+        if let Some((first, _)) = rf_list.first() {
+            let id = d.dynamic.alloc_concurrent_group_id();
+            let mut name = format!("Group {id}");
+            let mut k = 1;
+            while d.dynamic.concurrent_groups.iter().any(|g| g.name == name) {
+                k += 1;
+                name = format!("Group {id}-{k}");
+            }
+            d.dynamic.concurrent_groups.push(ConcurrentResultGroup {
+                id,
+                name,
+                governing: *first,
+                members: rf_list.iter().map(|(id, _)| *id).collect(),
+            });
+            d.error = None;
+        } else {
+            d.error = Some(trf!("define a result function first", "请先定义结果函数"));
+        }
+    }
+    ui.separator();
+    // Evaluation on the current-revision run (draft definitions,
+    // so peaks preview before Apply; Apply + rerun to persist).
+    let Some(out) = output else {
+        ui.label(theme::small(trf!(
+            "No current time-history result — Run (background) first (saved Time History settings).",
+            "尚无当前时程结果——请先“运行（后台）”（使用已保存的时程设置）。"
+        )));
+        let _ = lw;
+        return;
+    };
+    let (hist, _summary) = th_histories(out);
+    let Some(hist) = hist else {
+        let _ = lw;
+        return;
+    };
+    let node_index = |id: u32| node_ids.iter().position(|n| *n == id);
+    match evaluate_result_functions(&d.dynamic, &hist, &node_index) {
+        Ok(values) => {
+            if values.is_empty() {
+                ui.label(theme::small(trf!(
+                    "No result functions defined yet.",
+                    "尚未定义结果函数。"
+                )));
+            }
+            for v in &values {
+                ui.label(theme::small(trf!(
+                    "{}: {} node {} {} peak {:.6e} {} at t = {:.3} s (min {:.6e}, max {:.6e})",
+                    "{}：{} 节点 {} {} 峰值 {:.6e} {}（t = {:.3} s；最小 {:.6e}，最大 {:.6e}）",
+                    v.name,
+                    v.channel.token(),
+                    v.node,
+                    dir_label(v.dir),
+                    v.peak,
+                    v.channel.unit(),
+                    v.peak_time,
+                    v.min,
+                    v.max
+                )));
+            }
+            let rows = evaluate_concurrent_groups(&d.dynamic, &values);
+            let mut last_group = 0u32;
+            for r in &rows {
+                if r.group_id != last_group {
+                    last_group = r.group_id;
+                    ui.strong(trf!(
+                        "Concurrent group '{}' at governing '{}' peak t = {:.3} s",
+                        "并发组“{}”于主控“{}”峰值时刻 t = {:.3} s",
+                        r.group_name,
+                        r.governing_name,
+                        r.peak_time
+                    ));
+                }
+                ui.label(theme::small(trf!(
+                    "  {}: concurrent {:.6e} {} (own peak {:.6e} at t = {:.3} s)",
+                    "  {}：并发值 {:.6e} {}（自身峰值 {:.6e}，t = {:.3} s）",
+                    r.member_name,
+                    r.concurrent,
+                    r.channel.unit(),
+                    r.own_peak,
+                    r.own_peak_time
+                )));
+            }
+            if let Some(v) = values.iter().find(|v| v.id == d.rf_sel) {
+                let stride = v.series.len().div_ceil(4000).max(1);
+                let series: Vec<[f64; 2]> = hist
+                    .times
+                    .iter()
+                    .zip(&v.series)
+                    .step_by(stride)
+                    .map(|(t, y)| [*t, *y])
+                    .collect();
+                plot(
+                    ui,
+                    &series,
+                    None,
+                    Some([v.peak_time, v.peak]),
+                    "t (s)",
+                    &format!("{} ({})", v.name, v.channel.unit()),
+                );
+            }
+        }
+        Err(e) => {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+    }
+    let _ = lw;
+}
+
 pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     let Some(mut d) = app.analysis_round.draft.take() else {
         return;
@@ -1348,7 +1780,10 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     // TH1a dialog context: node ids, mass-source summary and the
     // Rayleigh anchor frequencies (cached per revision; α/β scale
     // linearly with the draft ζ at fixed anchors).
-    let node_ids: Vec<u32> = if d.tool == AnalysisTool::DynamicNodalLoads {
+    let node_ids: Vec<u32> = if matches!(
+        d.tool,
+        AnalysisTool::DynamicNodalLoads | AnalysisTool::ResultFunctions
+    ) {
         app.project
             .model
             .as_ref()
@@ -1387,6 +1822,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             match tool {
                 AnalysisTool::TimeHistory
                 | AnalysisTool::Spectrum
+                | AnalysisTool::ResultFunctions
                 | AnalysisTool::Hysteresis
                 | AnalysisTool::Pushover
                 | AnalysisTool::Harmonic
@@ -1483,8 +1919,8 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         ],
                     );
                     ui.label(theme::small(trf!(
-                        "Newmark-β direct integration (Rayleigh damping anchored at modes 1–2), modal superposition, or nonlinear direct integration (F4: hinge hysteresis / fibre elements / gap links / isolation-damping devices from the Nonlinear settings, gravity preload, adaptive sub-stepping). Ground excitation (synthetic / embedded library function / legacy record file) and dynamic nodal loads can act together and superpose. Zero initial state; static load-case loads do not participate (nonlinear: gravity preload per Nonlinear settings). Time history does not enter load combinations and does not run inside construction stages. Frame members only, small-displacement stiffness (partial).",
-                        "Newmark-β 直接积分（Rayleigh 阻尼锚定振型 1–2）、振型叠加，或非线性直接积分（F4：非线性设置中的铰滞回/纤维单元/间隙连接/隔震阻尼装置、重力预载、自适应子步）。地面激励（合成波/内嵌函数库/旧记录文件）与动力节点荷载可同时作用并叠加。零初值；静力工况荷载不参与（非线性：重力预载按非线性设置）。时程不进荷载组合、不在施工阶段内运行。仅杆件单元、小位移刚度（partial）。"
+                        "Newmark-β direct integration (Rayleigh damping anchored at modes 1–2), modal superposition, or nonlinear direct integration (F4: hinge hysteresis / fibre elements / gap links / isolation-damping devices from the Nonlinear settings, gravity preload, adaptive sub-stepping). Ground excitation (synthetic / embedded library function / legacy record file), dynamic nodal loads and time varying static loads (whole static case × function = total history) can act together and superpose. Zero initial state; static load-case loads participate only through time varying static loads (nonlinear: gravity preload per Nonlinear settings). Time history does not enter load combinations and does not run inside construction stages. Frame members only, small-displacement stiffness (partial).",
+                        "Newmark-β 直接积分（Rayleigh 阻尼锚定振型 1–2）、振型叠加，或非线性直接积分（F4：非线性设置中的铰滞回/纤维单元/间隙连接/隔震阻尼装置、重力预载、自适应子步）。地面激励（合成波/内嵌函数库/旧记录文件）、动力节点荷载与时变静力荷载（整个静力工况 × 函数 = 总历程）可同时作用并叠加。零初值；静力工况荷载仅经时变静力荷载参与（非线性：重力预载按非线性设置）。时程不进荷载组合、不在施工阶段内运行。仅杆件单元、小位移刚度（partial）。"
                     )));
                     let s = &mut d.data.th;
                     ui.horizontal_wrapped(|ui| {
@@ -1515,7 +1951,18 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             d.dynamic.loads.len(),
                             d.dynamic.enabled_loads().count()
                         )));
+                        ui.checkbox(
+                            &mut s.time_varying_enabled,
+                            trf!("Time varying static loads", "时变静力荷载"),
+                        );
+                        ui.label(theme::small(trf!(
+                            "({} defined, {} enabled — edit below)",
+                            "（已定义 {} 个，启用 {} 个——在下方编辑）",
+                            d.dynamic.time_varying.len(),
+                            d.dynamic.enabled_time_varying().count()
+                        )));
                     });
+                    time_varying_ui(ui, lw, &mut d.dynamic, &mut d.error, &cases);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Direction"));
                         for (v, l) in [(0u8, "X"), (1, "Y"), (2, "Z")] {
@@ -2704,6 +3151,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 AnalysisTool::DynamicNodalLoads => {
                     dynamic_loads_ui(ui, lw, &mut d, &node_ids);
                 }
+                AnalysisTool::ResultFunctions => {
+                    result_functions_ui(ui, lw, &mut d, &node_ids, &output);
+                }
                 AnalysisTool::VehicleLibrary => {
                     ui.label(theme::small(tr(
                         "Axle-train and lane-load presets from secondary sources (partial). Truck + lane act together in the codes; here they are separate vehicles — combine cases by superposition. Values stay editable in the Vehicles dialog after insertion.",
@@ -2721,6 +3171,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 d.tool,
                 AnalysisTool::TimeHistory
                     | AnalysisTool::Spectrum
+                    | AnalysisTool::ResultFunctions
                     | AnalysisTool::Hysteresis
                     | AnalysisTool::Pushover
                     | AnalysisTool::Harmonic
@@ -2746,7 +3197,13 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     );
 
     if reset {
-        if matches!(
+        if d.tool == AnalysisTool::ResultFunctions {
+            // Reset clears only the result-function definitions
+            // in the draft (Apply commits; Close discards).
+            d.dynamic.result_functions.clear();
+            d.dynamic.concurrent_groups.clear();
+            d.rf_sel = 0;
+        } else if matches!(
             d.tool,
             AnalysisTool::TimeHistoryFunctions | AnalysisTool::DynamicNodalLoads
         ) {
@@ -2888,6 +3345,25 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 }
                 _ => None,
             }
+        } else if d.tool == AnalysisTool::ResultFunctions {
+            // TH1b: peaks + concurrent table + wide series of the
+            // draft definitions on the current-revision run.
+            match (current, app.project.model.as_ref()) {
+                (Some(out), Some(model)) => {
+                    let (hist, summary) = th_histories(out);
+                    match hist {
+                        Some(hist) => result_functions_csv(
+                            &d.dynamic,
+                            &hist,
+                            &|id| model.node_index(apus::edit_model::NodeId(id)),
+                            &summary,
+                        )
+                        .ok(),
+                        None => None,
+                    }
+                }
+                _ => None,
+            }
         } else if d.tool == AnalysisTool::Spectrum {
             // The cache is keyed by model revision (above), so a
             // stale run has no cache to export.
@@ -2981,7 +3457,10 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
         && apply_settings(app, &d)
     {
         let request = match d.tool {
-            AnalysisTool::TimeHistory | AnalysisTool::Spectrum | AnalysisTool::Hysteresis => {
+            AnalysisTool::TimeHistory
+            | AnalysisTool::Spectrum
+            | AnalysisTool::ResultFunctions
+            | AnalysisTool::Hysteresis => {
                 if d.data.th.ground_enabled && d.data.th.source == GroundSource::File {
                     match std::fs::read_to_string(&d.data.th.record_path) {
                         Ok(text) => match parse_record_detailed(&text, d.data.th.dt) {
@@ -3155,6 +3634,97 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
             let mut m = model;
             if let Some(d) = app.analysis_round.draft.as_ref() {
                 let _ = m.edit_loads(|l| l.analysis_round = d.data.clone());
+            }
+            if let Ok(out) = apus::analysis_round::run_time_history(&m, None) {
+                let rev = app
+                    .project
+                    .model
+                    .as_ref()
+                    .map(|m| m.revision())
+                    .unwrap_or_else(|| m.revision());
+                app.analysis_round.store_output(rev, out);
+            }
+        }
+        return;
+    }
+    if scenario.starts_with("th1b") {
+        // TH1b screenshots: portal with a seeded time varying
+        // static load + result functions; the result-functions
+        // shot pre-runs the time history so peaks/concurrent
+        // values and the curve are visible.
+        app.load_preset(crate::model::PresetModel::Portal);
+        let case_id = app
+            .project
+            .model
+            .as_ref()
+            .and_then(|m| m.load_cases().first().map(|c| c.id.0))
+            .unwrap_or(0);
+        let tool = match scenario.as_str() {
+            "th1b_rf" => AnalysisTool::ResultFunctions,
+            _ => AnalysisTool::TimeHistory,
+        };
+        app.open_analysis_tool(tool);
+        app.analysis_round.pin_right = true;
+        if let Some(d) = app.analysis_round.draft.as_mut() {
+            d.dynamic.functions = vec![TimeFunction {
+                id: 1,
+                name: "RampHold".into(),
+                unit: TimeFunctionUnit::Dimensionless,
+                outside: OutsideInterval::Hold,
+                points: vec![[0.0, 0.0], [0.5, 1.0], [1.0, 0.4], [1.5, 0.0]],
+                source: String::new(),
+            }];
+            d.dynamic.next_function_id = 2;
+            d.dynamic.time_varying = vec![TimeVaryingStaticLoad {
+                id: 1,
+                case: case_id,
+                function: 1,
+                factor: 1.0,
+                enabled: true,
+            }];
+            d.dynamic.next_time_varying_id = 2;
+            d.dynamic.result_functions = vec![
+                ResultFunction {
+                    id: 1,
+                    name: "UxRoof".into(),
+                    channel: ResultChannel::Disp,
+                    node: 2,
+                    dir: 0,
+                },
+                ResultFunction {
+                    id: 2,
+                    name: "BaseX".into(),
+                    channel: ResultChannel::BaseShear,
+                    node: 0,
+                    dir: 0,
+                },
+            ];
+            d.dynamic.next_result_function_id = 3;
+            d.dynamic.concurrent_groups = vec![ConcurrentResultGroup {
+                id: 1,
+                name: "G1".into(),
+                governing: 1,
+                members: vec![1, 2],
+            }];
+            d.dynamic.next_concurrent_group_id = 2;
+            d.rf_sel = 1;
+            d.data.th.ground_enabled = false;
+            d.data.th.dynamic_enabled = false;
+            d.data.th.time_varying_enabled = true;
+            d.data.th.duration = 2.0;
+            d.data.th.dt = 0.01;
+        }
+        if scenario == "th1b_rf"
+            && let Some(model) = app.project.model.clone()
+        {
+            let mut m = model;
+            if let Some(d) = app.analysis_round.draft.as_ref() {
+                let dynamic = d.dynamic.clone();
+                let data = d.data.clone();
+                let _ = m.edit_loads(|l| {
+                    l.dynamic = dynamic;
+                    l.analysis_round = data;
+                });
             }
             if let Ok(out) = apus::analysis_round::run_time_history(&m, None) {
                 let rev = app

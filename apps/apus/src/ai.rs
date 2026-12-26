@@ -2675,6 +2675,58 @@ pub enum AiCommand {
         #[serde(default)]
         delete: Option<bool>,
     },
+    /// TH1b time varying static load (preview-confirm): a whole
+    /// static load case (by `case_id` or `case` name) × `factor`
+    /// × the named dimensionless time function; the function is
+    /// the total load history from the zero initial state.
+    /// Without `id` a new load is created; with `id` updated;
+    /// `delete: true` with `id` removes it.
+    TimeVaryingStaticLoad {
+        #[serde(default)]
+        id: Option<u32>,
+        #[serde(default)]
+        case_id: Option<u32>,
+        #[serde(default)]
+        case: Option<String>,
+        #[serde(default)]
+        function: Option<String>,
+        #[serde(default)]
+        factor: Option<f64>,
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
+    /// TH1b result function (preview-confirm): named
+    /// displacement-class channel of the last time-history run.
+    /// `channel`: disp|vel|accel_rel|accel_abs|base_shear;
+    /// `dir`: dx|dy|dz|rx|ry|rz (base_shear: dx|dy|dz, node
+    /// ignored).  Define/update by name; delete rejected while a
+    /// concurrent group references it.
+    ResultFunction {
+        name: String,
+        #[serde(default)]
+        channel: Option<String>,
+        #[serde(default)]
+        node: Option<NodeRef>,
+        #[serde(default)]
+        dir: Option<String>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
+    /// TH1b concurrent result group (preview-confirm): governing
+    /// result function (by name) + member result functions (by
+    /// name); concurrent values are read at the governing peak
+    /// instant.  Define/update by name.
+    ConcurrentResultGroup {
+        name: String,
+        #[serde(default)]
+        governing: Option<String>,
+        #[serde(default)]
+        members: Option<Vec<String>>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
     /// Result sanity summary (PP4b, auto-run, read-only): equilibrium
     /// balance + magnitude outliers + adjacency jumps of the current
     /// result.  No paths / external data are accepted.
@@ -2758,6 +2810,9 @@ impl AiCommand {
             AiCommand::ToolboxCheck { .. } => "toolbox_check",
             AiCommand::TimeFunction { .. } => "time_function",
             AiCommand::DynamicNodalLoad { .. } => "dynamic_nodal_load",
+            AiCommand::TimeVaryingStaticLoad { .. } => "time_varying_static_load",
+            AiCommand::ResultFunction { .. } => "result_function",
+            AiCommand::ConcurrentResultGroup { .. } => "concurrent_result_group",
         }
     }
 }
@@ -3110,6 +3165,11 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "op", "id", "node", "function", "factor", "fx", "fy", "fz", "mx", "my", "mz",
             "enabled", "delete",
         ],
+        "time_varying_static_load" => &[
+            "op", "id", "case_id", "case", "function", "factor", "enabled", "delete",
+        ],
+        "result_function" => &["op", "name", "channel", "node", "dir", "delete"],
+        "concurrent_result_group" => &["op", "name", "governing", "members", "delete"],
         _ => return None,
     })
 }
@@ -4248,6 +4308,97 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
             ] {
                 if let Some(v) = v {
                     finite(*v, n, MAX_LOAD)?;
+                }
+            }
+            Ok(())
+        }
+        AiCommand::TimeVaryingStaticLoad {
+            id,
+            case_id,
+            case,
+            function,
+            factor,
+            delete,
+            ..
+        } => {
+            if delete == &Some(true) {
+                if id.is_none() {
+                    return Err(tr("time_varying_static_load delete needs id").to_string());
+                }
+                return Ok(());
+            }
+            if id.is_none() && ((case_id.is_none() && case.is_none()) || function.is_none()) {
+                return Err(tr(
+                    "time_varying_static_load needs case_id or case, and function (or id to update)",
+                )
+                .to_string());
+            }
+            if let Some(f) = factor
+                && !(f.is_finite() && f.abs() <= MAX_LOAD)
+            {
+                return Err(trf!(
+                    "time_varying_static_load factor must be finite within ±{MAX_LOAD}",
+                    "time_varying_static_load factor 必须为有限值且在 ±{MAX_LOAD} 内"
+                ));
+            }
+            Ok(())
+        }
+        AiCommand::ResultFunction {
+            name,
+            channel,
+            node,
+            dir,
+            delete,
+        } => {
+            check_group_name(name)?;
+            if let Some(c) = channel
+                && !matches!(
+                    c.as_str(),
+                    "disp" | "vel" | "accel_rel" | "accel_abs" | "base_shear"
+                )
+            {
+                return Err(trf!(
+                    "unknown result_function channel \"{c}\" (disp/vel/accel_rel/accel_abs/base_shear; internal-force histories are not stored)",
+                    "未知 result_function channel“{c}”（disp/vel/accel_rel/accel_abs/base_shear；内力时程未存储）"
+                ));
+            }
+            if let Some(d) = dir
+                && !matches!(d.as_str(), "dx" | "dy" | "dz" | "rx" | "ry" | "rz")
+            {
+                return Err(trf!(
+                    "unknown result_function dir \"{d}\" (dx/dy/dz/rx/ry/rz)",
+                    "未知 result_function dir“{d}”（dx/dy/dz/rx/ry/rz）"
+                ));
+            }
+            let _ = (node, delete);
+            Ok(())
+        }
+        AiCommand::ConcurrentResultGroup {
+            name,
+            governing,
+            members,
+            delete,
+        } => {
+            check_group_name(name)?;
+            if delete != &Some(true) {
+                match members {
+                    Some(ms) if !ms.is_empty() && ms.len() <= 200 => {
+                        for m in ms {
+                            check_group_name(m)?;
+                        }
+                    }
+                    _ => {
+                        return Err(tr(
+                            "concurrent_result_group needs members [result-function names] (1..=200)",
+                        )
+                        .to_string());
+                    }
+                }
+                if governing.is_none() {
+                    return Err(tr(
+                        "concurrent_result_group needs governing (result-function name)",
+                    )
+                    .to_string());
                 }
             }
             Ok(())
@@ -6834,8 +6985,8 @@ pub fn apply_batch_with_mesh(
                         + usize::from(m.loads().analysis_round.th.ground_function == fid);
                     if refs > 0 {
                         return Err(step(trf!(
-                            "time function '{}' is referenced by {} dynamic load(s) / the ground selection — remove those first",
-                            "时间函数“{}”被 {} 个动力荷载/地面选择引用——请先移除引用",
+                            "time function '{}' is referenced by {} dynamic/time-varying load(s) / the ground selection — remove those first",
+                            "时间函数“{}”被 {} 个动力/时变荷载/地面选择引用——请先移除引用",
                             name,
                             refs
                         )));
@@ -7038,6 +7189,379 @@ pub fn apply_batch_with_mesh(
                         } else {
                             trf!("disabled", "禁用")
                         },
+                        if created {
+                            trf!(" — created", "——新建")
+                        } else {
+                            trf!(" — updated", "——已更新")
+                        }
+                    ));
+                }
+            }
+            AiCommand::TimeVaryingStaticLoad {
+                id,
+                case_id,
+                case,
+                function,
+                factor,
+                enabled,
+                delete,
+            } => {
+                use crate::dynamic_loads::TimeVaryingStaticLoad;
+                if *delete == Some(true) {
+                    let lid = id.unwrap_or(0);
+                    if m.loads().dynamic.time_varying_load(lid).is_none() {
+                        return Err(step(trf!(
+                            "time varying static load #{} does not exist",
+                            "时变静力荷载 #{} 不存在",
+                            lid
+                        )));
+                    }
+                    m.edit_loads(|l| l.dynamic.time_varying.retain(|x| x.id != lid))
+                        .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Delete time varying static load #{}",
+                        "删除时变静力荷载 #{}",
+                        lid
+                    ));
+                } else {
+                    let case_ref = match (case_id, case) {
+                        (Some(cid), _) => Some(
+                            m.load_cases()
+                                .iter()
+                                .find(|c| c.id.0 == *cid)
+                                .map(|c| c.id.0)
+                                .ok_or_else(|| {
+                                    step(trf!(
+                                        "load case #{} does not exist",
+                                        "荷载工况 #{} 不存在",
+                                        cid
+                                    ))
+                                })?,
+                        ),
+                        (None, Some(name)) => Some(
+                            m.load_cases()
+                                .iter()
+                                .find(|c| c.name == name.trim())
+                                .map(|c| c.id.0)
+                                .ok_or_else(|| {
+                                    step(trf!(
+                                        "load case '{}' does not exist",
+                                        "荷载工况“{}”不存在",
+                                        name
+                                    ))
+                                })?,
+                        ),
+                        (None, None) => None,
+                    };
+                    let function_id = match function {
+                        Some(name) => Some(
+                            m.loads()
+                                .dynamic
+                                .function_by_name(name.trim())
+                                .map(|f| f.id)
+                                .ok_or_else(|| {
+                                    step(trf!(
+                                        "time function '{}' does not exist — define it first (time_function)",
+                                        "时间函数“{}”不存在——请先用 time_function 定义",
+                                        name
+                                    ))
+                                })?,
+                        ),
+                        None => None,
+                    };
+                    let mut lid = id.unwrap_or(0);
+                    let mut created = false;
+                    m.edit_loads(|l| {
+                        match id.and_then(|want| {
+                            l.dynamic.time_varying.iter_mut().find(|x| x.id == want)
+                        }) {
+                            Some(load) => {
+                                if let Some(c) = case_ref {
+                                    load.case = c;
+                                }
+                                if let Some(f) = function_id {
+                                    load.function = f;
+                                }
+                                if let Some(v) = factor {
+                                    load.factor = *v;
+                                }
+                                if let Some(e) = enabled {
+                                    load.enabled = *e;
+                                }
+                            }
+                            None => {
+                                if id.is_some() {
+                                    return;
+                                }
+                                created = true;
+                                lid = l.dynamic.alloc_time_varying_id();
+                                l.dynamic.time_varying.push(TimeVaryingStaticLoad {
+                                    id: lid,
+                                    case: case_ref.unwrap_or(0),
+                                    function: function_id.unwrap_or(0),
+                                    factor: factor.unwrap_or(1.0),
+                                    enabled: enabled.unwrap_or(true),
+                                });
+                            }
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    let load = m.loads().dynamic.time_varying_load(lid).ok_or_else(|| {
+                        step(trf!(
+                            "time varying static load #{} does not exist",
+                            "时变静力荷载 #{} 不存在",
+                            lid
+                        ))
+                    })?;
+                    let case_name = m
+                        .load_cases()
+                        .iter()
+                        .find(|c| c.id.0 == load.case)
+                        .map(|c| c.name.clone())
+                        .unwrap_or_default();
+                    let fname = m
+                        .loads()
+                        .dynamic
+                        .function(load.function)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_default();
+                    lines.push(trf!(
+                        "Time varying static load {}: case '{}' × factor {:.3} × function '{}' ({}; function = total history, zero initial state){}",
+                        "时变静力荷载 {}：工况“{}”× 系数 {:.3} × 函数“{}”({}；函数为总历程，零初值）{}",
+                        lid,
+                        case_name,
+                        load.factor,
+                        fname,
+                        if load.enabled {
+                            trf!("enabled", "启用")
+                        } else {
+                            trf!("disabled", "禁用")
+                        },
+                        if created {
+                            trf!(" — created", "——新建")
+                        } else {
+                            trf!(" — updated", "——已更新")
+                        }
+                    ));
+                }
+            }
+            AiCommand::ResultFunction {
+                name,
+                channel,
+                node,
+                dir,
+                delete,
+            } => {
+                use crate::dynamic_loads::{ResultChannel, ResultFunction, dir_label};
+                let name = name.trim().to_string();
+                if *delete == Some(true) {
+                    let fid = m
+                        .loads()
+                        .dynamic
+                        .result_function_by_name(&name)
+                        .map(|f| f.id)
+                        .ok_or_else(|| {
+                            step(trf!(
+                                "result function '{}' does not exist",
+                                "结果函数“{}”不存在",
+                                name
+                            ))
+                        })?;
+                    let refs = m.loads().dynamic.result_function_refs(fid);
+                    if refs > 0 {
+                        return Err(step(trf!(
+                            "result function '{}' is referenced by {} concurrent result group(s) — remove those first",
+                            "结果函数“{}”被 {} 个并发结果组引用——请先移除引用",
+                            name,
+                            refs
+                        )));
+                    }
+                    m.edit_loads(|l| l.dynamic.result_functions.retain(|f| f.id != fid))
+                        .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Delete result function '{}'",
+                        "删除结果函数“{}”",
+                        name
+                    ));
+                } else {
+                    let channel_v = channel.as_deref().map(|c| match c {
+                        "vel" => ResultChannel::Vel,
+                        "accel_rel" => ResultChannel::AccelRel,
+                        "accel_abs" => ResultChannel::AccelAbs,
+                        "base_shear" => ResultChannel::BaseShear,
+                        _ => ResultChannel::Disp,
+                    });
+                    let dir_v = dir.as_deref().map(|d| match d {
+                        "dy" => 1,
+                        "dz" => 2,
+                        "rx" => 3,
+                        "ry" => 4,
+                        "rz" => 5,
+                        _ => 0,
+                    });
+                    let node_id = match node {
+                        Some(n) => Some(resolve_node(&m, &node_refs, n).map_err(step)?.0),
+                        None => None,
+                    };
+                    let existing = m.loads().dynamic.result_function_by_name(&name).cloned();
+                    if existing.is_none()
+                        && channel_v != Some(ResultChannel::BaseShear)
+                        && node_id.is_none()
+                    {
+                        return Err(step(
+                            tr("result_function needs node (except base_shear)").to_string(),
+                        ));
+                    }
+                    let mut created = false;
+                    m.edit_loads(|l| {
+                        match l
+                            .dynamic
+                            .result_functions
+                            .iter_mut()
+                            .find(|f| f.name == name)
+                        {
+                            Some(f) => {
+                                if let Some(c) = channel_v {
+                                    f.channel = c;
+                                    if c == ResultChannel::BaseShear {
+                                        f.node = 0;
+                                    }
+                                }
+                                if let Some(n) = node_id
+                                    && f.channel != ResultChannel::BaseShear
+                                {
+                                    f.node = n;
+                                }
+                                if let Some(d) = dir_v {
+                                    f.dir = d;
+                                }
+                            }
+                            None => {
+                                created = true;
+                                let id = l.dynamic.alloc_result_function_id();
+                                let ch = channel_v.unwrap_or_default();
+                                l.dynamic.result_functions.push(ResultFunction {
+                                    id,
+                                    name: name.clone(),
+                                    channel: ch,
+                                    node: if ch == ResultChannel::BaseShear {
+                                        0
+                                    } else {
+                                        node_id.unwrap_or(0)
+                                    },
+                                    dir: dir_v.unwrap_or(0),
+                                });
+                            }
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    let f = m
+                        .loads()
+                        .dynamic
+                        .result_function_by_name(&name)
+                        .expect("just written");
+                    lines.push(trf!(
+                        "Result function {} '{}': {} node {} {} ({}){}",
+                        "结果函数 {}“{}”：{} 节点 {} {}（{}）{}",
+                        f.id,
+                        name,
+                        f.channel.token(),
+                        f.node,
+                        dir_label(f.dir),
+                        f.channel.unit(),
+                        if created {
+                            trf!(" — created", "——新建")
+                        } else {
+                            trf!(" — updated", "——已更新")
+                        }
+                    ));
+                }
+            }
+            AiCommand::ConcurrentResultGroup {
+                name,
+                governing,
+                members,
+                delete,
+            } => {
+                use crate::dynamic_loads::ConcurrentResultGroup;
+                let name = name.trim().to_string();
+                if *delete == Some(true) {
+                    if !m
+                        .loads()
+                        .dynamic
+                        .concurrent_groups
+                        .iter()
+                        .any(|g| g.name == name)
+                    {
+                        return Err(step(trf!(
+                            "concurrent result group '{}' does not exist",
+                            "并发结果组“{}”不存在",
+                            name
+                        )));
+                    }
+                    m.edit_loads(|l| l.dynamic.concurrent_groups.retain(|g| g.name != name))
+                        .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Delete concurrent result group '{}'",
+                        "删除并发结果组“{}”",
+                        name
+                    ));
+                } else {
+                    let resolve = |n: &str| {
+                        m.loads()
+                            .dynamic
+                            .result_function_by_name(n.trim())
+                            .map(|f| f.id)
+                            .ok_or_else(|| {
+                                step(trf!(
+                                    "result function '{}' does not exist — define it first (result_function)",
+                                    "结果函数“{}”不存在——请先用 result_function 定义",
+                                    n
+                                ))
+                            })
+                    };
+                    let governing_id = resolve(governing.as_deref().unwrap_or(""))?;
+                    let mut member_ids = Vec::new();
+                    for n in members.as_deref().unwrap_or(&[]) {
+                        member_ids.push(resolve(n)?);
+                    }
+                    if !member_ids.contains(&governing_id) {
+                        return Err(step(
+                            tr("concurrent_result_group governing must be one of members")
+                                .to_string(),
+                        ));
+                    }
+                    let mut created = false;
+                    m.edit_loads(|l| {
+                        match l
+                            .dynamic
+                            .concurrent_groups
+                            .iter_mut()
+                            .find(|g| g.name == name)
+                        {
+                            Some(g) => {
+                                g.governing = governing_id;
+                                g.members = member_ids.clone();
+                            }
+                            None => {
+                                created = true;
+                                let id = l.dynamic.alloc_concurrent_group_id();
+                                l.dynamic.concurrent_groups.push(ConcurrentResultGroup {
+                                    id,
+                                    name: name.clone(),
+                                    governing: governing_id,
+                                    members: member_ids.clone(),
+                                });
+                            }
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Concurrent result group '{}': governing '{}', {} member(s) read at the governing peak instant{}",
+                        "并发结果组“{}”：主控“{}”，{} 个成员在主控峰值时刻取值{}",
+                        name,
+                        governing.as_deref().unwrap_or(""),
+                        member_ids.len(),
                         if created {
                             trf!(" — created", "——新建")
                         } else {
@@ -8813,10 +9337,16 @@ pub fn model_summary(model: &EditModel) -> String {
         }
     }
     {
-        // TH1a time functions + dynamic nodal loads.
+        // TH1a/TH1b time functions + dynamic / time varying
+        // loads + result functions / concurrent groups.
         let dyn_data = &model.loads().dynamic;
-        if dyn_data.functions.is_empty() && dyn_data.loads.is_empty() {
-            out.push_str("time functions / dynamic nodal loads: none defined\n");
+        if dyn_data.functions.is_empty()
+            && dyn_data.loads.is_empty()
+            && dyn_data.time_varying.is_empty()
+            && dyn_data.result_functions.is_empty()
+            && dyn_data.concurrent_groups.is_empty()
+        {
+            out.push_str("time functions / dynamic loads / result functions: none defined\n");
         } else {
             out.push_str("time functions (id: name, unit, outside, points, peak):\n");
             for f in dyn_data.functions.iter().take(50) {
@@ -8854,14 +9384,52 @@ pub fn model_summary(model: &EditModel) -> String {
                     if l.enabled { "enabled" } else { "disabled" }
                 ));
             }
+            out.push_str("time varying static loads (id: case, function, factor, enabled):\n");
+            for l in dyn_data.time_varying.iter().take(50) {
+                out.push_str(&format!(
+                    "  {}: case '{}', '{}', factor {:.3}, {}\n",
+                    l.id,
+                    model
+                        .load_cases()
+                        .iter()
+                        .find(|c| c.id.0 == l.case)
+                        .map(|c| c.name.as_str())
+                        .unwrap_or("?"),
+                    dyn_data
+                        .function(l.function)
+                        .map(|f| f.name.as_str())
+                        .unwrap_or("?"),
+                    l.factor,
+                    if l.enabled { "enabled" } else { "disabled" }
+                ));
+            }
+            out.push_str("result functions (id: name, channel, node, dir):\n");
+            for f in dyn_data.result_functions.iter().take(50) {
+                out.push_str(&format!(
+                    "  {}: '{}', {}, node {}, {}\n",
+                    f.id,
+                    f.name,
+                    f.channel.token(),
+                    f.node,
+                    crate::dynamic_loads::dir_label(f.dir)
+                ));
+            }
+            out.push_str("concurrent result groups (id: name, governing, members):\n");
+            for g in dyn_data.concurrent_groups.iter().take(50) {
+                out.push_str(&format!(
+                    "  {}: '{}', governing {}, members {:?}\n",
+                    g.id, g.name, g.governing, g.members
+                ));
+            }
             let th = &model.loads().analysis_round.th;
             out.push_str(&format!(
-                "time-history settings: method {}, ground {} (source {:?}, function {}), dynamic loads {}, dt {} s, duration {} s, zeta {}\n",
+                "time-history settings: method {}, ground {} (source {:?}, function {}), dynamic loads {}, time varying static {}, dt {} s, duration {} s, zeta {}\n",
                 th.method,
                 if th.ground_enabled { "on" } else { "off" },
                 th.source,
                 th.ground_function,
                 if th.dynamic_enabled { "on" } else { "off" },
+                if th.time_varying_enabled { "on" } else { "off" },
                 th.dt,
                 th.duration,
                 th.zeta
@@ -10120,7 +10688,10 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - export_mgt {{}} (auto-run query: MGT export section/record counts, byte size and not-carried warnings only; never returns file text or writes a file)\n\
 - time_function {{name, unit?: \"dimensionless\" (default, load scale) | \"g\" | \"mps2\" (ground acceleration), outside?: \"zero\" (default) | \"hold\", points: [[t, value], ...] strictly increasing t, delete?: true}} (define/update by name; delete rejected while referenced; preview-confirm)\n\
 - dynamic_nodal_load {{node, function: time-function name, factor?, fx?, fy?, fz? (kN), mx?, my?, mz? (kN·m, global axes), enabled?, id?: existing load id to update, delete?: true with id}} (amplitude × factor × dimensionless function; several loads on different functions superpose with ground excitation; preview-confirm)\n\
-- run_analysis {{kind?: \"static\" (default full analysis incl. modal/buckling/p_delta/stages when configured) | \"nonlinear\" | \"pushover\" (runs the saved Pushover settings in the background, uniform steps; read the capacity curve in Pushover Text) | \"time_history\" (runs the saved Time History settings: ground + dynamic nodal loads; not in combinations or construction stages)}}\n\
+- time_varying_static_load {{case_id? or case?: load-case name, function: time-function name, factor?, enabled?, id?: existing load id to update, delete?: true with id}} (whole static case x factor x dimensionless function; function = total load history from zero initial state, not an increment on a balanced state; superposes with ground/dynamic loads; preview-confirm)\n\
+- result_function {{name, channel?: \"disp\" (default)|\"vel\"|\"accel_rel\"|\"accel_abs\"|\"base_shear\", node? (not for base_shear), dir?: \"dx\" (default)|\"dy\"|\"dz\"|\"rx\"|\"ry\"|\"rz\", delete?: true}} (named displacement-class channel of the last time-history run; internal-force histories are not stored — partial; define/update by name, delete rejected while a concurrent group references it; preview-confirm)\n\
+- concurrent_result_group {{name, governing: result-function name, members: [result-function names incl. governing], delete?: true}} (members read at the governing peak instant, never spliced peaks; distinct from moving-load concurrent groups; preview-confirm)\n\
+- run_analysis {{kind?: \"static\" (default full analysis incl. modal/buckling/p_delta/stages when configured) | \"nonlinear\" | \"pushover\" (runs the saved Pushover settings in the background, uniform steps; read the capacity curve in Pushover Text) | \"time_history\" (runs the saved Time History settings: ground + dynamic nodal + time varying static loads; not in combinations or construction stages)}}\n\
 - query_results {{kind: \"displacements\"|\"reactions\"|\"forces\"|\"design_ratios\"|\"digest\", ids?, top_n?}} (digest = structured summary with NG list)\n\
 - create_structure_group {{name, elements: [ids/refs]}}, create_boundary_group {{name, nodes: [ids/refs]}}, create_load_group {{name, case_ids: [ids]}}\n\
 - change_group {{kind: \"boundary\"|\"load\", target: existing group name, nodes?: [ids/refs] (boundary), case_ids?: [ids] (load), add_only?: true}} (batch-reassign into the target group; default exclusive move out of every other same-kind group, add_only keeps memberships; preview lists construction stages referencing affected groups + post-move counts; Shrink/Transparency/Select Volume are view operations with no AI command)\n\
@@ -12213,6 +12784,92 @@ mod tests {
                 && p.contains("dynamic_nodal_load")
                 && p.contains("time_history"),
             "prompt covers TH1a ops"
+        );
+    }
+
+    #[test]
+    fn th1b_time_varying_result_function_group() {
+        let model = fixture_model();
+        let node = model.nodes()[0].id.0;
+        let case_name = model.load_cases()[0].name.clone();
+        let batch = parse_batch_json(&format!(
+            r#"{{"commands":[
+                {{"op":"time_function","name":"Ramp","outside":"hold","points":[[0,0],[2,1]]}},
+                {{"op":"time_varying_static_load","case":"{case_name}","function":"Ramp","factor":1.25}},
+                {{"op":"result_function","name":"Ux","channel":"disp","node":{node},"dir":"dx"}},
+                {{"op":"result_function","name":"BaseX","channel":"base_shear","dir":"dx"}},
+                {{"op":"concurrent_result_group","name":"G1","governing":"Ux","members":["Ux","BaseX"]}}
+            ]}}"#
+        ))
+        .unwrap();
+        assert!(batch.has_mutations(), "preview-confirm path");
+        let (m, outcome) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(outcome.lines.len(), 5, "{:?}", outcome.lines);
+        let dyn_data = &m.loads().dynamic;
+        assert_eq!(dyn_data.time_varying.len(), 1);
+        assert_eq!(dyn_data.time_varying[0].factor, 1.25);
+        assert_eq!(dyn_data.result_functions.len(), 2);
+        assert_eq!(dyn_data.concurrent_groups.len(), 1);
+        assert!(
+            model.loads().dynamic.time_varying.is_empty(),
+            "dry-run untouched"
+        );
+        let summary = model_summary(&m);
+        assert!(
+            summary.contains("time varying static loads")
+                && summary.contains("result functions")
+                && summary.contains("concurrent result groups"),
+            "{summary}"
+        );
+        // Rejections: unknown case/function/channel/dir, governing
+        // not a member, unknown member, referenced deletes, unknown
+        // field.
+        for bad in [
+            r#"{"commands":[{"op":"time_varying_static_load","case":"NOPE","function":"Ramp"}]}"#,
+            &format!(
+                r#"{{"commands":[{{"op":"time_varying_static_load","case":"{case_name}","function":"Nope"}}]}}"#
+            ),
+            &format!(
+                r#"{{"commands":[{{"op":"result_function","name":"F","channel":"moment","node":{node}}}]}}"#
+            ),
+            &format!(
+                r#"{{"commands":[{{"op":"result_function","name":"F","node":{node},"dir":"xx"}}]}}"#
+            ),
+            r#"{"commands":[{"op":"result_function","name":"F"}]}"#,
+            r#"{"commands":[{"op":"concurrent_result_group","name":"G2","governing":"BaseX","members":["Ux"]}]}"#,
+            r#"{"commands":[{"op":"concurrent_result_group","name":"G2","governing":"Ux","members":["Ux","Nope"]}]}"#,
+            r#"{"commands":[{"op":"result_function","name":"Ux","delete":true}]}"#,
+            r#"{"commands":[{"op":"time_function","name":"Ramp","delete":true}]}"#,
+            r#"{"commands":[{"op":"time_varying_static_load","id":99,"factor":1}]}"#,
+            r#"{"commands":[{"op":"result_function","name":"F","bogus":1}]}"#,
+        ] {
+            if let Ok(b) = parse_batch_json(bad) {
+                assert!(apply_batch(&m, &b).is_err(), "{bad}");
+            }
+        }
+        // Delete group, then result function; delete TV by id,
+        // then the function delete works.
+        let tv_id = dyn_data.time_varying[0].id;
+        let batch = parse_batch_json(&format!(
+            r#"{{"commands":[
+                {{"op":"concurrent_result_group","name":"G1","delete":true}},
+                {{"op":"result_function","name":"Ux","delete":true}},
+                {{"op":"time_varying_static_load","id":{tv_id},"delete":true}},
+                {{"op":"time_function","name":"Ramp","delete":true}}
+            ]}}"#
+        ))
+        .unwrap();
+        let (m, _) = apply_batch(&m, &batch).unwrap();
+        assert!(m.loads().dynamic.concurrent_groups.is_empty());
+        assert_eq!(m.loads().dynamic.result_functions.len(), 1);
+        assert!(m.loads().dynamic.time_varying.is_empty());
+        assert!(m.loads().dynamic.functions.is_empty());
+        let p = system_prompt();
+        assert!(
+            p.contains("time_varying_static_load")
+                && p.contains("result_function")
+                && p.contains("concurrent_result_group"),
+            "prompt covers TH1b ops"
         );
     }
 

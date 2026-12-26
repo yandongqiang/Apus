@@ -11,6 +11,44 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-26
+
+### TH1b 时变静力荷载与结果函数（partial）
+
+- **时变静力荷载**（Time Varying Static Loads，partial）：
+  整个静力工况 × 系数 × 无量纲时间函数，经多 pattern 通道
+  与地面激励、动力节点荷载叠加（直接/振型/非线性三路径）；
+  入口在时程对话框（开关 + 编辑段，不新增命令）。**函数为
+  从零初值出发的总荷载历程**，不是平衡静力态上的增量——
+  首值非零突加、零荷载工况、工况支座强制位移不进入
+  pattern、非线性重力预载同工况重复计量均运行警告；
+  pattern 含节点荷载、梁荷载等效节点力、板/实体面荷载及
+  工况自重（开启时），summary/CSV 明示口径。谐响应不参与
+  并在 summary 明示。Civil NX 原生字段未核实。
+- **结果函数 / 并发结果组**（Define Result Functions /
+  Concurrent Result Groups，partial）：命名位移/速度/
+  加速度（相对/绝对）/基底剪力通道（节点 + DX..RZ 方向）
+  读最近一次时程运行，峰值/峰值时刻/曲线/CSV（峰值表 +
+  并发表 + 宽表时程）；并发组在主控函数峰值时刻读全部
+  成员（同一瞬时，不拼接各自峰值），与移动荷载并发组
+  不同域。**内力/反力时程未存储，无此类通道**（标注
+  partial）；转动绝对加速度 = 相对（地面转动未存储）。
+  定义编辑 bump revision 使旧结果失效，应用后重跑。
+- **AI**：`time_varying_static_load` / `result_function` /
+  `concurrent_result_group` 预览确认（一步撤销、引用删除
+  拒绝、未知字段拒绝）；模型摘要显形三类定义与时程开关。
+- **MGT**：`*APUS-TIME-VARYING-STATIC`（工况按名）/
+  `*APUS-RESULT-FUNCTION` / `*APUS-CONCURRENT-RESULT-GROUP`
+  扩展节真携带真合并（重编号、节点 offset、工况映射、
+  重名改名，未映射工况跳过计数警告）；`*APUS-DYNAMIC-NEXT`
+  扩至五字段，TH1a 两字段旧文件兼容导入；未知工况名硬
+  错误不静默建工况。时程设置块仍不由 MGT 携带并警告。
+- 注册表 160/313/100（573）、命令 391、表格 103。多点
+  激励（761）后置、列车荷载（764）待铁路边界确认，注记
+  明示不假装。
+- partial：见上；Windows/GPU/IME/真实 AI provider 待真机
+  验收（清单见功能对照表 §99）。
+
 ### TH1a 动力荷载入口（时间函数库 + 动力节点荷载，partial）
 
 - **时间函数库**：内嵌点列（随工程保存，不依赖外部文件），

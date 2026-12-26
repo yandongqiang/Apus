@@ -478,3 +478,182 @@ fn th1a_dynamic_loads_runner() {
     assert_eq!(rec.points[2], [0.05, 0.3]);
     assert!(parse_record_detailed("0.02, 0.1\n0.01, 0.2\n", 0.01).is_err());
 }
+
+/// TH1b benchmark: Time Varying Static Load ramped slowly to the
+/// full case load and held settles to the static solution of that
+/// case (nodal + member uniform load equivalent nodal loads in
+/// the pattern); warnings for sudden application / zero case /
+/// settlements; harmonic labels TV as not participating.
+#[test]
+fn th1b_time_varying_static_runner() {
+    use crate::dynamic_loads::{
+        ConcurrentResultGroup, OutsideInterval, ResultChannel, ResultFunction, TimeFunction,
+        TimeFunctionUnit, TimeVaryingStaticLoad, evaluate_concurrent_groups,
+        evaluate_result_functions,
+    };
+    use crate::edit_model::MemberUniformLoad3D;
+    let mut m = build_portal_edit();
+    // Beam uniform load in the default case (member index 1).
+    let beam = m.members()[1].id;
+    m.set_member_uniform_load(beam, MemberUniformLoad3D::new(0.0, 0.0, -10_000.0))
+        .unwrap();
+    let case = m.load_cases()[0].id;
+    let roof = m.nodes()[2].id.0;
+    // Static reference solution of the same case.
+    let frame = m.to_frame_model_for_case(case).unwrap();
+    let statik = frame.solve().unwrap();
+    m.edit_loads(|d| {
+        d.analysis_round.th.duration = 8.0;
+        d.analysis_round.th.dt = 0.01;
+        d.analysis_round.th.zeta = 0.2;
+        d.analysis_round.th.ground_enabled = false;
+        d.analysis_round.th.dynamic_enabled = false;
+        d.dynamic.functions.push(TimeFunction {
+            id: 1,
+            name: "RampHold".into(),
+            unit: TimeFunctionUnit::Dimensionless,
+            outside: OutsideInterval::Hold,
+            points: vec![[0.0, 0.0], [4.0, 1.0]],
+            source: String::new(),
+        });
+        d.dynamic.next_function_id = 2;
+        d.dynamic.time_varying.push(TimeVaryingStaticLoad {
+            id: 1,
+            case: case.0,
+            function: 1,
+            factor: 1.0,
+            enabled: true,
+        });
+        d.dynamic.next_time_varying_id = 2;
+        d.dynamic.result_functions.push(ResultFunction {
+            id: 1,
+            name: "UxRoof".into(),
+            channel: ResultChannel::Disp,
+            node: roof,
+            dir: 0,
+        });
+        d.dynamic.result_functions.push(ResultFunction {
+            id: 2,
+            name: "BaseX".into(),
+            channel: ResultChannel::BaseShear,
+            node: 0,
+            dir: 0,
+        });
+        d.dynamic.next_result_function_id = 3;
+        d.dynamic.concurrent_groups.push(ConcurrentResultGroup {
+            id: 1,
+            name: "G".into(),
+            governing: 1,
+            members: vec![1, 2],
+        });
+        d.dynamic.next_concurrent_group_id = 2;
+    })
+    .unwrap();
+    let result = match run_time_history(&m, None).unwrap() {
+        AnalysisRoundOutput::TimeHistory { result, .. } => result,
+        _ => panic!("wrong output"),
+    };
+    assert!(
+        result.summary.contains("RampHold")
+            && (result.summary.contains("total load history")
+                || result.summary.contains("总荷载历程")),
+        "{}",
+        result.summary
+    );
+    // Settled final displacement ≈ static solution (all DOFs).
+    let last = result.disp.last().unwrap();
+    let scale = statik
+        .displacements
+        .iter()
+        .map(|v| v.abs())
+        .fold(0.0, f64::max);
+    assert!(scale > 0.0);
+    for (i, (u, us)) in last.iter().zip(&statik.displacements).enumerate() {
+        assert!(
+            (u - us).abs() <= 0.02 * scale,
+            "dof {i}: settled {u} vs static {us} (scale {scale})"
+        );
+    }
+    // Result functions on the real run + concurrent read.
+    let hist = crate::signal::ThHistories {
+        times: &result.times,
+        disp: &result.disp,
+        vel: &result.vel,
+        accel: &result.accel,
+        ground_accel: &result.ground_accel,
+        base_shear: &result.base_shear,
+    };
+    let values = evaluate_result_functions(&m.loads().dynamic, &hist, &|id| {
+        m.node_index(crate::edit_model::NodeId(id))
+    })
+    .unwrap();
+    assert_eq!(values.len(), 2);
+    assert!(values[0].peak.abs() > 0.0);
+    let rows = evaluate_concurrent_groups(&m.loads().dynamic, &values);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].concurrent, values[0].peak);
+    // Definition edit bumps revision.
+    let rev = m.revision();
+    m.edit_loads(|d| d.dynamic.time_varying[0].factor = 1.5)
+        .unwrap();
+    assert!(m.revision() > rev);
+    // Sudden application warning: function starting at 1.
+    let mut sudden = m.clone();
+    sudden
+        .edit_loads(|d| {
+            d.dynamic.functions[0].points = vec![[0.0, 1.0], [4.0, 1.0]];
+            d.analysis_round.th.duration = 0.5;
+        })
+        .unwrap();
+    match run_time_history(&sudden, None).unwrap() {
+        AnalysisRoundOutput::TimeHistory { result, .. } => {
+            assert!(
+                result
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("suddenly") || w.contains("突加")),
+                "{:?}",
+                result.warnings
+            );
+        }
+        _ => panic!("wrong output"),
+    }
+    // Zero-load case warning (new empty case).
+    let mut zero = m.clone();
+    let empty = zero.add_load_case("EMPTY").unwrap();
+    zero.edit_loads(|d| {
+        d.dynamic.time_varying[0].case = empty.0;
+        d.analysis_round.th.duration = 0.5;
+    })
+    .unwrap();
+    match run_time_history(&zero, None).unwrap() {
+        AnalysisRoundOutput::TimeHistory { result, .. } => {
+            assert!(
+                result
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("zero assembled") || w.contains("为零")),
+                "{:?}",
+                result.warnings
+            );
+        }
+        _ => panic!("wrong output"),
+    }
+    // Harmonic: TV loads labelled not participating.
+    match run_harmonic(&m).unwrap() {
+        AnalysisRoundOutput::Harmonic { result, .. } => {
+            assert!(
+                result.summary.contains("time varying static")
+                    || result.summary.contains("时变静力"),
+                "{}",
+                result.summary
+            );
+        }
+        _ => panic!("wrong output"),
+    }
+    // All three switches off: explicit error.
+    let mut off = m.clone();
+    off.edit_loads(|d| d.analysis_round.th.time_varying_enabled = false)
+        .unwrap();
+    assert!(run_time_history(&off, None).is_err());
+}

@@ -1288,8 +1288,8 @@ fn pushover_output(app: &ViewportApp) -> Result<AnalysisRoundOutput, String> {
 fn pushover_deformations_ui(app: &mut ViewportApp, ui: &mut egui::Ui) {
     partial_note(
         ui,
-        "Stored displacement snapshot of each converged pushover step (table + drift profile). Partial: no viewport deformation overlay here — use Deformation Animation for playback; reactions/forces/stresses per step are not stored.",
-        "每个收敛推覆步的存储位移快照（表格+层间位移剖面）。Partial：此处无视口变形叠加——播放请用变形动画；逐步反力/内力/应力未存储。",
+        "Stored displacement snapshot of each converged pushover step (table + drift profile). Partial: no viewport deformation overlay here — use Deformation Animation for playback; reactions/forces/stresses per step are in the W1 Pushover surfaces.",
+        "每个收敛推覆步的存储位移快照（表格+层间位移剖面）。Partial：此处无视口变形叠加——播放请用变形动画；逐步反力/内力/应力见 W1 推覆结果面。",
     );
     let out = match pushover_output(app) {
         Ok(o) => o,

@@ -115,6 +115,8 @@ pub enum AnalysisRequest {
     TimeHistory(Option<(f64, Vec<f64>)>),
     Harmonic,
     Pushover,
+    /// W1 Perform Pushover Analysis (Select): selected member ids.
+    PushoverSelect(Vec<u32>),
     Nonlinear,
     Optimize,
 }

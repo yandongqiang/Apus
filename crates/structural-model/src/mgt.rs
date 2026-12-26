@@ -103,6 +103,8 @@
 //!                       ;   linear-constraint numbers
 //! *APUS-LINEAR-CONSTRAINT ; id, slave_node, slave_dof, then
 //!                       ;   node, dof, coeff triples (dof = DX..RZ)
+//! *APUS-CONSTRAINT-LABEL ; constraint_id, dx, dy, dz, label (W1;
+//!                       ;   annotation only, label has no , or ;)
 //! *APUS-PLATE-RELEASE   ; plate, edge mask(4), THIN|THICK
 //! *APUS-SUPPORT-VALUE   ; node, mask(6), prescribed values (6)
 //! *APUS-END-OFFSET      ; member, ELEMENT|GLOBAL, i xyz, j xyz
@@ -1152,6 +1154,30 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
             }
             out.push_str(&format!("   {}\n", fields.join(", ")));
         }
+        // W1 constraint labels (annotation only).
+        let labelled: Vec<_> = b
+            .linear_constraints
+            .iter()
+            .filter(|c| !c.label.is_empty() || c.label_dir != [0.0; 3])
+            .collect();
+        if !labelled.is_empty() {
+            out.push_str("*APUS-CONSTRAINT-LABEL    ; constraint_id, dx, dy, dz, label\n");
+            for c in labelled {
+                let label: String = c
+                    .label
+                    .chars()
+                    .map(|ch| if ch == ',' || ch == ';' { ' ' } else { ch })
+                    .collect();
+                out.push_str(&format!(
+                    "   {}, {}, {}, {}, {}\n",
+                    c.id,
+                    num(c.label_dir[0]),
+                    num(c.label_dir[1]),
+                    num(c.label_dir[2]),
+                    label
+                ));
+            }
+        }
     }
     let plate_ext: Vec<&EditPlate> = model
         .plates()
@@ -1816,6 +1842,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 | "APUS-ONE-WAY-CONTROL"
                 | "APUS-BOUNDARY-NEXT"
                 | "APUS-LINEAR-CONSTRAINT"
+                | "APUS-CONSTRAINT-LABEL"
                 | "APUS-PLATE-RELEASE"
                 | "APUS-SUPPORT-VALUE"
                 | "APUS-END-OFFSET"
@@ -2932,7 +2959,28 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     slave_node: slave_node as u32,
                     slave_dof,
                     terms,
+                    ..Default::default()
                 });
+            }
+            "APUS-CONSTRAINT-LABEL" => {
+                let id = inum(&f, 0)
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| err("*APUS-CONSTRAINT-LABEL"))?;
+                let dir = [
+                    fnum(&f, 1).ok_or_else(|| err("*APUS-CONSTRAINT-LABEL dx"))?,
+                    fnum(&f, 2).ok_or_else(|| err("*APUS-CONSTRAINT-LABEL dy"))?,
+                    fnum(&f, 3).ok_or_else(|| err("*APUS-CONSTRAINT-LABEL dz"))?,
+                ];
+                let label = f.get(4..).map(|rest| rest.join(", ")).unwrap_or_default();
+                let Some(c) = boundary
+                    .linear_constraints
+                    .iter_mut()
+                    .find(|c| c.id == id as u32)
+                else {
+                    return Err(err("*APUS-CONSTRAINT-LABEL unknown constraint id"));
+                };
+                c.label = label.trim().to_string();
+                c.label_dir = dir;
             }
             "APUS-PLATE-RELEASE" => {
                 let plate = inum(&f, 0)
@@ -4842,6 +4890,7 @@ mod tests {
                         dof: 2,
                         coeff: 1.5,
                     }],
+                    ..Default::default()
                 });
             })
             .unwrap();
@@ -5636,6 +5685,7 @@ mod tests {
                         coeff: -0.5,
                     },
                 ],
+                ..Default::default()
             });
             d.next_linear_constraint_id = 13;
             d.end_offsets.push(EndOffset {

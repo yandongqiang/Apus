@@ -1216,6 +1216,21 @@ impl Default for PushoverOptions {
     }
 }
 
+/// Per-hinge state at one converged pushover step (W1 Hinge Table).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PushoverHingeState {
+    pub member: usize,
+    pub end: usize,
+    pub axis: usize,
+    /// Hinge spring rotation θ (rad).
+    pub theta: f64,
+    /// Backbone moment (N·m, signed with θ; equals the element end
+    /// moment at the hinged DOF by augmented-DOF equilibrium).
+    pub moment: f64,
+    /// 0 elastic / 1 yielded / 2 beyond θu.
+    pub state: u8,
+}
+
 /// Pushover capacity curve and hinge sequence.
 #[derive(Debug, Clone)]
 pub struct PushoverResult {
@@ -1226,6 +1241,20 @@ pub struct PushoverResult {
     /// initial zero vector, then each converged step (restrained DOFs
     /// carry their prescribed value).  For deformation animation.
     pub displacements: Vec<Vec<f64>>,
+    /// W1: member end forces (local 12 per member, model order) at
+    /// every curve point, recorded at run time from the augmented
+    /// state (hinged end rotations are the augmented DOFs, so a
+    /// yielded hinge moment is the true backbone moment, never an
+    /// elastic k·u recovery from nodal displacements).  Empty for
+    /// the fibre path (labelled unavailable in the GUI).
+    pub member_forces: Vec<Vec<[f64; 12]>>,
+    /// W1: support reactions (full DOF vector, global axes; zero at
+    /// free DOFs) at every curve point: internal force (elastic
+    /// augmented stiffness + hinge springs) minus the applied
+    /// gravity + λ·pattern at restrained DOFs.  Empty for fibre.
+    pub reactions: Vec<Vec<f64>>,
+    /// W1: per-hinge state at every curve point.  Empty for fibre.
+    pub hinge_states: Vec<Vec<PushoverHingeState>>,
     pub hinges: Vec<HingeEvent>,
     /// True when Newton failed / the tangent went singular (mechanism)
     /// before the target displacement.
@@ -1248,6 +1277,9 @@ impl Default for PushoverResult {
         Self {
             curve: Vec::new(),
             displacements: Vec::new(),
+            member_forces: Vec::new(),
+            reactions: Vec::new(),
+            hinge_states: Vec::new(),
             hinges: Vec::new(),
             mechanism: false,
             peak_shear: 0.0,
@@ -1336,6 +1368,84 @@ impl Hinge {
             (s * self.mu, kh * 1e-7)
         }
     }
+}
+
+/// W1 run-time recording of one converged pushover state: member end
+/// forces from the augmented local displacements (hinged rotations
+/// are augmented DOFs), reactions from the full internal force
+/// (elastic augmented stiffness + hinge springs) minus applied
+/// gravity + λ·pattern at restrained DOFs, and per-hinge states.
+#[allow(clippy::too_many_arguments)]
+fn pushover_record(
+    model: &FrameModel3D,
+    k_el: &[Vec<f64>],
+    member_maps: &[[Vec<(usize, f64)>; 12]],
+    member_k: &[[[f64; 12]; 12]],
+    hinges: &[Hinge],
+    fixed: &[bool],
+    free: &[usize],
+    u: &[f64],
+    lambda: f64,
+    pattern: &[f64],
+    gravity: &[f64],
+) -> (Vec<[f64; 12]>, Vec<f64>, Vec<PushoverHingeState>) {
+    let n_dof = model.n_dof();
+    let n_aug = k_el.len();
+    let mut ua = vec![0.0; n_aug];
+    for &(node, dof, value) in &model.fixed_dofs {
+        ua[6 * node + dof] = value;
+    }
+    for (fi, &g) in free.iter().enumerate() {
+        ua[g] = u[fi];
+    }
+    let mut forces = Vec::with_capacity(member_maps.len());
+    for (map, k) in member_maps.iter().zip(member_k) {
+        let mut d = [0.0; 12];
+        for (ld, terms) in map.iter().enumerate() {
+            d[ld] = terms.iter().map(|&(g, c)| c * ua[g]).sum();
+        }
+        let mut f = [0.0; 12];
+        for a in 0..12 {
+            f[a] = (0..12).map(|b| k[a][b] * d[b]).sum();
+        }
+        forces.push(f);
+    }
+    let mut internal = vec![0.0; n_dof];
+    for i in 0..n_dof {
+        internal[i] = (0..n_aug).map(|j| k_el[i][j] * ua[j]).sum();
+    }
+    let mut states = Vec::with_capacity(hinges.len());
+    for h in hinges {
+        let rot: f64 = (0..3).map(|d| h.row[d] * ua[6 * h.node + 3 + d]).sum();
+        let theta = rot - ua[h.aug];
+        let (moment, _) = h.backbone(theta);
+        for d in 0..3 {
+            internal[6 * h.node + 3 + d] += h.row[d] * moment;
+        }
+        states.push(PushoverHingeState {
+            member: h.member,
+            end: h.end,
+            axis: h.axis,
+            theta,
+            moment,
+            state: if theta.abs() > h.theta_u {
+                2
+            } else if theta.abs() >= h.theta_y {
+                1
+            } else {
+                0
+            },
+        });
+    }
+    let mut reactions = vec![0.0; n_dof];
+    for i in 0..n_dof {
+        if fixed[i] {
+            let ext = gravity.get(i).copied().unwrap_or(0.0)
+                + lambda * pattern.get(i).copied().unwrap_or(0.0);
+            reactions[i] = internal[i] - ext;
+        }
+    }
+    (forces, reactions, states)
 }
 
 /// Displacement-controlled lumped-hinge pushover (see module docs).
@@ -1521,6 +1631,9 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
     // Elastic augmented stiffness: element local stiffness with the
     // hinged end rotations mapped to their augmented DOFs.
     let mut k_el = vec![vec![0.0; n_aug]; n_aug];
+    // W1: kept for run-time member-force recording per step.
+    let mut member_maps: Vec<[Vec<(usize, f64)>; 12]> = Vec::new();
+    let mut member_k: Vec<[[f64; 12]; 12]> = Vec::new();
     for (mi, m) in model.members.iter().enumerate() {
         let pi = model.nodes[m.node_i].coords();
         let pj = model.nodes[m.node_j].coords();
@@ -1568,6 +1681,8 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
                 }
             }
         }
+        member_maps.push(map);
+        member_k.push(k_loc);
     }
     // Free DOFs: not fixed, plus all augmented hinge DOFs.
     let mut fixed = vec![false; n_aug];
@@ -1641,6 +1756,24 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
     let mut lambda = 0.0f64;
     result.curve.push([0.0, 0.0]);
     result.displacements.push(vec![0.0; n_dof]);
+    {
+        let (f, r, hs) = pushover_record(
+            model,
+            &k_el,
+            &member_maps,
+            &member_k,
+            &hinges,
+            &fixed,
+            &free,
+            &u,
+            lambda,
+            &opts.pattern,
+            &opts.gravity,
+        );
+        result.member_forces.push(f);
+        result.reactions.push(r);
+        result.hinge_states.push(hs);
+    }
     // Adaptive sub-stepping: a failed increment is halved (hinge kinks
     // and the post-collapse plateau need smaller steps than the elastic
     // range).
@@ -1737,6 +1870,24 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
             }
         }
         result.displacements.push(full);
+        {
+            let (f, r, hs) = pushover_record(
+                model,
+                &k_el,
+                &member_maps,
+                &member_k,
+                &hinges,
+                &fixed,
+                &free,
+                &u,
+                lambda,
+                &opts.pattern,
+                &opts.gravity,
+            );
+            result.member_forces.push(f);
+            result.reactions.push(r);
+            result.hinge_states.push(hs);
+        }
         result.peak_shear = result.peak_shear.max(shear.abs());
         result.final_disp = disp;
         for (h, a) in hinges.iter_mut().zip(&hinge_vec) {

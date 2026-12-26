@@ -205,6 +205,10 @@ pub struct MemberDesignParam {
     /// Side-face longitudinal area per face (mm²) for biaxial
     /// eccentric compression; 0 = mean of As/As'.
     pub as_side: f64,
+    /// W1 Scale Up Factor for Column: multiplies the ULS design
+    /// moments (both axes) of this member; 0 = inherit the model
+    /// default, which itself defaults to 1.0 (no scaling).
+    pub column_scale_up: f64,
 }
 
 impl Default for MemberDesignParam {
@@ -240,6 +244,7 @@ impl Default for MemberDesignParam {
             k_source: 0,
             braced: -1,
             as_side: 0.0,
+            column_scale_up: 0.0,
         }
     }
 }
@@ -286,6 +291,9 @@ pub struct ConcreteDesignData {
     /// Design required reinforcement instead of checking given rebar.
     pub design_mode: bool,
     pub symmetric: bool,
+    /// W1 model default of the column moment scale-up factor
+    /// (1.0 = no scaling; per-member override in MemberDesignParam).
+    pub column_scale_up_default: f64,
 }
 
 impl Default for ConcreteDesignData {
@@ -309,6 +317,7 @@ impl Default for ConcreteDesignData {
             default_rho: 0.01,
             design_mode: false,
             symmetric: true,
+            column_scale_up_default: 1.0,
         }
     }
 }
@@ -340,7 +349,9 @@ impl ConcreteDesignData {
                 && p.as_top >= 0.0
                 && p.av_s >= 0.0
                 && p.k_source <= 1
-                && p.as_side >= 0.0)
+                && p.as_side >= 0.0
+                && p.column_scale_up >= 0.0
+                && p.column_scale_up.is_finite())
             {
                 return Err(trf!(
                     "member {member}: K must be positive and reinforcement areas non-negative",
@@ -348,6 +359,12 @@ impl ConcreteDesignData {
                     member = p.member
                 ));
             }
+        }
+        if !(self.column_scale_up_default > 0.0) || !self.column_scale_up_default.is_finite() {
+            return Err(trf!(
+                "column scale-up default must be positive",
+                "柱弯矩放大系数默认值必须为正"
+            ));
         }
         if gb::rebar_grade(&self.rebar).is_none() || gb::rebar_grade(&self.stirrup_grade).is_none()
         {
@@ -981,7 +998,30 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<ConcreteResults, St
                 if mi >= r.member_end_forces.len() {
                     continue;
                 }
-                let (forces, weak) = member_forces(r, mi, len_m);
+                let (mut forces, mut weak) = member_forces(r, mi, len_m);
+                // W1 Scale Up Factor for Column: ULS design moments
+                // (strong + weak axis) scaled before every check;
+                // axial/shear untouched, serviceability untouched.
+                let scale_up = if par_in.column_scale_up > 0.0 {
+                    par_in.column_scale_up
+                } else {
+                    data.column_scale_up_default
+                };
+                if scale_up != 1.0 {
+                    for fc in &mut forces {
+                        fc.m *= scale_up;
+                    }
+                    for w in &mut weak {
+                        *w *= scale_up;
+                    }
+                    let note = trf!(
+                        "column scale-up factor {scale_up:.3} applied to ULS design moments (W1, partial)",
+                        "柱弯矩放大系数 {scale_up:.3} 已用于 ULS 设计弯矩（W1，partial）"
+                    );
+                    if !member_warnings.contains(&note) {
+                        member_warnings.push(note);
+                    }
+                }
                 // End moments for Cm·ηns: (smaller, larger) signed.
                 let (m_small, m_big, big_pos) = if forces[0].m.abs() >= forces[2].m.abs() {
                     (forces[2].m, forces[0].m, 0usize)

@@ -755,12 +755,66 @@ impl ViewportApp {
             } else {
                 self.analysis_result()
             };
-            let text = ai::run_query(&model, result, &ratios, q);
+            // W1: V2a/V2b force-table reports ride along when the
+            // analysis is current (stale reports are not queried).
+            let (spring_link, rigid) = if run_analysis.is_none()
+                && self.project.analysis_status() == apus::app_state::AnalysisStatus::Current
+            {
+                match &self.project.analysis {
+                    Some(a) => (Some(&a.spring_link_forces), Some(&a.rigid_forces)),
+                    None => (None, None),
+                }
+            } else {
+                (None, None)
+            };
+            let text = ai::run_query_with_forces(&model, result, &ratios, spring_link, rigid, q);
             self.ai.log_line(text.clone());
             produced.push(text.clone());
             self.ai.push("system", text);
         }
         produced
+    }
+
+    /// W1: apply V2-surface view effects on confirm (group alpha
+    /// into the active display, isosurface + named planes into the
+    /// project views; not in the undo stack — labelled partial).
+    fn ai_apply_view_effects(&mut self, effects: &[ai::ViewEffect]) {
+        for e in effects {
+            match e {
+                ai::ViewEffect::GroupAlpha { group, alpha } => match alpha {
+                    Some(a) => {
+                        self.display.group_alphas.insert(group.clone(), *a);
+                    }
+                    None => {
+                        self.display.group_alphas.remove(group);
+                    }
+                },
+                ai::ViewEffect::Isosurface {
+                    enabled,
+                    level,
+                    alpha,
+                } => {
+                    let pv = &mut self.snapview.named.post_viz;
+                    if let Some(v) = enabled {
+                        pv.isosurface = *v;
+                    }
+                    if let Some(l) = level {
+                        pv.isosurface_level = *l;
+                    }
+                    if let Some(a) = alpha {
+                        pv.isosurface_alpha = *a;
+                    }
+                }
+                ai::ViewEffect::NamedPlane { name, ucs } => match ucs {
+                    Some(ucs) => {
+                        let _ = self.snapview.named.save_plane(name, *ucs);
+                    }
+                    None => {
+                        let _ = self.snapview.named.remove_plane(name);
+                    }
+                },
+            }
+        }
     }
 
     /// Confirm the pending preview: re-validate against the current
@@ -848,6 +902,7 @@ impl ViewportApp {
                 for line in &outcome.lines {
                     self.ai.log_line(line.clone());
                 }
+                self.ai_apply_view_effects(&outcome.view_effects);
                 if let Some(settings) = outcome.mesh_settings {
                     // Same storage as the Auto-Mesh dialog (project
                     // views; not in the undo stack — partial).
@@ -1026,6 +1081,7 @@ impl ViewportApp {
                     for line in &outcome.lines {
                         self.ai.log_line(line.clone());
                     }
+                    self.ai_apply_view_effects(&outcome.view_effects);
                     if let Some(settings) = outcome.mesh_settings {
                         self.snapview.named.free_mesh = settings;
                     }

@@ -114,7 +114,7 @@ impl ViewportApp {
         self.snapview.named.report.clone().sanitized()
     }
 
-    fn set_report_settings(&mut self, s: ReportSettings) {
+    pub(crate) fn set_report_settings(&mut self, s: ReportSettings) {
         self.snapview.named.report = s.sanitized();
     }
 
@@ -319,7 +319,7 @@ pub(super) fn design_slots(app: &ViewportApp) -> Vec<ModuleSlot> {
 
 /// Gather the full report input, recomputing configured design
 /// modules.  Images are filled later (capture job / PNG folder).
-fn gather_report_input(app: &mut ViewportApp) -> Result<ReportInput, String> {
+pub(crate) fn gather_report_input(app: &mut ViewportApp) -> Result<ReportInput, String> {
     let settings = app.report_settings();
     let (model_summary, loads_lines, node_ids) = {
         let model = app.project.model.as_ref().ok_or("no model")?;

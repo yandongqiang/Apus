@@ -311,6 +311,9 @@ impl ViewportApp {
                                 Some(super::nx::analysis::AnalysisRequest::Pushover) => {
                                     apus::analysis_round::run_pushover(&model)?
                                 }
+                                Some(super::nx::analysis::AnalysisRequest::PushoverSelect(ids)) => {
+                                    apus::analysis_round::run_pushover_selected(&model, ids)?
+                                }
                                 Some(super::nx::analysis::AnalysisRequest::Optimize) => {
                                     apus::analysis_round::AnalysisRoundOutput::Optimize {
                                         proposal: Box::new(

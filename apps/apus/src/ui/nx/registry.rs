@@ -951,6 +951,7 @@ use super::steel::SteelTool as Sd;
 use super::steel_intl::SteelIntlTool as Si;
 use super::storey::StoreyTool as Sy;
 use super::timber::TimberTool as Td;
+use super::w1::W1Tool as W1;
 use super::x2cheap::X2Tool as X2;
 use Command as C;
 use WorkModule as M;
@@ -1048,13 +1049,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 392 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 392);
+        // All 409 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 409);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/392");
+        println!("commands with a Ribbon location: {located}/409");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1416,7 +1417,15 @@ mod tests {
         // preview/confirm, uncarried warnings); copy carry-over
         // notes on Linear/Polar Array updated (statuses unchanged);
         // -> 160/314/99 (573), commands 392 (+MergeDataFile).
-        assert_eq!((d, p, t), (160, 317, 96), "registry status counts");
+        // TH2a/TH2b/V2a/V2b: -> 160/317/96 (573), commands 392.
+        // W1 cheap entries: 17 todo -> partial (pushover surfaces
+        // 5, Print 3, Save Current Stage As, Section Manager,
+        // Effective Width Scale Factor, Constraint Label Direction,
+        // Misc. Load Tables, Diagram, Inelastic Hinge Result
+        // Tables, Moment Magnifier, Scale Up Factor for Column);
+        // Print Meta Files marked not planned;
+        // -> 160/334/79 (573), commands 409 (+17 W1).
+        assert_eq!((d, p, t), (160, 334, 79), "registry status counts");
     }
 
     #[test]

@@ -143,6 +143,7 @@ fn general_link_rigid_and_linear_constraint_rows() {
                 dof: 0,
                 coeff: 2.0,
             }],
+            ..Default::default()
         });
         d.next_linear_constraint_id = 4;
     })

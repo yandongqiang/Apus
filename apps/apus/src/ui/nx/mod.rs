@@ -61,4 +61,5 @@ pub mod storey;
 pub mod tables;
 pub mod timber;
 pub mod toolbox;
+pub mod w1;
 pub mod x2cheap;

@@ -2758,9 +2758,9 @@ impl FrameSolver3D {
         with_loads: bool,
     ) -> Result<FrameAnalysisResult3D, FemError> {
         if with_loads {
-            self.recover_inner(u_global, Some(&self.f_full), EquivSource::Stored)
+            self.recover_inner(u_global, Some(&self.f_full), EquivSource::Stored, None)
         } else {
-            self.recover_inner(u_global, None, EquivSource::None)
+            self.recover_inner(u_global, None, EquivSource::None, None)
         }
     }
 
@@ -2774,7 +2774,121 @@ impl FrameSolver3D {
         member: usize,
         f_eq: &[f64; 12],
     ) -> Result<FrameAnalysisResult3D, FemError> {
-        self.recover_inner(u_global, Some(f_full), EquivSource::One(member, f_eq))
+        self.recover_inner(u_global, Some(f_full), EquivSource::One(member, f_eq), None)
+    }
+
+    /// TH2a runtime channel recovery: member end forces (local) and
+    /// support reactions (global) at one time-history sample.
+    /// `u` / `f_ext` are node-frame vectors; `equiv` is the
+    /// per-member local equivalent-load decomposition of `f_ext`
+    /// at this sample (time-varying-static beam loads: without it
+    /// the fixed-end terms would be lost and midspan moments
+    /// systematically low); `dyn_vec` is `M·a_abs + C·v` (node
+    /// frame) so the reaction is the dynamic-equilibrium value
+    /// `R = K·u + C·v + M·a_abs − f_ext`, reconcilable with base
+    /// shear — the static `K·u − f` alone is incomplete under
+    /// dynamics.  Only the `wanted` members are recovered.
+    pub(crate) fn recover_th_channels(
+        &self,
+        u: &[f64],
+        f_ext: &[f64],
+        equiv: &[[f64; 12]],
+        dyn_vec: &[f64],
+        wanted: &[usize],
+    ) -> Result<(Vec<f64>, Vec<(usize, [f64; 12])>), FemError> {
+        let n_dof = self.n_dof;
+        let ku = self.k_original.matvec(u);
+        let mut reactions: Vec<f64> = (0..n_dof)
+            .map(|i| {
+                ku[i] + dyn_vec.get(i).copied().unwrap_or(0.0)
+                    - f_ext.get(i).copied().unwrap_or(0.0)
+            })
+            .collect();
+        if !self.dependent.is_empty() {
+            let full = reactions.clone();
+            for (g, dep) in self.dependent.iter().enumerate() {
+                if let Some(terms) = dep {
+                    for &(a, c) in terms {
+                        reactions[a] += c * full[g];
+                    }
+                    reactions[g] = 0.0;
+                }
+            }
+        }
+        self.model.node_frame_to_global(&mut reactions);
+        let mut u_global = u.to_vec();
+        self.model.node_frame_to_global(&mut u_global);
+        let mut out = Vec::with_capacity(wanted.len());
+        for &mi in wanted {
+            if mi >= self.model.members.len() {
+                return Err(FemError::InvalidMember(format!(
+                    "force channel member {mi} out of bounds (max {})",
+                    self.model.members.len().saturating_sub(1)
+                )));
+            }
+            let f_eq = equiv.get(mi).copied().unwrap_or([0.0; 12]);
+            out.push((mi, self.member_end_force(mi, &u_global, &f_eq)?));
+        }
+        Ok((reactions, out))
+    }
+
+    /// Per-member local equivalent loads of the assembled load
+    /// vector (TH2a: carried beside a time-varying-static pattern
+    /// so member-force channels recover the fixed-end terms).
+    pub fn member_equiv_loads(&self) -> &[[f64; 12]] {
+        &self.member_equiv_loads
+    }
+
+    /// One member's local end forces at a global displacement
+    /// field, `k_local·u_local − f_eq` with releases / offsets /
+    /// hinge masking exactly as static recovery.
+    fn member_end_force(
+        &self,
+        member_idx: usize,
+        u_global: &[f64],
+        f_eq: &[f64; 12],
+    ) -> Result<[f64; 12], FemError> {
+        let m = &self.model.members[member_idx];
+        let (pi, pj) = m.flexible_ends(
+            self.model.nodes[m.node_i].coords(),
+            self.model.nodes[m.node_j].coords(),
+        );
+        let k_local = match &self.axial {
+            Some(ax) if ax[member_idx] != 0.0 => {
+                let mut k = m.local_stiffness(pi, pj)?;
+                let kg = m.geometric_stiffness_local(ax[member_idx], m.length(pi, pj));
+                for (r, kr) in k.iter_mut().zip(kg.iter()) {
+                    for (x, y) in r.iter_mut().zip(kr.iter()) {
+                        *x += y;
+                    }
+                }
+                m.condense_matrix(k)
+            }
+            _ => m.stiffness_with_releases(pi, pj)?,
+        };
+        let t = m.transformation_matrix(pi, pj)?;
+        let mut u_global_e = [0.0f64; 12];
+        for end in 0..2 {
+            let node = if end == 0 { m.node_i } else { m.node_j };
+            for comp in 0..6 {
+                u_global_e[end * 6 + comp] = u_global[self.model.dof_index(node, comp)];
+            }
+        }
+        let u_global_e = m.offset_point_displacements(u_global_e);
+        let mut u_local = [0.0f64; 12];
+        for i in 0..12 {
+            for j in 0..12 {
+                u_local[i] += t[i][j] * u_global_e[j];
+            }
+        }
+        let mut f_local = [0.0f64; 12];
+        for i in 0..12 {
+            for j in 0..12 {
+                f_local[i] += k_local[i][j] * u_local[j];
+            }
+            f_local[i] -= f_eq[i];
+        }
+        Ok(m.mask_released_end_forces(f_local))
     }
 
     fn recover_inner(
@@ -2782,6 +2896,7 @@ impl FrameSolver3D {
         mut u_global: Vec<f64>,
         f_load: Option<&[f64]>,
         equiv: EquivSource<'_>,
+        _dyn_vec: Option<&[f64]>,
     ) -> Result<FrameAnalysisResult3D, FemError> {
         let n_dof = self.n_dof;
 
@@ -2836,76 +2951,15 @@ impl FrameSolver3D {
 
         // Recover member end forces (local coordinates)
         let mut member_end_forces = Vec::with_capacity(self.model.members.len());
-        for (member_idx, m) in self.model.members.iter().enumerate() {
-            let (pi, pj) = m.flexible_ends(
-                self.model.nodes[m.node_i].coords(),
-                self.model.nodes[m.node_j].coords(),
-            );
-            // End forces follow the **released** stiffness: the condensed
-            // matrix has zero rows/columns at the released DOFs, so a hinge
-            // end reports exactly zero moment (and the sibling-side forces
-            // already carry the hinge's effect).
-            let k_local = match &self.axial {
-                Some(ax) if ax[member_idx] != 0.0 => {
-                    let mut k = m.local_stiffness(pi, pj)?;
-                    let kg = m.geometric_stiffness_local(ax[member_idx], m.length(pi, pj));
-                    for (r, kr) in k.iter_mut().zip(kg.iter()) {
-                        for (x, y) in r.iter_mut().zip(kr.iter()) {
-                            *x += y;
-                        }
-                    }
-                    m.condense_matrix(k)
-                }
-                _ => m.stiffness_with_releases(pi, pj)?,
-            };
-            let T = m.transformation_matrix(pi, pj)?;
-
-            // Extract 12 global DOFs for this member
-            let u_global_e: [f64; 12] = [
-                u_global[self.model.dof_index(m.node_i, 0)],
-                u_global[self.model.dof_index(m.node_i, 1)],
-                u_global[self.model.dof_index(m.node_i, 2)],
-                u_global[self.model.dof_index(m.node_i, 3)],
-                u_global[self.model.dof_index(m.node_i, 4)],
-                u_global[self.model.dof_index(m.node_i, 5)],
-                u_global[self.model.dof_index(m.node_j, 0)],
-                u_global[self.model.dof_index(m.node_j, 1)],
-                u_global[self.model.dof_index(m.node_j, 2)],
-                u_global[self.model.dof_index(m.node_j, 3)],
-                u_global[self.model.dof_index(m.node_j, 4)],
-                u_global[self.model.dof_index(m.node_j, 5)],
-            ];
-
-            // Rigid end offsets: displacements of the flexible ends.
-            let u_global_e = m.offset_point_displacements(u_global_e);
-            // Transform to local: u_local = T · u_global
-            let mut u_local = [0.0f64; 12];
-            for i in 0..12 {
-                for j in 0..12 {
-                    u_local[i] += T[i][j] * u_global_e[j];
-                }
+        for member_idx in 0..self.model.members.len() {
+            let mut f_eq = [0.0f64; 12];
+            match equiv {
+                EquivSource::None => {}
+                EquivSource::Stored => f_eq = self.member_equiv_loads[member_idx],
+                EquivSource::One(mi, f) if mi == member_idx => f_eq = *f,
+                EquivSource::One(..) => {}
             }
-
-            // Local end forces: f_local = K_local · u_local − f_eq_local
-            // The equivalent load correction accounts for distributed member
-            // loads. Without member loads f_eq_local = 0 and this reduces to
-            // the Phase 134 formula.  A released rotation transmits no
-            // moment, so its end force is zeroed (mask).
-            let mut f_local = [0.0f64; 12];
-            for i in 0..12 {
-                for j in 0..12 {
-                    f_local[i] += k_local[i][j] * u_local[j];
-                }
-                match equiv {
-                    EquivSource::None => {}
-                    EquivSource::Stored => f_local[i] -= self.member_equiv_loads[member_idx][i],
-                    EquivSource::One(mi, f) if mi == member_idx => f_local[i] -= f[i],
-                    EquivSource::One(..) => {}
-                }
-            }
-            f_local = m.mask_released_end_forces(f_local);
-
-            member_end_forces.push(f_local);
+            member_end_forces.push(self.member_end_force(member_idx, &u_global, &f_eq)?);
         }
 
         // Constrained DOFs as (node_idx, dof)
@@ -2943,6 +2997,18 @@ impl FrameSolver3D {
             solid_results,
             applied_resultant,
         })
+    }
+
+    /// Unreduced stiffness (node frames), for TH2a damping-force
+    /// recovery `β·K·v` at support DOFs.
+    pub(crate) fn k_original(&self) -> &SparseMatrix {
+        &self.k_original
+    }
+
+    /// Rotate a node-frame vector to global axes (TH2a link-force
+    /// recovery reads global displacements).
+    pub(crate) fn rotate_to_global(&self, v: &mut [f64]) {
+        self.model.node_frame_to_global(v);
     }
 
     /// Borrow the underlying model.

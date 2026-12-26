@@ -759,8 +759,8 @@ pub const TABS: &[NxTab] = &[
                             part("Dynamic Nodal Loads", C::AnalysisRound(An::DynamicNodalLoads), 9, "TH1a: node + 6-component global amplitude × factor × dimensionless time function, several loads on different functions superpose (direct/modal/nonlinear, slave force via C^T); harmonic amplitude entry; no arrival-time/phase fields, Civil NX native layout unverified, plate/solid-node loads unvalidated (partial)"),
                             part("Time Varying Static Loads", C::AnalysisRound(An::TimeHistory), 9, "TH1b: whole static load case × factor × dimensionless time function through the multi-pattern channel (direct/modal/nonlinear, superposes with ground + dynamic nodal loads); function = total load history from zero initial state, sudden-application warning; pattern includes nodal + member equivalent nodal + plate/solid surface loads and case self weight when on, specified displacements excluded with warning; Civil NX native layout unverified (partial)"),
                             todo("Multiple Support Excitation", 6).note("deferred (TH1 decision 2026-12-26): no support-excitation solver entry (pseudo-static decomposition / large-mass method is a separate round); placeholder kept so the ribbon shape matches Civil NX"),
-                            part("Define Result Functions", C::AnalysisRound(An::ResultFunctions), 9, "TH1b: named displacement/velocity/acceleration (relative/absolute)/base-shear channels of the last time-history run with peak value/time, curve and CSV; internal-force and reaction histories are not stored so those channels do not exist; Civil NX native layout unverified (partial)"),
-                            part("Define Concurrent Result Groups", C::AnalysisRound(An::ResultFunctions), 9, "TH1b: members read at the governing result function's peak instant (same instant, never spliced peaks) with own peaks alongside, CSV included; displacement-class channels only; distinct from the moving-load concurrent reaction/joint-force groups (partial)"),
+                            part("Define Result Functions", C::AnalysisRound(An::ResultFunctions), 9, "TH1b+TH2a: named displacement/velocity/acceleration/base-shear channels plus run-time-recorded member-force (local N/Vy/Vz/T/My/Mz i/j), reaction (global, dynamic-equilibrium) and general-link-force channels with peak value/time, curve and CSV; force channels defined/re-pointed after a run need a rerun, cap GUI-editable default 200; Civil NX native layout unverified (partial)"),
+                            part("Define Concurrent Result Groups", C::AnalysisRound(An::ResultFunctions), 9, "TH1b+TH2a: members (displacement and force channels mixed) read at the governing result function's peak instant (same instant, never spliced peaks, per-row units) with own peaks alongside, CSV included; distinct from the moving-load concurrent reaction/joint-force groups (partial)"),
                             todo("Train Load Generator", 6).note("pending railway boundary confirmation by yan (TH1 decision 2026-12-26, railway cluster deferred 2026-12-21); not implemented, placeholder kept so the ribbon shape matches Civil NX"),
                         ],
                     ),
@@ -1063,16 +1063,16 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Time History Analysis Result Tables",
                         &[
-                            part("Time History Result Tables", C::AnalysisRound(An::TimeHistory), 9, "CSV export of disp/vel/accel histories + base shear; no concurrent / beam force tables (partial)").sub(&["Displ/Vel/Accel Result Table", "Displ./Vel./Accel.(Concurrent) Result Table", "Beam Force Result Table", "Truss Force Result Table", "General Link Result Table"]),
+                            part("Time History Result Tables", C::AnalysisRound(An::TimeHistory), 9, "CSV export of disp/vel/accel histories + base shear; TH2a result-function CSV carries member/truss/general-link force peaks, concurrent rows and wide series for recorded channels; no dedicated TH table window yet (partial)").sub(&["Displ/Vel/Accel Result Table", "Displ./Vel./Accel.(Concurrent) Result Table", "Beam Force Result Table", "Truss Force Result Table", "General Link Result Table"]),
                         ],
                     ),
                     panel(
                         "Time History Results",
                         &[
                             part("Displ./Velo./Accel.", C::AnalysisRound(An::TimeHistory), 9, "output-node histories in the Time History dialog plot + CSV (partial)"),
-                            todo("Force (Beam/Truss/General Link)", 6),
+                            part("Force (Beam/Truss/General Link)", C::AnalysisRound(An::ResultFunctions), 6, "TH2a: member end-force (beam/truss, local N/Vy/Vz/T/My/Mz at i/j), support-reaction (global dynamic-equilibrium, reconciles with base shear) and general-link spring-force time histories recorded at run time for result-function channels defined before the run (direct/modal/nonlinear true hinge/fibre state; time-varying-static fixed-end terms carried; cap GUI-editable default 200, over-cap refused); plate/solid force histories, rigid-link constraint force and nonlinear general-link channels unavailable/partial; Civil NX native fields unverified"),
                             todo("Force Diagram (Beam/Truss/General Link)", 6),
-                            part("Time History Text", C::X2(X2::TimeHistoryText), 6, "X2: peaks with times and base shear for the current linear / nonlinear run, hidden when outdated; no member-force histories (partial)"),
+                            part("Time History Text", C::X2(X2::TimeHistoryText), 6, "X2: peaks with times and base shear for the current linear / nonlinear run, hidden when outdated; TH2a member-force histories live in Define Result Functions / Force, not in this text (partial)"),
                         ],
                     ),
                     panel(

@@ -36,6 +36,23 @@ impl EditModel {
         self.validate_boundary(&data)?;
         if data != self.boundary {
             self.boundary = data;
+            // TH2a: general-link force channels naming a deleted
+            // link cascade away in the same edit (never dangle).
+            let gl_ids: Vec<u32> = self.boundary.general_links.iter().map(|l| l.id).collect();
+            let dangling: Vec<u32> = self
+                .loads
+                .dynamic
+                .result_functions
+                .iter()
+                .filter(|f| {
+                    f.channel == crate::dynamic_loads::ResultChannel::GeneralLinkForce
+                        && !gl_ids.contains(&f.member)
+                })
+                .map(|f| f.member)
+                .collect();
+            for id in dangling {
+                self.loads.dynamic.remove_general_link(id);
+            }
             self.bump_revision();
         }
         Ok(())

@@ -1239,6 +1239,7 @@ pub fn run_nonlinear_th(
     gamma: f64,
     beta: f64,
     zeta: f64,
+    force_channels: Vec<structural_analysis::ForceChannelSpec>,
 ) -> Result<NonlinearThOutput, String> {
     let s = model.loads().nonlinear.clone();
     let built = build_nonlinear(model, &s)?;
@@ -1259,6 +1260,7 @@ pub fn run_nonlinear_th(
             tolerance: s.tolerance,
             max_substep_depth: s.th_substep_depth.min(10) as usize,
             max_history_points: s.th_history_max_points.min(200_000) as usize,
+            force_channels,
             ..Default::default()
         },
     )

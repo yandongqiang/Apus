@@ -21,7 +21,7 @@ use apus::analysis_round::{
 use apus::app_state::AppMessage;
 use apus::dynamic_loads::{
     ConcurrentResultGroup, DynamicLoadData, DynamicNodalLoad, OutsideInterval, ResultChannel,
-    ResultFunction, TimeFunction, TimeFunctionUnit, TimeVaryingStaticLoad, dir_label,
+    ResultFunction, TimeFunction, TimeFunctionUnit, TimeVaryingStaticLoad,
     evaluate_concurrent_groups, evaluate_result_functions, parse_points_text, points_text,
     result_functions_csv,
 };
@@ -850,6 +850,7 @@ fn compute_spectrum_cache(
                 accel: &result.accel,
                 ground_accel: &result.ground_accel,
                 base_shear: &result.base_shear,
+                force_channels: &result.force_channels,
             },
             *node,
             *dir,
@@ -864,6 +865,7 @@ fn compute_spectrum_cache(
                     accel: &r.accel,
                     ground_accel: &r.ground_accel,
                     base_shear: &r.base_shear,
+                    force_channels: &r.force_channels,
                 },
                 *node,
                 *dir,
@@ -1315,6 +1317,7 @@ fn th_histories(output: &AnalysisRoundOutput) -> (Option<apus::signal::ThHistori
                 accel: &result.accel,
                 ground_accel: &result.ground_accel,
                 base_shear: &result.base_shear,
+                force_channels: &result.force_channels,
             }),
             result.summary.clone(),
         ),
@@ -1328,6 +1331,7 @@ fn th_histories(output: &AnalysisRoundOutput) -> (Option<apus::signal::ThHistori
                     accel: &r.accel,
                     ground_accel: &r.ground_accel,
                     base_shear: &r.base_shear,
+                    force_channels: &r.force_channels,
                 }),
                 output.warnings.first().cloned().unwrap_or_default(),
             )
@@ -1454,6 +1458,8 @@ fn result_functions_ui(
     lw: f32,
     d: &mut AnalysisDraft,
     node_ids: &[u32],
+    member_ids: &[u32],
+    gl_ids: &[u32],
     output: &Option<AnalysisRoundOutput>,
 ) {
     theme::section_anchor(
@@ -1462,8 +1468,8 @@ fn result_functions_ui(
         &["analysis.result_functions"],
     );
     ui.label(theme::small(trf!(
-        "Named result functions read displacement / velocity / acceleration (relative or absolute) / base-shear histories of the last time-history run. Internal-force and reaction histories are not stored, so those channels do not exist (partial). Rotational absolute acceleration equals relative (ground rotation is not stored). Concurrent groups read every member at the governing function's peak instant — one instant, never spliced peaks; distinct from the moving-load concurrent groups. Editing definitions and Apply bumps the model revision and invalidates the old result — run again after applying.",
-        "命名结果函数读取最近一次时程运行的位移/速度/加速度（相对或绝对）/基底剪力历程。内力与反力时程未存储，故无此类通道（partial）。转动绝对加速度等于相对加速度（地面转动未存储）。并发组在主控函数峰值时刻读取全部成员——同一瞬时，绝不拼接各自峰值；与移动荷载并发组不同域。编辑定义并“应用设置”会 bump 模型 revision 并使旧结果失效——应用后请重新运行。"
+        "Named result functions read displacement / velocity / acceleration (relative or absolute) / base-shear histories of the last time-history run. Force channels (member local N/Vy/Vz/T/My/Mz at the i/j end, reaction global Fx..Mz with the dynamic-equilibrium definition R = K*u + C*v + M*a_abs - f_ext reconciling with base shear, general-link local force) are recorded at run time for channels defined before the run only (cap in the Time History settings, default 200; over-cap runs are refused) — a force channel defined or re-pointed after a run shows a rerun hint, never an on-demand recovery. Plate/solid internal-force histories are not recorded (partial); rigid general-link and nonlinear general-link channels are explicitly unavailable. Rotational absolute acceleration equals relative (ground rotation is not stored). Concurrent groups read every member at the governing function's peak instant — one instant, never spliced peaks; distinct from the moving-load concurrent groups. Editing definitions and Apply bumps the model revision and invalidates the old result — run again after applying.",
+        "命名结果函数读取最近一次时程运行的位移/速度/加速度（相对或绝对）/基底剪力历程。内力通道（构件局部 N/Vy/Vz/T/My/Mz 于 i/j 端；反力为整体坐标 Fx..Mz，动力平衡口径 R = K*u + C*v + M*a_abs - f_ext，可与基底剪力对账；一般连接为连接局部力）仅对运行前已定义的通道在运行期记录（上限见时程设置，默认 200，超限拒绝运行）——运行后新增/改指的内力通道会提示重跑，绝不现算冒充。板/实体内力时程未记录（partial）；刚性一般连接与非线性一般连接通道显式不可用。转动绝对加速度等于相对加速度（地面转动未存储）。并发组在主控函数峰值时刻读取全部成员——同一瞬时，绝不拼接各自峰值；与移动荷载并发组不同域。编辑定义并“应用设置”会 bump 模型 revision 并使旧结果失效——应用后请重新运行。"
     )));
     // Definition list.
     let mut delete_rf: Option<u32> = None;
@@ -1479,30 +1485,82 @@ fn result_functions_ui(
                             if ui
                                 .selectable_value(&mut f.channel, ch, trs(ch.label()))
                                 .changed()
-                                && ch == ResultChannel::BaseShear
                             {
-                                f.node = 0;
-                                if f.dir > 2 {
-                                    f.dir = 0;
+                                match ch {
+                                    ResultChannel::BaseShear => {
+                                        f.node = 0;
+                                        f.member = 0;
+                                        if f.dir > 2 {
+                                            f.dir = 0;
+                                        }
+                                    }
+                                    ResultChannel::MemberForce => {
+                                        f.node = 0;
+                                        if !member_ids.contains(&f.member) {
+                                            f.member = member_ids.first().copied().unwrap_or(0);
+                                        }
+                                    }
+                                    ResultChannel::GeneralLinkForce => {
+                                        f.node = 0;
+                                        if !gl_ids.contains(&f.member) {
+                                            f.member = gl_ids.first().copied().unwrap_or(0);
+                                        }
+                                    }
+                                    ResultChannel::Reaction => {
+                                        f.member = 0;
+                                        if !node_ids.contains(&f.node) {
+                                            f.node = node_ids.first().copied().unwrap_or(0);
+                                        }
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
                     });
-                if f.channel != ResultChannel::BaseShear {
-                    ui.label(trf!("Node", "节点"));
-                    ui.add(egui::DragValue::new(&mut f.node).range(0..=1_000_000));
-                    if !node_ids.contains(&f.node) {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            trf!("node does not exist", "节点不存在"),
-                        );
+                match f.channel {
+                    ResultChannel::MemberForce => {
+                        ui.label(trf!("Element", "单元"));
+                        ui.add(egui::DragValue::new(&mut f.member).range(0..=1_000_000));
+                        if !member_ids.contains(&f.member) {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                trf!("element does not exist", "单元不存在"),
+                            );
+                        }
+                        egui::ComboBox::from_id_salt(("rf_end", f.id))
+                            .selected_text(if f.end == 0 { "i" } else { "j" })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut f.end, 0u8, "i");
+                                ui.selectable_value(&mut f.end, 1u8, "j");
+                            });
+                    }
+                    ResultChannel::GeneralLinkForce => {
+                        ui.label(trf!("General link", "一般连接"));
+                        ui.add(egui::DragValue::new(&mut f.member).range(0..=1_000_000));
+                        if !gl_ids.contains(&f.member) {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                trf!("general link does not exist", "一般连接不存在"),
+                            );
+                        }
+                    }
+                    ResultChannel::BaseShear => {}
+                    _ => {
+                        ui.label(trf!("Node", "节点"));
+                        ui.add(egui::DragValue::new(&mut f.node).range(0..=1_000_000));
+                        if !node_ids.contains(&f.node) {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                trf!("node does not exist", "节点不存在"),
+                            );
+                        }
                     }
                 }
                 egui::ComboBox::from_id_salt(("rf_dir", f.id))
-                    .selected_text(dir_label(f.dir))
+                    .selected_text(f.channel.comp_label(f.dir))
                     .show_ui(ui, |ui| {
                         for dir in 0..=f.channel.max_dir() {
-                            ui.selectable_value(&mut f.dir, dir, dir_label(dir));
+                            ui.selectable_value(&mut f.dir, dir, f.channel.comp_label(dir));
                         }
                     });
                 if ui.button(trf!("Delete", "删除")).clicked() {
@@ -1544,6 +1602,8 @@ fn result_functions_ui(
             channel: ResultChannel::Disp,
             node: node_ids.first().copied().unwrap_or(0),
             dir: 0,
+            member: 0,
+            end: 0,
         });
         d.rf_sel = id;
         d.error = None;
@@ -1655,15 +1715,21 @@ fn result_functions_ui(
                 )));
             }
             for v in &values {
+                if let Some(note) = &v.unavailable {
+                    ui.colored_label(ui.visuals().warn_fg_color, note);
+                    continue;
+                }
                 ui.label(theme::small(trf!(
-                    "{}: {} node {} {} peak {:.6e} {} at t = {:.3} s (min {:.6e}, max {:.6e})",
-                    "{}：{} 节点 {} {} 峰值 {:.6e} {}（t = {:.3} s；最小 {:.6e}，最大 {:.6e}）",
+                    "{}: {} node {} member/link {} end {} {} peak {:.6e} {} at t = {:.3} s (min {:.6e}, max {:.6e})",
+                    "{}：{} 节点 {} 单元/连接 {} 端 {} {} 峰值 {:.6e} {}（t = {:.3} s；最小 {:.6e}，最大 {:.6e}）",
                     v.name,
                     v.channel.token(),
                     v.node,
-                    dir_label(v.dir),
+                    v.member,
+                    v.end,
+                    v.channel.comp_label(v.dir),
                     v.peak,
-                    v.channel.unit(),
+                    v.channel.unit_for_dir(v.dir),
                     v.peak_time,
                     v.min,
                     v.max
@@ -1682,12 +1748,16 @@ fn result_functions_ui(
                         r.peak_time
                     ));
                 }
+                if let Some(note) = &r.unavailable {
+                    ui.colored_label(ui.visuals().warn_fg_color, note);
+                    continue;
+                }
                 ui.label(theme::small(trf!(
                     "  {}: concurrent {:.6e} {} (own peak {:.6e} at t = {:.3} s)",
                     "  {}：并发值 {:.6e} {}（自身峰值 {:.6e}，t = {:.3} s）",
                     r.member_name,
                     r.concurrent,
-                    r.channel.unit(),
+                    r.channel.unit_for_dir(r.dir),
                     r.own_peak,
                     r.own_peak_time
                 )));
@@ -1791,6 +1861,20 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             .unwrap_or_default()
     } else {
         Vec::new()
+    };
+    let (member_ids, gl_ids): (Vec<u32>, Vec<u32>) = if d.tool == AnalysisTool::ResultFunctions {
+        app.project
+            .model
+            .as_ref()
+            .map(|m| {
+                (
+                    m.members().iter().map(|x| x.id.0).collect(),
+                    m.boundary().general_links.iter().map(|l| l.id).collect(),
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        (Vec::new(), Vec::new())
     };
     let mass_summary = if d.tool == AnalysisTool::TimeHistory {
         app.project
@@ -2076,6 +2160,35 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             );
                             if ui.button(trf!("Reset", "重置")).clicked() {
                                 s.min_mass_warn_kg = 1.0;
+                            }
+                        },
+                    );
+                    theme::form_row(
+                        ui,
+                        lw,
+                        trf!("Force-channel cap (recorded at run)", "内力通道上限（运行期记录）"),
+                        |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut s.force_channel_cap)
+                                    .range(0..=100_000),
+                            );
+                            if ui.button(trf!("Reset", "重置")).clicked() {
+                                s.force_channel_cap = 200;
+                            }
+                        },
+                    );
+                    theme::form_row(
+                        ui,
+                        lw,
+                        trf!("Force-channel memory warning (MiB, 0 = off)", "内力通道内存警告（MiB，0 = 关）"),
+                        |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut s.force_channel_mem_warn_mb)
+                                    .range(0.0..=1.0e6)
+                                    .speed(1.0),
+                            );
+                            if ui.button(trf!("Reset", "重置")).clicked() {
+                                s.force_channel_mem_warn_mb = 64.0;
                             }
                         },
                     );
@@ -3152,7 +3265,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     dynamic_loads_ui(ui, lw, &mut d, &node_ids);
                 }
                 AnalysisTool::ResultFunctions => {
-                    result_functions_ui(ui, lw, &mut d, &node_ids, &output);
+                    result_functions_ui(ui, lw, &mut d, &node_ids, &member_ids, &gl_ids, &output);
                 }
                 AnalysisTool::VehicleLibrary => {
                     ui.label(theme::small(tr(
@@ -3647,7 +3760,7 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
         }
         return;
     }
-    if scenario.starts_with("th1b") {
+    if scenario.starts_with("th1b") || scenario.starts_with("th2a") {
         // TH1b screenshots: portal with a seeded time varying
         // static load + result functions; the result-functions
         // shot pre-runs the time history so peaks/concurrent
@@ -3660,9 +3773,21 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
             .and_then(|m| m.load_cases().first().map(|c| c.id.0))
             .unwrap_or(0);
         let tool = match scenario.as_str() {
-            "th1b_rf" => AnalysisTool::ResultFunctions,
+            "th1b_rf" | "th2a_rf" => AnalysisTool::ResultFunctions,
             _ => AnalysisTool::TimeHistory,
         };
+        let first_member = app
+            .project
+            .model
+            .as_ref()
+            .and_then(|m| m.members().first().map(|x| x.id.0))
+            .unwrap_or(0);
+        let first_node = app
+            .project
+            .model
+            .as_ref()
+            .and_then(|m| m.nodes().first().map(|x| x.id.0))
+            .unwrap_or(0);
         app.open_analysis_tool(tool);
         app.analysis_round.pin_right = true;
         if let Some(d) = app.analysis_round.draft.as_mut() {
@@ -3690,6 +3815,8 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
                     channel: ResultChannel::Disp,
                     node: 2,
                     dir: 0,
+                    member: 0,
+                    end: 0,
                 },
                 ResultFunction {
                     id: 2,
@@ -3697,14 +3824,35 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
                     channel: ResultChannel::BaseShear,
                     node: 0,
                     dir: 0,
+                    member: 0,
+                    end: 0,
+                },
+                // TH2a force channels (recorded at run time).
+                ResultFunction {
+                    id: 3,
+                    name: "MzCol".into(),
+                    channel: ResultChannel::MemberForce,
+                    node: 0,
+                    dir: 5,
+                    member: first_member,
+                    end: 1,
+                },
+                ResultFunction {
+                    id: 4,
+                    name: "RxBase".into(),
+                    channel: ResultChannel::Reaction,
+                    node: first_node,
+                    dir: 0,
+                    member: 0,
+                    end: 0,
                 },
             ];
-            d.dynamic.next_result_function_id = 3;
+            d.dynamic.next_result_function_id = 5;
             d.dynamic.concurrent_groups = vec![ConcurrentResultGroup {
                 id: 1,
                 name: "G1".into(),
                 governing: 1,
-                members: vec![1, 2],
+                members: vec![1, 2, 3, 4],
             }];
             d.dynamic.next_concurrent_group_id = 2;
             d.rf_sel = 1;
@@ -3714,7 +3862,7 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
             d.data.th.duration = 2.0;
             d.data.th.dt = 0.01;
         }
-        if scenario == "th1b_rf"
+        if matches!(scenario.as_str(), "th1b_rf" | "th2a_rf")
             && let Some(model) = app.project.model.clone()
         {
             let mut m = model;

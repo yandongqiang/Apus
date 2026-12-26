@@ -2697,12 +2697,16 @@ pub enum AiCommand {
         #[serde(default)]
         delete: Option<bool>,
     },
-    /// TH1b result function (preview-confirm): named
-    /// displacement-class channel of the last time-history run.
-    /// `channel`: disp|vel|accel_rel|accel_abs|base_shear;
-    /// `dir`: dx|dy|dz|rx|ry|rz (base_shear: dx|dy|dz, node
-    /// ignored).  Define/update by name; delete rejected while a
-    /// concurrent group references it.
+    /// TH1b/TH2a result function (preview-confirm): named channel
+    /// of the last time-history run.  `channel`:
+    /// disp|vel|accel_rel|accel_abs|base_shear|member_force|
+    /// reaction|general_link_force (force channels are recorded
+    /// at run time for channels defined before the run);
+    /// `dir`: dx|dy|dz|rx|ry|rz, or n|vy|vz|t|my|mz for
+    /// member_force, fx|fy|fz|mx|my|mz for reaction/link;
+    /// `member`: element id (member_force) or general-link id;
+    /// `end`: i|j.  Define/update by name; delete rejected while
+    /// a concurrent group references it.
     ResultFunction {
         name: String,
         #[serde(default)]
@@ -2711,6 +2715,10 @@ pub enum AiCommand {
         node: Option<NodeRef>,
         #[serde(default)]
         dir: Option<String>,
+        #[serde(default)]
+        member: Option<u32>,
+        #[serde(default)]
+        end: Option<String>,
         #[serde(default)]
         delete: Option<bool>,
     },
@@ -3168,7 +3176,9 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         "time_varying_static_load" => &[
             "op", "id", "case_id", "case", "function", "factor", "enabled", "delete",
         ],
-        "result_function" => &["op", "name", "channel", "node", "dir", "delete"],
+        "result_function" => &[
+            "op", "name", "channel", "node", "dir", "member", "end", "delete",
+        ],
         "concurrent_result_group" => &["op", "name", "governing", "members", "delete"],
         _ => return None,
     })
@@ -4348,29 +4358,63 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
             channel,
             node,
             dir,
+            member,
+            end,
             delete,
         } => {
             check_group_name(name)?;
             if let Some(c) = channel
                 && !matches!(
                     c.as_str(),
-                    "disp" | "vel" | "accel_rel" | "accel_abs" | "base_shear"
+                    "disp"
+                        | "vel"
+                        | "accel_rel"
+                        | "accel_abs"
+                        | "base_shear"
+                        | "member_force"
+                        | "reaction"
+                        | "general_link_force"
                 )
             {
                 return Err(trf!(
-                    "unknown result_function channel \"{c}\" (disp/vel/accel_rel/accel_abs/base_shear; internal-force histories are not stored)",
-                    "未知 result_function channel“{c}”（disp/vel/accel_rel/accel_abs/base_shear；内力时程未存储）"
+                    "unknown result_function channel \"{c}\" (disp/vel/accel_rel/accel_abs/base_shear/member_force/reaction/general_link_force)",
+                    "未知 result_function channel“{c}”（disp/vel/accel_rel/accel_abs/base_shear/member_force/reaction/general_link_force）"
                 ));
             }
             if let Some(d) = dir
-                && !matches!(d.as_str(), "dx" | "dy" | "dz" | "rx" | "ry" | "rz")
+                && !matches!(
+                    d.as_str(),
+                    "dx" | "dy"
+                        | "dz"
+                        | "rx"
+                        | "ry"
+                        | "rz"
+                        | "n"
+                        | "vy"
+                        | "vz"
+                        | "t"
+                        | "my"
+                        | "mz"
+                        | "fx"
+                        | "fy"
+                        | "fz"
+                        | "mx"
+                )
             {
                 return Err(trf!(
-                    "unknown result_function dir \"{d}\" (dx/dy/dz/rx/ry/rz)",
-                    "未知 result_function dir“{d}”（dx/dy/dz/rx/ry/rz）"
+                    "unknown result_function dir \"{d}\" (dx/dy/dz/rx/ry/rz or n/vy/vz/t/my/mz or fx/fy/fz/mx/my/mz)",
+                    "未知 result_function dir“{d}”（dx/dy/dz/rx/ry/rz 或 n/vy/vz/t/my/mz 或 fx/fy/fz/mx/my/mz）"
                 ));
             }
-            let _ = (node, delete);
+            if let Some(e) = end
+                && !matches!(e.as_str(), "i" | "j")
+            {
+                return Err(trf!(
+                    "unknown result_function end \"{e}\" (i/j)",
+                    "未知 result_function end“{e}”（i/j）"
+                ));
+            }
+            let _ = (node, member, delete);
             Ok(())
         }
         AiCommand::ConcurrentResultGroup {
@@ -7353,9 +7397,11 @@ pub fn apply_batch_with_mesh(
                 channel,
                 node,
                 dir,
+                member,
+                end,
                 delete,
             } => {
-                use crate::dynamic_loads::{ResultChannel, ResultFunction, dir_label};
+                use crate::dynamic_loads::{ResultChannel, ResultFunction};
                 let name = name.trim().to_string();
                 if *delete == Some(true) {
                     let fid = m
@@ -7392,28 +7438,46 @@ pub fn apply_batch_with_mesh(
                         "accel_rel" => ResultChannel::AccelRel,
                         "accel_abs" => ResultChannel::AccelAbs,
                         "base_shear" => ResultChannel::BaseShear,
+                        "member_force" => ResultChannel::MemberForce,
+                        "reaction" => ResultChannel::Reaction,
+                        "general_link_force" => ResultChannel::GeneralLinkForce,
                         _ => ResultChannel::Disp,
                     });
                     let dir_v = dir.as_deref().map(|d| match d {
-                        "dy" => 1,
-                        "dz" => 2,
-                        "rx" => 3,
-                        "ry" => 4,
-                        "rz" => 5,
+                        "dy" | "vy" | "fy" => 1,
+                        "dz" | "vz" | "fz" => 2,
+                        "rx" | "t" | "mx" => 3,
+                        "ry" | "my" => 4,
+                        "rz" | "mz" => 5,
                         _ => 0,
                     });
+                    let end_v = end.as_deref().map(|e| if e == "j" { 1u8 } else { 0u8 });
                     let node_id = match node {
                         Some(n) => Some(resolve_node(&m, &node_refs, n).map_err(step)?.0),
                         None => None,
                     };
                     let existing = m.loads().dynamic.result_function_by_name(&name).cloned();
-                    if existing.is_none()
-                        && channel_v != Some(ResultChannel::BaseShear)
-                        && node_id.is_none()
-                    {
-                        return Err(step(
-                            tr("result_function needs node (except base_shear)").to_string(),
-                        ));
+                    if existing.is_none() {
+                        match channel_v {
+                            Some(ResultChannel::MemberForce)
+                            | Some(ResultChannel::GeneralLinkForce) => {
+                                if member.is_none() {
+                                    return Err(step(tr(
+                                        "result_function member_force/general_link_force needs member (element / general-link id)",
+                                    )
+                                    .to_string()));
+                                }
+                            }
+                            Some(ResultChannel::BaseShear) => {}
+                            _ => {
+                                if node_id.is_none() {
+                                    return Err(step(tr(
+                                        "result_function needs node (except base_shear/member_force/general_link_force)",
+                                    )
+                                    .to_string()));
+                                }
+                            }
+                        }
                     }
                     let mut created = false;
                     m.edit_loads(|l| {
@@ -7426,17 +7490,33 @@ pub fn apply_batch_with_mesh(
                             Some(f) => {
                                 if let Some(c) = channel_v {
                                     f.channel = c;
-                                    if c == ResultChannel::BaseShear {
+                                    if matches!(
+                                        c,
+                                        ResultChannel::BaseShear
+                                            | ResultChannel::MemberForce
+                                            | ResultChannel::GeneralLinkForce
+                                    ) {
                                         f.node = 0;
                                     }
                                 }
                                 if let Some(n) = node_id
-                                    && f.channel != ResultChannel::BaseShear
+                                    && !matches!(
+                                        f.channel,
+                                        ResultChannel::BaseShear
+                                            | ResultChannel::MemberForce
+                                            | ResultChannel::GeneralLinkForce
+                                    )
                                 {
                                     f.node = n;
                                 }
                                 if let Some(d) = dir_v {
                                     f.dir = d;
+                                }
+                                if let Some(mb) = member {
+                                    f.member = *mb;
+                                }
+                                if let Some(e) = end_v {
+                                    f.end = e;
                                 }
                             }
                             None => {
@@ -7447,12 +7527,19 @@ pub fn apply_batch_with_mesh(
                                     id,
                                     name: name.clone(),
                                     channel: ch,
-                                    node: if ch == ResultChannel::BaseShear {
+                                    node: if matches!(
+                                        ch,
+                                        ResultChannel::BaseShear
+                                            | ResultChannel::MemberForce
+                                            | ResultChannel::GeneralLinkForce
+                                    ) {
                                         0
                                     } else {
                                         node_id.unwrap_or(0)
                                     },
                                     dir: dir_v.unwrap_or(0),
+                                    member: member.unwrap_or(0),
+                                    end: end_v.unwrap_or(0),
                                 });
                             }
                         }
@@ -7464,14 +7551,16 @@ pub fn apply_batch_with_mesh(
                         .result_function_by_name(&name)
                         .expect("just written");
                     lines.push(trf!(
-                        "Result function {} '{}': {} node {} {} ({}){}",
-                        "结果函数 {}“{}”：{} 节点 {} {}（{}）{}",
+                        "Result function {} '{}': {} node {} member/link {} end {} {} ({}){}",
+                        "结果函数 {}“{}”：{} 节点 {} 单元/连接 {} 端 {} {}（{}）{}",
                         f.id,
                         name,
                         f.channel.token(),
                         f.node,
-                        dir_label(f.dir),
-                        f.channel.unit(),
+                        f.member,
+                        f.end,
+                        f.channel.comp_label(f.dir),
+                        f.channel.unit_for_dir(f.dir),
                         if created {
                             trf!(" — created", "——新建")
                         } else {
@@ -10692,7 +10781,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - time_function {{name, unit?: \"dimensionless\" (default, load scale) | \"g\" | \"mps2\" (ground acceleration), outside?: \"zero\" (default) | \"hold\", points: [[t, value], ...] strictly increasing t, delete?: true}} (define/update by name; delete rejected while referenced; preview-confirm)\n\
 - dynamic_nodal_load {{node, function: time-function name, factor?, fx?, fy?, fz? (kN), mx?, my?, mz? (kN·m, global axes), enabled?, id?: existing load id to update, delete?: true with id}} (amplitude × factor × dimensionless function; several loads on different functions superpose with ground excitation; preview-confirm)\n\
 - time_varying_static_load {{case_id? or case?: load-case name, function: time-function name, factor?, enabled?, id?: existing load id to update, delete?: true with id}} (whole static case x factor x dimensionless function; function = total load history from zero initial state, not an increment on a balanced state; superposes with ground/dynamic loads; preview-confirm)\n\
-- result_function {{name, channel?: \"disp\" (default)|\"vel\"|\"accel_rel\"|\"accel_abs\"|\"base_shear\", node? (not for base_shear), dir?: \"dx\" (default)|\"dy\"|\"dz\"|\"rx\"|\"ry\"|\"rz\", delete?: true}} (named displacement-class channel of the last time-history run; internal-force histories are not stored — partial; define/update by name, delete rejected while a concurrent group references it; preview-confirm)\n\
+- result_function {{name, channel?: \"disp\" (default)|\"vel\"|\"accel_rel\"|\"accel_abs\"|\"base_shear\"|\"member_force\"|\"reaction\"|\"general_link_force\", node? (not for base_shear/member_force/general_link_force), member? (element id for member_force, general-link id for general_link_force), end?: \"i\"(default)|\"j\", dir?: \"dx\" (default)|\"dy\"|\"dz\"|\"rx\"|\"ry\"|\"rz\" or member_force \"n\"|\"vy\"|\"vz\"|\"t\"|\"my\"|\"mz\", delete?: true}} (named channel of the last time-history run; force channels are recorded at run time only for channels defined before the run — define them, then run; partial; define/update by name, delete rejected while a concurrent group references it; preview-confirm)\n\
 - concurrent_result_group {{name, governing: result-function name, members: [result-function names incl. governing], delete?: true}} (members read at the governing peak instant, never spliced peaks; distinct from moving-load concurrent groups; preview-confirm)\n\
 - run_analysis {{kind?: \"static\" (default full analysis incl. modal/buckling/p_delta/stages when configured) | \"nonlinear\" | \"pushover\" (runs the saved Pushover settings in the background, uniform steps; read the capacity curve in Pushover Text) | \"time_history\" (runs the saved Time History settings: ground + dynamic nodal + time varying static loads; not in combinations or construction stages)}}\n\
 - query_results {{kind: \"displacements\"|\"reactions\"|\"forces\"|\"design_ratios\"|\"digest\", ids?, top_n?}} (digest = structured summary with NG list)\n\
@@ -12795,6 +12884,7 @@ mod tests {
     fn th1b_time_varying_result_function_group() {
         let model = fixture_model();
         let node = model.nodes()[0].id.0;
+        let member = model.members()[0].id.0;
         let case_name = model.load_cases()[0].name.clone();
         let batch = parse_batch_json(&format!(
             r#"{{"commands":[
@@ -12802,17 +12892,24 @@ mod tests {
                 {{"op":"time_varying_static_load","case":"{case_name}","function":"Ramp","factor":1.25}},
                 {{"op":"result_function","name":"Ux","channel":"disp","node":{node},"dir":"dx"}},
                 {{"op":"result_function","name":"BaseX","channel":"base_shear","dir":"dx"}},
-                {{"op":"concurrent_result_group","name":"G1","governing":"Ux","members":["Ux","BaseX"]}}
+                {{"op":"result_function","name":"MzCol","channel":"member_force","member":{member},"end":"j","dir":"mz"}},
+                {{"op":"result_function","name":"RxBase","channel":"reaction","node":{node},"dir":"fx"}},
+                {{"op":"concurrent_result_group","name":"G1","governing":"MzCol","members":["Ux","BaseX","MzCol","RxBase"]}}
             ]}}"#
         ))
         .unwrap();
         assert!(batch.has_mutations(), "preview-confirm path");
         let (m, outcome) = apply_batch(&model, &batch).unwrap();
-        assert_eq!(outcome.lines.len(), 5, "{:?}", outcome.lines);
+        assert_eq!(outcome.lines.len(), 7, "{:?}", outcome.lines);
         let dyn_data = &m.loads().dynamic;
         assert_eq!(dyn_data.time_varying.len(), 1);
         assert_eq!(dyn_data.time_varying[0].factor, 1.25);
-        assert_eq!(dyn_data.result_functions.len(), 2);
+        assert_eq!(dyn_data.result_functions.len(), 4);
+        // TH2a force channels carry member/end/dir.
+        let mf = dyn_data.result_function_by_name("MzCol").unwrap();
+        assert_eq!(mf.member, member);
+        assert_eq!(mf.end, 1);
+        assert_eq!(mf.dir, 5);
         assert_eq!(dyn_data.concurrent_groups.len(), 1);
         assert!(
             model.loads().dynamic.time_varying.is_empty(),
@@ -12846,6 +12943,10 @@ mod tests {
             r#"{"commands":[{"op":"time_function","name":"Ramp","delete":true}]}"#,
             r#"{"commands":[{"op":"time_varying_static_load","id":99,"factor":1}]}"#,
             r#"{"commands":[{"op":"result_function","name":"F","bogus":1}]}"#,
+            r#"{"commands":[{"op":"result_function","name":"F","channel":"member_force","dir":"mz"}]}"#,
+            &format!(
+                r#"{{"commands":[{{"op":"result_function","name":"F","channel":"member_force","member":{member},"end":"mid"}}]}}"#
+            ),
         ] {
             if let Ok(b) = parse_batch_json(bad) {
                 assert!(apply_batch(&m, &b).is_err(), "{bad}");
@@ -12865,7 +12966,8 @@ mod tests {
         .unwrap();
         let (m, _) = apply_batch(&m, &batch).unwrap();
         assert!(m.loads().dynamic.concurrent_groups.is_empty());
-        assert_eq!(m.loads().dynamic.result_functions.len(), 1);
+        // BaseX + TH2a MzCol/RxBase remain.
+        assert_eq!(m.loads().dynamic.result_functions.len(), 3);
         assert!(m.loads().dynamic.time_varying.is_empty());
         assert!(m.loads().dynamic.functions.is_empty());
         let p = system_prompt();

@@ -115,14 +115,45 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 /// series (one value per time step), so dynamic nodal loads with
 /// different time functions superpose exactly.  All series must have
 /// the same length (the caller samples every function on one grid).
+/// One nodal-force pattern of a [`ThExcitation`] (named fields so
+/// the TH2a equivalent-load decomposition and the TH2b harmonic
+/// phase cannot drift out of alignment as parallel vectors).
+#[derive(Debug, Clone, Default)]
+pub struct ThForcePattern {
+    /// Full 6-per-node load vector (node frames, N / N·m).
+    pub pattern: Vec<f64>,
+    /// Scale series, one value per time step.
+    pub scale: Vec<f64>,
+    /// TH2a: per-member local equivalent loads of `pattern`
+    /// (time-varying-static beam loads), aligned with the model
+    /// member order; empty = pure nodal pattern (no fixed-end
+    /// terms).  Member-force channels subtract
+    /// `member_equiv[mi] · scale[t]` so fixed-end moments are
+    /// truly recovered, never `k·u` only.
+    pub member_equiv: Vec<[f64; 12]>,
+    /// TH2b harmonic phase (degrees, dynamic nodal loads only;
+    /// ground reference phase 0).  Ignored by time-history runs.
+    pub phase_deg: f64,
+}
+
+impl ThForcePattern {
+    pub fn new(pattern: Vec<f64>, scale: Vec<f64>) -> Self {
+        Self {
+            pattern,
+            scale,
+            member_equiv: Vec::new(),
+            phase_deg: 0.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ThExcitation {
     /// Ground acceleration (m/s²) along global direction `dir`
     /// (normalised internally), one value per time step.
     pub ground: Option<([f64; 3], Vec<f64>)>,
-    /// Nodal force patterns (full 6-per-node vectors, N / N·m), each
-    /// with its own scale series (one value per time step).
-    pub forces: Vec<(Vec<f64>, Vec<f64>)>,
+    /// Nodal force patterns, each with its own scale series.
+    pub forces: Vec<ThForcePattern>,
 }
 
 impl ThExcitation {
@@ -138,7 +169,7 @@ impl ThExcitation {
     pub fn force(pattern: Vec<f64>, scale: Vec<f64>) -> Self {
         Self {
             ground: None,
-            forces: vec![(pattern, scale)],
+            forces: vec![ThForcePattern::new(pattern, scale)],
         }
     }
 
@@ -148,7 +179,7 @@ impl ThExcitation {
         let g = self.ground.as_ref().map_or(0, |(_, a)| a.len());
         self.forces
             .iter()
-            .map(|(_, s)| s.len())
+            .map(|f| f.scale.len())
             .max()
             .unwrap_or(0)
             .max(g)
@@ -181,7 +212,8 @@ impl ThExcitation {
                 ));
             }
         }
-        for (i, (pattern, scale)) in self.forces.iter().enumerate() {
+        for (i, fp) in self.forces.iter().enumerate() {
+            let (pattern, scale) = (&fp.pattern, &fp.scale);
             if scale.len() != n {
                 return Err(FemError::InvalidInput(format!(
                     "force pattern {} scale has {} samples, expected {n}",
@@ -235,6 +267,58 @@ pub struct TimeHistoryOptions {
     pub initial_disp: Vec<f64>,
     /// Initial velocity (full vector; empty = zero).
     pub initial_vel: Vec<f64>,
+    /// TH2a: internal-force / reaction / general-link channels to
+    /// record **at run time** (only these; a channel defined or
+    /// re-pointed after the run has no series and must rerun —
+    /// never recovered on demand from the displacement history).
+    pub force_channels: Vec<ForceChannelSpec>,
+}
+
+/// TH2a recorded-channel kind (indices are solver indices: member /
+/// node / elastic-link order of the frame model).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForceChannelKind {
+    /// Member end force, local axes, component 0..6 =
+    /// N/Vy/Vz/T/My/Mz at `end` 0 (i) / 1 (j), same sign
+    /// convention as static `member_end_forces` (truss axial
+    /// tension positive at the j end reading).
+    Member {
+        member: usize,
+        end: usize,
+        comp: usize,
+    },
+    /// Support reaction, global axes, component 0..6 =
+    /// Fx/Fy/Fz/Mx/My/Mz, dynamic-equilibrium definition
+    /// `R = K·u + C·v + M·a_abs − f_ext`.
+    Reaction { node: usize, comp: usize },
+    /// Elastic (general-link spring type) link force in link
+    /// local axes, component 0..6 = SDx..SRz directions,
+    /// `k · deformation` (force exerted by the link springs).
+    Link { link: usize, comp: usize },
+}
+
+/// One channel to record during a time-history run (TH2a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForceChannelSpec {
+    /// Caller id (result-function id in the model layer).
+    pub id: u32,
+    /// Opaque definition fingerprint from the caller; echoed into
+    /// the recorded channel so a definition edited after the run
+    /// is detected as not-recorded instead of silently reading
+    /// the old series.
+    pub key: String,
+    pub kind: ForceChannelKind,
+}
+
+/// One recorded force channel (TH2a).  `unavailable` is set (and
+/// `series` empty) when the channel cannot be truly recovered —
+/// explicit, never an elastic-recovery fake.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RecordedForceChannel {
+    pub id: u32,
+    pub key: String,
+    pub series: Vec<f64>,
+    pub unavailable: Option<String>,
 }
 
 impl Default for TimeHistoryOptions {
@@ -247,6 +331,7 @@ impl Default for TimeHistoryOptions {
             zeta: 0.05,
             initial_disp: Vec::new(),
             initial_vel: Vec::new(),
+            force_channels: Vec::new(),
         }
     }
 }
@@ -286,6 +371,10 @@ pub struct TimeHistoryResult {
     /// 7/12: function names, load count, method, damping, ground vs
     /// force caliber) for the CSV header; empty from the solver.
     pub summary: String,
+    /// TH2a force channels recorded during this run (only the
+    /// channels defined before the run; see
+    /// [`TimeHistoryOptions::force_channels`]).
+    pub force_channels: Vec<RecordedForceChannel>,
 }
 
 fn check_options(opts: &TimeHistoryOptions, n_steps: usize) -> Result<(), FemError> {
@@ -437,7 +526,8 @@ fn excitation_load(sys: &ReducedSystem, exc: &ThExcitation, step: usize) -> (Vec
             g[i] = r[i] * s;
         }
     }
-    for (pattern, scale) in &exc.forces {
+    for fp in &exc.forces {
+        let (pattern, scale) = (&fp.pattern, &fp.scale);
         let s = scale.get(step).copied().unwrap_or(0.0);
         if s == 0.0 {
             continue;
@@ -452,6 +542,18 @@ fn excitation_load(sys: &ReducedSystem, exc: &ThExcitation, step: usize) -> (Vec
     (f, g)
 }
 
+/// TH2a channel recorder context for [`finish_result`]: the
+/// solver (recovery), the excitation (f_ext(t) + equivalent-load
+/// decomposition at each sample) and the damping-force operator
+/// `C·v` (full node-frame vector from full + reduced velocity).
+struct ChannelRecorder<'a> {
+    solver: &'a FrameSolver3D,
+    exc: &'a ThExcitation,
+    specs: &'a [ForceChannelSpec],
+    damping_force: &'a dyn Fn(&[f64], &[f64]) -> Vec<f64>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn finish_result(
     sys: &ReducedSystem,
     dt: f64,
@@ -460,8 +562,57 @@ fn finish_result(
     accel_r: Vec<Vec<f64>>,
     _ground_r: &[Vec<f64>],
     ground_accel: Vec<[f64; 3]>,
+    recorder: Option<ChannelRecorder<'_>>,
 ) -> TimeHistoryResult {
     let mut out = TimeHistoryResult::default();
+    // TH2a: pre-classify channels; unrecoverable ones are explicit
+    // `unavailable`, never a fabricated series.
+    let mut wanted_members: Vec<usize> = Vec::new();
+    if let Some(rec) = &recorder {
+        for spec in rec.specs {
+            let unavailable = match spec.kind {
+                ForceChannelKind::Member { member, end, comp } => {
+                    if end > 1 || comp > 5 {
+                        Some(format!(
+                            "member channel end {end} / component {comp} out of range"
+                        ))
+                    } else if member >= rec.solver.model().n_members() {
+                        Some(format!("member index {member} does not exist in this run"))
+                    } else {
+                        if !wanted_members.contains(&member) {
+                            wanted_members.push(member);
+                        }
+                        None
+                    }
+                }
+                ForceChannelKind::Reaction { node, comp } => {
+                    if comp > 5 || node >= rec.solver.model().n_nodes() {
+                        Some(format!(
+                            "reaction channel node {node} / component {comp} out of range"
+                        ))
+                    } else {
+                        None
+                    }
+                }
+                ForceChannelKind::Link { link, comp } => {
+                    match rec.solver.model().links().get(link) {
+                        Some(super::Link3D::Elastic { .. }) if comp <= 5 => None,
+                        Some(super::Link3D::Rigid { .. }) => Some(
+                            "rigid general link: constraint force is not recovered as a channel (partial)"
+                                .to_string(),
+                        ),
+                        _ => Some(format!("link index {link} / component {comp} out of range")),
+                    }
+                }
+            };
+            out.force_channels.push(RecordedForceChannel {
+                id: spec.id,
+                key: spec.key.clone(),
+                series: Vec::new(),
+                unavailable,
+            });
+        }
+    }
     for (i, u) in disp_r.iter().enumerate() {
         out.times.push(i as f64 * dt);
         let full = sys.expand(u);
@@ -471,8 +622,9 @@ fn finish_result(
                 out.peak_time = i as f64 * dt;
             }
         }
-        out.disp.push(full);
-        out.vel.push(sys.expand(&vel_r[i]));
+        let vel_full = sys.expand(&vel_r[i]);
+        out.disp.push(full.clone());
+        out.vel.push(vel_full.clone());
         out.accel.push(sys.expand(&accel_r[i]));
         // Base shear r_dᵀ M a_abs, full vectors (B3b): slave
         // absolute acceleration = constrained relative part plus
@@ -492,6 +644,81 @@ fn finish_result(
             bs[d] = dot(&sys.influence[d], &ma);
         }
         out.base_shear.push(bs);
+        // TH2a runtime recording at this stored sample.
+        if let Some(rec) = &recorder {
+            if !rec.specs.is_empty() {
+                let n_dof = sys.n_dof;
+                let mut f_ext = vec![0.0; n_dof];
+                let n_members = rec.solver.model().n_members();
+                let mut equiv = vec![[0.0f64; 12]; n_members];
+                for fp in &rec.exc.forces {
+                    let sc = fp.scale.get(i).copied().unwrap_or(0.0);
+                    if sc == 0.0 {
+                        continue;
+                    }
+                    for (j, v) in fp.pattern.iter().enumerate().take(n_dof) {
+                        f_ext[j] += v * sc;
+                    }
+                    for (mi, fe) in fp.member_equiv.iter().enumerate().take(n_members) {
+                        for c in 0..12 {
+                            equiv[mi][c] += fe[c] * sc;
+                        }
+                    }
+                }
+                let cv = (rec.damping_force)(&vel_full, &vel_r[i]);
+                let dyn_vec: Vec<f64> = ma.iter().zip(&cv).map(|(a, c)| a + c).collect();
+                let recovered = rec.solver.recover_th_channels(
+                    &full,
+                    &f_ext,
+                    &equiv,
+                    &dyn_vec,
+                    &wanted_members,
+                );
+                let mut u_global: Option<Vec<f64>> = None;
+                for (spec, recorded) in rec.specs.iter().zip(out.force_channels.iter_mut()) {
+                    if recorded.unavailable.is_some() {
+                        continue;
+                    }
+                    let value = match spec.kind {
+                        ForceChannelKind::Member { member, end, comp } => recovered
+                            .as_ref()
+                            .ok()
+                            .and_then(|(_, ms)| {
+                                ms.iter().find(|(mi, _)| *mi == member).map(|(_, f)| f)
+                            })
+                            .map(|f| f[end * 6 + comp]),
+                        ForceChannelKind::Reaction { node, comp } => recovered
+                            .as_ref()
+                            .ok()
+                            .and_then(|(r, _)| r.get(6 * node + comp).copied()),
+                        ForceChannelKind::Link { link, comp } => {
+                            let ug = u_global.get_or_insert_with(|| {
+                                let mut g = full.clone();
+                                rec.solver.rotate_to_global(&mut g);
+                                g
+                            });
+                            match rec.solver.model().links().get(link) {
+                                Some(super::Link3D::Elastic { k, .. }) => rec
+                                    .solver
+                                    .model()
+                                    .elastic_link_deformation(link, ug)
+                                    .ok()
+                                    .map(|d| k[comp] * d[comp]),
+                                _ => None,
+                            }
+                        }
+                    };
+                    match value {
+                        Some(v) if v.is_finite() => recorded.series.push(v),
+                        _ => {
+                            recorded.series.clear();
+                            recorded.unavailable =
+                                Some("channel recovery failed at a stored sample (partial)".into());
+                        }
+                    }
+                }
+            }
+        }
     }
     out.ground_accel = ground_accel;
     out
@@ -510,7 +737,7 @@ pub fn time_history_direct(
 ) -> Result<TimeHistoryResult, FemError> {
     let n_steps = exc.validate()?;
     check_options(opts, n_steps)?;
-    let (_solver, sys) = reduced_system(model, mass)?;
+    let (solver, sys) = reduced_system(model, mass)?;
     let n = sys.free.len();
     if n == 0 {
         return Err(FemError::InvalidModel("no free DOFs".into()));
@@ -592,6 +819,16 @@ pub fn time_history_direct(
         accel_r.push(acc.clone());
         ground_r.push(g);
     }
+    // TH2a damping force C·v = α·M·v + β·K·v (full vectors, so
+    // support rows are present for the reaction definition).
+    let damping_force = |vel_full: &[f64], _vel_r: &[f64]| -> Vec<f64> {
+        let mv = sys.m_full.matvec(vel_full);
+        let kv = solver.k_original().matvec(vel_full);
+        mv.iter()
+            .zip(&kv)
+            .map(|(m, k)| alpha * m + beta_r * k)
+            .collect()
+    };
     Ok(finish_result(
         &sys,
         dt,
@@ -600,6 +837,12 @@ pub fn time_history_direct(
         accel_r,
         &ground_r,
         (0..n_steps).map(|step| exc.ground_vector(step)).collect(),
+        Some(ChannelRecorder {
+            solver: &solver,
+            exc,
+            specs: &opts.force_channels,
+            damping_force: &damping_force,
+        }),
     ))
 }
 
@@ -643,8 +886,8 @@ pub fn time_history_modal(
     let force_factors: Vec<Vec<f64>> = exc
         .forces
         .iter()
-        .map(|(pattern, _)| {
-            let p = sys.transpose_apply(pattern);
+        .map(|fp| {
+            let p = sys.transpose_apply(&fp.pattern);
             shapes_r.iter().map(|phi| dot(phi, &p)).collect()
         })
         .collect();
@@ -653,8 +896,8 @@ pub fn time_history_modal(
         if let Some((_, accel)) = &exc.ground {
             f += ground_factor[mi] * accel.get(step).copied().unwrap_or(0.0);
         }
-        for (fi, (_, scale)) in exc.forces.iter().enumerate() {
-            f += force_factors[fi][mi] * scale.get(step).copied().unwrap_or(0.0);
+        for (fi, fp) in exc.forces.iter().enumerate() {
+            f += force_factors[fi][mi] * fp.scale.get(step).copied().unwrap_or(0.0);
         }
         f
     };
@@ -702,6 +945,30 @@ pub fn time_history_modal(
     let ground_r: Vec<Vec<f64>> = (0..n_steps)
         .map(|step| excitation_load(&sys, exc, step).1)
         .collect();
+    // TH2a modal damping force C·v = M·Φ·(2ζω ⊙ ΦᵀM_r·v_r),
+    // expanded to full vectors for support rows.
+    let m_phi: Vec<Vec<f64>> = shapes_r
+        .iter()
+        .map(|phi| sys.m_full.matvec(&sys.expand(phi)))
+        .collect();
+    let omega = modal.omega.clone();
+    let zeta = opts.zeta;
+    let damping_force = |_vel_full: &[f64], vel_r: &[f64]| -> Vec<f64> {
+        let mv_r = matvec(&sys.m, vel_r);
+        let mut out = vec![0.0; sys.n_dof];
+        for (mi, phi) in shapes_r.iter().enumerate() {
+            if omega[mi] <= 0.0 {
+                continue;
+            }
+            let coeff = 2.0 * zeta * omega[mi] * dot(phi, &mv_r);
+            if coeff != 0.0 {
+                for (j, v) in m_phi[mi].iter().enumerate() {
+                    out[j] += coeff * v;
+                }
+            }
+        }
+        out
+    };
     Ok(finish_result(
         &sys,
         dt,
@@ -710,6 +977,12 @@ pub fn time_history_modal(
         accel_r,
         &ground_r,
         (0..n_steps).map(|step| exc.ground_vector(step)).collect(),
+        Some(ChannelRecorder {
+            solver: &solver,
+            exc,
+            specs: &opts.force_channels,
+            damping_force: &damping_force,
+        }),
     ))
 }
 
@@ -778,9 +1051,9 @@ pub fn harmonic_response(
             load_factor[mi] += -(p[0] * dir[0] + p[1] * dir[1] + p[2] * dir[2]) / nrm * amp;
         }
     }
-    for (pattern, scale) in &exc.forces {
-        let amp = scale.first().copied().unwrap_or(0.0);
-        let p = sys.transpose_apply(pattern);
+    for fp in &exc.forces {
+        let amp = fp.scale.first().copied().unwrap_or(0.0);
+        let p = sys.transpose_apply(&fp.pattern);
         for (mi, phi) in shapes_r.iter().enumerate() {
             load_factor[mi] += dot(phi, &p) * amp;
         }

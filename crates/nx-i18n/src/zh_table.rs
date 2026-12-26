@@ -13564,6 +13564,32 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Acceleration (absolute)", "加速度（绝对）"),
     ("Ground acceleration", "地面加速度"),
     ("Base shear", "基底剪力"),
+    (
+        "CSV export of disp/vel/accel histories + base shear; TH2a result-function CSV carries member/truss/general-link force peaks, concurrent rows and wide series for recorded channels; no dedicated TH table window yet (partial)",
+        "位移/速度/加速度历程与基底剪力 CSV 导出；TH2a 结果函数 CSV 携带已记录通道的构件/桁架/一般连接力峰值、并发行与宽表序列；尚无专用时程表窗口（partial）",
+    ),
+    (
+        "TH1b+TH2a: members (displacement and force channels mixed) read at the governing result function's peak instant (same instant, never spliced peaks, per-row units) with own peaks alongside, CSV included; distinct from the moving-load concurrent reaction/joint-force groups (partial)",
+        "TH1b+TH2a：成员（位移与力通道混合）在主控结果函数峰值时刻读值（同一瞬时、不拼峰值、逐行单位），自有峰值并列，含 CSV；与移动荷载并发反力/节点力组不同域（partial）",
+    ),
+    (
+        "TH1b+TH2a: named displacement/velocity/acceleration/base-shear channels plus run-time-recorded member-force (local N/Vy/Vz/T/My/Mz i/j), reaction (global, dynamic-equilibrium) and general-link-force channels with peak value/time, curve and CSV; force channels defined/re-pointed after a run need a rerun, cap GUI-editable default 200; Civil NX native layout unverified (partial)",
+        "TH1b+TH2a：命名位移/速度/加速度/基底剪力通道，加运行期记录的构件内力（局部 N/Vy/Vz/T/My/Mz、i/j 端）、支座反力（整体、动力平衡）与一般连接力通道，峰值/时刻/曲线/CSV；运行后定义/改指的力通道需重跑，上限 GUI 可编辑默认 200；Civil NX 原生布局未核实（partial）",
+    ),
+    (
+        "TH2a: member end-force (beam/truss, local N/Vy/Vz/T/My/Mz at i/j), support-reaction (global dynamic-equilibrium, reconciles with base shear) and general-link spring-force time histories recorded at run time for result-function channels defined before the run (direct/modal/nonlinear true hinge/fibre state; time-varying-static fixed-end terms carried; cap GUI-editable default 200, over-cap refused); plate/solid force histories, rigid-link constraint force and nonlinear general-link channels unavailable/partial; Civil NX native fields unverified",
+        "TH2a：构件端力（梁/桁架，局部 N/Vy/Vz/T/My/Mz、i/j 端）、支座反力（整体动力平衡口径、与基底剪力对账）与一般连接弹簧力时程，对运行前定义的结果函数通道在运行期记录（直接/振型/非线性真铰/纤维状态；时变静力固端项携带；上限 GUI 可编辑默认 200，超限拒绝）；板/实体内力时程、刚性连接约束力与非线性一般连接通道不可用/partial；Civil NX 原生字段未核实",
+    ),
+    (
+        "X2: peaks with times and base shear for the current linear / nonlinear run, hidden when outdated; TH2a member-force histories live in Define Result Functions / Force, not in this text (partial)",
+        "X2：当前线性/非线性运行的峰值与时刻及基底剪力，过期隐藏；TH2a 构件内力历程在定义结果函数/Force 中，不在本文本（partial）",
+    ),
+    ("Member force (recorded at run)", "构件内力（运行期记录）"),
+    ("Reaction (recorded at run)", "支座反力（运行期记录）"),
+    (
+        "General link force (recorded at run)",
+        "一般连接力（运行期记录）",
+    ),
     ("Governing (min)", "控制来源（最小）"),
     ("Governing (max)", "控制来源（最大）"),
     ("Entity", "实体"),

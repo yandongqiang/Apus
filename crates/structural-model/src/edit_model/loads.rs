@@ -85,7 +85,8 @@ impl EditModel {
         let members: Vec<u32> = self.members.iter().map(|m| m.id.0).collect();
         let cases: Vec<u32> = self.load_cases.iter().map(|c| c.id.0).collect();
         let combos: Vec<u32> = self.combinations.iter().map(|c| c.id.0).collect();
-        data.validate(&nodes, &members, &cases, &combos)
+        let general_links: Vec<u32> = self.boundary.general_links.iter().map(|l| l.id).collect();
+        data.validate(&nodes, &members, &cases, &combos, &general_links)
             .map_err(op)?;
         data.cable.validate(&nodes, &members, &cases).map_err(op)?;
         for s in &data.settlements {

@@ -72,6 +72,7 @@ use super::fibre::{
     hysteresis_eval,
 };
 use super::{FemError, FrameModel3D};
+use super::{ForceChannelKind, ForceChannelSpec, RecordedForceChannel};
 
 /// Dense Gaussian elimination with partial pivoting.  (Copied from
 /// the pushover solver: the `analysis_round` helpers are private to
@@ -833,6 +834,9 @@ struct GapEval {
 struct Solver {
     nf: usize,
     k_free: Vec<Vec<f64>>,
+    /// Elastic stiffness rows of restrained DOFs (TH2a reaction
+    /// damping term `β·K·v` at supports); `(dof, row over aug DOFs)`.
+    k_fixed_rows: Vec<(usize, Vec<f64>)>,
     /// K_free,fixed · u_prescribed (constant residual term).
     const_vec: Vec<f64>,
     pattern: Vec<f64>,
@@ -1251,44 +1255,7 @@ fn assemble_solver(
         if fibre_members[mi] {
             // Replace the elastic axial/bending part with the fibre
             // element; shear flexibility and torsion stay in k_loc.
-            let l = m.length(pi, pj);
-            let (e, a, iy, iz) = (m.section.E, m.section.area, m.section.iy, m.section.iz);
-            let mut kb = [[0.0f64; 12]; 12];
-            kb[0][0] = e * a / l;
-            kb[0][6] = -e * a / l;
-            kb[6][0] = -e * a / l;
-            kb[6][6] = e * a / l;
-            // Torsion (re-added as segment springs between the
-            // subdivision nodes below).
-            let gj = m.section.G * m.section.j / l;
-            kb[3][3] = gj;
-            kb[3][9] = -gj;
-            kb[9][3] = -gj;
-            kb[9][9] = gj;
-            // Bending about z (DOFs 1,5,7,11).
-            let (c3, c2, c1) = (e * iz / l.powi(3), e * iz / l.powi(2), e * iz / l);
-            for (r, row) in [
-                (1usize, [12.0 * c3, 6.0 * c2, -12.0 * c3, 6.0 * c2]),
-                (5, [6.0 * c2, 4.0 * c1, -6.0 * c2, 2.0 * c1]),
-                (7, [-12.0 * c3, -6.0 * c2, 12.0 * c3, -6.0 * c2]),
-                (11, [6.0 * c2, 2.0 * c1, -6.0 * c2, 4.0 * c1]),
-            ] {
-                for (j, &cc) in [1usize, 5, 7, 11].iter().enumerate() {
-                    kb[r][cc] = row[j];
-                }
-            }
-            // Bending about y (DOFs 2,4,8,10), opposite coupling signs.
-            let (c3, c2, c1) = (e * iy / l.powi(3), e * iy / l.powi(2), e * iy / l);
-            for (r, row) in [
-                (2usize, [12.0 * c3, -6.0 * c2, -12.0 * c3, -6.0 * c2]),
-                (4, [-6.0 * c2, 4.0 * c1, 6.0 * c2, 2.0 * c1]),
-                (8, [-12.0 * c3, 6.0 * c2, 12.0 * c3, 6.0 * c2]),
-                (10, [-6.0 * c2, 2.0 * c1, 6.0 * c2, 4.0 * c1]),
-            ] {
-                for (j, &cc) in [2usize, 4, 8, 10].iter().enumerate() {
-                    kb[r][cc] = row[j];
-                }
-            }
+            let kb = fibre_elastic_part(m, pi, pj);
             for r in 0..12 {
                 for c in 0..12 {
                     k_loc[r][c] -= kb[r][c];
@@ -1589,9 +1556,14 @@ fn assemble_solver(
         });
     }
 
+    let k_fixed_rows: Vec<(usize, Vec<f64>)> = (0..n_dof)
+        .filter(|&g| fixed[g])
+        .map(|g| (g, k_el[g].clone()))
+        .collect();
     let solver = Solver {
         nf,
         k_free,
+        k_fixed_rows,
         const_vec,
         pattern,
         gravity,
@@ -2492,6 +2464,12 @@ pub struct NonlinearThOptions {
     /// totals still accumulate at full resolution).  `0` disables
     /// recording.  Default 10 000.
     pub max_history_points: usize,
+    /// TH2a force channels recorded at run time from the true
+    /// nonlinear internal-force state (hinge/fibre yielded members
+    /// record their real end forces, never elastic recovery;
+    /// general-link channels are explicitly unavailable here
+    /// because links do not enter the nonlinear tangent).
+    pub force_channels: Vec<ForceChannelSpec>,
 }
 
 impl Default for NonlinearThOptions {
@@ -2507,6 +2485,7 @@ impl Default for NonlinearThOptions {
             initial_disp: Vec::new(),
             initial_vel: Vec::new(),
             max_history_points: 10_000,
+            force_channels: Vec::new(),
         }
     }
 }
@@ -2581,6 +2560,8 @@ pub struct NonlinearThResult {
     /// True when a step failed even at the minimum sub-step; the
     /// histories then stop at the last converged sample.
     pub failed: bool,
+    /// TH2a force channels recorded during this run.
+    pub force_channels: Vec<RecordedForceChannel>,
     pub warnings: Vec<String>,
     pub final_state: NonlinearState,
 }
@@ -2636,6 +2617,330 @@ fn capture_history(
     }
 }
 
+/// Elastic axial/bending/torsion part replaced by the fibre
+/// element (TH2a: shared by assembly and true-force recovery so
+/// the residual shear/torsion stiffness cannot drift).
+fn fibre_elastic_part(
+    m: &super::FrameElement3D,
+    pi: (f64, f64, f64),
+    pj: (f64, f64, f64),
+) -> [[f64; 12]; 12] {
+    let l = m.length(pi, pj);
+    let (e, a, iy, iz) = (m.section.E, m.section.area, m.section.iy, m.section.iz);
+    let mut kb = [[0.0f64; 12]; 12];
+    kb[0][0] = e * a / l;
+    kb[0][6] = -e * a / l;
+    kb[6][0] = -e * a / l;
+    kb[6][6] = e * a / l;
+    let gj = m.section.G * m.section.j / l;
+    kb[3][3] = gj;
+    kb[3][9] = -gj;
+    kb[9][3] = -gj;
+    kb[9][9] = gj;
+    let (c3, c2, c1) = (e * iz / l.powi(3), e * iz / l.powi(2), e * iz / l);
+    for (r, row) in [
+        (1usize, [12.0 * c3, 6.0 * c2, -12.0 * c3, 6.0 * c2]),
+        (5, [6.0 * c2, 4.0 * c1, -6.0 * c2, 2.0 * c1]),
+        (7, [-12.0 * c3, -6.0 * c2, 12.0 * c3, -6.0 * c2]),
+        (11, [6.0 * c2, 2.0 * c1, -6.0 * c2, 4.0 * c1]),
+    ] {
+        for (j, &cc) in [1usize, 5, 7, 11].iter().enumerate() {
+            kb[r][cc] = row[j];
+        }
+    }
+    let (c3, c2, c1) = (e * iy / l.powi(3), e * iy / l.powi(2), e * iy / l);
+    for (r, row) in [
+        (2usize, [12.0 * c3, -6.0 * c2, -12.0 * c3, -6.0 * c2]),
+        (4, [-6.0 * c2, 4.0 * c1, 6.0 * c2, 2.0 * c1]),
+        (8, [-12.0 * c3, 6.0 * c2, 12.0 * c3, 6.0 * c2]),
+        (10, [-6.0 * c2, 2.0 * c1, 6.0 * c2, 4.0 * c1]),
+    ] {
+        for (j, &cc) in [2usize, 4, 8, 10].iter().enumerate() {
+            kb[r][cc] = row[j];
+        }
+    }
+    kb
+}
+
+/// TH2a: one member's true local end forces at the committed
+/// nonlinear state.  Hinge ends read the augmented element-end
+/// rotation (so a yielded hinge reports its real moment, in
+/// equilibrium with the hinge spring — never `k·u_node` elastic
+/// recovery); fibre members add the fibre element end forces to
+/// the residual elastic shear/torsion part.  `equiv` is the
+/// member-load equivalent decomposition at this sample.
+#[allow(clippy::too_many_arguments)]
+fn nonlinear_member_force(
+    model: &FrameModel3D,
+    solver: &Solver,
+    hinge_aug: &[[Option<usize>; 4]],
+    fibre_evals: &[FibreEval],
+    u_aug: &[f64],
+    mi: usize,
+    equiv: &[f64; 12],
+) -> Option<[f64; 12]> {
+    let m = model.members.get(mi)?;
+    let pi = model.nodes[m.node_i].coords();
+    let pj = model.nodes[m.node_j].coords();
+    let t = m.transformation_matrix(pi, pj).ok()?;
+    let mut u_local = [0.0f64; 12];
+    for ld in 0..12 {
+        let mut v = 0.0;
+        for end in 0..2 {
+            let node = if end == 0 { m.node_i } else { m.node_j };
+            for comp in 0..6 {
+                v += t[ld][end * 6 + comp] * u_aug.get(6 * node + comp).copied().unwrap_or(0.0);
+            }
+        }
+        u_local[ld] = v;
+    }
+    // Hinge augmented rotations replace the node rotation at the
+    // element end (the member sees the spring's far side).
+    for end in 0..2 {
+        for axis in 1..=2usize {
+            if let Some(aug) = hinge_aug.get(mi).and_then(|h| h[end * 2 + (axis - 1)]) {
+                u_local[end * 6 + 3 + axis] = u_aug.get(aug).copied().unwrap_or(0.0);
+            }
+        }
+    }
+    let mut k_loc = m.stiffness_with_releases(pi, pj).ok()?;
+    let fibre_idx = solver.fibres.iter().position(|f| f.assignment.member == mi);
+    if fibre_idx.is_some() {
+        let kb = fibre_elastic_part(m, pi, pj);
+        for r in 0..12 {
+            for c in 0..12 {
+                k_loc[r][c] -= kb[r][c];
+            }
+        }
+    }
+    let mut f = [0.0f64; 12];
+    for i in 0..12 {
+        for j in 0..12 {
+            f[i] += k_loc[i][j] * u_local[j];
+        }
+        f[i] -= equiv[i];
+    }
+    if let Some(fi) = fibre_idx {
+        if let Some(ev) = fibre_evals.get(fi) {
+            if let (Some(first), Some(last)) = (ev.subs.first(), ev.subs.last()) {
+                for c in 0..6 {
+                    f[c] += first.force[c];
+                    f[6 + c] += last.force[6 + c];
+                }
+            }
+        }
+    }
+    Some(m.mask_released_end_forces(f))
+}
+
+/// TH2a: append one stored sample to every recorded force channel
+/// of a nonlinear run, from the committed solver state.
+/// Reaction definition (dynamic equilibrium, global axes):
+/// `R = F_int(members+devices+gaps) + equiv_nodal + M·a_abs
+///      + C·v − f_ext − gravity`, with `C·v` the Rayleigh
+/// `α·M·v + β·K_el·v` support rows (hinge-tangent damping at
+/// supports is partial).  General-link channels are unavailable
+/// (links do not enter the nonlinear tangent) — set at init.
+#[allow(clippy::too_many_arguments)]
+fn record_nl_channels(
+    result: &mut NonlinearThResult,
+    model: &FrameModel3D,
+    solver: &Solver,
+    hinge_aug: &[[Option<usize>; 4]],
+    free: &[usize],
+    prescribed: &[f64],
+    u: &[f64],
+    vel: &[f64],
+    accel: &[f64],
+    exc: &super::ThExcitation,
+    step: usize,
+    ground_vec: [f64; 3],
+    infl: &[Vec<f64>; 6],
+    m_full: &section_properties::fea::SparseMatrix,
+    gravity: &[f64],
+    rayleigh: [f64; 2],
+    specs: &[ForceChannelSpec],
+) {
+    if specs.is_empty() {
+        return;
+    }
+    let n_dof = model.n_dof();
+    let n_aug = prescribed.len();
+    let mut u_aug = prescribed.to_vec();
+    let mut vel_aug = vec![0.0; n_aug];
+    let mut accel_full = prescribed[..n_dof].to_vec();
+    for (fi, &g) in free.iter().enumerate() {
+        u_aug[g] = u[fi];
+        vel_aug[g] = vel[fi];
+        if g < n_dof {
+            accel_full[g] = accel[fi];
+        }
+    }
+    // Hinge augmented velocity ≈ node local rotation velocity;
+    // fibre internal velocities interpolate the member ends.
+    for h in &solver.hinges {
+        let aug = hinge_aug[h.assignment.member][h.assignment.end * 2 + (h.assignment.axis - 1)];
+        if let Some(aug) = aug {
+            vel_aug[aug] = (0..3).map(|d| h.row[d] * vel_aug[6 * h.node + 3 + d]).sum();
+        }
+    }
+    let mut f_ext = vec![0.0; n_dof];
+    let mut equiv = vec![[0.0f64; 12]; model.n_members()];
+    for fp in &exc.forces {
+        let sc = fp.scale.get(step).copied().unwrap_or(0.0);
+        if sc == 0.0 {
+            continue;
+        }
+        for (j, v) in fp.pattern.iter().enumerate().take(n_dof) {
+            f_ext[j] += v * sc;
+        }
+        for (mi, fe) in fp.member_equiv.iter().enumerate().take(equiv.len()) {
+            for c in 0..12 {
+                equiv[mi][c] += fe[c] * sc;
+            }
+        }
+    }
+    let fibre_evals = if solver.fibres.is_empty() {
+        Vec::new()
+    } else {
+        solver.fibre_eval(u)
+    };
+    let need_reaction = specs
+        .iter()
+        .any(|s| matches!(s.kind, ForceChannelKind::Reaction { .. }));
+    // Member forces: wanted members, or all when a reaction
+    // channel needs the assembled internal force.
+    let mut member_forces: Vec<Option<[f64; 12]>> = vec![None; model.n_members()];
+    for mi in 0..model.n_members() {
+        let wanted = need_reaction
+            || specs
+                .iter()
+                .any(|s| matches!(s.kind, ForceChannelKind::Member { member, .. } if member == mi));
+        if wanted {
+            member_forces[mi] = nonlinear_member_force(
+                model,
+                solver,
+                hinge_aug,
+                &fibre_evals,
+                &u_aug,
+                mi,
+                &equiv[mi],
+            );
+        }
+    }
+    let reactions: Option<Vec<f64>> = if need_reaction {
+        let mut r = vec![0.0; n_dof];
+        // Assembled member internal forces + equivalent nodal
+        // loads (global scatter Tᵀ·f_local; rigid offsets do not
+        // enter the nonlinear tangent, partial).
+        for mi in 0..model.n_members() {
+            let m = &model.members[mi];
+            let pi = model.nodes[m.node_i].coords();
+            let pj = model.nodes[m.node_j].coords();
+            let Ok(t) = m.transformation_matrix(pi, pj) else {
+                continue;
+            };
+            let mut local = equiv[mi];
+            if let Some(f) = member_forces[mi] {
+                for c in 0..12 {
+                    local[c] += f[c];
+                }
+            }
+            for end in 0..2 {
+                let node = if end == 0 { m.node_i } else { m.node_j };
+                for comp in 0..6 {
+                    let mut v = 0.0;
+                    for ld in 0..12 {
+                        v += t[ld][end * 6 + comp] * local[ld];
+                    }
+                    r[6 * node + comp] += v;
+                }
+            }
+        }
+        // Device / gap internal forces along their direction.
+        for d in &solver.devices {
+            let f = d.prev_force;
+            for comp in 0..3 {
+                r[6 * d.link.node_j + comp] += d.link.direction[comp] * f
+                    / d.link
+                        .direction
+                        .iter()
+                        .map(|x| x * x)
+                        .sum::<f64>()
+                        .sqrt()
+                        .max(1e-300);
+                r[6 * d.link.node_i + comp] -= d.link.direction[comp] * f
+                    / d.link
+                        .direction
+                        .iter()
+                        .map(|x| x * x)
+                        .sum::<f64>()
+                        .sqrt()
+                        .max(1e-300);
+            }
+        }
+        for (g, ev) in solver.gaps.iter().zip(solver.gap_eval(u)) {
+            if !ev.active {
+                continue;
+            }
+            let sgn = match g.link.kind {
+                GapKind::CompressionOnly => 1.0,
+                GapKind::TensionOnly => -1.0,
+            };
+            for comp in 0..3 {
+                r[6 * g.link.node_j + comp] += sgn * ev.force * g.dir[comp];
+                r[6 * g.link.node_i + comp] -= sgn * ev.force * g.dir[comp];
+            }
+        }
+        // Inertia + damping − applied (excitation + gravity preload).
+        let mut a_abs = accel_full.clone();
+        for e in 0..3 {
+            if ground_vec[e] != 0.0 {
+                for (j, v) in a_abs.iter_mut().enumerate() {
+                    *v += infl[e][j] * ground_vec[e];
+                }
+            }
+        }
+        let ma = m_full.matvec(&a_abs);
+        let mv = m_full.matvec(&vel_aug[..n_dof]);
+        for j in 0..n_dof {
+            r[j] += ma[j] + rayleigh[0] * mv[j] - f_ext[j] - gravity.get(j).copied().unwrap_or(0.0);
+        }
+        if rayleigh[1] != 0.0 {
+            for (g, row) in &solver.k_fixed_rows {
+                r[*g] += rayleigh[1] * row.iter().zip(&vel_aug).map(|(k, v)| k * v).sum::<f64>();
+            }
+        }
+        Some(r)
+    } else {
+        None
+    };
+    for (spec, recorded) in specs.iter().zip(result.force_channels.iter_mut()) {
+        if recorded.unavailable.is_some() {
+            continue;
+        }
+        let value = match spec.kind {
+            ForceChannelKind::Member { member, end, comp } => member_forces
+                .get(member)
+                .copied()
+                .flatten()
+                .map(|f| f[end * 6 + comp]),
+            ForceChannelKind::Reaction { node, comp } => reactions
+                .as_ref()
+                .and_then(|r| r.get(6 * node + comp).copied()),
+            ForceChannelKind::Link { .. } => None,
+        };
+        match value {
+            Some(v) if v.is_finite() => recorded.series.push(v),
+            _ => {
+                recorded.series.clear();
+                recorded.unavailable =
+                    Some("channel recovery failed at a stored sample (partial)".into());
+            }
+        }
+    }
+}
+
 /// Nonlinear direct-integration time history: hinges with hysteresis,
 /// fibre elements, gap links and isolation/damping devices inside a
 /// Newmark-beta / Newton loop (F4, closes the F2/F3 partial that
@@ -2665,7 +2970,8 @@ pub fn nonlinear_time_history(
     // TH1a: ground + any number of force patterns, each with its
     // own series; mismatched lengths are rejected, never truncated.
     let n_steps = exc.validate()?;
-    for (pattern, _) in &exc.forces {
+    for fp in &exc.forces {
+        let pattern = &fp.pattern;
         if pattern.len() != n_dof {
             return Err(FemError::InvalidInput(format!(
                 "nonlinear time history: force pattern has {} entries, model has {n_dof} DOFs",
@@ -2719,6 +3025,7 @@ pub fn nonlinear_time_history(
         free,
         prescribed,
         g2f,
+        hinge_aug,
         nf,
         ..
     } = assemble_solver(model, nl, false, &mut warnings)?;
@@ -2802,7 +3109,8 @@ pub fn nonlinear_time_history(
                 g[i] = r[i] * s;
             }
         }
-        for (pattern, scale) in &exc.forces {
+        for fp in &exc.forces {
+            let (pattern, scale) = (&fp.pattern, &fp.scale);
             let s = series_at(scale, pos);
             if s == 0.0 {
                 continue;
@@ -3002,6 +3310,42 @@ pub fn nonlinear_time_history(
         } else {
             Vec::new()
         },
+        force_channels: opts
+            .force_channels
+            .iter()
+            .map(|spec| {
+                let unavailable = match spec.kind {
+                    ForceChannelKind::Member { member, end, comp } => {
+                        if end > 1 || comp > 5 || member >= model.n_members() {
+                            Some(format!(
+                                "member channel {member}/{end}/{comp} out of range"
+                            ))
+                        } else {
+                            None
+                        }
+                    }
+                    ForceChannelKind::Reaction { node, comp } => {
+                        if comp > 5 || node >= model.n_nodes() {
+                            Some(format!(
+                                "reaction channel {node}/{comp} out of range"
+                            ))
+                        } else {
+                            None
+                        }
+                    }
+                    ForceChannelKind::Link { .. } => Some(
+                        "general-link force channel unavailable in nonlinear time history: links do not enter the nonlinear tangent (partial)"
+                            .to_string(),
+                    ),
+                };
+                RecordedForceChannel {
+                    id: spec.id,
+                    key: spec.key.clone(),
+                    series: Vec::new(),
+                    unavailable,
+                }
+            })
+            .collect(),
         ..Default::default()
     };
     let mut fibre_prev: Vec<[[f64; 3]; 2]> = vec![[[0.0; 3]; 2]; solver.fibres.len()];
@@ -3042,6 +3386,25 @@ pub fn nonlinear_time_history(
         &accel,
         &ground0,
         exc.ground_vector(0),
+    );
+    record_nl_channels(
+        &mut result,
+        model,
+        &solver,
+        &hinge_aug,
+        &free,
+        &prescribed,
+        &u,
+        &vel,
+        &accel,
+        exc,
+        0,
+        exc.ground_vector(0),
+        &infl,
+        &m_full_sparse,
+        &nl.gravity,
+        opts.rayleigh,
+        &opts.force_channels,
     );
     if history_stride > 0 {
         capture_history(&solver, &u, &mut result, &mut fibre_prev);
@@ -3211,6 +3574,25 @@ pub fn nonlinear_time_history(
             &accel,
             &ground,
             exc.ground_vector(step),
+        );
+        record_nl_channels(
+            &mut result,
+            model,
+            &solver,
+            &hinge_aug,
+            &free,
+            &prescribed,
+            &u,
+            &vel,
+            &accel,
+            exc,
+            step,
+            exc.ground_vector(step),
+            &infl,
+            &m_full_sparse,
+            &nl.gravity,
+            opts.rayleigh,
+            &opts.force_channels,
         );
         if history_stride > 0 && step % history_stride == 0 {
             capture_history(&solver, &u, &mut result, &mut fibre_prev);
@@ -4110,6 +4492,97 @@ mod tests {
             "elastic nonlinear TH vs linear: max diff {max_diff}, peak {}",
             lin.peak_disp
         );
+    }
+
+    /// TH2a benchmark (pitfall 3): a yielded hinge member records
+    /// its true internal-force state — the end-moment channel is
+    /// capped by the hinge backbone (elastic `k·u` recovery would
+    /// far exceed it) — reactions reconcile with base shear, and
+    /// a general-link channel is explicitly unavailable.
+    #[test]
+    fn th2a_nonlinear_yielded_member_true_force() {
+        let model = cantilever();
+        let mass = th_mass(1000.0);
+        let dt = 0.002;
+        let n = 1000;
+        let mut pattern = vec![0.0; model.n_dof()];
+        pattern[8] = 50_000.0; // tip Uz force
+        let scale: Vec<f64> = (0..n).map(|i| (i as f64 * dt / 0.2).min(1.0)).collect();
+        let exc = super::super::ThExcitation {
+            ground: None,
+            forces: vec![super::super::ThForcePattern::new(pattern, scale.clone())],
+        };
+        let backbone = HingeBackbone {
+            my: 20_000.0,
+            mu: 22_000.0,
+            theta_y: 0.002,
+            theta_u: 0.05,
+            residual_ratio: 0.8,
+        };
+        let nl = NonlinearOptions {
+            hinges: vec![HingeAssignment {
+                member: 0,
+                end: 0,
+                // Local y = global Z: vertical bending about local z.
+                axis: 2,
+                backbone,
+            }],
+            ..Default::default()
+        };
+        let spec = |id: u32, kind: super::super::ForceChannelKind| super::super::ForceChannelSpec {
+            id,
+            key: format!("{id}"),
+            kind,
+        };
+        let opts = NonlinearThOptions {
+            dt,
+            force_channels: vec![
+                spec(
+                    1,
+                    super::super::ForceChannelKind::Member {
+                        member: 0,
+                        end: 0,
+                        comp: 5,
+                    },
+                ),
+                spec(
+                    2,
+                    super::super::ForceChannelKind::Reaction { node: 0, comp: 2 },
+                ),
+                spec(
+                    3,
+                    super::super::ForceChannelKind::Reaction { node: 1, comp: 2 },
+                ),
+                spec(4, super::super::ForceChannelKind::Link { link: 0, comp: 0 }),
+            ],
+            ..Default::default()
+        };
+        let r = nonlinear_time_history(&model, &mass, &exc, &nl, &opts).unwrap();
+        assert!(!r.failed);
+        assert_eq!(r.hinge_status[0].state, HingeState::Yielded);
+        let moment = &r.force_channels[0].series;
+        assert_eq!(moment.len(), r.times.len());
+        let peak = moment.iter().map(|v| v.abs()).fold(0.0, f64::max);
+        assert!(
+            peak > 0.9 * backbone.my && peak < 1.05 * backbone.mu,
+            "yielded end moment peak {peak} must sit on the backbone (my {}, mu {})",
+            backbone.my,
+            backbone.mu
+        );
+        // Reaction reconciliation (no damping): ΣRz = base shear
+        // − applied tip force at the same instant.
+        let (r0, r1) = (&r.force_channels[1].series, &r.force_channels[2].series);
+        let scale_bs = r.base_shear.iter().map(|b| b[2].abs()).fold(0.0, f64::max);
+        for i in 0..r.times.len() {
+            let expect = r.base_shear[i][2] - 50_000.0 * scale[i];
+            assert!(
+                (r0[i] + r1[i] - expect).abs() < 0.02 * scale_bs.max(1.0),
+                "step {i}: ΣRz {} vs {expect}",
+                r0[i] + r1[i]
+            );
+        }
+        assert!(r.force_channels[3].unavailable.is_some());
+        assert!(r.force_channels[3].series.is_empty());
     }
 
     #[test]

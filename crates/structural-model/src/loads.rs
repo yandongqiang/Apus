@@ -825,6 +825,8 @@ impl LoadsData {
         self.bridge_design.cracks.retain(|p| p.member != m);
         self.nonlinear.assignments.retain(|a| a.member_id != m);
         self.nonlinear.fibre.member_ids.retain(|x| *x != m);
+        // TH2a member-force result functions follow the element.
+        self.dynamic.remove_member(m);
     }
 
     /// Validate values and references.  `combos` are the combination ids
@@ -835,6 +837,7 @@ impl LoadsData {
         members: &[u32],
         cases: &[u32],
         combos: &[u32],
+        general_links: &[u32],
     ) -> Result<(), String> {
         let case = |c: u32| {
             if cases.contains(&c) {
@@ -1031,7 +1034,8 @@ impl LoadsData {
                 }
             }
         }
-        self.dynamic.validate(nodes, cases)?;
+        self.dynamic
+            .validate(nodes, cases, members, general_links)?;
         self.analysis.validate(cases)?;
         self.moving.validate(members)?;
         self.pushover_increment.validate()?;
@@ -1135,18 +1139,18 @@ mod tests {
             kind: ComboKind::EnvelopeMax,
             sub: vec![(4, 1.0)],
         });
-        assert!(d.validate(&[1, 2], &[1], &[0, 1], &[4, 5]).is_ok());
+        assert!(d.validate(&[1, 2], &[1], &[0, 1], &[4, 5], &[]).is_ok());
         assert!(
-            d.validate(&[1, 2], &[1], &[0, 1], &[5, 4]).is_err(),
+            d.validate(&[1, 2], &[1], &[0, 1], &[5, 4], &[]).is_err(),
             "forward reference"
         );
         assert!(
-            d.validate(&[1, 2], &[1], &[0], &[4, 5]).is_err(),
+            d.validate(&[1, 2], &[1], &[0], &[4, 5], &[]).is_err(),
             "missing case"
         );
         let mut bad = d.clone();
         bad.trapezoids[0].xi2 = 0.1;
-        assert!(bad.validate(&[1, 2], &[1], &[0, 1], &[4, 5]).is_err());
+        assert!(bad.validate(&[1, 2], &[1], &[0, 1], &[4, 5], &[]).is_err());
         assert_eq!(d.n_in_case(0), 1);
         d.remove_case(0);
         d.remove_node(2);

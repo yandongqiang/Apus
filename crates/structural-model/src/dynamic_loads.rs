@@ -283,10 +283,13 @@ pub struct TimeVaryingStaticLoad {
     pub enabled: bool,
 }
 
-/// Channel of a Result Function (TH1b, registry 762, partial):
-/// displacement-class histories only — internal-force / reaction
-/// histories are not stored by the solver, so those channels do
-/// not exist here (labelled, never faked from peaks).
+/// Channel of a Result Function (TH1b displacement class; TH2a
+/// force class, registry 762/Force, partial).  Force channels
+/// (member / reaction / general link) are recorded **at run
+/// time** for the channels defined before the run only: a force
+/// channel defined or re-pointed after a run has no series and
+/// the UI says to rerun — never recovered on demand from the
+/// displacement history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ResultChannel {
     #[default]
@@ -295,16 +298,33 @@ pub enum ResultChannel {
     AccelRel,
     AccelAbs,
     BaseShear,
+    /// TH2a member end force (local N/Vy/Vz/T/My/Mz at i/j end).
+    MemberForce,
+    /// TH2a support reaction (global Fx..Mz, dynamic equilibrium).
+    Reaction,
+    /// TH2a general-link spring force (link local axes).
+    GeneralLinkForce,
 }
 
 impl ResultChannel {
-    pub const ALL: [ResultChannel; 5] = [
+    pub const ALL: [ResultChannel; 8] = [
         ResultChannel::Disp,
         ResultChannel::Vel,
         ResultChannel::AccelRel,
         ResultChannel::AccelAbs,
         ResultChannel::BaseShear,
+        ResultChannel::MemberForce,
+        ResultChannel::Reaction,
+        ResultChannel::GeneralLinkForce,
     ];
+
+    /// True for the TH2a run-time-recorded force channels.
+    pub fn is_force(self) -> bool {
+        matches!(
+            self,
+            ResultChannel::MemberForce | ResultChannel::Reaction | ResultChannel::GeneralLinkForce
+        )
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -313,6 +333,9 @@ impl ResultChannel {
             ResultChannel::AccelRel => "Acceleration (relative)",
             ResultChannel::AccelAbs => "Acceleration (absolute)",
             ResultChannel::BaseShear => "Base shear",
+            ResultChannel::MemberForce => "Member force (recorded at run)",
+            ResultChannel::Reaction => "Reaction (recorded at run)",
+            ResultChannel::GeneralLinkForce => "General link force (recorded at run)",
         }
     }
 
@@ -322,6 +345,11 @@ impl ResultChannel {
             ResultChannel::Vel => "m/s",
             ResultChannel::AccelRel | ResultChannel::AccelAbs => "m/s²",
             ResultChannel::BaseShear => "N",
+            // Force components: N for force rows, N·m for moment
+            // rows — see `unit_for_dir`.
+            ResultChannel::MemberForce
+            | ResultChannel::Reaction
+            | ResultChannel::GeneralLinkForce => "N",
         }
     }
 
@@ -332,6 +360,9 @@ impl ResultChannel {
             ResultChannel::AccelRel => "ACCEL-REL",
             ResultChannel::AccelAbs => "ACCEL-ABS",
             ResultChannel::BaseShear => "BASE-SHEAR",
+            ResultChannel::MemberForce => "MEMBER-FORCE",
+            ResultChannel::Reaction => "REACTION",
+            ResultChannel::GeneralLinkForce => "GENERAL-LINK-FORCE",
         }
     }
 
@@ -342,6 +373,9 @@ impl ResultChannel {
             "ACCEL-REL" | "ACCEL" => Some(ResultChannel::AccelRel),
             "ACCEL-ABS" => Some(ResultChannel::AccelAbs),
             "BASE-SHEAR" | "BASESHEAR" => Some(ResultChannel::BaseShear),
+            "MEMBER-FORCE" => Some(ResultChannel::MemberForce),
+            "REACTION" => Some(ResultChannel::Reaction),
+            "GENERAL-LINK-FORCE" | "GL-FORCE" => Some(ResultChannel::GeneralLinkForce),
             _ => None,
         }
     }
@@ -354,6 +388,34 @@ impl ResultChannel {
             _ => 5,
         }
     }
+
+    /// Unit of component `dir` (moment components are N·m).
+    pub fn unit_for_dir(self, dir: u8) -> &'static str {
+        if self.is_force() && dir >= 3 {
+            "N·m"
+        } else {
+            self.unit()
+        }
+    }
+
+    /// Component label: DX..RZ for displacement class, local
+    /// N/Vy/Vz/T/My/Mz for member force, Fx..Mz for reaction /
+    /// general-link force.
+    pub fn comp_label(self, dir: u8) -> &'static str {
+        match self {
+            ResultChannel::MemberForce => ["N", "Vy", "Vz", "T", "My", "Mz"]
+                .get(dir as usize)
+                .copied()
+                .unwrap_or("?"),
+            ResultChannel::Reaction | ResultChannel::GeneralLinkForce => {
+                ["Fx", "Fy", "Fz", "Mx", "My", "Mz"]
+                    .get(dir as usize)
+                    .copied()
+                    .unwrap_or("?")
+            }
+            _ => dir_label(dir),
+        }
+    }
 }
 
 /// Direction label DX..RZ.
@@ -364,9 +426,14 @@ pub fn dir_label(dir: u8) -> &'static str {
         .unwrap_or("?")
 }
 
-/// One named Result Function (TH1b, registry 762, partial):
-/// channel × node × direction of the last time-history run.
-/// `node` is ignored for base shear (stored 0).
+/// One named Result Function (TH1b + TH2a force channels,
+/// registry 762, partial).  Displacement class: channel × node ×
+/// direction, evaluated from stored histories.  Force class
+/// (TH2a): member force uses `member` (element id) × `end`
+/// (0 = i, 1 = j) × `dir` component; reaction uses `node` ×
+/// `dir`; general-link force uses `member` as the general-link
+/// id × `dir` (link local axes).  `node` is ignored for base
+/// shear / member / link channels (stored 0).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResultFunction {
     pub id: u32,
@@ -377,6 +444,34 @@ pub struct ResultFunction {
     pub node: u32,
     #[serde(default)]
     pub dir: u8,
+    /// TH2a: element id (member force) or general-link id
+    /// (general-link force); 0 for other channels.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub member: u32,
+    /// TH2a member end: 0 = i, 1 = j.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub end: u8,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+impl ResultFunction {
+    /// Definition fingerprint echoed into the recorded channel at
+    /// run time (TH2a pitfall 4): if the current definition's key
+    /// differs from the recorded one, the channel was defined or
+    /// re-pointed after the run and has no series — rerun.
+    pub fn channel_key(&self) -> String {
+        format!(
+            "{}:{}:{}:{}:{}",
+            self.channel.token(),
+            self.node,
+            self.member,
+            self.end,
+            self.dir
+        )
+    }
 }
 
 /// One Concurrent Result Group (TH1b, registry 763, partial):
@@ -582,7 +677,13 @@ impl DynamicLoadData {
 
     /// Validate references and values against the node / load
     /// case id sets.
-    pub fn validate(&self, nodes: &[u32], cases: &[u32]) -> Result<(), String> {
+    pub fn validate(
+        &self,
+        nodes: &[u32],
+        cases: &[u32],
+        members: &[u32],
+        general_links: &[u32],
+    ) -> Result<(), String> {
         let mut seen = std::collections::HashSet::new();
         for f in &self.functions {
             f.validate()?;
@@ -724,13 +825,46 @@ impl DynamicLoadData {
                     f.channel.max_dir()
                 ));
             }
-            if f.channel != ResultChannel::BaseShear && !nodes.contains(&f.node) {
-                return Err(trf!(
-                    "result function '{}': node {} does not exist",
-                    "结果函数“{}”：节点 {} 不存在",
-                    f.name,
-                    f.node
-                ));
+            match f.channel {
+                ResultChannel::MemberForce => {
+                    if f.end > 1 {
+                        return Err(trf!(
+                            "result function '{}': member end {} is invalid (0 = i, 1 = j)",
+                            "结果函数“{}”：构件端 {} 无效（0 = i 端，1 = j 端）",
+                            f.name,
+                            f.end
+                        ));
+                    }
+                    if !members.contains(&f.member) {
+                        return Err(trf!(
+                            "result function '{}': element {} does not exist",
+                            "结果函数“{}”：单元 {} 不存在",
+                            f.name,
+                            f.member
+                        ));
+                    }
+                }
+                ResultChannel::GeneralLinkForce => {
+                    if !general_links.contains(&f.member) {
+                        return Err(trf!(
+                            "result function '{}': general link {} does not exist",
+                            "结果函数“{}”：一般连接 {} 不存在",
+                            f.name,
+                            f.member
+                        ));
+                    }
+                }
+                ResultChannel::BaseShear => {}
+                _ => {
+                    if !nodes.contains(&f.node) {
+                        return Err(trf!(
+                            "result function '{}': node {} does not exist",
+                            "结果函数“{}”：节点 {} 不存在",
+                            f.name,
+                            f.node
+                        ));
+                    }
+                }
             }
         }
         // TH1b Concurrent Result Groups.
@@ -810,7 +944,14 @@ impl DynamicLoadData {
         let gone: Vec<u32> = self
             .result_functions
             .iter()
-            .filter(|f| f.channel != ResultChannel::BaseShear && f.node == n)
+            .filter(|f| {
+                !matches!(
+                    f.channel,
+                    ResultChannel::BaseShear
+                        | ResultChannel::MemberForce
+                        | ResultChannel::GeneralLinkForce
+                ) && f.node == n
+            })
             .map(|f| f.id)
             .collect();
         if !gone.is_empty() {
@@ -821,6 +962,42 @@ impl DynamicLoadData {
             self.concurrent_groups
                 .retain(|g| !gone.contains(&g.governing) && !g.members.is_empty());
         }
+    }
+
+    fn drop_result_functions(&mut self, gone: Vec<u32>) {
+        if gone.is_empty() {
+            return;
+        }
+        self.result_functions.retain(|f| !gone.contains(&f.id));
+        for g in &mut self.concurrent_groups {
+            g.members.retain(|m| !gone.contains(m));
+        }
+        self.concurrent_groups
+            .retain(|g| !gone.contains(&g.governing) && !g.members.is_empty());
+    }
+
+    /// Drop member-force result functions of a deleted element
+    /// (TH2a element-deletion upkeep, registered in id_refs).
+    pub fn remove_member(&mut self, m: u32) {
+        let gone: Vec<u32> = self
+            .result_functions
+            .iter()
+            .filter(|f| f.channel == ResultChannel::MemberForce && f.member == m)
+            .map(|f| f.id)
+            .collect();
+        self.drop_result_functions(gone);
+    }
+
+    /// Drop general-link-force result functions of a deleted
+    /// general link (TH2a).
+    pub fn remove_general_link(&mut self, id: u32) {
+        let gone: Vec<u32> = self
+            .result_functions
+            .iter()
+            .filter(|f| f.channel == ResultChannel::GeneralLinkForce && f.member == id)
+            .map(|f| f.id)
+            .collect();
+        self.drop_result_functions(gone);
     }
 
     /// Drop time varying static loads of a deleted load case
@@ -838,6 +1015,14 @@ pub struct ResultFunctionValue {
     pub channel: ResultChannel,
     pub node: u32,
     pub dir: u8,
+    /// TH2a element / general-link id (0 for nodal channels).
+    pub member: u32,
+    /// TH2a member end 0 = i, 1 = j.
+    pub end: u8,
+    /// TH2a: set when a force channel was not recorded in this
+    /// run (defined/re-pointed after the run, or unrecoverable);
+    /// `series` is then empty — explicit, never fabricated.
+    pub unavailable: Option<String>,
     /// Full sampled series (same length as `times`).
     pub series: Vec<f64>,
     /// Signed value at the largest-|value| sample.
@@ -861,6 +1046,33 @@ pub fn result_function_series(
 ) -> Result<Vec<f64>, String> {
     use crate::signal::ThChannel;
     let n = hist.times.len();
+    if f.channel.is_force() {
+        // TH2a pitfall 4: only the series recorded during the run
+        // for this exact definition; anything else is an explicit
+        // rerun hint, never on-demand recovery.
+        let recorded = hist
+            .force_channels
+            .iter()
+            .find(|r| r.id == f.id && r.key == f.channel_key());
+        return match recorded {
+            Some(r) if r.unavailable.is_none() => {
+                let mut out = r.series.clone();
+                out.resize(n, 0.0);
+                Ok(out)
+            }
+            Some(r) => Err(trf!(
+                "result function '{}': {}",
+                "结果函数“{}”：{}",
+                f.name,
+                r.unavailable.clone().unwrap_or_default()
+            )),
+            None => Err(trf!(
+                "result function '{}': this force channel was not recorded in the last run (defined or re-pointed after the run) — rerun the time history to record it",
+                "结果函数“{}”：该内力通道未在上次运行中记录（运行后新增或改指）——请重新运行该时程以记录",
+                f.name
+            )),
+        };
+    }
     if f.channel == ResultChannel::BaseShear {
         return Ok(hist
             .base_shear
@@ -882,7 +1094,7 @@ pub fn result_function_series(
             ResultChannel::Vel => ThChannel::Vel,
             ResultChannel::AccelRel => ThChannel::AccelRel,
             ResultChannel::AccelAbs => ThChannel::AccelAbs,
-            ResultChannel::BaseShear => unreachable!(),
+            _ => unreachable!(),
         };
         return Ok(hist.channel(ch, idx, f.dir as usize));
     }
@@ -909,7 +1121,11 @@ pub fn evaluate_result_functions(
 ) -> Result<Vec<ResultFunctionValue>, String> {
     let mut out = Vec::new();
     for f in &data.result_functions {
-        let series = result_function_series(f, hist, node_index)?;
+        let (series, unavailable) = match result_function_series(f, hist, node_index) {
+            Ok(series) => (series, None),
+            Err(e) if f.channel.is_force() => (Vec::new(), Some(e)),
+            Err(e) => return Err(e),
+        };
         let (mut peak, mut peak_index) = (0.0f64, 0usize);
         let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
         for (i, v) in series.iter().enumerate() {
@@ -930,6 +1146,9 @@ pub fn evaluate_result_functions(
             channel: f.channel,
             node: f.node,
             dir: f.dir,
+            member: f.member,
+            end: f.end,
+            unavailable,
             peak,
             peak_time: hist.times.get(peak_index).copied().unwrap_or(0.0),
             peak_index,
@@ -956,6 +1175,11 @@ pub struct ConcurrentRow {
     pub channel: ResultChannel,
     pub node: u32,
     pub dir: u8,
+    /// TH2a element / general-link id of the member function.
+    pub member: u32,
+    pub end: u8,
+    /// TH2a unavailable note (force channel not recorded).
+    pub unavailable: Option<String>,
     /// Member value at the governing peak instant.
     pub concurrent: f64,
     /// Member's own peak (signed, largest |value|).
@@ -991,6 +1215,9 @@ pub fn evaluate_concurrent_groups(
                 channel: v.channel,
                 node: v.node,
                 dir: v.dir,
+                member: v.member,
+                end: v.end,
+                unavailable: v.unavailable.clone(),
                 concurrent: v.series.get(gov.peak_index).copied().unwrap_or(0.0),
                 own_peak: v.peak,
                 own_peak_time: v.peak_time,
@@ -1024,47 +1251,53 @@ pub fn result_functions_csv(
     let values = evaluate_result_functions(data, hist, node_index)?;
     let concurrent = evaluate_concurrent_groups(data, &values);
     let mut out = String::new();
-    out.push_str("# Result Functions / Concurrent Result Groups (TH1b, partial)\n");
+    out.push_str("# Result Functions / Concurrent Result Groups (TH1b + TH2a, partial)\n");
     out.push_str(
-        "# displacement/velocity/acceleration/base-shear channels only; internal-force and reaction histories are not stored\n",
+        "# force channels (MEMBER-FORCE local N/Vy/Vz/T/My/Mz at i/j end; REACTION global Fx..Mz, dynamic-equilibrium R = K*u + C*v + M*a_abs - f_ext, sum of translational reactions reconciles with base shear minus applied-force resultant plus damping term; GENERAL-LINK-FORCE link-local) are recorded at run time for channels defined before the run only; unavailable rows say why and carry no fabricated series\n",
     );
     if !summary.is_empty() {
         for line in summary.lines() {
             out.push_str(&format!("# {line}\n"));
         }
     }
-    out.push_str("# peaks: name, channel, node, dir, unit, peak, peak_time_s, min, max\n");
+    out.push_str("# peaks: name, channel, node, member/link, end, comp, unit, peak, peak_time_s, min, max, unavailable\n");
     for v in &values {
         out.push_str(&format!(
-            "# {}, {}, {}, {}, {}, {:.10e}, {:.6}, {:.10e}, {:.10e}\n",
+            "# {}, {}, {}, {}, {}, {}, {}, {:.10e}, {:.6}, {:.10e}, {:.10e}, {}\n",
             csv_name(&v.name),
             v.channel.token(),
             v.node,
-            dir_label(v.dir),
-            v.channel.unit(),
+            v.member,
+            v.end,
+            v.channel.comp_label(v.dir),
+            v.channel.unit_for_dir(v.dir),
             v.peak,
             v.peak_time,
             v.min,
-            v.max
+            v.max,
+            v.unavailable.as_deref().unwrap_or("")
         ));
     }
     out.push_str(
-        "# concurrent (same instant as governing peak): group, governing, peak_time_s, member, channel, node, dir, unit, concurrent, own_peak, own_peak_time_s\n",
+        "# concurrent (same instant as governing peak): group, governing, peak_time_s, member, channel, node, member/link, end, comp, unit, concurrent, own_peak, own_peak_time_s, unavailable\n",
     );
     for r in &concurrent {
         out.push_str(&format!(
-            "# {}, {}, {:.6}, {}, {}, {}, {}, {}, {:.10e}, {:.10e}, {:.6}\n",
+            "# {}, {}, {:.6}, {}, {}, {}, {}, {}, {}, {}, {:.10e}, {:.10e}, {:.6}, {}\n",
             csv_name(&r.group_name),
             csv_name(&r.governing_name),
             r.peak_time,
             csv_name(&r.member_name),
             r.channel.token(),
             r.node,
-            dir_label(r.dir),
-            r.channel.unit(),
+            r.member,
+            r.end,
+            r.channel.comp_label(r.dir),
+            r.channel.unit_for_dir(r.dir),
             r.concurrent,
             r.own_peak,
-            r.own_peak_time
+            r.own_peak_time,
+            r.unavailable.as_deref().unwrap_or("")
         ));
     }
     let mut header = vec!["t_s".to_string()];
@@ -1073,8 +1306,8 @@ pub fn result_functions_csv(
             "{} [{} {} {}]",
             csv_name(&v.name),
             v.channel.token(),
-            dir_label(v.dir),
-            v.channel.unit()
+            v.channel.comp_label(v.dir),
+            v.channel.unit_for_dir(v.dir)
         ));
     }
     out.push_str(&header.join(","));
@@ -1240,14 +1473,17 @@ mod tests {
             components: [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             enabled: true,
         });
-        assert!(d.validate(&[7], &[0]).is_ok());
-        assert!(d.validate(&[8], &[0]).is_err(), "missing node");
+        assert!(d.validate(&[7], &[0], &[], &[]).is_ok());
+        assert!(d.validate(&[8], &[0], &[], &[]).is_err(), "missing node");
         // Acceleration function on a dynamic load: rejected.
         d.functions[0].unit = TimeFunctionUnit::G;
-        assert!(d.validate(&[7], &[0]).is_err());
+        assert!(d.validate(&[7], &[0], &[], &[]).is_err());
         d.functions[0].unit = TimeFunctionUnit::Dimensionless;
         d.loads[0].function = 99;
-        assert!(d.validate(&[7], &[0]).is_err(), "missing function");
+        assert!(
+            d.validate(&[7], &[0], &[], &[]).is_err(),
+            "missing function"
+        );
         // Node deletion drops its loads.
         d.loads[0].function = fid;
         d.remove_node(7);
@@ -1288,6 +1524,8 @@ mod tests {
                 channel,
                 node,
                 dir,
+                member: 0,
+                end: 0,
             });
         }
         let gid = d.alloc_concurrent_group_id();
@@ -1303,23 +1541,26 @@ mod tests {
     #[test]
     fn th1b_validation_and_upkeep() {
         let mut d = th1b_data();
-        assert!(d.validate(&[7], &[3]).is_ok());
-        assert!(d.validate(&[7], &[4]).is_err(), "missing case");
-        assert!(d.validate(&[8], &[3]).is_err(), "missing result node");
+        assert!(d.validate(&[7], &[3], &[], &[]).is_ok());
+        assert!(d.validate(&[7], &[4], &[], &[]).is_err(), "missing case");
+        assert!(
+            d.validate(&[8], &[3], &[], &[]).is_err(),
+            "missing result node"
+        );
         // Acceleration function on a time varying load: rejected.
         d.functions[0].unit = TimeFunctionUnit::G;
-        assert!(d.validate(&[7], &[3]).is_err());
+        assert!(d.validate(&[7], &[3], &[], &[]).is_err());
         d.functions[0].unit = TimeFunctionUnit::Dimensionless;
         // Base-shear direction beyond Z, governing not a member,
         // duplicate member: all hard errors.
         d.result_functions[4].dir = 3;
-        assert!(d.validate(&[7], &[3]).is_err());
+        assert!(d.validate(&[7], &[3], &[], &[]).is_err());
         d.result_functions[4].dir = 0;
         d.concurrent_groups[0].governing = 3;
-        assert!(d.validate(&[7], &[3]).is_err());
+        assert!(d.validate(&[7], &[3], &[], &[]).is_err());
         d.concurrent_groups[0].governing = 1;
         d.concurrent_groups[0].members.push(2);
-        assert!(d.validate(&[7], &[3]).is_err());
+        assert!(d.validate(&[7], &[3], &[], &[]).is_err());
         d.concurrent_groups[0].members.pop();
         assert_eq!(d.function_refs(1), 1, "time varying ref counted");
         assert_eq!(d.result_function_refs(2), 1);
@@ -1381,6 +1622,7 @@ mod tests {
             accel: &accel,
             ground_accel: &ground,
             base_shear: &shear,
+            force_channels: &[],
         };
         let node_index = |id: u32| (id == 7).then_some(0);
         let values = evaluate_result_functions(&d, &hist, &node_index).unwrap();

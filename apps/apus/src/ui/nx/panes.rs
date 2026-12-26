@@ -206,6 +206,10 @@ pub enum TableKind {
     SoilSpring,
     /// B1b soil-spring results (force / displacement / pressure).
     ResultSoilSpring,
+    /// V2a point / general spring force results.
+    ResultSpringForce,
+    /// V2a elastic / general link + seismic device force results.
+    ResultLinkForce,
     /// P5 load tables.
     Trapezoid,
     SystemTemp,
@@ -315,7 +319,7 @@ pub enum TableKind {
 }
 
 impl TableKind {
-    pub const ALL: [TableKind; 106] = [
+    pub const ALL: [TableKind; 108] = [
         TableKind::Node,
         TableKind::Element,
         TableKind::Section,
@@ -342,6 +346,8 @@ impl TableKind {
         TableKind::ResultSoilPressure,
         TableKind::SoilSpring,
         TableKind::ResultSoilSpring,
+        TableKind::ResultSpringForce,
+        TableKind::ResultLinkForce,
         TableKind::Trapezoid,
         TableKind::SystemTemp,
         TableKind::ElementTemp,
@@ -466,6 +472,8 @@ impl TableKind {
                 | TableKind::ResultEnvelope
                 | TableKind::ResultSoilPressure
                 | TableKind::ResultSoilSpring
+                | TableKind::ResultSpringForce
+                | TableKind::ResultLinkForce
         )
     }
 
@@ -497,6 +505,8 @@ impl TableKind {
             TableKind::ResultSoilPressure => "Soil Pressure Result Table",
             TableKind::SoilSpring => "Soil Spring Table",
             TableKind::ResultSoilSpring => "Soil Spring Result Table",
+            TableKind::ResultSpringForce => "Spring Force Result Table",
+            TableKind::ResultLinkForce => "Elastic / General Link Force Result Table",
             TableKind::Trapezoid => "Beam Load (Trapezoidal) Table",
             TableKind::SystemTemp => "System Temperature Table",
             TableKind::ElementTemp => "Element Temperatures Table",
@@ -609,6 +619,8 @@ impl TableKind {
             TableKind::ResultSoilPressure => "result_soil_pressure",
             TableKind::SoilSpring => "soil_spring",
             TableKind::ResultSoilSpring => "result_soil_spring",
+            TableKind::ResultSpringForce => "result_spring_force",
+            TableKind::ResultLinkForce => "result_link_force",
             TableKind::Trapezoid => "trapezoid",
             TableKind::SystemTemp => "system_temp",
             TableKind::ElementTemp => "element_temp",
@@ -1225,7 +1237,9 @@ pub(crate) fn table_rows(model: &EditModel, kind: TableKind) -> (Vec<String>, Ve
         | TableKind::BridgeResult
         | TableKind::ResultEnvelope
         | TableKind::ResultSoilPressure
-        | TableKind::ResultSoilSpring => (Vec::new(), Vec::new()),
+        | TableKind::ResultSoilSpring
+        | TableKind::ResultSpringForce
+        | TableKind::ResultLinkForce => (Vec::new(), Vec::new()),
         TableKind::PscMaterial | TableKind::PscRebar => super::p9::model_rows(model, kind),
         TableKind::SteelDesign => super::steel::model_rows(model),
         TableKind::ConcreteDesign => super::concrete::model_rows(model),

@@ -9,6 +9,49 @@ the feature surface is still growing; anything labelled **partial** must be
 independently checked before use in real design work. Partial coefficients
 are labelled in the UI/reports and are all GUI-editable.
 
+## [Unreleased]
+
+### V2a 逐组透明 + 按组隐藏 + 弹簧/连接力表
+
+- **逐组透明**（Transparency/Display partial 注记缩短）：
+  Inspector 显示组新增按结构组构件透明度滑杆（全局构件
+  alpha × 组 alpha、多组取最小、下限 0.1、无条目=1.0
+  不存、Reset 清全部），每视口按组名存 settings 布局
+  `SavedView.group_alphas`（additive，旧布局空表、旧版
+  读新忽略）；解析函数单处共用 GPU 网格/软件渲染器，
+  group_alphas 与组归属进 mesh_key；阶段 grey 吃逐组
+  alpha，变形/高亮保持不透明（标注）。**单视口 alpha
+  落盘修复**：布局键恒写（单视口也写 `multiview` 一叶
+  一视口，settings 文件形态变化，旧版可读），滑杆松手
+  即持久化。改名迁移、删组 prune、孤儿条目 Inspector
+  明示可清；同名组跨项目继承明示。partial：结构组只含
+  构件，板/实体维持全局 alpha；不做深度排序；透明
+  构件仍可拾取（alpha=0 不引入）。
+- **按组隐藏**（Hidden partial 注记缩短）：Inspector
+  显示组每组「隐藏组/显示组」批量按钮（仅构件，板/
+  实体不受影响，标注）。
+- **弹簧/连接力表**（Result Tables 子条目 Elastic/
+  General Link Result Table 变真）：点/通用弹簧
+  （F=-K·u 作用于节点、节点轴）、弹性连接/一般连接
+  弹簧三类与隔震装置（F=k·δ 连接局部轴、Fx>0 受拉，
+  δ 复用 TH2a 运动学；隔震等效线性 partial）逐静力
+  工况 + Add 组合恢复，表格窗口新增弹簧力/连接力
+  两表（106→108）+ 结果 CSV 开关。全量身份登记表
+  （含面/土生成弹簧、Rigid 与刚性楼板）+ release 路径正式校验：
+  装配顺序漂移报错，绝不张冠李戴；报告行内含类/id/
+  节点身份。失活分量精确报 0（残余 slack 力忽略）+
+  状态列 active/released/partially released/mixed/
+  bidirectional (partial)，未收敛工况带标记；土弹簧
+  组合状态同修 mixed（原 `|=` 误标 released）。partial：
+  包络/Abs/SRSS 组合清空留说明行；阶段/反应谱/移动/
+  Rigid 约束力不含（Rigid 在 V2b）；面/土维持既有表；
+  支座反力为总量、力表为分量勿相加。
+- 注册表 160/316/97（573）计数不变（注记缩短）、命令
+  392 不变、表格 108、测试 3165/0/10；版本不 bump（0.12.0 在 V2b
+  折叠），[0.11.0] 及更早节不动。partial：Civil NX
+  原生逐组透明/连接力表字段未核实；Windows/GPU/IME
+  待真机验收。
+
 ## [0.11.0] - 2026-12-26
 
 ### TH2b 到达时间 / 谐响应相位 / 时程表 / Force Diagram（折叠 0.11.0）

@@ -913,7 +913,10 @@ mod tests {
         assert_eq!(old.view.max_viewports, 8);
         let mut settings = AppSettings::default();
         let json = serde_json::to_string(&settings).unwrap();
-        assert!(!json.contains("multiview"), "single view writes no key");
+        assert!(
+            !json.contains("multiview"),
+            "None writes no key (V2a: the app now always saves a layout, incl. single-view)"
+        );
         settings.multiview = Some(crate::multiview::SavedMultiView {
             tree: crate::multiview::SplitNode::split(
                 true,

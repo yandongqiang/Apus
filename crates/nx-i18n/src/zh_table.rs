@@ -213,8 +213,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ),
     ("Hide Others", "隐藏其他"),
     (
-        "Hide Selected / Hide Others (extra entry below) / Show All (Activations) + status-line hidden count (click to unhide); view-only, hidden entities skipped by pick/box/select-all; no per-group hide (partial)",
-        "隐藏所选 / 隐藏其他（下方 extra 条目）/ 全部显示（Activations）+ 状态行已隐藏计数（点击恢复）；仅视图，隐藏对象跳过拾取/框选/全选；无按组隐藏（partial）",
+        "Hide Selected / Hide Others (extra entry below) / Show All (Activations) + status-line hidden count (click to unhide); view-only, hidden entities skipped by pick/box/select-all; V2a per-structure-group hide/show batch buttons in Inspector Display (members only; plates/solids are not in structure groups, partial)",
+        "隐藏所选 / 隐藏其他（下方 extra 条目）/ 全部显示（Activations）+ 状态行已隐藏计数（点击恢复）；仅视图，隐藏对象跳过拾取/框选/全选；V2a 检查器显示组按结构组隐藏/显示批量按钮（仅构件；板/实体不在结构组内，partial）",
     ),
     (
         "crossing select is implemented as the right-to-left drag rule (box + polygon, View Options toggle, this entry toggles that option); no separate armed intersect mode (partial)",
@@ -3438,8 +3438,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("General Link Properties Table", "一般连接特性值表格"),
     ("General link", "一般连接"),
     (
-        "B2b named property layer: General / Rigid / Comp.-only / Tens.-only types truly effective (comp./tens. iterated per component on \u{3b4} since B2a, rigid = exact master\u{2013}slave); bulk assign pairs selected nodes in order, editing a property changes every link, referenced-property and duplicate-name deletes hard-rejected; partial: Hook / Cable types not offered (gap needs the nonlinear dialog), existing elastic / rigid links not migrated; MGT carries general links in *APUS-* extension sections (X1a, not Civil dialect)",
-        "B2b 命名属性层：General / Rigid / 仅受压 / 仅受拉四类型真生效（仅受压/仅受拉自 B2a 起按 \u{3b4} 逐分量迭代，Rigid 为精确主从约束）；批量赋予按所选节点顺序两两配对，改属性全部连接同步，被引用属性删除与同名硬拒绝；partial：Hook / Cable 类型不提供（间隙需非线性对话框），现有弹性/刚性连接不迁移，MGT 导出不携带一般连接",
+        "B2b named property layer: General / Rigid / Comp.-only / Tens.-only types truly effective (comp./tens. iterated per component on \u{3b4} since B2a, rigid = exact master\u{2013}slave); bulk assign pairs selected nodes in order, editing a property changes every link, referenced-property and duplicate-name deletes hard-rejected; partial: Hook / Cable types not offered (gap needs the nonlinear dialog), existing elastic / rigid links not migrated; MGT carries general links in *APUS-* extension sections (X1a, not Civil dialect); V2a general-link force result table + CSV for spring types (F=k*delta, Fx>0 tension, released exactly 0; Rigid constraint force not yet, V2b)",
+        "B2b 命名属性层：General / Rigid / 仅受压 / 仅受拉四类型真生效（仅受压/仅受拉自 B2a 起按 \u{3b4} 逐分量迭代，Rigid 为精确主从约束）；批量赋予按所选节点顺序两两配对，改属性全部连接同步，被引用属性删除与同名硬拒绝；partial：Hook / Cable 类型不提供（间隙需非线性对话框），现有弹性/刚性连接不迁移，MGT 以 *APUS-* 扩展段携带一般连接（X1a，非 Civil 方言）；V2a 一般连接弹簧类力结果表+CSV（F=k*delta，Fx>0 受拉，失活精确为 0；Rigid 约束力未做，V2b）",
     ),
     (
         "supports, point / general / surface / soil spring, elastic / rigid / general link (properties + assignments), end release, end offset tables (read-only)",
@@ -14175,8 +14175,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "B1a 板面弹簧：ks（N/m³，预设档 partial/secondary）、全局 Z/板法向+flip、集总节点面积；仅受压（默认）/仅受拉逐工况 active-set 迭代+脱开节点报告，土压力云图（竖排图例）+表+CSV；partial：无切向摩擦、一块板一个定义、动力/反应谱/移动/阶段/非线性双向",
     ),
     (
-        "reaction indicators; B1a soil pressure of generated surface springs (cloud + table + CSV, compression +) and B1b m-method pile soil-spring force/pressure; no reaction search",
-        "反力指示；B1a 生成面弹簧土压力（云图+表+CSV，受压为正）与 B1b m 法桩土弹簧力/土压力；无反力搜索",
+        "reaction indicators; B1a soil pressure of generated surface springs (cloud + table + CSV, compression +) and B1b m-method pile soil-spring force/pressure; V2a spring/link force tables split spring/link components from support totals (do not add both); no reaction search",
+        "反力指示；B1a 生成面弹簧土压力（云图+表+CSV，受压为正）与 B1b m 法桩土弹簧力/土压力；V2a 弹簧/连接力表将弹簧/连接分量与支座总量拆开（勿相加）；无反力搜索",
     ),
     (
         "supports, point / general / surface / soil spring, elastic / rigid link, end release, end offset tables (read-only); no general link",
@@ -14221,16 +14221,16 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "符号：q = 逐分量全局 ux / uy（Kx / Ky 分别失活；失活分量的力与土压力报 0）；q > 0 = 脱开。仅受压 = 土在负侧；土在正侧请改选仅受拉。桩侧土默认双向（Linear）。",
     ),
     (
-        "full symmetric 6×6 per node, linear / comp.-only / tension-only; B2a one-sided iterated per component with D·K·D scaling in the linear static cases (q > 0 = separation; dynamics/stages/nonlinear bidirectional); no named spring types",
-        "逐节点全对称 6×6，线性/仅受压/仅受拉；B2a 单向在静力工况逐分量迭代（D·K·D 缩放，q > 0 = 脱开；动力/阶段/非线性双向）；无命名弹簧类型",
+        "full symmetric 6×6 per node, linear / comp.-only / tension-only; B2a one-sided iterated per component with D·K·D scaling in the linear static cases (q > 0 = separation; dynamics/stages/nonlinear bidirectional); V2a spring force result table + CSV (F=-K*u on node, node axes, released components exactly 0, Add combinations, mixed status); no named spring types",
+        "逐节点全对称 6×6，线性/仅受压/仅受拉；B2a 单向在静力工况逐分量迭代（D·K·D 缩放，q > 0 = 脱开；动力/阶段/非线性双向）；V2a 弹簧力结果表+CSV（F=-K*u 作用于节点、节点轴、失活分量精确为 0、Add 组合、mixed 状态）；无命名弹簧类型",
     ),
     (
-        "6 diagonal springs (node axes); B2a comp./tension-only iterated per component in the linear static cases (q > 0 = separation, ground on the negative side; dynamics/stages/nonlinear bidirectional, combinations not exact)",
-        "6 个对角弹簧（节点轴）；B2a 仅受压/仅受拉在静力工况逐分量迭代（q > 0 = 脱开，地在负侧；动力/阶段/非线性双向，组合非精确）",
+        "6 diagonal springs (node axes); B2a comp./tension-only iterated per component in the linear static cases (q > 0 = separation, ground on the negative side; dynamics/stages/nonlinear bidirectional, combinations not exact); V2a spring force result table + CSV (F=-K*u on node, node axes, released components exactly 0, Add combinations, mixed status)",
+        "6 个对角弹簧（节点轴）；B2a 仅受压/仅受拉在静力工况逐分量迭代（q > 0 = 脱开，地在负侧；动力/阶段/非线性双向，组合非精确）；V2a 弹簧力结果表+CSV（F=-K*u 作用于节点、节点轴、失活分量精确为 0、Add 组合、mixed 状态）",
     ),
     (
-        "General type, 6 springs at mid-length; B2a comp./tension-only iterated per component on the local deformation δ (δx > 0 = elongation); gap iteration with friction in Analysis > Nonlinear dialog; no rigid / hook / cable types (partial)",
-        "General 类型，中点 6 个弹簧；B2a 仅受压/仅受拉按局部变形 δ 逐分量迭代（δx > 0 = 伸长）；带摩擦间隙迭代在 Analysis > Nonlinear 对话框；无 Rigid/Hook/Cable 类型（partial）",
+        "General type, 6 springs at mid-length; B2a comp./tension-only iterated per component on the local deformation δ (δx > 0 = elongation); gap iteration with friction in Analysis > Nonlinear dialog; no rigid / hook / cable types (partial); V2a elastic-link force result table + CSV (F=k*delta, Fx>0 tension, released exactly 0, Add combinations)",
+        "General 类型，中点 6 个弹簧；B2a 仅受压/仅受拉按局部变形 δ 逐分量迭代（δx > 0 = 伸长）；带摩擦间隙迭代在 Analysis > Nonlinear 对话框；无 Rigid/Hook/Cable 类型（partial）；V2a 弹性连接力结果表+CSV（F=k*delta，Fx>0 受拉，失活精确为 0，Add 组合）",
     ),
     (
         "B1b pile soil springs by the m-method: kh = m*z below a definition ground elevation, K = kh*b0*L per pile node (tributary length, multi-chain definitions), m preset tiers partial/secondary, b0x/b0y + factor GUI-editable with section-width fill, generation preview, spring force / displacement / soil-pressure result table + CSV and resultant cloud (vertical legend); partial: global X/Y directions (inclined piles flagged), vertical tip/shaft springs manual, one-sided kind iterated per component Kx/Ky since B2a (released force/pressure 0, status in the table), tributary not clipped at ground",
@@ -14329,12 +14329,12 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ),
     // V1b Transparency notes.
     (
-        "Inspector Display group (U4b, single home; no standalone dialog): result selector, result view mode, deformed scale with reset, local axes / grid / node + element labels, plate + solid show/contour/free-edge switches, internal-force diagrams; partial: Civil NX Display dialog content not verified, V1a added Shrink and V1b the member / plate / solid alpha sliders to the same group; per-group display / per-group transparency not done (deferred, needs its own decision)",
-        "检查器显示组（U4b，唯一入口；无独立对话框）：结果选择、结果视图模式、变形比例带重置、局部轴/网格/节点+单元标签、板+实体显示/云图/自由边开关、内力图；partial：Civil NX Display 对话框内容未核实，V1a 在同组增加 Shrink、V1b 增加构件/板/实体透明度滑杆；按组显示/按组透明未做（延后，须另拍板）",
+        "Inspector Display group (U4b, single home; no standalone dialog): result selector, result view mode, deformed scale with reset, local axes / grid / node + element labels, plate + solid show/contour/free-edge switches, internal-force diagrams; partial: Civil NX Display dialog content not verified, V1a added Shrink and V1b the member / plate / solid alpha sliders to the same group; V2a per-structure-group member alpha sliders + per-group hide/show in the same group (members only; plates/solids stay global, partial)",
+        "检查器显示组（U4b，唯一入口；无独立对话框）：结果选择、结果视图模式、变形比例带重置、局部轴/网格/节点+单元标签、板+实体显示/云图/自由边开关、内力图；partial：Civil NX Display 对话框内容未核实，V1a 在同组增加 Shrink、V1b 增加构件/板/实体透明度滑杆；V2a 同组增加按结构组构件透明度滑杆与按组隐藏/显示（仅构件；板/实体仍为全局，partial）",
     ),
     (
-        "V1b: three global alpha sliders (members / plates / solids, default 1.0, GUI 0.1-1.0 with Reset) in the Inspector Display group, per-viewport (layout save / presets); alpha 1.0 keeps the unchanged opaque path; alpha < 1 goes to a single-sided transparent batch (each plate / solid face emitted once, no culling, lit from the facing side) drawn after all opaque geometry with blending on, depth test on and depth write off; excluded from the SSAO / edge prepass and the section-cut cap; transparent entities stay pickable (visible = selectable; no pick-through toggle); not in the AI command surface; partial: no depth sorting, so overlapping transparent surfaces can composite in the wrong order; per-group transparency not done (deferred); deformed shape stays opaque; selection highlight drawn opaque; software renderer only fades member lines",
-        "V1b：构件/板/实体三类全局透明度滑杆（默认 1.0，检查器显示组 0.1–1.0 可调带重置），每视口独立（随布局保存/预设）；透明度 1.0 走原不透明路径不变；<1 进入单面透明批（板/实体每面只发一次、不剔除、按朝向面光照），在全部不透明几何之后绘制，开混合、开深度测试、关深度写入；不进入 SSAO/边缘预通道与剖切封口；透明实体仍可拾取（可见即可选，无穿透开关）；不进 AI 指令面；partial：不做深度排序，重叠透明面可能叠加顺序错误；按组透明未做（延后）；变形形状保持不透明；选择高亮不透明绘制；软件渲染器仅构件线变淡",
+        "V1b: three global alpha sliders (members / plates / solids, default 1.0, GUI 0.1-1.0 with Reset) in the Inspector Display group, per-viewport (layout save / presets); alpha 1.0 keeps the unchanged opaque path; alpha < 1 goes to a single-sided transparent batch (each plate / solid face emitted once, no culling, lit from the facing side) drawn after all opaque geometry with blending on, depth test on and depth write off; excluded from the SSAO / edge prepass and the section-cut cap; transparent entities stay pickable (visible = selectable; no pick-through toggle); not in the AI command surface; partial: no depth sorting, so overlapping transparent surfaces can composite in the wrong order; V2a per-structure-group member alpha (global x group, multi-group min, floor 0.1, per-viewport by group name in the settings layout, same-named group in another project inherits; members only, plates/solids global) and single-viewport alpha persists (layout key always written); deformed shape stays opaque; selection highlight drawn opaque; software renderer only fades member lines",
+        "V1b：构件/板/实体三类全局透明度滑杆（默认 1.0，检查器显示组 0.1–1.0 可调带重置），每视口独立（随布局保存/预设）；透明度 1.0 走原不透明路径不变；<1 进入单面透明批（板/实体每面只发一次、不剔除、按朝向面光照），在全部不透明几何之后绘制，开混合、开深度测试、关深度写入；不进入 SSAO/边缘预通道与剖切封口；透明实体仍可拾取（可见即可选，无穿透开关）；不进 AI 指令面；partial：不做深度排序，重叠透明面可能叠加顺序错误；V2a 按结构组构件透明度（全局×组、多组取最小、下限 0.1、每视口按组名存 settings 布局、其他项目同名组继承；仅构件，板/实体全局），单视口透明度也落盘（布局键恒写）；变形形状保持不透明；选择高亮不透明绘制；软件渲染器仅构件线变淡",
     ),
     // X2 Apps/Design labelling notes + nonlinear-TH kind label.
     ("Nonlinear Time History", "非线性时程分析"),
@@ -14526,8 +14526,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "归位（X2）：铰/纤维控制数据在非线性对话框中；无单独的非弹性结果输出选择器",
     ),
     (
-        "reaction / displacement / beam force tables for every case, combination (max / min with RS / moving terms), RS and moving-load case (max / min) + eigenvalue (with Sturm check), participation mass, buckling, influence line and tracer tables; plate / solid / beam section stress tables via the sub-entries and the Results CSV export; per-column filter, header sort, column visibility/order and filtered CSV/TSV export on every table; concurrent reaction / joint force tables for moving-load cases via the X2 concurrent groups (partial)",
-        "每个工况、组合（最大值/最小值，含反应谱/移动项）、反应谱与移动荷载工况（最大值/最小值）的反力/位移/梁内力表 + 特征值（带 Sturm 校验）、参与质量、屈曲、影响线与追踪表；板/实体/梁截面应力表经子条目与结果 CSV 导出；每表逐列过滤、表头排序、列显隐/顺序与过滤后 CSV/TSV 导出；移动荷载工况的并发反力/节点力表经 X2 并发组（partial）",
+        "reaction / displacement / beam force tables for every case, combination (max / min with RS / moving terms), RS and moving-load case (max / min) + eigenvalue (with Sturm check), participation mass, buckling, influence line and tracer tables; plate / solid / beam section stress tables via the sub-entries and the Results CSV export; per-column filter, header sort, column visibility/order and filtered CSV/TSV export on every table; concurrent reaction / joint force tables for moving-load cases via the X2 concurrent groups (partial); V2a spring force + elastic/general link force result tables (point/general springs, elastic/general-link spring types, seismic devices equivalent-linear; ST + Add CB, envelope cleared with note row, stage/spectrum/moving/Rigid partial)",
+        "每个工况、组合（最大值/最小值，含反应谱/移动项）、反应谱与移动荷载工况（最大值/最小值）的反力/位移/梁内力表 + 特征值（带 Sturm 校验）、参与质量、屈曲、影响线与追踪表；板/实体/梁截面应力表经子条目与结果 CSV 导出；每表逐列过滤、表头排序、列显隐/顺序与过滤后 CSV/TSV 导出；移动荷载工况的并发反力/节点力表经 X2 并发组（partial）；V2a 弹簧力与弹性/一般连接力结果表（点/通用弹簧、弹性/一般连接弹簧类、隔震装置等效线性；ST + Add CB，包络清空留说明行，阶段/谱/移动/Rigid partial）",
     ),
     (
         "P3a floating window: copies the active viewport (camera / display / result) into its own OS window (egui immediate child viewport) and activates it; floating + tree viewports share the GUI-editable cap (View Options, default 8), refused with a hint at the cap; native OS decorations (partial: root window keeps its custom title bar); child holds viewport + vertical legend only, dialogs / command palette / tables stay in the root window (partial); quick-edit / boundary popups disabled in floating windows with a hint (partial); camera / legend linkage, Next/Previous cycling and layout persistence including floating windows land in P3b (partial); immediate hosting couples repaint with the root window (partial); main-window-minimized behaviour unverified on Windows; Civil NX MDI semantics unverified",
@@ -14651,5 +14651,29 @@ pub(super) static ZH: &[(&str, &str)] = &[
     (
         "extra (U4c2; P3b cycle includes floating viewports, same command as Window Next)",
         "extra（U4c2；P3b 循环含浮动视口，与 Window Next 同一命令）",
+    ),
+    // V2a per-group alpha / hide + spring/link force tables.
+    ("Spring / link forces", "弹簧/连接力"),
+    ("Spring/link class", "弹簧/连接类别"),
+    ("Spring Force Result Table", "弹簧力结果表"),
+    (
+        "Elastic / General Link Force Result Table",
+        "弹性/一般连接力结果表",
+    ),
+    ("partially released", "部分失活"),
+    ("mixed", "混合（mixed）"),
+    ("bidirectional (partial)", "双向（partial）"),
+    ("Equivalent-linear (partial)", "等效线性（partial）"),
+    (
+        "cleared (envelope/Abs/SRSS: no concurrent spring/link force)",
+        "已清空（包络/Abs/SRSS：无并发弹簧/连接力）",
+    ),
+    (
+        "(no point/general springs — Boundary > Point/General Spring)",
+        "（无点/通用弹簧——Boundary > 点/通用弹簧）",
+    ),
+    (
+        "(no elastic/general links or seismic devices — Boundary > Elastic/General Link)",
+        "（无弹性/一般连接或隔震装置——Boundary > 弹性/一般连接）",
     ),
 ];

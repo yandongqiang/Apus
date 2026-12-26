@@ -1293,6 +1293,58 @@ impl ViewportApp {
             .isolate_member(&all_nodes, &all_members, keep, &keep_nodes);
     }
 
+    /// V2a per-group hide (cheap item): hide every member of the
+    /// named structure group (view-only; structure groups contain
+    /// members only, plates / solids are not affected — labelled
+    /// partial).  Returns how many members were newly hidden.
+    pub(crate) fn hide_structure_group(&mut self, name: &str) -> usize {
+        let ids: Vec<MemberId> = self
+            .project
+            .model
+            .as_ref()
+            .and_then(|m| {
+                m.construction()
+                    .structure_groups
+                    .iter()
+                    .find(|g| g.name == name)
+                    .map(|g| g.ids.iter().map(|&id| MemberId(id)).collect())
+            })
+            .unwrap_or_default();
+        let mut n = 0;
+        for id in ids {
+            if self.display.hidden_members.insert(id) {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// V2a: unhide every member of the named structure group
+    /// (members hidden individually outside the group stay hidden
+    /// only if they are not in the group).  Returns how many
+    /// members were unhidden.
+    pub(crate) fn show_structure_group(&mut self, name: &str) -> usize {
+        let ids: Vec<MemberId> = self
+            .project
+            .model
+            .as_ref()
+            .and_then(|m| {
+                m.construction()
+                    .structure_groups
+                    .iter()
+                    .find(|g| g.name == name)
+                    .map(|g| g.ids.iter().map(|&id| MemberId(id)).collect())
+            })
+            .unwrap_or_default();
+        let mut n = 0;
+        for id in ids {
+            if self.display.hidden_members.remove(&id) {
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Unhide everything (`Show all`).
     pub(crate) fn show_all_hidden(&mut self) {
         self.display.show_all();
@@ -2038,6 +2090,14 @@ impl ViewportApp {
             }
             // B2a: generic one-way report (per load case).
             for (warn, msg) in a.one_way.messages() {
+                self.messages.push(if warn {
+                    AppMessage::warning(msg)
+                } else {
+                    AppMessage::info(msg)
+                });
+            }
+            // V2a: spring / link force recovery report.
+            for (warn, msg) in a.spring_link_forces.messages() {
                 self.messages.push(if warn {
                     AppMessage::warning(msg)
                 } else {

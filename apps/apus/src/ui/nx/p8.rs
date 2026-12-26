@@ -734,12 +734,57 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             d.data.validate(m)
         }) {
             Ok(()) => {
+                // V2a group-alpha bookkeeping: capture structure
+                // group names before the edit so a rename migrates
+                // the stored per-viewport alpha and a deletion
+                // prunes it (never silently inherited by a future
+                // same-named group).
+                let old_groups: Vec<String> = app
+                    .project
+                    .model
+                    .as_ref()
+                    .map(|m| {
+                        m.construction()
+                            .structure_groups
+                            .iter()
+                            .map(|g| g.name.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let data = d.data.clone();
+                let new_groups: Vec<String> = data
+                    .structure_groups
+                    .iter()
+                    .map(|g| g.name.clone())
+                    .collect();
                 if app.commit_prop(
                     trf!("{}: applied", "{}：已应用", apus::i18n::trs(d.tool.label())),
                     |m| m.edit_loads(|l| l.stage = data),
                 ) {
                     d.error = None;
+                    // Only the structure-group dialog can rename /
+                    // delete groups; other tools must not prune
+                    // alphas stored for another project's groups.
+                    if d.tool == StageTool::StructureGroup {
+                        let removed: Vec<&String> = old_groups
+                            .iter()
+                            .filter(|n| !new_groups.contains(n))
+                            .collect();
+                        let added: Vec<&String> = new_groups
+                            .iter()
+                            .filter(|n| !old_groups.contains(n))
+                            .collect();
+                        let mut displays: Vec<&mut apus::display::ResultDisplayState> =
+                            vec![&mut app.display];
+                        displays.extend(app.views.iter_mut().map(|v| &mut v.display));
+                        for disp in displays {
+                            if removed.len() == 1 && added.len() == 1 {
+                                disp.migrate_group_alpha(removed[0], added[0]);
+                            }
+                            disp.prune_group_alphas(new_groups.iter().map(|n| n.as_str()));
+                        }
+                        app.persist_settings();
+                    }
                 }
             }
             Err(e) => d.error = Some(e),

@@ -5,7 +5,7 @@
 //! (undeformed reference, grid, axes, labels) remain as separate booleans
 //! in [`ResultDisplayState`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::edit_model::{MemberId, NodeId};
 
@@ -378,6 +378,75 @@ pub fn is_transparent(alpha: f64) -> bool {
     sanitized_alpha(alpha) < 1.0
 }
 
+/// V2a per-structure-group member alpha, keyed by group **name**
+/// (renumbering members can never re-point it; a rename migrates the
+/// entry, see [`ResultDisplayState::migrate_group_alpha`]).  Only
+/// non-default entries are stored: no entry = 1.0.  Members only —
+/// structure groups contain members only, plates / solids keep the
+/// global category alpha (partial, registry note).  Stored per
+/// viewport in the settings layout (`SavedView::group_alphas`), so a
+/// same-named group in another project inherits the alpha (labelled
+/// cross-project crosstalk, accepted in the V2 scope check).
+pub type GroupAlphas = BTreeMap<String, f64>;
+
+/// Sanitise a stored group-alpha map (saved layout / hand-edited
+/// settings): values clamped to [`ALPHA_RANGE`], non-finite dropped,
+/// entries at the 1.0 default dropped (no entry = 1.0), empty names
+/// dropped.
+pub fn sanitized_group_alphas(map: &GroupAlphas) -> GroupAlphas {
+    map.iter()
+        .filter(|(name, v)| !name.is_empty() && v.is_finite())
+        .map(|(name, v)| (name.clone(), sanitized_alpha(*v)))
+        .filter(|(_, v)| *v < DEFAULT_ALPHA)
+        .collect()
+}
+
+/// The single group-alpha resolution rule (V2a), shared by the GPU
+/// mesh builder, the software renderer and the Inspector preview:
+/// `global member alpha × min(group alphas of every structure group
+/// containing the member)`, floored at [`ALPHA_RANGE`].0 so alpha 0
+/// (Hide semantics) is never introduced; a member in no group (or
+/// only in groups without an entry) resolves to the global alpha.
+/// Transparent members stay pickable (visible = selectable).
+pub fn resolved_member_alpha(
+    global_member_alpha: f64,
+    group_alphas: &GroupAlphas,
+    member: MemberId,
+    groups: &[structural_model::stage::NamedGroup],
+) -> f64 {
+    let global = sanitized_alpha(global_member_alpha);
+    if group_alphas.is_empty() {
+        return global;
+    }
+    let mut factor = DEFAULT_ALPHA;
+    for g in groups {
+        if let Some(a) = group_alphas.get(&g.name)
+            && g.ids.contains(&member.0)
+        {
+            factor = factor.min(sanitized_alpha(*a));
+        }
+    }
+    (global * factor).clamp(ALPHA_RANGE.0, ALPHA_RANGE.1)
+}
+
+/// Resolved alpha of every member in `member_ids` (scene order),
+/// the parallel array the mesh builder / software renderer consume.
+/// Empty when no group alpha is set (every member = global alpha),
+/// so the default path allocates nothing and stays bit-identical.
+pub fn resolved_member_alphas(
+    display: &ResultDisplayState,
+    member_ids: &[MemberId],
+    groups: &[structural_model::stage::NamedGroup],
+) -> Vec<f64> {
+    if display.group_alphas.is_empty() {
+        return Vec::new();
+    }
+    member_ids
+        .iter()
+        .map(|&m| resolved_member_alpha(display.member_alpha, &display.group_alphas, m, groups))
+        .collect()
+}
+
 // ── Display state ─────────────────────────────────────────────────────
 
 /// Viewport display state: primary mode + independent overlays.
@@ -426,11 +495,13 @@ pub struct ResultDisplayState {
     /// Civil NX *Transparency* (V1b): global alpha of members,
     /// plates and solids (default 1.0 = opaque, GUI-editable
     /// [`ALPHA_RANGE`] with Reset in the Inspector Display group).
-    /// View-only and per-viewport (rides the layout save).  Per-group
-    /// transparency is not implemented (partial, registry note).
+    /// View-only and per-viewport (rides the layout save).
     pub member_alpha: f64,
     pub plate_alpha: f64,
     pub solid_alpha: f64,
+    /// V2a per-structure-group member alpha by group name (see
+    /// [`GroupAlphas`]); empty = every member at the global alpha.
+    pub group_alphas: GroupAlphas,
     /// **View-only** hidden node IDs.  Never touches the model, the solve, or
     /// the saved file — default is empty (nothing hidden).
     ///
@@ -485,6 +556,7 @@ impl Default for ResultDisplayState {
             member_alpha: DEFAULT_ALPHA,
             plate_alpha: DEFAULT_ALPHA,
             solid_alpha: DEFAULT_ALPHA,
+            group_alphas: GroupAlphas::new(),
             hidden_nodes: HashSet::new(),
             hidden_members: HashSet::new(),
             hidden_plates: HashSet::new(),
@@ -527,17 +599,64 @@ impl ResultDisplayState {
         )
     }
 
-    /// Whether any category is drawn transparent.
+    /// Whether any category (or structure group) is drawn transparent.
     pub fn any_transparent(&self) -> bool {
         let (m, p, s) = self.effective_alphas();
-        m < 1.0 || p < 1.0 || s < 1.0
+        m < 1.0 || p < 1.0 || s < 1.0 || !self.group_alphas.is_empty()
     }
 
-    /// Reset the three alphas to [`DEFAULT_ALPHA`] (Inspector Reset).
+    /// Reset the three alphas and every group alpha to
+    /// [`DEFAULT_ALPHA`] (Inspector Reset).
     pub fn reset_alphas(&mut self) {
         self.member_alpha = DEFAULT_ALPHA;
         self.plate_alpha = DEFAULT_ALPHA;
         self.solid_alpha = DEFAULT_ALPHA;
+        self.group_alphas.clear();
+    }
+
+    /// Stored alpha of structure group `name` (1.0 = no entry).
+    pub fn group_alpha(&self, name: &str) -> f64 {
+        self.group_alphas
+            .get(name)
+            .map_or(DEFAULT_ALPHA, |a| sanitized_alpha(*a))
+    }
+
+    /// Set the alpha of structure group `name`; the 1.0 default is
+    /// not stored (the entry is removed).
+    pub fn set_group_alpha(&mut self, name: &str, alpha: f64) {
+        let a = sanitized_alpha(alpha);
+        if a >= DEFAULT_ALPHA {
+            self.group_alphas.remove(name);
+        } else {
+            self.group_alphas.insert(name.to_string(), a);
+        }
+    }
+
+    /// Drop group-alpha entries whose group no longer exists
+    /// (orphan prune after a group edit); returns how many dropped.
+    /// Resolution already ignores orphans, this only keeps the
+    /// stored map (and a future same-named group) honest.
+    pub fn prune_group_alphas<'a>(&mut self, existing: impl IntoIterator<Item = &'a str>) -> usize {
+        let keep: HashSet<&str> = existing.into_iter().collect();
+        let before = self.group_alphas.len();
+        self.group_alphas
+            .retain(|name, _| keep.contains(name.as_str()));
+        before - self.group_alphas.len()
+    }
+
+    /// Migrate a group-alpha entry across a group rename (the entry
+    /// follows the group instead of orphaning / being inherited by a
+    /// future group reusing the old name).  An existing entry under
+    /// the new name wins (the renamed group's entry is dropped).
+    pub fn migrate_group_alpha(&mut self, old: &str, new: &str) {
+        if old == new {
+            return;
+        }
+        if let Some(a) = self.group_alphas.remove(old)
+            && !self.group_alphas.contains_key(new)
+        {
+            self.group_alphas.insert(new.to_string(), a);
+        }
     }
 
     /// Reset to defaults (keeps the construction-stage sets, which follow
@@ -1923,6 +2042,95 @@ mod tests {
         d.plate_alpha = 0.3;
         d.reset();
         assert_eq!(d.plate_alpha, DEFAULT_ALPHA, "full reset restores opaque");
+    }
+
+    #[test]
+    fn group_alpha_composition_min_floor_and_storage() {
+        use structural_model::stage::NamedGroup;
+        let groups = vec![
+            NamedGroup {
+                name: "A".into(),
+                ids: vec![1, 2],
+            },
+            NamedGroup {
+                name: "B".into(),
+                ids: vec![2, 3],
+            },
+        ];
+        let mut d = ResultDisplayState::default();
+        // No entry = global alpha, parallel array empty.
+        assert_eq!(
+            resolved_member_alpha(0.8, &d.group_alphas, MemberId(2), &groups),
+            0.8
+        );
+        assert!(resolved_member_alphas(&d, &[MemberId(1)], &groups).is_empty());
+        d.set_group_alpha("A", 0.5);
+        d.set_group_alpha("B", 0.25);
+        // Composition: global x group; multi-group member takes min.
+        assert_eq!(
+            resolved_member_alpha(0.8, &d.group_alphas, MemberId(1), &groups),
+            0.4
+        );
+        assert_eq!(
+            resolved_member_alpha(0.8, &d.group_alphas, MemberId(2), &groups),
+            0.2
+        );
+        assert_eq!(
+            resolved_member_alpha(0.8, &d.group_alphas, MemberId(3), &groups),
+            0.2
+        );
+        assert_eq!(
+            resolved_member_alpha(0.8, &d.group_alphas, MemberId(9), &groups),
+            0.8
+        );
+        // Floor: alpha 0 is never introduced (Hide is separate).
+        d.set_group_alpha("A", 0.1);
+        assert_eq!(
+            resolved_member_alpha(0.1, &d.group_alphas, MemberId(1), &groups),
+            ALPHA_RANGE.0
+        );
+        // The 1.0 default is not stored.
+        d.set_group_alpha("A", 1.0);
+        assert!(!d.group_alphas.contains_key("A"));
+        assert_eq!(d.group_alpha("A"), 1.0);
+        assert!(d.any_transparent(), "group alpha alone is transparent");
+        // Sanitise: clamp, drop non-finite / default / empty name.
+        let dirty: GroupAlphas = [
+            ("A".to_string(), 0.0),
+            ("B".to_string(), f64::NAN),
+            ("C".to_string(), 1.0),
+            ("".to_string(), 0.5),
+            ("D".to_string(), 0.3),
+        ]
+        .into_iter()
+        .collect();
+        let clean = sanitized_group_alphas(&dirty);
+        assert_eq!(clean.len(), 2);
+        assert_eq!(clean["A"], ALPHA_RANGE.0);
+        assert_eq!(clean["D"], 0.3);
+        // Reset clears group entries too.
+        d.reset_alphas();
+        assert!(d.group_alphas.is_empty() && !d.any_transparent());
+    }
+
+    #[test]
+    fn group_alpha_prune_and_rename_migration() {
+        let mut d = ResultDisplayState::default();
+        d.set_group_alpha("A", 0.5);
+        d.set_group_alpha("Gone", 0.4);
+        assert_eq!(d.prune_group_alphas(["A"]), 1);
+        assert_eq!(d.group_alpha("A"), 0.5);
+        assert_eq!(d.group_alpha("Gone"), 1.0);
+        // Rename migrates; a future group reusing the old name does
+        // not inherit the alpha.
+        d.migrate_group_alpha("A", "A2");
+        assert_eq!(d.group_alpha("A"), 1.0);
+        assert_eq!(d.group_alpha("A2"), 0.5);
+        // Existing entry under the new name wins.
+        d.set_group_alpha("B", 0.3);
+        d.migrate_group_alpha("A2", "B");
+        assert_eq!(d.group_alpha("B"), 0.3);
+        assert_eq!(d.group_alpha("A2"), 1.0);
     }
 
     #[test]

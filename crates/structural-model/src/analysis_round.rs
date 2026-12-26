@@ -1169,8 +1169,12 @@ fn assemble_th_excitation(
                 function_grid_warnings(f, dt, s.function_dt_warn_ratio, &mut warnings);
             }
             let pattern = dynamic_pattern(model, frame, load)?;
-            exc.forces
-                .push(ThForcePattern::new(pattern, f.sample(dt, n_steps)));
+            // TH2b arrival: exactly zero before it (never the
+            // outside=HOLD value), function shifted by it.
+            exc.forces.push(ThForcePattern::new(
+                pattern,
+                f.sample_with_arrival(dt, n_steps, load.arrival),
+            ));
         }
         if !used.is_empty() {
             summary_parts.push(trf!(
@@ -1301,7 +1305,7 @@ fn assemble_th_excitation(
                 .collect();
             exc.forces.push(ThForcePattern {
                 pattern,
-                scale: f.sample(dt, n_steps),
+                scale: f.sample_with_arrival(dt, n_steps, load.arrival),
                 member_equiv,
                 phase_deg: 0.0,
             });
@@ -1533,8 +1537,11 @@ pub fn run_harmonic(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
         for load in model.loads().dynamic.enabled_loads() {
             let pattern = dynamic_pattern(model, &frame, load)?;
             // Amplitude only: scale 1, the time function is NOT
-            // applied in a harmonic sweep.
-            exc.forces.push(ThForcePattern::new(pattern, vec![1.0]));
+            // applied in a harmonic sweep.  TH2b phase rides as
+            // the complex factor e^{iφ} (ground phase 0).
+            let mut fp = ThForcePattern::new(pattern, vec![1.0]);
+            fp.phase_deg = load.phase_deg;
+            exc.forces.push(fp);
         }
         if exc.forces.is_empty() && exc.ground.is_none() {
             return Err(trf!(
@@ -1555,8 +1562,8 @@ pub fn run_harmonic(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
         match s.excitation {
             1 => trf!("dynamic nodal load amplitudes", "动力节点荷载幅值"),
             2 => trf!(
-                "ground amplitude + dynamic nodal load amplitudes, in phase (partial)",
-                "地面幅值 + 动力节点荷载幅值，同相叠加（partial）"
+                "ground amplitude (phase 0) + dynamic nodal load amplitudes with per-load phase",
+                "地面幅值（相位 0）+ 带逐荷载相位的动力节点荷载幅值"
             ),
             _ => trf!("ground acceleration amplitude", "地面加速度幅值"),
         },
@@ -1566,6 +1573,27 @@ pub fn run_harmonic(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
             trf!("; load factor and components only", "；仅幅值系数与分量")
         }
     );
+    if s.excitation != 0 {
+        result.summary.push_str(&trf!(
+            "; dynamic-load phase in degrees, positive = load leads the ground reference (phase 0), complex factor e^{{iφ}}",
+            "；动力荷载相位单位为度，正值 = 荷载超前地面参考（相位 0），复因子 e^{{iφ}}"
+        ));
+        // TH2b: arrival is a time-history concept — warn, never
+        // silently drop it in the sweep.
+        let n_arr = model
+            .loads()
+            .dynamic
+            .enabled_loads()
+            .filter(|l| l.arrival > 0.0)
+            .count();
+        if n_arr > 0 {
+            result.summary.push_str(&trf!(
+                "; WARNING: {} dynamic nodal load(s) have an arrival time — arrival does not participate in the harmonic sweep (time history only)",
+                "；警告：{} 个动力节点荷载设有到达时间——到达时间不参与谐响应扫频（仅时程）",
+                n_arr
+            ));
+        }
+    }
     // TH1b: time varying static loads have no harmonic amplitude
     // entry — never ignore them silently.
     let n_tv = model.loads().dynamic.enabled_time_varying().count();

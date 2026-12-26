@@ -382,6 +382,8 @@ fn th1a_dynamic_loads_runner() {
             factor: 2.0,
             components: [50_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             enabled: true,
+            arrival: 0.0,
+            phase_deg: 0.0,
         });
         d.dynamic.next_load_id = 2;
     })
@@ -523,6 +525,7 @@ fn th1b_time_varying_static_runner() {
             function: 1,
             factor: 1.0,
             enabled: true,
+            arrival: 0.0,
         });
         d.dynamic.next_time_varying_id = 2;
         d.dynamic.result_functions.push(ResultFunction {
@@ -712,6 +715,7 @@ fn th2a_force_channels_runner() {
             function: 1,
             factor: 1.0,
             enabled: true,
+            arrival: 0.0,
         });
         d.dynamic.next_time_varying_id = 2;
         for (id, name, channel, node, dir, member, end) in [
@@ -793,4 +797,90 @@ fn th2a_force_channels_runner() {
         .unwrap();
     let err = run_time_history(&capped, None).unwrap_err();
     assert!(err.contains("cap") || err.contains("上限"), "{err}");
+}
+
+/// TH2b benchmark (pitfall 9): arrival time is exactly zero
+/// before arrival even when the function outside interval is
+/// HOLD with a non-zero first ordinate, for both dynamic nodal
+/// and time-varying static loads; response starts only after.
+#[test]
+fn th2b_arrival_zero_before() {
+    use crate::dynamic_loads::{
+        DynamicNodalLoad, OutsideInterval, TimeFunction, TimeFunctionUnit, TimeVaryingStaticLoad,
+    };
+    // Unit level: HOLD function starting at 1.
+    let f = TimeFunction {
+        id: 1,
+        name: "Hold1".into(),
+        unit: TimeFunctionUnit::Dimensionless,
+        outside: OutsideInterval::Hold,
+        points: vec![[0.0, 1.0], [1.0, 1.0]],
+        source: String::new(),
+    };
+    let s = f.sample_with_arrival(0.1, 30, 1.0);
+    assert!(s[..10].iter().all(|v| *v == 0.0), "{s:?}");
+    assert_eq!(s[10], 1.0);
+    // Runner level: dynamic load arriving at t = 1 s.
+    let mut m = build_portal_edit();
+    let roof = m.nodes()[2].id.0;
+    let case = m.load_cases()[0].id.0;
+    m.edit_loads(|d| {
+        d.analysis_round.th.duration = 2.0;
+        d.analysis_round.th.dt = 0.01;
+        d.analysis_round.th.ground_enabled = false;
+        d.dynamic.functions.push(f.clone());
+        d.dynamic.next_function_id = 2;
+        d.dynamic.loads.push(DynamicNodalLoad {
+            id: 1,
+            node: roof,
+            function: 1,
+            factor: 1.0,
+            components: [50_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            enabled: true,
+            arrival: 1.0,
+            phase_deg: 0.0,
+        });
+        d.dynamic.next_load_id = 2;
+        d.dynamic.time_varying.push(TimeVaryingStaticLoad {
+            id: 1,
+            case,
+            function: 1,
+            factor: 1.0,
+            enabled: true,
+            arrival: 1.0,
+        });
+        d.dynamic.next_time_varying_id = 2;
+    })
+    .unwrap();
+    let result = match run_time_history(&m, None).unwrap() {
+        AnalysisRoundOutput::TimeHistory { result, .. } => result,
+        _ => panic!("wrong output"),
+    };
+    let roof_idx = m.node_index(crate::edit_model::NodeId(roof)).unwrap();
+    for (i, t) in result.times.iter().enumerate() {
+        if *t < 1.0 {
+            assert_eq!(
+                result.disp[i][roof_idx * 6],
+                0.0,
+                "disp before arrival at t={t}"
+            );
+        }
+    }
+    assert!(result.peak_disp > 0.0);
+    // Harmonic warns arrival does not participate.
+    let mut h = m.clone();
+    h.edit_loads(|d| {
+        d.analysis_round.harmonic.excitation = 1;
+    })
+    .unwrap();
+    match run_harmonic(&h).unwrap() {
+        AnalysisRoundOutput::Harmonic { result, .. } => {
+            assert!(
+                result.summary.contains("arrival") || result.summary.contains("到达时间"),
+                "{}",
+                result.summary
+            );
+        }
+        _ => panic!("wrong output"),
+    }
 }

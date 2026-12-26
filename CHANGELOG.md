@@ -9,7 +9,37 @@ the feature surface is still growing; anything labelled **partial** must be
 independently checked before use in real design work. Partial coefficients
 are labelled in the UI/reports and are all GUI-editable.
 
-## [Unreleased]
+## [0.11.0] - 2026-12-26
+
+### TH2b 到达时间 / 谐响应相位 / 时程表 / Force Diagram（折叠 0.11.0）
+
+- **到达时间**：动力节点荷载与时变静力荷载新增到达时间
+  （s，默认 0，GUI 可编辑带 Reset、校验有限且 ≥0）：到达前
+  **严格为零**（绝不取区间外 HOLD 值）、函数按到达时间
+  平移 f(t−arrival)；仅时程参与，谐响应 summary 明示警告
+  不参与。基准：HOLD 首值 1 的函数到达前响应恒零。
+- **谐响应相位**：动力节点荷载新增相位（度，默认 0，GUI
+  可编辑带 Reset），复因子 e^{iφ}、地面参考相位 0、正值
+  荷载超前；幅值仍系数×分量、时间函数不参与（标注）。
+  基准锁定符号约定：两等幅荷载 180° 精确抵消、+90° 单
+  荷载低频响应滞后 −90°（超前）。
+- **时程表**：表格窗口新增时变静力荷载表、结果函数表、
+  并发结果组表（103→106 张）；动力节点荷载表加到达/相位
+  列。AI `dynamic_nodal_load`/`time_varying_static_load`
+  扩 arrival/phase_deg（预览确认）；MGT 扩展节尾加字段
+  （旧文件缺字段默认 0，合并随克隆携带）。
+- **Force Diagram**（占位转 partial）：结果函数对话框内
+  已记录构件内力通道在主控通道峰值时刻的端值图（分量/
+  主控可选、XZ 投影、竖排颜色图例）+ 逐端最小/最大包络；
+  仅运行前定义通道被记录，沿杆分布未记录（partial 明示），
+  不插值冒充。
+- **发版折叠**：Unreleased（X3a/X3b/TH2a/TH2b）折叠为
+  [0.11.0] - 2026-12-26（合并时日期可能需调整），版本
+  0.10.0→0.11.0（Cargo.toml/lock workspace 包/README 中英
+  同步）；[0.10.0]/[0.9.0] 节不动。
+- 注册表 160/316/97（573）、命令 392、表格 106。partial：
+  Civil NX 原生 arrival/phase/Force Diagram 字段未核实；
+  Windows/GPU/IME/真实 AI provider 待真机验收。
 
 ### TH2a 内力/反力时程通道（Force 入口，运行期记录）
 

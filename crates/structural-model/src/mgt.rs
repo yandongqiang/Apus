@@ -113,9 +113,10 @@
 //! *APUS-TIME-FUNCTION   ; id, name, unit, outside, source (TH1a)
 //! *APUS-TIME-FUNCTION-POINT ; function_id, t, value (TH1a)
 //! *APUS-DYNAMIC-NODAL-LOAD  ; id, node, function_id, factor,
-//!                       ;   Fx..Mz (global, N / N·m), enabled (TH1a)
+//!                       ;   Fx..Mz (global, N / N·m), enabled
+//!                       ;   [, arrival_s, phase_deg] (TH1a/TH2b)
 //! *APUS-TIME-VARYING-STATIC ; id, case_name, function_id, factor,
-//!                       ;   enabled (TH1b)
+//!                       ;   enabled[, arrival_s] (TH1b/TH2b)
 //! *APUS-RESULT-FUNCTION ; id, name, channel, node, dir[, member, end] (TH1b/TH2a)
 //! *APUS-CONCURRENT-RESULT-GROUP ; id, name, governing_id,
 //!                       ;   member ids... (TH1b)
@@ -1293,11 +1294,11 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
     }
     if !dyn_data.loads.is_empty() {
         out.push_str(
-            "*APUS-DYNAMIC-NODAL-LOAD    ; id, node, function_id, factor, Fx, Fy, Fz, Mx, My, Mz, enabled\n",
+            "*APUS-DYNAMIC-NODAL-LOAD    ; id, node, function_id, factor, Fx, Fy, Fz, Mx, My, Mz, enabled, arrival_s, phase_deg\n",
         );
         for l in &dyn_data.loads {
             out.push_str(&format!(
-                "   {}, {}, {}, {}, {}, {}\n",
+                "   {}, {}, {}, {}, {}, {}, {}, {}\n",
                 l.id,
                 l.node + 1,
                 l.function,
@@ -1307,7 +1308,9 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
                     .map(|v| num(*v))
                     .collect::<Vec<_>>()
                     .join(", "),
-                u8::from(l.enabled)
+                u8::from(l.enabled),
+                num(l.arrival),
+                num(l.phase_deg)
             ));
         }
     }
@@ -1316,7 +1319,7 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
     // result groups.
     if !dyn_data.time_varying.is_empty() {
         out.push_str(
-            "*APUS-TIME-VARYING-STATIC    ; id, case_name, function_id, factor, enabled\n",
+            "*APUS-TIME-VARYING-STATIC    ; id, case_name, function_id, factor, enabled, arrival_s\n",
         );
         for l in &dyn_data.time_varying {
             let case_name = model
@@ -1324,12 +1327,13 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
                 .map(|c| clean_name(&c.name, "CASE"))
                 .unwrap_or_else(|| format!("CASE-{}", l.case));
             out.push_str(&format!(
-                "   {}, {}, {}, {}, {}\n",
+                "   {}, {}, {}, {}, {}, {}\n",
                 l.id,
                 case_name,
                 l.function,
                 num(l.factor),
-                u8::from(l.enabled)
+                u8::from(l.enabled),
+                num(l.arrival)
             ));
         }
     }
@@ -1707,7 +1711,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     let mut dynamic = DynamicLoadData::default();
     // TH1b time varying static loads reference the case by name;
     // resolved after all cases are known.
-    let mut pending_time_varying: Vec<(u32, String, u32, f64, bool)> = Vec::new();
+    let mut pending_time_varying: Vec<(u32, String, u32, f64, bool, f64)> = Vec::new();
     let mut warned: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Two-line *FRAME-RLS: (elem, FLAG_I, values_I, bVALUE)
     // awaiting the FLAG_J line.
@@ -3098,6 +3102,18 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     Some("1") | None => true,
                     _ => return Err(err("*APUS-DYNAMIC-NODAL-LOAD enabled")),
                 };
+                // TH2b arrival/phase optional (older files end
+                // at enabled; missing = 0).
+                let arrival = match fnum(&f, 11) {
+                    Some(v) => v,
+                    None if f.get(11).is_none() => 0.0,
+                    None => return Err(err("*APUS-DYNAMIC-NODAL-LOAD arrival")),
+                };
+                let phase_deg = match fnum(&f, 12) {
+                    Some(v) => v,
+                    None if f.get(12).is_none() => 0.0,
+                    None => return Err(err("*APUS-DYNAMIC-NODAL-LOAD phase")),
+                };
                 dynamic.loads.push(DynamicNodalLoad {
                     id: id as u32,
                     node: node as u32,
@@ -3105,6 +3121,8 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     factor,
                     components,
                     enabled,
+                    arrival,
+                    phase_deg,
                 });
             }
             "APUS-TIME-VARYING-STATIC" => {
@@ -3125,7 +3143,19 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     Some("1") | None => true,
                     _ => return Err(err("*APUS-TIME-VARYING-STATIC enabled")),
                 };
-                pending_time_varying.push((id as u32, case_name, function as u32, factor, enabled));
+                let arrival = match fnum(&f, 5) {
+                    Some(v) => v,
+                    None if f.get(5).is_none() => 0.0,
+                    None => return Err(err("*APUS-TIME-VARYING-STATIC arrival")),
+                };
+                pending_time_varying.push((
+                    id as u32,
+                    case_name,
+                    function as u32,
+                    factor,
+                    enabled,
+                    arrival,
+                ));
             }
             "APUS-RESULT-FUNCTION" => {
                 let id = inum(&f, 0)
@@ -3509,7 +3539,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     // misuse) — hard error, never silently dropped items.
     // Time varying static loads resolve their case by name; an
     // unknown case name is an error, not a silently created case.
-    for (id, case_name, function, factor, enabled) in pending_time_varying {
+    for (id, case_name, function, factor, enabled, arrival) in pending_time_varying {
         let case = cases
             .iter()
             .find(|c| c.name.eq_ignore_ascii_case(&case_name))
@@ -3525,6 +3555,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
             function,
             factor,
             enabled,
+            arrival,
         });
     }
     if !dynamic.is_default()
@@ -6078,6 +6109,8 @@ mod tests {
                 factor: 2.5,
                 components: [1000.0, -2000.0, 3000.0, 400.0, -500.0, 600.0],
                 enabled: false,
+                arrival: 0.75,
+                phase_deg: -30.0,
             });
             d.dynamic.next_load_id = 2;
         })
@@ -6108,6 +6141,9 @@ mod tests {
             [1000.0, -2000.0, 3000.0, 400.0, -500.0, 600.0]
         );
         assert!(!l.enabled);
+        // TH2b arrival/phase carried.
+        assert_eq!(l.arrival, 0.75);
+        assert_eq!(l.phase_deg, -30.0);
         assert_eq!(dyn_back.next_function_id, 3);
         assert_eq!(dyn_back.next_load_id, 2);
 
@@ -6177,6 +6213,7 @@ mod tests {
                 function: 1,
                 factor: 1.25,
                 enabled: true,
+                arrival: 1.25,
             });
             d.dynamic.next_time_varying_id = 2;
             d.dynamic.result_functions.push(ResultFunction {
@@ -6235,6 +6272,7 @@ mod tests {
         let dyn_back = &back.loads().dynamic;
         assert_eq!(dyn_back.time_varying.len(), 1);
         assert_eq!(dyn_back.time_varying[0].factor, 1.25);
+        assert_eq!(dyn_back.time_varying[0].arrival, 1.25);
         // Case resolved by name to the imported case of that name.
         let case_name = m.load_cases()[0].name.clone();
         let back_case = back

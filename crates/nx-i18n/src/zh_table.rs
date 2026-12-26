@@ -13565,6 +13565,25 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Ground acceleration", "地面加速度"),
     ("Base shear", "基底剪力"),
     (
+        "TH2b: peak-instant end values of recorded member-force channels (component + governing channel selectable) drawn on the member geometry (XZ projection, vertical colour legend) with per-end min/max envelope, in the Define Result Functions dialog; only channels defined before the run are recorded, along-member distribution not recorded (partial)",
+        "TH2b：已记录构件内力通道在峰值时刻的端值（分量与主控通道可选）绘于构件几何（XZ 投影、竖排颜色图例），含逐端最小/最大包络，位于定义结果函数对话框；仅运行前定义的通道被记录，沿杆分布未记录（partial）",
+    ),
+    (
+        "TH1a+TH2b: node + 6-component global amplitude × factor × dimensionless time function, several loads on different functions superpose (direct/modal/nonlinear, slave force via C^T); arrival time (exactly zero before, function shifted, time history only) and harmonic phase (degrees, ground reference 0, positive leads); Civil NX native layout unverified, plate/solid-node loads unvalidated (partial)",
+        "TH1a+TH2b：节点 + 六分量全局幅值 × 系数 × 无量纲时间函数，不同函数的多个荷载叠加（直接/振型/非线性，从节点力经 C^T）；到达时间（到达前严格为零、函数平移、仅时程）与谐响应相位（度，地面参考 0，正值超前）；Civil NX 原生格式未核实，板/实体节点荷载未验证（partial）",
+    ),
+    (
+        "TH1b+TH2b: whole static load case × factor × dimensionless time function through the multi-pattern channel (direct/modal/nonlinear, superposes with ground + dynamic nodal loads); function = total load history from zero initial state, sudden-application warning; arrival time (exactly zero before, function shifted); pattern includes nodal + member equivalent nodal + plate/solid surface loads and case self weight when on, specified displacements excluded with warning; Civil NX native layout unverified (partial)",
+        "TH1b+TH2b：整个静力工况 × 系数 × 无量纲时间函数经多 pattern 通道（直接/振型/非线性，与地面+动力节点荷载叠加）；函数为从零初值出发的总历程，突加警告；到达时间（到达前严格为零、函数平移）；pattern 含节点+梁等效节点+板/实体面荷载及工况自重（开启时），强制位移排除并警告；Civil NX 原生格式未核实（partial）",
+    ),
+    (
+        "TH1a+TH2b: real tables in the Table window — dynamic nodal loads (node/function/factor/components/arrival/phase/enabled), time functions, time varying static loads, result functions and concurrent result groups",
+        "TH1a+TH2b：表格窗口真表——动力节点荷载（节点/函数/系数/分量/到达/相位/启用）、时间函数、时变静力荷载、结果函数与并发结果组",
+    ),
+    ("Time Varying Static Loads Table", "时变静力荷载表"),
+    ("Result Functions Table", "结果函数表"),
+    ("Concurrent Result Groups Table", "并发结果组表"),
+    (
         "CSV export of disp/vel/accel histories + base shear; TH2a result-function CSV carries member/truss/general-link force peaks, concurrent rows and wide series for recorded channels; no dedicated TH table window yet (partial)",
         "位移/速度/加速度历程与基底剪力 CSV 导出；TH2a 结果函数 CSV 携带已记录通道的构件/桁架/一般连接力峰值、并发行与宽表序列；尚无专用时程表窗口（partial）",
     ),

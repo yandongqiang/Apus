@@ -6343,8 +6343,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "龄期 {age:.1} d, βcc = {b:.3}",
     ),
     (
-        "all / selected within tolerance; lowest number kept",
-        "全部 / 所选，按容差合并；保留最小编号",
+        "all / selected within tolerance; lowest number kept; every registered reference re-points (springs/masses sum, survivor wins, self-links drop — X3a)",
+        "全部 / 所选，按容差合并；保留最小编号；全部已登记引用重指向（弹簧/质量叠加、存活者优先、自连接删除 — X3a）",
     ),
     ("all checks", "全部验算"),
     ("along the force", "平行于内力方向"),
@@ -6469,10 +6469,13 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "按混凝土龄期：f'cu = βcc(t)·fcu,k",
     ),
     (
-        "by coordinate order X/Y/Z, start number",
-        "按坐标顺序 X/Y/Z，起始编号",
+        "by coordinate order X/Y/Z, start number; every registered node-id reference follows (X3a registry: springs/links/dynamic loads/groups/design params/…)",
+        "按坐标顺序 X/Y/Z，起始编号；全部已登记节点 id 引用跟随（X3a 登记表：弹簧/连接/动力荷载/组/设计参数/…）",
     ),
-    ("by mid-point coordinate order", "按中点坐标顺序"),
+    (
+        "by mid-point coordinate order; every registered element-id reference follows (X3a registry)",
+        "按中点坐标顺序；全部已登记单元 id 引用跟随（X3a 登记表）",
+    ),
     ("b×h (mm)", "b×h（mm）"),
     ("cable element missing", "缺少索单元"),
     ("cable element {} does not exist", "索单元 {} 不存在"),
@@ -6835,6 +6838,14 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ),
     ("estimate", "估算"),
     ("every element end", "每个单元端部"),
+    (
+        "every registered element-id reference follows (X3a registry)",
+        "全部已登记单元 id 引用跟随（X3a 登记表）",
+    ),
+    (
+        "every registered node-id reference follows (X3a registry)",
+        "全部已登记节点 id 引用跟随（X3a 登记表）",
+    ),
     ("exact", "精确"),
     (
         "exact master–slave constraint (slave DOFs eliminated), DOF mask, chains",

@@ -960,6 +960,10 @@ pub struct GeomInputs<'a> {
     /// by these nodal values, NaN = no value).  `generation` must change
     /// whenever the values change (cache key).
     pub custom_field: Option<CustomField<'a>>,
+    /// V2a structure groups (member ids by name) for per-group
+    /// member alpha resolution; empty = no groups.  Only consulted
+    /// when `display.group_alphas` is non-empty.
+    pub structure_groups: &'a [structural_model::stage::NamedGroup],
 }
 
 /// An externally computed nodal scalar field (PP4a diff cloud; the
@@ -1185,6 +1189,28 @@ fn mesh_key(inp: &GeomInputs<'_>) -> u64 {
     h.f64(ma);
     h.f64(pa);
     h.f64(sa);
+    // V2a per-group member alpha: the stored map (BTreeMap order is
+    // deterministic) and, when any entry exists, the group
+    // membership it resolves against — either changing must rebuild
+    // the mesh, never silently keep the old transparency.
+    h.u64(d.group_alphas.len() as u64);
+    for (name, a) in &d.group_alphas {
+        h.u64(name.len() as u64);
+        for b in name.bytes() {
+            h.u64(b as u64);
+        }
+        h.f64(apus::display::sanitized_alpha(*a));
+    }
+    if !d.group_alphas.is_empty() {
+        h.u64(inp.structure_groups.len() as u64);
+        for g in inp.structure_groups {
+            h.u64(g.name.len() as u64);
+            for b in g.name.bytes() {
+                h.u64(b as u64);
+            }
+            h.id_set(g.ids.iter().copied());
+        }
+    }
     h.id_set(d.hidden_nodes.iter().map(|n| n.0));
     h.id_set(d.hidden_members.iter().map(|m| m.0));
     h.id_set(d.hidden_plates.iter().copied());
@@ -1523,7 +1549,11 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
     let glyph = symbol_scale(scene, quality).glyph;
     // V1b Transparency: category alphas (1.0 = opaque path).
     let (member_alpha, plate_alpha, solid_alpha) = display.effective_alphas();
-    let member_trans = apus::display::is_transparent(member_alpha);
+    // V2a: per-member resolved alpha (global x min group alpha);
+    // empty = no group alpha set, every member at the global value.
+    let member_alphas =
+        apus::display::resolved_member_alphas(display, &scene.member_ids, inp.structure_groups);
+    let alpha_of = |mi: usize| member_alphas.get(mi).copied().unwrap_or(member_alpha);
     let node_px = quality.node_px.clamp(1.0, 64.0) * ppp;
     let contour = contour_data(inp);
     let limits = if inp.show_base || display.mode == ResultViewMode::Deformed {
@@ -1584,8 +1614,11 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
                     continue;
                 }
                 Some(_) => {
-                    let (buf, c) = if member_trans {
-                        (&mut *trans, with_alpha(STAGE_INACTIVE, member_alpha))
+                    // Stage grey follows the member's resolved alpha
+                    // (global x group), like the normal member path.
+                    let a = alpha_of(mi);
+                    let (buf, c) = if apus::display::is_transparent(a) {
+                        (&mut *trans, with_alpha(STAGE_INACTIVE, a))
                     } else {
                         (&mut *solids, STAGE_INACTIVE)
                     };
@@ -1596,15 +1629,17 @@ fn build_scene_mesh(inp: &GeomInputs<'_>) -> SceneMesh {
             }
             // V1b: closed member prisms / section solids are already
             // single-sided (every face once, wound outward), so the
-            // transparent batch takes them as they are.
-            if member_trans {
+            // transparent batch takes them as they are.  V2a: the
+            // batch choice is per member (resolved group alpha).
+            let a = alpha_of(mi);
+            if apus::display::is_transparent(a) {
                 push_member(
                     trans,
                     scene,
                     mi,
                     quality,
-                    with_alpha(ci, member_alpha),
-                    with_alpha(cj, member_alpha),
+                    with_alpha(ci, a),
+                    with_alpha(cj, a),
                     display.effective_shrink(),
                 );
             } else {
@@ -2318,6 +2353,7 @@ impl GlGeometry {
             legend_plate: Default::default(),
             legend_solid: Default::default(),
             custom_field: None,
+            structure_groups: &[],
         };
         GeomCache::default().geometry(&inp, camera, aspect)
     }
@@ -3999,6 +4035,7 @@ mod tests {
                 legend_plate: Default::default(),
                 legend_solid: Default::default(),
                 custom_field: None,
+                structure_groups: &[],
             };
             (mesh_key(&inp), cache.geometry(&inp, &cam, 1.0))
         };
@@ -4126,6 +4163,7 @@ mod tests {
                 legend_plate: Default::default(),
                 legend_solid: Default::default(),
                 custom_field: None,
+                structure_groups: &[],
             };
             (mesh_key(&inp), build_scene_mesh(&inp))
         };
@@ -4208,6 +4246,94 @@ mod tests {
                 .iter()
                 .all(|v| (v[9] - 0.3).abs() < 1e-6)
         );
+    }
+
+    /// V2a per-group member alpha: only the grouped member moves to
+    /// the transparent batch (resolved global x group alpha baked
+    /// in), the ungrouped member stays opaque, and both the stored
+    /// map and the group membership are in `mesh_key`.
+    #[test]
+    fn v2a_group_alpha_batch_split_and_mesh_key() {
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(3.0, 0.0, 0.0).unwrap();
+        let c = m.add_node(0.0, 5.0, 0.0).unwrap();
+        let dnode = m.add_node(3.0, 5.0, 0.0).unwrap();
+        let m1 = m.add_member(a, b).unwrap();
+        m.add_member(c, dnode).unwrap();
+        let scene = ViewportScene::from_edit_model(&m);
+        let sel = SelectionSet::default();
+        let groups = vec![structural_model::stage::NamedGroup {
+            name: "Tower".into(),
+            ids: vec![m1.0],
+        }];
+        let build = |d: &ResultDisplayState, groups: &[structural_model::stage::NamedGroup]| {
+            let inp = GeomInputs {
+                scene: &scene,
+                scene_gen: 1,
+                display: d,
+                selected: &sel,
+                result: None,
+                result_gen: 0,
+                show_base: true,
+                pixels_per_point: 1.0,
+                pal: ViewportPalette::dark(),
+                quality: apus::display::RenderQuality::default(),
+                plates: &EMPTY_PLATES,
+                plate_display: Default::default(),
+                solids: &EMPTY_SOLIDS,
+                solid_display: Default::default(),
+                legend_disp: Default::default(),
+                legend_plate: Default::default(),
+                legend_solid: Default::default(),
+                custom_field: None,
+                structure_groups: groups,
+            };
+            (mesh_key(&inp), build_scene_mesh(&inp))
+        };
+        let verts = |buf: &[f32]| buf.len() / FLOATS_PER_VERTEX;
+        let def = ResultDisplayState::default();
+        let (k_def, m_def) = build(&def, &groups);
+        assert!(m_def.trans.is_empty());
+        // Group alpha 0.5 with global 0.8 resolves to 0.4 for the
+        // grouped member only; the other member stays at 0.8 in the
+        // transparent batch too (global < 1), so use global 1.0 to
+        // see the split, then check composition separately.
+        let mut g = def.clone();
+        g.set_group_alpha("Tower", 0.5);
+        let (k_g, m_g) = build(&g, &groups);
+        assert_ne!(k_def, k_g, "group alpha map in mesh_key");
+        assert_eq!(verts(&m_g.trans), PRISM_VERTS, "one member transparent");
+        assert_eq!(verts(&m_def.solids) - verts(&m_g.solids), PRISM_VERTS);
+        assert!(
+            m_g.trans
+                .as_chunks::<FLOATS_PER_VERTEX>()
+                .0
+                .iter()
+                .all(|v| (v[9] - 0.5).abs() < 1e-6),
+            "group alpha baked in"
+        );
+        // Membership change (same map) also changes the key.
+        let groups2 = vec![structural_model::stage::NamedGroup {
+            name: "Tower".into(),
+            ids: vec![],
+        }];
+        let (k_g2, m_g2) = build(&g, &groups2);
+        assert_ne!(k_g, k_g2, "group membership in mesh_key");
+        assert!(m_g2.trans.is_empty(), "empty group: nothing transparent");
+        // Composition: global 0.8 x group 0.5 = 0.4 on the grouped
+        // member, 0.8 on the other.
+        let mut both = g.clone();
+        both.member_alpha = 0.8;
+        let (_, m_both) = build(&both, &groups);
+        let alphas: std::collections::HashSet<i32> = m_both
+            .trans
+            .as_chunks::<FLOATS_PER_VERTEX>()
+            .0
+            .iter()
+            .map(|v| (v[9] * 100.0).round() as i32)
+            .collect();
+        assert_eq!(alphas, [40, 80].into_iter().collect());
     }
 
     /// Regression (oversized yellow blocks): on a long model with short

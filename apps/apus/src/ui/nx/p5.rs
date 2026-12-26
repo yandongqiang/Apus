@@ -1554,6 +1554,148 @@ pub(crate) fn result_rows(
         );
     };
     let u = model.settings().units;
+    if kind == T::ResultSpringForce || kind == T::ResultLinkForce {
+        // V2a spring / link forces: ST + Add CB only; envelope /
+        // Abs / SRSS combinations cleared with a note row; stage /
+        // spectrum / moving / Rigid forces not included (partial).
+        let spring_table = kind == T::ResultSpringForce;
+        let in_table = |c: apus::spring_link_force::SpringLinkClass| {
+            use apus::spring_link_force::SpringLinkClass as C;
+            if spring_table {
+                matches!(c, C::PointSpring | C::GeneralSpring)
+            } else {
+                matches!(c, C::ElasticLink | C::GeneralLink | C::SeismicDevice)
+            }
+        };
+        let mut h = vec![
+            s("Spring/link class"),
+            s("ID"),
+            s("Name"),
+            s("Node i"),
+            s("Node j"),
+            s("Load"),
+            s("Type"),
+            s("Kind"),
+        ];
+        for a in 0..6 {
+            h.push(u.header(
+                ["FX", "FY", "FZ", "MX", "MY", "MZ"][a],
+                if a < 3 {
+                    Quantity::Force
+                } else {
+                    Quantity::Moment
+                },
+            ));
+        }
+        for a in 0..6 {
+            h.push(if a < 3 {
+                u.header(["DX", "DY", "DZ"][a], Quantity::Length)
+            } else {
+                trf!("{} (rad)", "{}（rad）", ["RX", "RY", "RZ"][a - 3])
+            });
+        }
+        h.push(s("Status"));
+        let note = if spring_table {
+            trf!(
+                "Point/general springs: F=-K*u on the node, node axes (global if no local axes); released one-way components exactly 0 (slack residual ignored); ST + Add CB only — envelope/Abs/SRSS cleared, stage/spectrum/moving not included (partial)",
+                "点/通用弹簧：F=-K*u 作用于节点、节点轴（无局部轴时为全局轴）；失活单向分量精确为 0（残余脱开力忽略）；仅 ST + Add CB——包络/Abs/SRSS 清空，阶段/谱/移动未含（partial）"
+            )
+        } else {
+            trf!(
+                "Elastic/general links + seismic devices: F=k*delta in link local axes, Fx>0 tension (swapping i/j flips delta); devices equivalent-linear (partial); released one-way components exactly 0 (slack residual ignored); ST + Add CB only — envelope/Abs/SRSS cleared, stage/spectrum/moving/Rigid constraint force not included (partial)",
+                "弹性/一般连接与隔震装置：F=k*delta，连接局部轴，Fx>0 受拉（交换 i/j 翻转 delta）；隔震为等效线性（partial）；失活单向分量精确为 0（残余脱开力忽略）；仅 ST + Add CB——包络/Abs/SRSS 清空，阶段/谱/移动/Rigid 约束力未含（partial）"
+            )
+        };
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        // Convention note chunked across columns: one long cell
+        // would stretch the first auto column over the whole table.
+        let mut note_row = vec![s(""); h.len()];
+        let mut chunk = String::new();
+        let mut col = 0usize;
+        for ch in note.chars() {
+            chunk.push(ch);
+            if chunk.chars().count() >= 14 && col + 1 < h.len() {
+                note_row[col] = std::mem::take(&mut chunk);
+                col += 1;
+            }
+        }
+        note_row[col] = chunk;
+        rows.push(note_row);
+        let rep = &an.spring_link_forces;
+        let push_rows =
+            |rows: &mut Vec<Vec<String>>,
+             name: &str,
+             ty: &str,
+             converged: bool,
+             src: &[apus::spring_link_force::SpringLinkForceRow]| {
+                for r in src.iter().filter(|r| in_table(r.class)) {
+                    let mut row = vec![
+                        r.class.label(),
+                        r.id.to_string(),
+                        r.name.clone(),
+                        r.node_i.to_string(),
+                        r.node_j.map_or_else(|| s("-"), |j| j.to_string()),
+                        name.to_string(),
+                        s(ty),
+                        trs(&r.type_label).to_string(),
+                    ];
+                    for a in 0..6 {
+                        row.push(fmt_num(u.to_display(
+                            if a < 3 {
+                                Quantity::Force
+                            } else {
+                                Quantity::Moment
+                            },
+                            r.force[a],
+                        )));
+                    }
+                    for a in 0..6 {
+                        row.push(fmt_num(if a < 3 {
+                            u.to_display(Quantity::Length, r.deform[a])
+                        } else {
+                            r.deform[a]
+                        }));
+                    }
+                    row.push(if converged {
+                        trs(r.status()).to_string()
+                    } else {
+                        trf!("{} (not converged)", "{}（未收敛）", trs(r.status()))
+                    });
+                    rows.push(row);
+                }
+            };
+        for c in &rep.cases {
+            push_rows(&mut rows, &c.name, "ST", c.converged, &c.rows);
+        }
+        for combo in &an.combinations {
+            match rep
+                .combos
+                .iter()
+                .find(|(id, _)| *id == combo.combination.0)
+                .and_then(|(_, r)| r.as_ref())
+            {
+                Some(src) => push_rows(&mut rows, &combo.name, "CB", true, src),
+                None => {
+                    let mut row = vec![s(""); h.len()];
+                    row[5] = combo.name.clone();
+                    row[6] = s("CB");
+                    row[h.len() - 1] =
+                        s("cleared (envelope/Abs/SRSS: no concurrent spring/link force)");
+                    rows.push(row);
+                }
+            }
+        }
+        if rows.len() == 1 {
+            let mut row = vec![s(""); h.len()];
+            row[0] = if spring_table {
+                s("(no point/general springs — Boundary > Point/General Spring)")
+            } else {
+                s("(no elastic/general links or seismic devices — Boundary > Elastic/General Link)")
+            };
+            rows.push(row);
+        }
+        return (h, rows, None);
+    }
     if kind == T::ResultSoilSpring {
         // B1b: generated m-method pile springs; envelope
         // combinations cleared with an explicit note row.

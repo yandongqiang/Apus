@@ -493,6 +493,11 @@ pub struct SavedView {
     pub plate_alpha: f64,
     #[serde(default = "default_alpha")]
     pub solid_alpha: f64,
+    /// V2a per-structure-group member alphas by group name (serde
+    /// default: layouts saved before V2a load with no group alpha;
+    /// empty map omitted so untouched layouts stay byte-identical).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub group_alphas: crate::display::GroupAlphas,
     pub plate_show: bool,
     /// Plate contour component by label, if on.
     pub plate_contour: Option<String>,
@@ -526,6 +531,7 @@ impl Default for SavedView {
             member_alpha: crate::display::DEFAULT_ALPHA,
             plate_alpha: crate::display::DEFAULT_ALPHA,
             solid_alpha: crate::display::DEFAULT_ALPHA,
+            group_alphas: crate::display::GroupAlphas::new(),
             plate_show: true,
             plate_contour: None,
             plate_free_edges: false,
@@ -553,6 +559,7 @@ impl SavedView {
         self.member_alpha = crate::display::sanitized_alpha(self.member_alpha);
         self.plate_alpha = crate::display::sanitized_alpha(self.plate_alpha);
         self.solid_alpha = crate::display::sanitized_alpha(self.solid_alpha);
+        self.group_alphas = crate::display::sanitized_group_alphas(&self.group_alphas);
         self
     }
 }
@@ -614,6 +621,33 @@ mod tests {
         .sanitized();
         assert_eq!(bad.plate_alpha, crate::display::ALPHA_RANGE.0);
         assert_eq!(bad.solid_alpha, 1.0);
+    }
+
+    /// V2a: a layout saved before per-group alpha existed loads
+    /// with an empty map, a saved map round-trips, an empty map is
+    /// omitted from the JSON, and hand-edited entries are sanitised
+    /// (clamped / dropped) on load.
+    #[test]
+    fn saved_view_group_alphas_default_round_trip_and_sanitise() {
+        let old: SavedView = serde_json::from_str("{}").unwrap();
+        assert!(old.group_alphas.is_empty());
+        let plain = serde_json::to_string(&SavedView::default()).unwrap();
+        assert!(
+            !plain.contains("group_alphas"),
+            "empty map omitted: {plain}"
+        );
+        let mut v = SavedView::default();
+        v.group_alphas.insert("Tower".into(), 0.35);
+        v.group_alphas.insert("Podium".into(), 0.6);
+        let back: SavedView = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert_eq!(back.group_alphas, v.group_alphas);
+        let mut bad = SavedView::default();
+        bad.group_alphas.insert("A".into(), 0.0);
+        bad.group_alphas.insert("B".into(), 1.0);
+        bad.group_alphas.insert("C".into(), f64::NAN);
+        let clean = bad.sanitized();
+        assert_eq!(clean.group_alphas.len(), 1);
+        assert_eq!(clean.group_alphas["A"], crate::display::ALPHA_RANGE.0);
     }
 
     /// P3b: `floating_views` validation — a well-formed list

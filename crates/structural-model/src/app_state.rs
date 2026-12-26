@@ -266,6 +266,10 @@ pub struct AnalysisResult {
     /// B2a generic one-way report: per-case released components of
     /// one-sided point / general / soil springs and elastic links.
     pub one_way: crate::one_way::OneWayReport,
+    /// V2a spring / link force report: point / general springs,
+    /// elastic links, general-link spring types and seismic
+    /// devices (equivalent-linear) per case / Add combination.
+    pub spring_link_forces: crate::spring_link_force::SpringLinkForceReport,
     solved_revision: u64,
     solved_backend: SolverBackend,
 }
@@ -315,6 +319,7 @@ impl AnalysisResult {
             surface_springs: crate::surface_spring::SurfaceSpringReport::default(),
             soil_springs: crate::soil_spring::SoilSpringReport::default(),
             one_way: crate::one_way::OneWayReport::default(),
+            spring_link_forces: crate::spring_link_force::SpringLinkForceReport::default(),
             solved_revision,
             solved_backend,
         }
@@ -1440,6 +1445,21 @@ pub fn compute_analysis(
     };
     let surface_indices: std::collections::HashSet<usize> =
         expansion.iter().map(|g| g.spring_index).collect();
+    // V2a full spring/link identity registry (every solver spring /
+    // link, generated and rigid included); validated against each
+    // case's assembled model in the release path below.
+    let identity = edit
+        .spring_link_identity(&expansion, &soil_expansion)
+        .map_err(|e| e.message())?;
+    let mut spring_link_report = crate::spring_link_force::SpringLinkForceReport {
+        has_defs: identity.iter().any(|e| e.class.reported()),
+        iterated: gen_iter,
+        switch_off: !sctl.enabled
+            && identity
+                .iter()
+                .any(|e| e.class.reported() && e.kind != crate::boundary::SpringKind::Linear),
+        ..Default::default()
+    };
     let n_cases = edit.n_load_cases().max(1);
     for (ci, case) in edit.load_cases().iter().enumerate() {
         crate::progress::step(
@@ -1466,12 +1486,13 @@ pub fn compute_analysis(
         // with oscillation detection.  P-Δ axial forces stay fixed
         // at the pre-iteration values (same note as the cable-only
         // iteration).
+        // V2a formal identity validation (release path): assembly
+        // order drift errors here instead of silently labelling a
+        // spring/link force with the wrong object.  The B2a one-way
+        // reconcile is formal too for the same reason.
+        crate::spring_link_force::validate_identity(&identity, &frame_model)?;
         if gen_iter {
-            debug_assert!(
-                crate::one_way::reconcile(&registry, &frame_model, &surface_indices).is_ok(),
-                "{:?}",
-                crate::one_way::reconcile(&registry, &frame_model, &surface_indices)
-            );
+            crate::one_way::reconcile(&registry, &frame_model, &surface_indices)?;
         }
         let mut slack: Vec<usize> = Vec::new();
         let mut lifted: Vec<usize> = Vec::new();
@@ -1718,6 +1739,51 @@ pub fn compute_analysis(
                     },
                 });
         }
+        if spring_link_report.has_defs {
+            // Released one-way components by identity (class, source
+            // index); masked to exactly zero in the recovery.
+            let mut released_map = crate::spring_link_force::ReleasedMap::new();
+            if gen_iter {
+                for &(ei, a) in &released {
+                    let e = &registry[ei];
+                    let class = match e.source {
+                        crate::one_way::OneWaySource::PointSpring => {
+                            crate::spring_link_force::SpringLinkClass::PointSpring
+                        }
+                        crate::one_way::OneWaySource::GeneralSpring => {
+                            crate::spring_link_force::SpringLinkClass::GeneralSpring
+                        }
+                        crate::one_way::OneWaySource::SoilSpring => {
+                            crate::spring_link_force::SpringLinkClass::SoilSpring
+                        }
+                        crate::one_way::OneWaySource::ElasticLink => {
+                            crate::spring_link_force::SpringLinkClass::ElasticLink
+                        }
+                        crate::one_way::OneWaySource::GeneralLink => {
+                            crate::spring_link_force::SpringLinkClass::GeneralLink
+                        }
+                    };
+                    released_map
+                        .entry((class, e.source_index))
+                        .or_insert([false; 6])[a] = true;
+                }
+            }
+            let rows = crate::spring_link_force::recover_rows(
+                &identity,
+                &frame_model,
+                &result.displacements,
+                &released_map,
+                gen_iter,
+            )?;
+            spring_link_report
+                .cases
+                .push(crate::spring_link_force::SpringLinkCaseReport {
+                    case: case.id.0,
+                    name: case.name.clone(),
+                    converged,
+                    rows,
+                });
+        }
         cases.push(CaseResult {
             case: case.id,
             name: case.name.clone(),
@@ -1933,8 +1999,18 @@ pub fn compute_analysis(
                                         r.fy += factor * s.fy;
                                         r.px += factor * s.px;
                                         r.py += factor * s.py;
-                                        r.released[0] |= s.released[0];
-                                        r.released[1] |= s.released[1];
+                                        // V2a: disagreement is `mixed`,
+                                        // never `|=` into released with a
+                                        // non-zero force.
+                                        for a in 0..2 {
+                                            if r.mixed[a]
+                                                || s.mixed[a]
+                                                || r.released[a] != s.released[a]
+                                            {
+                                                r.mixed[a] = true;
+                                                r.released[a] = false;
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1969,9 +2045,57 @@ pub fn compute_analysis(
             soil_report.combo_rows.push((combo.id.0, rows));
         }
     }
+    // V2a combo spring/link rows: Add combinations superpose the
+    // per-case rows (component states combine to `mixed` on
+    // disagreement); envelope / Abs / SRSS / interval combinations
+    // are cleared, like B1a / B1b.
+    if spring_link_report.has_defs {
+        for combo in edit.combinations() {
+            let ext = edit.loads().combo(combo.id.0);
+            let kind = ext.map(|e| e.kind).unwrap_or_default();
+            let has_dyn = ext.is_some_and(|e| !e.dyn_terms.is_empty());
+            let rows = if kind == crate::loads::ComboKind::Add && !has_dyn {
+                let mut terms: Vec<(&[crate::spring_link_force::SpringLinkForceRow], f64)> =
+                    Vec::new();
+                let mut ok = true;
+                for term in &combo.terms {
+                    match spring_link_report
+                        .cases
+                        .iter()
+                        .find(|c| c.case == term.case.0)
+                    {
+                        Some(c) => terms.push((&c.rows, term.factor)),
+                        None => ok = false,
+                    }
+                }
+                if let Some(e) = ext {
+                    for &(id, factor) in &e.sub {
+                        match spring_link_report
+                            .combos
+                            .iter()
+                            .find(|(c, _)| *c == id)
+                            .and_then(|(_, r)| r.as_ref())
+                        {
+                            Some(src) => terms.push((src, factor)),
+                            None => ok = false,
+                        }
+                    }
+                }
+                if ok {
+                    crate::spring_link_force::combine_rows(&terms)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            spring_link_report.combos.push((combo.id.0, rows));
+        }
+    }
     result.surface_springs = surface_report;
     result.soil_springs = soil_report;
     result.one_way = one_way_report;
+    result.spring_link_forces = spring_link_report;
     crate::progress::step(1.0, "done")?;
     Ok(result)
 }

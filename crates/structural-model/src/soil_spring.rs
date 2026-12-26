@@ -158,12 +158,21 @@ pub struct SoilSpringRow {
     /// B2a: `[Kx, Ky]` released by the one-way iteration (force and
     /// pressure of a released component are reported as 0).
     pub released: [bool; 2],
+    /// V2a: combination rows only — the component was released in
+    /// some combined cases and active in others (`mixed`, force
+    /// non-zero).  Before V2a the combination `|=`-merged
+    /// `released`, labelling such a row released with non-zero
+    /// force.
+    pub mixed: [bool; 2],
 }
 
 impl SoilSpringRow {
     /// Status token for tables: `active` / `Kx released` /
-    /// `Ky released` / `released`.
+    /// `Ky released` / `released` / `mixed` (combination rows).
     pub fn status(&self) -> &'static str {
+        if self.mixed.iter().any(|m| *m) {
+            return "mixed";
+        }
         match self.released {
             [false, false] => "active",
             [true, false] => "Kx released",
@@ -559,6 +568,7 @@ impl EditModel {
                     px: -g.kh * ux * fx_k,
                     py: -g.kh * uy * fy_k,
                     released: [rx, ry],
+                    mixed: [false, false],
                 }
             })
             .collect()

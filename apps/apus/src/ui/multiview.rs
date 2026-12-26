@@ -807,18 +807,19 @@ impl ViewportApp {
         self.persist_settings();
     }
 
-    /// The persistable multi-viewport layout, or `None` for the
-    /// plain single viewport (settings key then absent, so a
-    /// single-view user's file stays as before).  P3b: a single
-    /// tree leaf plus floating windows also saves (the floating
-    /// windows' viewport state lives in `views`), while the
-    /// saved active stays a tree leaf — the floating active mark
-    /// rides the additive `floating_views` key, so the
-    /// `multiview` key's semantics are unchanged.
+    /// The persistable viewport layout.  V2a (decision 1): the
+    /// plain single viewport saves too — before, a single-view
+    /// user's alpha / display state silently reset on restart and
+    /// shrinking back to one viewport deleted the key.  Settings
+    /// file-shape change: single-view users now also get a
+    /// `multiview` key (one leaf, one view); older builds read it
+    /// as a valid one-view layout.  P3b: a single tree leaf plus
+    /// floating windows also saves (the floating windows'
+    /// viewport state lives in `views`), while the saved active
+    /// stays a tree leaf — the floating active mark rides the
+    /// additive `floating_views` key, so the `multiview` key's
+    /// semantics are unchanged.
     pub fn saved_multiview(&self) -> Option<SavedMultiView> {
-        if self.total_view_count() < 2 {
-            return None;
-        }
         let saved_active = if self.active_is_floating() {
             self.view_tree.leaves()[0]
         } else {
@@ -944,6 +945,7 @@ fn saved_view_from(v: &ViewState) -> SavedView {
         member_alpha: v.display.member_alpha,
         plate_alpha: v.display.plate_alpha,
         solid_alpha: v.display.solid_alpha,
+        group_alphas: apus::display::sanitized_group_alphas(&v.display.group_alphas),
         plate_show: v.plate_display.show,
         plate_contour: v
             .plate_display
@@ -985,6 +987,7 @@ fn view_state_from(s: &SavedView) -> ViewState {
     display.member_alpha = apus::display::sanitized_alpha(s.member_alpha);
     display.plate_alpha = apus::display::sanitized_alpha(s.plate_alpha);
     display.solid_alpha = apus::display::sanitized_alpha(s.solid_alpha);
+    display.group_alphas = apus::display::sanitized_group_alphas(&s.group_alphas);
     ViewState {
         camera,
         display,
@@ -1660,9 +1663,20 @@ mod tests {
         assert_eq!(app2.views[1].display.mode, ResultViewMode::Displacement);
         assert_eq!(app2.views[1].result, (ActiveResult::Combination, 7));
         assert!((app2.camera.azimuth - app.camera.azimuth).abs() < 1e-12);
-        // Single viewport saves nothing (settings key absent).
-        let single = empty_app();
-        assert!(single.saved_multiview().is_none());
+        // V2a: a single viewport saves too (alpha / display state
+        // survive a restart; settings file-shape change).
+        let mut single = empty_app();
+        single.display.member_alpha = 0.4;
+        single.display.set_group_alpha("Tower", 0.3);
+        let saved1 = single.saved_multiview().expect("single view saves");
+        assert_eq!(saved1.views.len(), 1);
+        assert_eq!(saved1.views[0].member_alpha, 0.4);
+        assert_eq!(saved1.views[0].group_alphas["Tower"], 0.3);
+        let mut single2 = empty_app();
+        single2.restore_multiview(saved1.sanitized().unwrap());
+        assert_eq!(single2.view_count(), 1);
+        assert_eq!(single2.display.member_alpha, 0.4);
+        assert_eq!(single2.display.group_alpha("Tower"), 0.3);
         // Invalid: active not a leaf / duplicate leaves.
         let mut bad = saved.clone();
         bad.active = 5;
@@ -2004,10 +2018,12 @@ mod tests {
             sanitized_floating_views(floating3, &app4.view_tree.clone(), app4.views.len()).unwrap();
         assert_eq!(app4.restore_floating_views(clean3), 1, "one over cap");
         assert_eq!(app4.total_view_count(), 2, "cap respected");
-        // Closing every floating window clears both keys.
+        // Closing every floating window clears the floating key;
+        // the single viewport itself still saves (V2a).
         app2.close_all_floating();
         assert!(app2.saved_floating_views().is_empty());
-        assert!(app2.saved_multiview().is_none());
+        // Parked view slots may ride along; the tree is one leaf.
+        assert_eq!(app2.saved_multiview().unwrap().tree.leaves().len(), 1);
     }
 
     /// P3b: Reset Layout closes floating windows too.
@@ -2021,7 +2037,7 @@ mod tests {
         assert!(app.floating_views.is_empty());
         assert_eq!(app.view_count(), 1);
         assert_eq!(app.active_view, 0);
-        assert!(app.saved_multiview().is_none());
+        assert_eq!(app.saved_multiview().unwrap().tree.leaves().len(), 1);
         assert!(app.saved_floating_views().is_empty());
     }
 

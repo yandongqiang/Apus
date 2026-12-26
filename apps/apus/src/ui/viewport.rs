@@ -163,6 +163,13 @@ pub(crate) fn frame_geometry(
         custom_field: app
             .compare_custom_field()
             .or_else(|| app.soil_custom_field()),
+        // V2a per-group member alpha resolution input.
+        structure_groups: app
+            .project
+            .model
+            .as_ref()
+            .map(|m| m.construction().structure_groups.as_slice())
+            .unwrap_or(&[]),
     };
     cache.geometry(&inputs, &app.camera, aspect)
 }
@@ -973,6 +980,17 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
         // ── Depth-sort members ──
         let order: Vec<usize> = (0..scene.n_members()).collect();
 
+        // V2a: resolved per-member alphas for the software path
+        // (same resolution function as the GPU mesh builder).
+        let member_alphas = apus::display::resolved_member_alphas(
+            &app.display,
+            &scene.member_ids,
+            app.project
+                .model
+                .as_ref()
+                .map(|m| m.construction().structure_groups.as_slice())
+                .unwrap_or(&[]),
+        );
         // ── Draw undeformed members (software renderer only) ──
         if show_base && !use_gpu {
             for &mi in &order {
@@ -1012,9 +1030,14 @@ pub fn show_viewport(app: &mut ViewportApp, ui: &mut egui::Ui) {
                     (2.5, pal.member)
                 };
                 // V1b Transparency (software path, partial): member
-                // lines take the member alpha (selection stays opaque);
-                // plates / solids are not drawn by this path at all.
-                let (member_alpha, _, _) = app.display.effective_alphas();
+                // lines take the resolved member alpha (V2a: global
+                // x group; selection stays opaque, stage grey
+                // included); plates / solids are not drawn by this
+                // path at all.
+                let member_alpha = member_alphas
+                    .get(mi)
+                    .copied()
+                    .unwrap_or_else(|| app.display.effective_alphas().0);
                 let col = if is_sel {
                     col
                 } else {

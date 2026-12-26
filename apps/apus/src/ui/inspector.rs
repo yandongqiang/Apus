@@ -822,9 +822,13 @@ fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
         });
         // V1b Transparency: three global category alphas (Inspector
         // Display group is the single home, no dialog).  1.0 keeps the
-        // unchanged opaque render path; per-group alpha is not done.
+        // unchanged opaque render path.  V2a adds per-structure-group
+        // member alpha below (global x group, multi-group min) and
+        // per-group hide/show; plates / solids stay global (structure
+        // groups contain members only, partial).
         ui.label(theme::body(tr("Transparency")).strong());
         let range = apus::display::ALPHA_RANGE.0..=apus::display::ALPHA_RANGE.1;
+        let mut alpha_settled = false;
         for (val, label) in [
             (
                 &mut app.display.member_alpha,
@@ -839,7 +843,97 @@ fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 trf!("Solid alpha", "实体透明度"),
             ),
         ] {
-            ui.add(egui::Slider::new(val, range.clone()).text(label));
+            let r = ui.add(egui::Slider::new(val, range.clone()).text(label));
+            alpha_settled |= r.drag_stopped() || r.lost_focus();
+        }
+        // V2a per-group member alpha + hide/show (members only).
+        let groups: Vec<(String, usize)> = app
+            .project
+            .model
+            .as_ref()
+            .map(|m| {
+                m.construction()
+                    .structure_groups
+                    .iter()
+                    .map(|g| (g.name.clone(), g.ids.len()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !groups.is_empty() {
+            ui.label(theme::small(trf!(
+                "Structure-group member alpha (x global member alpha; a member in several groups takes the smallest; plates / solids stay global):",
+                "结构组构件透明度（与全局构件透明度相乘；多组构件取最小；板/实体仍为全局）："
+            )));
+            let mut hide_group: Option<String> = None;
+            let mut show_group: Option<String> = None;
+            for (name, count) in &groups {
+                ui.horizontal_wrapped(|ui| {
+                    let mut a = app.display.group_alpha(name);
+                    let r = ui.add(
+                        egui::Slider::new(&mut a, range.clone())
+                            .text(trf!("{} ({} members)", "{}（{} 个构件）", name, count)),
+                    );
+                    if r.changed() {
+                        app.display.set_group_alpha(name, a);
+                    }
+                    alpha_settled |= r.drag_stopped() || r.lost_focus();
+                    if ui
+                        .small_button(trf!("Hide group", "隐藏组"))
+                        .on_hover_text(trf!(
+                            "Hide every member of this structure group (view only; plates / solids unaffected)",
+                            "隐藏该结构组全部构件（仅视图；板/实体不受影响）"
+                        ))
+                        .clicked()
+                    {
+                        hide_group = Some(name.clone());
+                    }
+                    if ui
+                        .small_button(trf!("Show group", "显示组"))
+                        .on_hover_text(trf!(
+                            "Unhide every member of this structure group",
+                            "取消隐藏该结构组全部构件"
+                        ))
+                        .clicked()
+                    {
+                        show_group = Some(name.clone());
+                    }
+                });
+            }
+            if let Some(name) = hide_group {
+                app.hide_structure_group(&name);
+            }
+            if let Some(name) = show_group {
+                app.show_structure_group(&name);
+            }
+            ui.label(theme::small(trf!(
+                "Group alpha is stored per viewport by group name in the settings layout (not in the project file), so a same-named group in another project inherits it. Transparent members stay pickable; use Hide group to make members disappear.",
+                "组透明度按组名存于 settings 布局（每视口，不随项目文件），其他项目同名组会继承。透明构件仍可拾取；要消失请用“隐藏组”。"
+            )));
+        }
+        // Orphan group alphas (group deleted / another project):
+        // resolution ignores them; clearing is explicit, never silent.
+        let orphans: Vec<String> = app
+            .display
+            .group_alphas
+            .keys()
+            .filter(|n| !groups.iter().any(|(g, _)| g == *n))
+            .cloned()
+            .collect();
+        if !orphans.is_empty() {
+            ui.label(theme::small(trf!(
+                "{} stored group alpha(s) name groups not in this model ({}); they have no effect here.",
+                "{} 个已存组透明度对应的组不在本模型中（{}），在此无作用。",
+                orphans.len(),
+                orphans.join(", ")
+            )));
+            if ui
+                .small_button(trf!("Clear orphan group alphas", "清除孤儿组透明度"))
+                .clicked()
+            {
+                let existing: Vec<&str> = groups.iter().map(|(g, _)| g.as_str()).collect();
+                app.display.prune_group_alphas(existing);
+                alpha_settled = true;
+            }
         }
         if ui
             .add_enabled(
@@ -849,6 +943,12 @@ fn show_display_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
             .clicked()
         {
             app.display.reset_alphas();
+            alpha_settled = true;
+        }
+        if alpha_settled {
+            // V2a: single-viewport alpha persists too (the layout
+            // key is always written now).
+            app.persist_settings();
         }
         ui.separator();
         ui.label(theme::body(tr("Plate display")).strong());

@@ -531,6 +531,8 @@ fn th1b_time_varying_static_runner() {
             channel: ResultChannel::Disp,
             node: roof,
             dir: 0,
+            member: 0,
+            end: 0,
         });
         d.dynamic.result_functions.push(ResultFunction {
             id: 2,
@@ -538,6 +540,8 @@ fn th1b_time_varying_static_runner() {
             channel: ResultChannel::BaseShear,
             node: 0,
             dir: 0,
+            member: 0,
+            end: 0,
         });
         d.dynamic.next_result_function_id = 3;
         d.dynamic.concurrent_groups.push(ConcurrentResultGroup {
@@ -582,6 +586,7 @@ fn th1b_time_varying_static_runner() {
         accel: &result.accel,
         ground_accel: &result.ground_accel,
         base_shear: &result.base_shear,
+        force_channels: &result.force_channels,
     };
     let values = evaluate_result_functions(&m.loads().dynamic, &hist, &|id| {
         m.node_index(crate::edit_model::NodeId(id))
@@ -656,4 +661,136 @@ fn th1b_time_varying_static_runner() {
     off.edit_loads(|d| d.analysis_round.th.time_varying_enabled = false)
         .unwrap();
     assert!(run_time_history(&off, None).is_err());
+}
+
+/// TH2a benchmark: force channels recorded at run time through
+/// the model runner — member force settles to the static end
+/// force (fixed-end terms of the beam uniform load included),
+/// concurrent group governed by the member force reads the
+/// displacement at the same instant (not its own peak), a
+/// re-pointed channel is explicitly unavailable (rerun hint,
+/// never fabricated), and the channel cap refuses the run.
+#[test]
+fn th2a_force_channels_runner() {
+    use crate::dynamic_loads::{
+        ConcurrentResultGroup, OutsideInterval, ResultChannel, ResultFunction, TimeFunction,
+        TimeFunctionUnit, TimeVaryingStaticLoad, evaluate_concurrent_groups,
+        evaluate_result_functions,
+    };
+    use crate::edit_model::MemberUniformLoad3D;
+    let mut m = build_portal_edit();
+    let beam = m.members()[1].id;
+    m.set_member_uniform_load(beam, MemberUniformLoad3D::new(0.0, 0.0, -10_000.0))
+        .unwrap();
+    let case = m.load_cases()[0].id;
+    let roof = m.nodes()[2].id.0;
+    let base = m.nodes()[0].id.0;
+    let frame = m.to_frame_model_for_case(case).unwrap();
+    let statik = frame.solve().unwrap();
+    // Beam is member index 1 (along X, vertical load bends
+    // about local y); j-end My static reference.
+    let static_mz = statik.member_end_forces[1][10];
+    assert!(static_mz.abs() > 100.0, "static Mz {static_mz}");
+    m.edit_loads(|d| {
+        d.analysis_round.th.duration = 8.0;
+        d.analysis_round.th.dt = 0.01;
+        d.analysis_round.th.zeta = 0.2;
+        d.analysis_round.th.ground_enabled = false;
+        d.analysis_round.th.dynamic_enabled = false;
+        d.dynamic.functions.push(TimeFunction {
+            id: 1,
+            name: "RampHold".into(),
+            unit: TimeFunctionUnit::Dimensionless,
+            outside: OutsideInterval::Hold,
+            points: vec![[0.0, 0.0], [4.0, 1.0]],
+            source: String::new(),
+        });
+        d.dynamic.next_function_id = 2;
+        d.dynamic.time_varying.push(TimeVaryingStaticLoad {
+            id: 1,
+            case: case.0,
+            function: 1,
+            factor: 1.0,
+            enabled: true,
+        });
+        d.dynamic.next_time_varying_id = 2;
+        for (id, name, channel, node, dir, member, end) in [
+            (1, "MyBeam", ResultChannel::MemberForce, 0, 4, beam.0, 1),
+            (2, "UxRoof", ResultChannel::Disp, roof, 0, 0, 0),
+            (3, "RzBase", ResultChannel::Reaction, base, 2, 0, 0),
+        ] {
+            d.dynamic.result_functions.push(ResultFunction {
+                id,
+                name: name.into(),
+                channel,
+                node,
+                dir,
+                member,
+                end,
+            });
+        }
+        d.dynamic.next_result_function_id = 4;
+        d.dynamic.concurrent_groups.push(ConcurrentResultGroup {
+            id: 1,
+            name: "G".into(),
+            governing: 1,
+            members: vec![1, 2, 3],
+        });
+        d.dynamic.next_concurrent_group_id = 2;
+    })
+    .unwrap();
+    let result = match run_time_history(&m, None).unwrap() {
+        AnalysisRoundOutput::TimeHistory { result, .. } => result,
+        _ => panic!("wrong output"),
+    };
+    assert_eq!(result.force_channels.len(), 2);
+    assert!(
+        result.summary.contains("force channel") || result.summary.contains("内力通道"),
+        "{}",
+        result.summary
+    );
+    let hist = crate::signal::ThHistories {
+        times: &result.times,
+        disp: &result.disp,
+        vel: &result.vel,
+        accel: &result.accel,
+        ground_accel: &result.ground_accel,
+        base_shear: &result.base_shear,
+        force_channels: &result.force_channels,
+    };
+    let values = evaluate_result_functions(&m.loads().dynamic, &hist, &|id| {
+        m.node_index(crate::edit_model::NodeId(id))
+    })
+    .unwrap();
+    assert!(values.iter().all(|v| v.unavailable.is_none()));
+    // Settled member force ≈ static end force (fixed-end terms).
+    let settled = *values[0].series.last().unwrap();
+    assert!(
+        (settled - static_mz).abs() < 0.02 * static_mz.abs(),
+        "settled {settled} vs static {static_mz}"
+    );
+    // Concurrent: governing = member force; displacement read at
+    // the governing peak instant, exactly the series value there.
+    let rows = evaluate_concurrent_groups(&m.loads().dynamic, &values);
+    assert_eq!(rows.len(), 3);
+    let gov = &values[0];
+    assert_eq!(rows[1].concurrent, values[1].series[gov.peak_index]);
+    assert_eq!(rows[2].concurrent, values[2].series[gov.peak_index]);
+    // Re-pointed channel (different end) after the run:
+    // explicitly unavailable with a rerun hint, empty series.
+    let mut repointed = m.loads().dynamic.clone();
+    repointed.result_functions[0].end = 0;
+    let values2 = evaluate_result_functions(&repointed, &hist, &|id| {
+        m.node_index(crate::edit_model::NodeId(id))
+    })
+    .unwrap();
+    assert!(values2[0].unavailable.is_some());
+    assert!(values2[0].series.is_empty());
+    // Cap below the defined channel count refuses the run.
+    let mut capped = m.clone();
+    capped
+        .edit_loads(|d| d.analysis_round.th.force_channel_cap = 1)
+        .unwrap();
+    let err = run_time_history(&capped, None).unwrap_err();
+    assert!(err.contains("cap") || err.contains("上限"), "{err}");
 }

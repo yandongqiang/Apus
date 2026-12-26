@@ -355,7 +355,10 @@ fn th1a_multi_pattern_superposition() {
     };
     let combined = ThExcitation {
         ground: Some(([1.0, 0.0, 0.0], accel.clone())),
-        forces: vec![(p1.clone(), s1.clone()), (p2.clone(), s2.clone())],
+        forces: vec![
+            ThForcePattern::new(p1.clone(), s1.clone()),
+            ThForcePattern::new(p2.clone(), s2.clone()),
+        ],
     };
     let singles = [
         ThExcitation::ground([1.0, 0.0, 0.0], accel),
@@ -402,7 +405,7 @@ fn th1a_multi_pattern_superposition() {
     // Mismatched series lengths are rejected, never truncated.
     let bad = ThExcitation {
         ground: Some(([1.0, 0.0, 0.0], vec![0.0; 10])),
-        forces: vec![(vec![0.0; model.n_dof()], vec![0.0; 9])],
+        forces: vec![ThForcePattern::new(vec![0.0; model.n_dof()], vec![0.0; 9])],
     };
     assert!(time_history_direct(&model, &mass, &bad, &opts).is_err());
     assert!(time_history_modal(&model, &mass, &bad, 3, &opts).is_err());
@@ -413,7 +416,10 @@ fn th1a_multi_pattern_superposition() {
     pb[6] = 4_000.0;
     let two = ThExcitation {
         ground: None,
-        forces: vec![(pa, vec![1.0]), (pb, vec![1.0])],
+        forces: vec![
+            ThForcePattern::new(pa, vec![1.0]),
+            ThForcePattern::new(pb, vec![1.0]),
+        ],
     };
     let mut pc = vec![0.0; model.n_dof()];
     pc[6] = 10_000.0;
@@ -431,4 +437,233 @@ fn th1a_multi_pattern_superposition() {
     }
     // Static harmonic amplitude is the hand calc F/k.
     assert!((r1.amplitude[0][6] - 10_000.0 / k).abs() < 1e-9);
+}
+
+/// TH2a benchmark (pitfall 1): dynamic-equilibrium reactions
+/// reconcile with base shear.  Ground excitation, no damping:
+/// ΣR_x (support + free-node residual) = base shear at every
+/// sample.  Force excitation: ΣR_x = base shear − applied F_x(t)
+/// (the direct-equilibrium term).  The static `K·u − f` alone
+/// would miss the `M·a_abs` term and fail both.
+#[test]
+fn th2a_reaction_reconciles_with_base_shear() {
+    let (model, mass, _k, _m) = sdof();
+    let dt = 0.001;
+    let n = 500;
+    let specs = vec![
+        ForceChannelSpec {
+            id: 1,
+            key: "REACTION:0:0:0:0".into(),
+            kind: ForceChannelKind::Reaction { node: 0, comp: 0 },
+        },
+        ForceChannelSpec {
+            id: 2,
+            key: "REACTION:1:0:0:0".into(),
+            kind: ForceChannelKind::Reaction { node: 1, comp: 0 },
+        },
+    ];
+    let opts = TimeHistoryOptions {
+        dt,
+        force_channels: specs,
+        ..Default::default()
+    };
+    // Ground motion.
+    let accel: Vec<f64> = (0..n).map(|i| 2.0 * (20.0 * i as f64 * dt).sin()).collect();
+    let exc = ThExcitation::ground([1.0, 0.0, 0.0], accel);
+    let r = time_history_direct(&model, &mass, &exc, &opts).unwrap();
+    assert_eq!(r.force_channels.len(), 2);
+    let (r0, r1) = (&r.force_channels[0].series, &r.force_channels[1].series);
+    assert_eq!(r0.len(), n);
+    let scale = r.base_shear.iter().map(|b| b[0].abs()).fold(0.0, f64::max);
+    assert!(scale > 0.0);
+    for i in 0..n {
+        let sum = r0[i] + r1[i];
+        assert!(
+            (sum - r.base_shear[i][0]).abs() < 1e-6 * scale + 1e-6,
+            "step {i}: ΣR {sum} vs base shear {}",
+            r.base_shear[i][0]
+        );
+        // Free-node residual reaction is ~0 (equilibrium).
+        assert!(
+            r1[i].abs() < 1e-6 * scale + 1e-6,
+            "free node R {i}: {}",
+            r1[i]
+        );
+    }
+    // Force excitation at the top node.
+    let mut pattern = vec![0.0; model.n_dof()];
+    pattern[6] = 10_000.0;
+    let scale_series: Vec<f64> = (0..n).map(|i| (15.0 * i as f64 * dt).sin()).collect();
+    let exc = ThExcitation {
+        ground: None,
+        forces: vec![ThForcePattern::new(pattern, scale_series.clone())],
+    };
+    let r = time_history_direct(&model, &mass, &exc, &opts).unwrap();
+    let (r0, r1) = (&r.force_channels[0].series, &r.force_channels[1].series);
+    for i in 0..n {
+        let expect = r.base_shear[i][0] - 10_000.0 * scale_series[i];
+        assert!(
+            (r0[i] + r1[i] - expect).abs() < 1e-6 * scale + 1e-6,
+            "force step {i}: ΣR {} vs {expect}",
+            r0[i] + r1[i]
+        );
+    }
+}
+
+/// TH2a benchmark (pitfall 2): time-varying-static beam load
+/// fixed-end terms are truly recovered — a ramp-and-hold uniform
+/// load settles to the static end forces (midspan moment
+/// qL²/24 sign/magnitude included), not the `k·u`-only value.
+#[test]
+fn th2a_fixed_end_terms_recovered() {
+    let (e, i) = (2.0e11, 1.0e-4);
+    let mut model = FrameModel3D::new();
+    model.add_node(0.0, 0.0, 0.0).unwrap();
+    model.add_node(3.0, 0.0, 0.0).unwrap();
+    model.add_node(6.0, 0.0, 0.0).unwrap();
+    model
+        .add_member(0, 1, section(e, i), [0.0, 0.0, 1.0])
+        .unwrap();
+    model
+        .add_member(1, 2, section(e, i), [0.0, 0.0, 1.0])
+        .unwrap();
+    model.fix_node(0).unwrap();
+    model.fix_node(2).unwrap();
+    let q = -10_000.0; // local z uniform load
+    for mi in 0..2 {
+        model.add_uniform_z(mi, q).unwrap();
+    }
+    // Static reference.
+    let solver = FrameSolver3D::from_model(&model).unwrap();
+    let statik = solver.solve().unwrap();
+    let static_mid_moment = statik.member_end_forces[0][10]; // member 0 j-end My (local-z load)
+    assert!(
+        static_mid_moment.abs() > 1_000.0,
+        "static {static_mid_moment}"
+    );
+    let pattern = solver.load_vector_node_frame();
+    let equiv = solver.member_equiv_loads().to_vec();
+    let mass = MassInput {
+        density_mass_factor: 1.0,
+        member_line_mass: vec![0.0, 0.0],
+        consistent: false,
+        directions: [true; 3],
+        nodal: vec![(1, [500.0, 500.0, 500.0, 0.0, 0.0, 0.0])],
+    };
+    let dt = 0.005;
+    let n = 1200;
+    let scale: Vec<f64> = (0..n).map(|s| (s as f64 * dt / 0.5).min(1.0)).collect();
+    let exc = ThExcitation {
+        ground: None,
+        forces: vec![ThForcePattern {
+            pattern,
+            scale,
+            member_equiv: equiv,
+            phase_deg: 0.0,
+        }],
+    };
+    let opts = TimeHistoryOptions {
+        dt,
+        rayleigh: [2.0, 0.01],
+        force_channels: vec![ForceChannelSpec {
+            id: 1,
+            key: "MEMBER-FORCE:0:0:1:5".into(),
+            kind: ForceChannelKind::Member {
+                member: 0,
+                end: 1,
+                comp: 4,
+            },
+        }],
+        ..Default::default()
+    };
+    let r = time_history_direct(&model, &mass, &exc, &opts).unwrap();
+    let series = &r.force_channels[0].series;
+    let settled = series[series.len() - 1];
+    assert!(
+        (settled - static_mid_moment).abs() < 0.02 * static_mid_moment.abs(),
+        "settled channel {settled} vs static midspan moment {static_mid_moment}"
+    );
+}
+
+/// TH2a: hinge-end moment channel is exactly zero (released
+/// stiffness recovery), and a general-link spring channel reads
+/// k·deformation; a rigid link channel is explicitly unavailable.
+#[test]
+fn th2a_hinge_zero_and_link_force() {
+    use crate::frame3d::{EndReleases3D, Link3D, SpringDirection};
+    let (mut model, mass, _k, _m) = sdof();
+    // Pin the member j-end bending (My/Mz releases).
+    let mut rel = EndReleases3D::default();
+    rel.end_ry = crate::frame3d::EndFixity::Pin;
+    rel.end_rz = crate::frame3d::EndFixity::Pin;
+    model.set_member_releases(0, rel).unwrap();
+    // Rigid link to a third node (slave DOF must be unrestrained).
+    model.add_node(1.0, 0.0, 3.0).unwrap();
+    for dof in [Dof3D::Ux, Dof3D::Uz, Dof3D::Rx, Dof3D::Ry, Dof3D::Rz] {
+        model.fix_dof(2, dof, 0.0).unwrap();
+    }
+    // Elastic link top -> node 2 along global X (axial spring).
+    model
+        .add_link(Link3D::Elastic {
+            node_i: 1,
+            node_j: 2,
+            k: [1.0e6, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ref_vec: [0.0, 0.0, 1.0],
+            only: SpringDirection::Linear,
+        })
+        .unwrap();
+    model
+        .add_link(Link3D::Rigid {
+            master: 0,
+            slave: 2,
+            dofs: [false, true, false, false, false, false],
+        })
+        .unwrap();
+    let dt = 0.001;
+    let n = 200;
+    let mut pattern = vec![0.0; model.n_dof()];
+    pattern[6] = 5_000.0;
+    let exc = ThExcitation::force(pattern, vec![1.0; n]);
+    let opts = TimeHistoryOptions {
+        dt,
+        force_channels: vec![
+            ForceChannelSpec {
+                id: 1,
+                key: "m".into(),
+                kind: ForceChannelKind::Member {
+                    member: 0,
+                    end: 1,
+                    comp: 5,
+                },
+            },
+            ForceChannelSpec {
+                id: 2,
+                key: "l".into(),
+                kind: ForceChannelKind::Link { link: 0, comp: 0 },
+            },
+            ForceChannelSpec {
+                id: 3,
+                key: "r".into(),
+                kind: ForceChannelKind::Link { link: 1, comp: 0 },
+            },
+        ],
+        ..Default::default()
+    };
+    let r = time_history_direct(&model, &mass, &exc, &opts).unwrap();
+    assert!(
+        r.force_channels[0].series.iter().all(|v| *v == 0.0),
+        "hinge-end Mz must be exactly zero"
+    );
+    // Link force = k * top ux (link local x is global X here up
+    // to sign of the axis convention; magnitude must match).
+    let link = &r.force_channels[1].series;
+    for (i, v) in link.iter().enumerate() {
+        let expect = 1.0e6 * r.disp[i][6];
+        assert!(
+            (v.abs() - expect.abs()).abs() < 1e-6 * expect.abs().max(1.0),
+            "step {i}: link {v} vs k*u {expect}"
+        );
+    }
+    assert!(r.force_channels[2].unavailable.is_some());
+    assert!(r.force_channels[2].series.is_empty());
 }

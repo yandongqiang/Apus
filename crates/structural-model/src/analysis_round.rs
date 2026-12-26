@@ -18,13 +18,13 @@ use serde::{Deserialize, Serialize};
 /// read-only display, TH1a decision 9).
 pub use structural_analysis::rayleigh_from_freqs;
 use structural_analysis::{
-    EigenOptions, FrameSolver3D, HarmonicResult, PushoverHingeSpec, PushoverOptions,
-    PushoverResult, ThExcitation, TimeHistoryOptions, TimeHistoryResult, capacity_spectrum,
-    harmonic_response, modal_analysis_with, performance_point, pushover, time_history_direct,
-    time_history_modal,
+    EigenOptions, ForceChannelKind, ForceChannelSpec, FrameSolver3D, HarmonicResult,
+    PushoverHingeSpec, PushoverOptions, PushoverResult, ThExcitation, ThForcePattern,
+    TimeHistoryOptions, TimeHistoryResult, capacity_spectrum, harmonic_response,
+    modal_analysis_with, performance_point, pushover, time_history_direct, time_history_modal,
 };
 
-use crate::dynamic_loads::{DynamicLoadData, TimeFunction, TimeFunctionUnit};
+use crate::dynamic_loads::{DynamicLoadData, ResultChannel, TimeFunction, TimeFunctionUnit};
 use crate::edit_model::{ComboTerm, EditModel, LoadCaseId, NodalLoadSpec, NodeId};
 use crate::moving::{Vehicle, VehicleKind};
 use crate::nonlinear::{NonlinearOutput, NonlinearThOutput, rayleigh_anchored, run_nonlinear_th};
@@ -122,6 +122,24 @@ pub struct ThSettings {
     /// threshold (kg).  GUI-editable; 0 disables.
     #[serde(default = "default_min_mass_warn_kg")]
     pub min_mass_warn_kg: f64,
+    /// TH2a: cap on run-time-recorded force channels (member /
+    /// reaction / general-link result functions).  GUI-editable
+    /// with Reset; over-cap runs are refused before solving,
+    /// never silently truncated.
+    #[serde(default = "default_force_channel_cap")]
+    pub force_channel_cap: u32,
+    /// TH2a: warn when the estimated recorded-channel memory
+    /// (steps × channels × 8 B) exceeds this many MiB.
+    /// GUI-editable with Reset; 0 disables.
+    #[serde(default = "default_force_channel_mem_warn_mb")]
+    pub force_channel_mem_warn_mb: f64,
+}
+
+fn default_force_channel_cap() -> u32 {
+    200
+}
+fn default_force_channel_mem_warn_mb() -> f64 {
+    64.0
 }
 
 fn default_record_unit() -> TimeFunctionUnit {
@@ -184,6 +202,8 @@ impl Default for ThSettings {
             record_unit: default_record_unit(),
             function_dt_warn_ratio: default_dt_warn_ratio(),
             min_mass_warn_kg: default_min_mass_warn_kg(),
+            force_channel_cap: default_force_channel_cap(),
+            force_channel_mem_warn_mb: default_force_channel_mem_warn_mb(),
         }
     }
 }
@@ -878,6 +898,146 @@ struct AssembledExcitation {
     dt: f64,
     summary: String,
     warnings: Vec<String>,
+    /// TH2a force channels to record during the run.
+    force_channels: Vec<ForceChannelSpec>,
+}
+
+/// TH2a: map the defined force-channel result functions to
+/// solver channel specs (member / node / elastic-link indices),
+/// enforcing the GUI-editable cap before the run (refused, never
+/// truncated) and warning on estimated channel memory.
+fn force_channel_specs(
+    model: &EditModel,
+    n_steps: usize,
+) -> Result<(Vec<ForceChannelSpec>, Vec<String>), String> {
+    let s = &model.loads().analysis_round.th;
+    let dyn_data = &model.loads().dynamic;
+    let defined: Vec<_> = dyn_data
+        .result_functions
+        .iter()
+        .filter(|f| f.channel.is_force())
+        .collect();
+    let mut warnings = Vec::new();
+    if defined.len() > s.force_channel_cap as usize {
+        return Err(trf!(
+            "time history: {} force channels are defined but the recorded-channel cap is {} (Time History settings) — reduce the channels or raise the cap; the run was not started and no channel was silently dropped",
+            "时程分析：已定义 {} 个内力通道，超过记录通道上限 {}（时程设置）——请减少通道或提高上限；本次未运行，也未静默丢弃任何通道",
+            defined.len(),
+            s.force_channel_cap
+        ));
+    }
+    if s.force_channel_mem_warn_mb > 0.0 && !defined.is_empty() {
+        let est_mb = n_steps as f64 * defined.len() as f64 * 8.0 / (1024.0 * 1024.0);
+        if est_mb > s.force_channel_mem_warn_mb {
+            warnings.push(trf!(
+                "force-channel recording: {} channels × {} steps ≈ {:.1} MiB exceeds the {:.1} MiB warning threshold (Time History settings)",
+                "内力通道记录：{} 个通道 × {} 步 ≈ {:.1} MiB，超过 {:.1} MiB 警告阈值（时程设置）",
+                defined.len(),
+                n_steps,
+                est_mb,
+                s.force_channel_mem_warn_mb
+            ));
+        }
+    }
+    // General-link index in the frame model link order (elastic
+    // links, GL spring types, seismic devices, rigid-link
+    // slaves, GL rigid types — edit_model/boundary expansion).
+    let b = model.boundary();
+    let gl_link_index = |gl_id: u32| -> Option<usize> {
+        let gl = b.general_links.iter().find(|l| l.id == gl_id)?;
+        let prop = b.general_link_property(gl.property_id)?;
+        if prop.kind.spring_kind().is_some() {
+            let pos = b
+                .general_links
+                .iter()
+                .take_while(|l| l.id != gl_id)
+                .filter(|l| {
+                    b.general_link_property(l.property_id)
+                        .is_some_and(|p| p.kind.spring_kind().is_some())
+                })
+                .count();
+            Some(b.elastic_links.len() + pos)
+        } else {
+            let spring_gl = b
+                .general_links
+                .iter()
+                .filter(|l| {
+                    b.general_link_property(l.property_id)
+                        .is_some_and(|p| p.kind.spring_kind().is_some())
+                })
+                .count();
+            let rigid_slaves: usize = b.rigid_links.iter().map(|r| r.slaves.len()).sum();
+            let pos = b
+                .general_links
+                .iter()
+                .take_while(|l| l.id != gl_id)
+                .filter(|l| {
+                    b.general_link_property(l.property_id)
+                        .is_some_and(|p| p.kind.spring_kind().is_none())
+                })
+                .count();
+            Some(b.elastic_links.len() + spring_gl + b.seismic_devices.len() + rigid_slaves + pos)
+        }
+    };
+    let mut specs = Vec::new();
+    for f in defined {
+        let kind = match f.channel {
+            ResultChannel::MemberForce => {
+                let member = model
+                    .members()
+                    .iter()
+                    .position(|m| m.id.0 == f.member)
+                    .ok_or_else(|| {
+                        trf!(
+                            "result function '{}': element {} does not exist",
+                            "结果函数“{}”：单元 {} 不存在",
+                            f.name,
+                            f.member
+                        )
+                    })?;
+                ForceChannelKind::Member {
+                    member,
+                    end: f.end as usize,
+                    comp: f.dir as usize,
+                }
+            }
+            ResultChannel::Reaction => {
+                let node = model.node_index(NodeId(f.node)).ok_or_else(|| {
+                    trf!(
+                        "result function '{}': node {} does not exist",
+                        "结果函数“{}”：节点 {} 不存在",
+                        f.name,
+                        f.node
+                    )
+                })?;
+                ForceChannelKind::Reaction {
+                    node,
+                    comp: f.dir as usize,
+                }
+            }
+            ResultChannel::GeneralLinkForce => {
+                let link = gl_link_index(f.member).ok_or_else(|| {
+                    trf!(
+                        "result function '{}': general link {} does not exist",
+                        "结果函数“{}”：一般连接 {} 不存在",
+                        f.name,
+                        f.member
+                    )
+                })?;
+                ForceChannelKind::Link {
+                    link,
+                    comp: f.dir as usize,
+                }
+            }
+            _ => unreachable!(),
+        };
+        specs.push(ForceChannelSpec {
+            id: f.id,
+            key: f.channel_key(),
+            kind,
+        });
+    }
+    Ok((specs, warnings))
 }
 
 /// Build the time-history excitation from the stored settings:
@@ -1009,7 +1169,8 @@ fn assemble_th_excitation(
                 function_grid_warnings(f, dt, s.function_dt_warn_ratio, &mut warnings);
             }
             let pattern = dynamic_pattern(model, frame, load)?;
-            exc.forces.push((pattern, f.sample(dt, n_steps)));
+            exc.forces
+                .push(ThForcePattern::new(pattern, f.sample(dt, n_steps)));
         }
         if !used.is_empty() {
             summary_parts.push(trf!(
@@ -1123,7 +1284,27 @@ fn assemble_th_excitation(
                 load.factor,
                 f.name
             ));
-            exc.forces.push((pattern, f.sample(dt, n_steps)));
+            // TH2a: carry the per-member equivalent-load
+            // decomposition beside the pattern (scaled by factor,
+            // like the pattern) so member-force channels recover
+            // the beam-load fixed-end terms truly.
+            let member_equiv: Vec<[f64; 12]> = solver
+                .member_equiv_loads()
+                .iter()
+                .map(|fe| {
+                    let mut out = [0.0f64; 12];
+                    for c in 0..12 {
+                        out[c] = fe[c] * load.factor;
+                    }
+                    out
+                })
+                .collect();
+            exc.forces.push(ThForcePattern {
+                pattern,
+                scale: f.sample(dt, n_steps),
+                member_equiv,
+                phase_deg: 0.0,
+            });
             n_time_varying += 1;
         }
         if n_time_varying == 0 && (s.ground_enabled || s.dynamic_enabled) {
@@ -1207,11 +1388,35 @@ fn assemble_th_excitation(
             ));
         }
     }
+    // TH2a force channels (cap enforced here, before any solve).
+    let (force_channels, channel_warnings) = force_channel_specs(model, n_steps)?;
+    warnings.extend(channel_warnings);
+    let summary = if force_channels.is_empty() {
+        summary
+    } else {
+        format!(
+            "{summary}{}",
+            trf!(
+                "; {} force channel(s) recorded at run time (member local N/Vy/Vz/T/My/Mz at i/j end; reaction global, dynamic-equilibrium R = K*u + C*v + M*a_abs - f_ext reconciling with base shear; general-link local; channels defined or re-pointed after the run need a rerun; plate/solid internal-force histories not recorded, partial{})",
+                "；{} 个内力通道于运行期记录（构件局部 N/Vy/Vz/T/My/Mz 于 i/j 端；反力为整体坐标动力平衡口径 R = K*u + C*v + M*a_abs - f_ext，可与基底剪力对账；一般连接为连接局部轴；运行后新增/改指通道需重跑；板/实体内力时程未记录，partial{}）",
+                force_channels.len(),
+                if s.method == 2 {
+                    trf!(
+                        "; nonlinear channels record the true hinge/fibre internal-force state at stored samples, general-link channels unavailable (links outside the nonlinear tangent), gravity-preload member-load fixed-end terms not carried (partial)",
+                        "；非线性通道在存储样本记录铰/纤维真内力状态，一般连接通道不可用（连接不在非线性切线内），重力预载的梁荷载固端项未携带（partial）"
+                    )
+                } else {
+                    String::new()
+                }
+            )
+        )
+    };
     Ok(AssembledExcitation {
         exc,
         dt,
         summary,
         warnings,
+        force_channels,
     })
 }
 
@@ -1237,8 +1442,15 @@ pub fn run_time_history(
     let assembled = assemble_th_excitation(model, &frame, record)?;
     let dir = (s.dir.min(2)) as usize;
     if s.method == 2 {
-        let mut output =
-            run_nonlinear_th(model, assembled.dt, assembled.exc, s.gamma, s.beta, s.zeta)?;
+        let mut output = run_nonlinear_th(
+            model,
+            assembled.dt,
+            assembled.exc,
+            s.gamma,
+            s.beta,
+            s.zeta,
+            assembled.force_channels,
+        )?;
         output.warnings.insert(0, assembled.summary);
         for w in assembled.warnings {
             if !output.warnings.contains(&w) {
@@ -1263,6 +1475,7 @@ pub fn run_time_history(
         beta: s.beta,
         rayleigh,
         zeta: s.zeta,
+        force_channels: assembled.force_channels.clone(),
         ..Default::default()
     };
     let mut result = if s.method == 0 {
@@ -1321,7 +1534,7 @@ pub fn run_harmonic(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
             let pattern = dynamic_pattern(model, &frame, load)?;
             // Amplitude only: scale 1, the time function is NOT
             // applied in a harmonic sweep.
-            exc.forces.push((pattern, vec![1.0]));
+            exc.forces.push(ThForcePattern::new(pattern, vec![1.0]));
         }
         if exc.forces.is_empty() && exc.ground.is_none() {
             return Err(trf!(

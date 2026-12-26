@@ -1490,9 +1490,17 @@ pub(crate) fn apply_draft(
                 // an ordered pair reassigns it to this property.
                 for pair in nodes.chunks_exact(2) {
                     let (i, j) = (pair[0], pair[1]);
+                    // Reassignment keeps the link id so TH2a
+                    // general-link force channels keep pointing
+                    // at the same link.
+                    let existing = b
+                        .general_links
+                        .iter()
+                        .find(|l| l.node_i == i && l.node_j == j)
+                        .map(|l| l.id);
                     b.general_links
                         .retain(|l| !(l.node_i == i && l.node_j == j));
-                    let id = b.alloc_general_link_id();
+                    let id = existing.unwrap_or_else(|| b.alloc_general_link_id());
                     b.general_links.push(GeneralLink {
                         id,
                         node_i: i,

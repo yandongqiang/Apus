@@ -1107,6 +1107,8 @@ mod tests {
     /// TH1b: ResultFunctions carries Define Result Functions +
     /// Define Concurrent Result Groups and TimeHistory gains
     /// Time Varying Static Loads: 65 / 115.
+    /// TH2a: Force (Beam/Truss/General Link) joins the same
+    /// ResultFunctions dialog: 65 / 116.
     #[test]
     fn deep_link_head_labels_are_all_registered() {
         let multi: Vec<usize> = Command::ALL
@@ -1117,7 +1119,7 @@ mod tests {
         assert_eq!(multi.len(), 65, "multi-label commands");
         assert_eq!(
             multi.iter().map(|n| n - 1).sum::<usize>(),
-            115,
+            116,
             "redundant labels"
         );
         let dialog_src = [
@@ -1412,7 +1414,7 @@ mod tests {
         // preview/confirm, uncarried warnings); copy carry-over
         // notes on Linear/Polar Array updated (statuses unchanged);
         // -> 160/314/99 (573), commands 392 (+MergeDataFile).
-        assert_eq!((d, p, t), (160, 314, 99), "registry status counts");
+        assert_eq!((d, p, t), (160, 315, 98), "registry status counts");
     }
 
     #[test]

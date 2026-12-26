@@ -326,6 +326,14 @@ pub const MEMBER_ID_REF_CLASSES: &[IdRefClass] = &[
         RepointDedupList,
         Carried,
     ),
+    // TH2a member-force result functions (element id; the
+    // general-link-force channel stores a general-link id in the
+    // same field and is remapped by the merge path, not here).
+    member_class(
+        "loads.dynamic.result_functions.member",
+        Repoint,
+        NotApplicable,
+    ),
 ];
 
 impl EditModel {
@@ -413,7 +421,14 @@ impl EditModel {
             f("loads.dynamic.loads.node", &mut d.node);
         }
         for r in &mut l.dynamic.result_functions {
-            if r.channel != ResultChannel::BaseShear {
+            // BaseShear / MemberForce / GeneralLinkForce store
+            // node 0 as a sentinel; only nodal channels visit.
+            if !matches!(
+                r.channel,
+                ResultChannel::BaseShear
+                    | ResultChannel::MemberForce
+                    | ResultChannel::GeneralLinkForce
+            ) {
                 f("loads.dynamic.result_functions.node", &mut r.node);
             }
         }
@@ -624,6 +639,11 @@ impl EditModel {
         }
         for m in &mut l.nonlinear.fibre.member_ids {
             f("loads.nonlinear.fibre.member_ids", m);
+        }
+        for r in &mut l.dynamic.result_functions {
+            if r.channel == ResultChannel::MemberForce {
+                f("loads.dynamic.result_functions.member", &mut r.member);
+            }
         }
     }
 

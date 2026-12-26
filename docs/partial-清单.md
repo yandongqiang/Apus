@@ -1,6 +1,6 @@
 # partial 清单（用户版）
 
-命令注册表 573 项：160 已实现、314 部分实现（partial）、99 占位（2026-12-26 X3b 后：Merge data file 占位转 partial）。
+命令注册表 573 项：160 已实现、315 部分实现（partial）、98 占位（2026-12-26 TH2a 后：Force (Beam/Truss/General Link) 占位转 partial）。
 本页说明 partial 的含义与主要复核点；逐项状态以软件内注册表标注
 为准。
 

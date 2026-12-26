@@ -364,6 +364,9 @@ pub struct ThHistories<'a> {
     /// excitation / pre-PP2a results).
     pub ground_accel: &'a [[f64; 3]],
     pub base_shear: &'a [[f64; 3]],
+    /// TH2a force channels recorded during the run (only channels
+    /// defined before the run; empty for older results).
+    pub force_channels: &'a [structural_analysis::RecordedForceChannel],
 }
 
 impl ThHistories<'_> {
@@ -607,6 +610,7 @@ mod tests {
             accel: &accel,
             ground_accel: &ground,
             base_shear: &shear,
+            force_channels: &[],
         };
         assert!(h.has_excitation());
         assert_eq!(h.channel(ThChannel::AccelAbs, 0, 0), vec![3.0, 4.0, 5.0]);

@@ -116,7 +116,7 @@
 //!                       ;   Fx..Mz (global, N / N·m), enabled (TH1a)
 //! *APUS-TIME-VARYING-STATIC ; id, case_name, function_id, factor,
 //!                       ;   enabled (TH1b)
-//! *APUS-RESULT-FUNCTION ; id, name, channel, node, dir (TH1b)
+//! *APUS-RESULT-FUNCTION ; id, name, channel, node, dir[, member, end] (TH1b/TH2a)
 //! *APUS-CONCURRENT-RESULT-GROUP ; id, name, governing_id,
 //!                       ;   member ids... (TH1b)
 //! *APUS-DYNAMIC-NEXT    ; next function/dynamic/time-varying/
@@ -1335,20 +1335,33 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
     }
     if !dyn_data.result_functions.is_empty() {
         out.push_str(
-            "*APUS-RESULT-FUNCTION    ; id, name, channel(DISP|VEL|ACCEL-REL|ACCEL-ABS|BASE-SHEAR), node(0 = base shear), dir(0..5 DX..RZ)\n",
+            "*APUS-RESULT-FUNCTION    ; id, name, channel(DISP|VEL|ACCEL-REL|ACCEL-ABS|BASE-SHEAR|MEMBER-FORCE|REACTION|GENERAL-LINK-FORCE), node(0 = base shear/member/link), dir(0..5), member(element+1 or general-link id, TH2a), end(0=i,1=j)\n",
         );
         for f in &dyn_data.result_functions {
             out.push_str(&format!(
-                "   {}, {}, {}, {}, {}\n",
+                "   {}, {}, {}, {}, {}, {}, {}\n",
                 f.id,
                 clean_name(&f.name, "RESULT-FUNCTION"),
                 f.channel.token(),
-                if f.channel == crate::dynamic_loads::ResultChannel::BaseShear {
+                if matches!(
+                    f.channel,
+                    crate::dynamic_loads::ResultChannel::BaseShear
+                        | crate::dynamic_loads::ResultChannel::MemberForce
+                        | crate::dynamic_loads::ResultChannel::GeneralLinkForce
+                ) {
                     0
                 } else {
                     f.node + 1
                 },
-                f.dir
+                f.dir,
+                // Element ids export +1 like *ELEMENT; general-link
+                // ids export as-is like *APUS-GENERAL-LINK.
+                if f.channel == crate::dynamic_loads::ResultChannel::MemberForce {
+                    f.member + 1
+                } else {
+                    f.member
+                },
+                f.end
             ));
         }
     }
@@ -3133,15 +3146,30 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 let dir = inum(&f, 4)
                     .filter(|n| (0..=5).contains(n))
                     .ok_or_else(|| err("*APUS-RESULT-FUNCTION dir"))?;
+                // TH2a member/end fields are optional (TH1b files
+                // have five fields; missing = 0).
+                let member = match inum(&f, 5) {
+                    Some(n) if n >= 0 => n as u32,
+                    Some(_) => return Err(err("*APUS-RESULT-FUNCTION member")),
+                    None => 0,
+                };
+                let end = match inum(&f, 6) {
+                    Some(n) if (0..=1).contains(&n) => n as u8,
+                    Some(_) => return Err(err("*APUS-RESULT-FUNCTION end")),
+                    None => 0,
+                };
                 dynamic.result_functions.push(ResultFunction {
                     id: id as u32,
                     name,
                     channel,
                     // File node numbers are kept as-is (export
                     // wrote id + 1, matching the imported nodes);
-                    // 0 marks base shear.
+                    // 0 marks base shear / member / link channels.
+                    // Member likewise keeps the file element number.
                     node: node as u32,
                     dir: dir as u8,
+                    member,
+                    end,
                 });
             }
             "APUS-CONCURRENT-RESULT-GROUP" => {
@@ -3513,8 +3541,15 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
         dedup(&mut dynamic.concurrent_groups, |g| g.id);
         let node_ids: Vec<u32> = model.nodes().iter().map(|n| n.id.0).collect();
         let case_ids: Vec<u32> = cases.iter().map(|c| c.id.0).collect();
+        let member_ids: Vec<u32> = model.members().iter().map(|m| m.id.0).collect();
+        let gl_ids: Vec<u32> = model
+            .boundary()
+            .general_links
+            .iter()
+            .map(|l| l.id)
+            .collect();
         dynamic
-            .validate(&node_ids, &case_ids)
+            .validate(&node_ids, &case_ids, &member_ids, &gl_ids)
             .map_err(|e| format!("dynamic extension data: {e}"))?;
         let mut loads = model.loads().clone();
         loads.dynamic = dynamic;
@@ -4388,6 +4423,16 @@ pub fn merge_models(dst: &mut EditModel, src: &EditModel) -> ImportReport {
     );
     merged.set_settings(settings);
     merged.set_property_parts(materials, sections, tapered);
+    // TH2a: general-link id base of the boundary merge, so
+    // general-link-force result functions remap with their links.
+    let gl_base_merge = dst_boundary.next_general_link_id.saturating_sub(1).max(
+        dst_boundary
+            .general_links
+            .iter()
+            .map(|l| l.id)
+            .max()
+            .unwrap_or(0),
+    );
     // X1b: true boundary merge (renumbered), validated as a whole;
     // an invalid combination keeps the destination boundary with a
     // warning instead of applying a half-merge.
@@ -4483,10 +4528,22 @@ pub fn merge_models(dst: &mut EditModel, src: &EditModel) -> ImportReport {
             cand.result_functions.push(ResultFunction {
                 id,
                 name,
-                node: if f.channel == ResultChannel::BaseShear {
+                node: if matches!(
+                    f.channel,
+                    ResultChannel::BaseShear
+                        | ResultChannel::MemberForce
+                        | ResultChannel::GeneralLinkForce
+                ) {
                     0
                 } else {
                     f.node + node_off
+                },
+                // TH2a: member-force channels follow the element
+                // offset, general-link-force channels the link base.
+                member: match f.channel {
+                    ResultChannel::MemberForce => f.member + member_off,
+                    ResultChannel::GeneralLinkForce => f.member + gl_base_merge,
+                    _ => f.member,
                 },
                 ..f.clone()
             });
@@ -4551,7 +4608,14 @@ pub fn merge_models(dst: &mut EditModel, src: &EditModel) -> ImportReport {
             .max(cand.next_concurrent_group_id);
         let node_ids: Vec<u32> = merged.nodes().iter().map(|n| n.id.0).collect();
         let case_ids: Vec<u32> = merged.load_cases().iter().map(|c| c.id.0).collect();
-        match cand.validate(&node_ids, &case_ids) {
+        let member_ids: Vec<u32> = merged.members().iter().map(|m| m.id.0).collect();
+        let gl_ids: Vec<u32> = merged
+            .boundary()
+            .general_links
+            .iter()
+            .map(|l| l.id)
+            .collect();
+        match cand.validate(&node_ids, &case_ids, &member_ids, &gl_ids) {
             Ok(()) => loads.dynamic = cand,
             Err(e) => {
                 report.warnings.push(format!(
@@ -6095,6 +6159,7 @@ mod tests {
         // sections and merge for real.
         let mut m = PresetModel::Portal.build_edit();
         let roof = m.nodes()[2].id.0;
+        let beam_id = m.members()[1].id.0;
         let case = m.load_cases()[0].id.0;
         m.edit_loads(|d| {
             d.dynamic.functions.push(TimeFunction {
@@ -6120,6 +6185,8 @@ mod tests {
                 channel: ResultChannel::Disp,
                 node: roof,
                 dir: 0,
+                member: 0,
+                end: 0,
             });
             d.dynamic.result_functions.push(ResultFunction {
                 id: 2,
@@ -6127,13 +6194,25 @@ mod tests {
                 channel: ResultChannel::BaseShear,
                 node: 0,
                 dir: 0,
+                member: 0,
+                end: 0,
             });
-            d.dynamic.next_result_function_id = 3;
+            // TH2a member-force channel (element + end carried).
+            d.dynamic.result_functions.push(ResultFunction {
+                id: 3,
+                name: "MzBeam".into(),
+                channel: ResultChannel::MemberForce,
+                node: 0,
+                dir: 5,
+                member: beam_id,
+                end: 1,
+            });
+            d.dynamic.next_result_function_id = 4;
             d.dynamic.concurrent_groups.push(ConcurrentResultGroup {
                 id: 1,
                 name: "G1".into(),
                 governing: 1,
-                members: vec![1, 2],
+                members: vec![1, 2, 3],
             });
             d.dynamic.next_concurrent_group_id = 2;
         })
@@ -6164,13 +6243,20 @@ mod tests {
             .find(|c| c.id.0 == dyn_back.time_varying[0].case)
             .unwrap();
         assert_eq!(back_case.name, case_name);
-        assert_eq!(dyn_back.result_functions.len(), 2);
+        assert_eq!(dyn_back.result_functions.len(), 3);
         assert_eq!(dyn_back.result_functions[0].node, roof + 1);
         assert_eq!(dyn_back.result_functions[1].node, 0);
+        // Member-force channel: file element number (id + 1), end kept.
+        assert_eq!(
+            dyn_back.result_functions[2].channel,
+            ResultChannel::MemberForce
+        );
+        assert_eq!(dyn_back.result_functions[2].member, beam_id + 1);
+        assert_eq!(dyn_back.result_functions[2].end, 1);
         assert_eq!(dyn_back.concurrent_groups.len(), 1);
-        assert_eq!(dyn_back.concurrent_groups[0].members, vec![1, 2]);
+        assert_eq!(dyn_back.concurrent_groups[0].members, vec![1, 2, 3]);
         assert_eq!(dyn_back.next_time_varying_id, 2);
-        assert_eq!(dyn_back.next_result_function_id, 3);
+        assert_eq!(dyn_back.next_result_function_id, 4);
         assert_eq!(dyn_back.next_concurrent_group_id, 2);
         // Unknown case name: hard error, no silently created case.
         let bad = text.replace(&format!(", {case_name}, 1,"), ", NO-SUCH-CASE, 1,");
@@ -6193,6 +6279,8 @@ mod tests {
                 channel: ResultChannel::Disp,
                 node: dst_roof,
                 dir: 0,
+                member: 0,
+                end: 0,
             });
             d.dynamic.next_result_function_id = 2;
         })
@@ -6209,7 +6297,15 @@ mod tests {
         );
         let merged = &dst.loads().dynamic;
         assert_eq!(merged.time_varying.len(), 1);
-        assert_eq!(merged.result_functions.len(), 3);
+        assert_eq!(merged.result_functions.len(), 4);
+        // Merged member-force channel follows the element offset.
+        let mf = merged
+            .result_functions
+            .iter()
+            .find(|f| f.channel == ResultChannel::MemberForce)
+            .unwrap();
+        assert!(dst.members().iter().any(|x| x.id.0 == mf.member));
+        assert_ne!(mf.member, beam_id);
         assert!(
             merged
                 .result_functions
@@ -6230,7 +6326,7 @@ mod tests {
         assert!(imported.node >= n_dst_nodes as u32);
         assert_eq!(merged.concurrent_groups.len(), 1);
         assert_eq!(merged.concurrent_groups[0].governing, imported.id);
-        assert_eq!(merged.concurrent_groups[0].members.len(), 2);
+        assert_eq!(merged.concurrent_groups[0].members.len(), 3);
     }
 
     #[test]

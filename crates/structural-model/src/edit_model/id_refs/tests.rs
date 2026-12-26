@@ -241,6 +241,8 @@ fn full_model() -> EditModel {
             channel: crate::dynamic_loads::ResultChannel::Disp,
             node: N,
             dir: 2,
+            member: 0,
+            end: 0,
         });
     // Base-shear sentinel: node field ignored, must not be remapped.
     l.dynamic
@@ -251,6 +253,46 @@ fn full_model() -> EditModel {
             channel: crate::dynamic_loads::ResultChannel::BaseShear,
             node: 999,
             dir: 0,
+            member: 0,
+            end: 0,
+        });
+    // TH2a member-force channel: element reference must follow
+    // member renumbering (registered class).
+    l.dynamic
+        .result_functions
+        .push(crate::dynamic_loads::ResultFunction {
+            id: 3,
+            name: "MF".into(),
+            channel: crate::dynamic_loads::ResultChannel::MemberForce,
+            node: 999,
+            dir: 5,
+            member: M,
+            end: 1,
+        });
+    // TH2a reaction channel: node reference.
+    l.dynamic
+        .result_functions
+        .push(crate::dynamic_loads::ResultFunction {
+            id: 4,
+            name: "RX".into(),
+            channel: crate::dynamic_loads::ResultChannel::Reaction,
+            node: N,
+            dir: 0,
+            member: 0,
+            end: 0,
+        });
+    // TH2a general-link-force channel: member field holds a
+    // general-link id, must not be remapped by member renumbering.
+    l.dynamic
+        .result_functions
+        .push(crate::dynamic_loads::ResultFunction {
+            id: 5,
+            name: "GLF".into(),
+            channel: crate::dynamic_loads::ResultChannel::GeneralLinkForce,
+            node: 999,
+            dir: 0,
+            member: 999,
+            end: 0,
         });
     l.stage.structure_groups.push(crate::stage::NamedGroup {
         name: "SG".into(),

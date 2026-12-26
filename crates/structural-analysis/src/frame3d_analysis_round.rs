@@ -1030,9 +1030,12 @@ pub fn harmonic_response(
             "harmonic damping ratio zeta must be in (0, 1)".into(),
         ));
     }
-    // TH1a: amplitudes are the first series values; ground and
-    // every force pattern act in phase (harmonic excitation has no
-    // time function — the caller labels this).
+    // TH1a: amplitudes are the first series values (harmonic
+    // excitation has no time function — the caller labels this).
+    // TH2b: each force pattern carries a phase (degrees); the
+    // complex load factor is amp·e^{iφ} with the ground as the
+    // phase-0 reference and positive φ = load leads, i.e.
+    // F(t) = Re{amp·e^{i(ωt+φ)}}.
     if exc.is_empty() {
         return Err(FemError::InvalidInput(
             "harmonic excitation is empty (no ground motion, no force pattern)".into(),
@@ -1042,6 +1045,7 @@ pub fn harmonic_response(
     let modal = modal_analysis_with(&solver, mass, n_modes.max(1), EigenOptions::default())?;
     let shapes_r: Vec<Vec<f64>> = modal.shapes_node.iter().map(|s| sys.restrict(s)).collect();
     let mut load_factor = vec![0.0; modal.omega.len()];
+    let mut load_factor_im = vec![0.0; modal.omega.len()];
     if let Some((dir, accel)) = &exc.ground {
         let amp = accel.first().copied().unwrap_or(0.0);
         let nrm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
@@ -1053,9 +1057,12 @@ pub fn harmonic_response(
     }
     for fp in &exc.forces {
         let amp = fp.scale.first().copied().unwrap_or(0.0);
+        let (sn, c) = fp.phase_deg.to_radians().sin_cos();
         let p = sys.transpose_apply(&fp.pattern);
         for (mi, phi) in shapes_r.iter().enumerate() {
-            load_factor[mi] += dot(phi, &p) * amp;
+            let g = dot(phi, &p) * amp;
+            load_factor[mi] += g * c;
+            load_factor_im[mi] += g * sn;
         }
     }
     let n = sys.free.len();
@@ -1071,13 +1078,14 @@ pub fn harmonic_response(
             if wi <= 0.0 {
                 continue;
             }
-            // q = lf / (wi² − w² + 2iζ·wi·w)
+            // q = (lf_re + i·lf_im) / (wi² − w² + 2iζ·wi·w)
             let (dr, di) = (wi * wi - w * w, 2.0 * zeta * wi * w);
             let den = dr * dr + di * di;
             if den <= 0.0 {
                 continue;
             }
-            let (qr, qi) = (load_factor[mi] * dr / den, -load_factor[mi] * di / den);
+            let (lr, li) = (load_factor[mi], load_factor_im[mi]);
+            let (qr, qi) = ((lr * dr + li * di) / den, (li * dr - lr * di) / den);
             for i in 0..n {
                 re[i] += shapes_r[mi][i] * qr;
                 im[i] += shapes_r[mi][i] * qi;

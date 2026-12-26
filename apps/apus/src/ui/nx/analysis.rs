@@ -137,6 +137,10 @@ pub struct AnalysisDraft {
     /// Selected result-function id in the result-functions
     /// dialog (0 = none; TH1b).
     pub rf_sel: u32,
+    /// TH2b Force Diagram: component (0..5) and governing
+    /// member-force result-function id (0 = first available).
+    pub fd_comp: u8,
+    pub fd_gov: u32,
     /// Record-import controls of the functions dialog.
     pub import_path: String,
     pub import_name: String,
@@ -414,6 +418,8 @@ impl ViewportApp {
                 .result_functions
                 .first()
                 .map_or(0, |f| f.id),
+            fd_comp: 5,
+            fd_gov: 0,
             import_path: String::new(),
             import_name: String::new(),
             import_unit: TimeFunctionUnit::Mps2,
@@ -1201,8 +1207,8 @@ fn time_functions_ui(ui: &mut egui::Ui, lw: f32, d: &mut AnalysisDraft) {
 fn dynamic_loads_ui(ui: &mut egui::Ui, lw: f32, d: &mut AnalysisDraft, node_ids: &[u32]) {
     theme::section_anchor(ui, "Dynamic Nodal Loads", &["analysis.dynamic_nodal_loads"]);
     ui.label(theme::small(trf!(
-        "Dynamic nodal load = amplitude components (global axes) × factor × dimensionless time function. Loads on different functions superpose in the time-history solver (direct / modal / nonlinear) and can act together with ground excitation. Partial: no arrival-time/phase fields (the function carries the phase), Civil NX native layout unverified, plate/solid-node loads unvalidated. Time history does not enter load combinations and does not run inside construction stages.",
-        "动力节点荷载 = 幅值分量（全局轴）× 系数 × 无量纲时间函数。不同函数的荷载在时程求解器（直接/振型/非线性）中叠加，并可与地面激励同时作用。Partial：无到达时间/相位字段（相位由函数本身携带），Civil NX 原生格式未核实，板/实体节点荷载未验证。时程不进荷载组合、不在施工阶段内运行。"
+        "Dynamic nodal load = amplitude components (global axes) × factor × dimensionless time function. Loads on different functions superpose in the time-history solver (direct / modal / nonlinear) and can act together with ground excitation. Arrival time (s, default 0): exactly zero before it (never the outside=HOLD value), function shifted — time history only, harmonic warns it does not participate. Phase (degrees, default 0): harmonic only, ground reference phase 0, positive = load leads. Partial: Civil NX native layout unverified, plate/solid-node loads unvalidated. Time history does not enter load combinations and does not run inside construction stages.",
+        "动力节点荷载 = 幅值分量（全局轴）× 系数 × 无量纲时间函数。不同函数的荷载在时程求解器（直接/振型/非线性）中叠加，并可与地面激励同时作用。到达时间（s，默认 0）：到达前严格为零（绝不取区间外保持值）、函数平移——仅时程，谐响应会警告不参与。相位（度，默认 0）：仅谐响应，地面参考相位 0，正值 = 荷载超前。Partial：Civil NX 原生格式未核实，板/实体节点荷载未验证。时程不进荷载组合、不在施工阶段内运行。"
     )));
     let dimless: Vec<(u32, String)> = d
         .dynamic
@@ -1259,6 +1265,26 @@ fn dynamic_loads_ui(ui: &mut egui::Ui, lw: f32, d: &mut AnalysisDraft, node_ids:
                 }
             });
             ui.horizontal_wrapped(|ui| {
+                ui.label(trf!("Arrival (s)", "到达时间 (s)"));
+                ui.add(
+                    egui::DragValue::new(&mut load.arrival)
+                        .range(0.0..=1.0e6)
+                        .speed(0.01),
+                );
+                if ui.small_button(trf!("Reset", "重置")).clicked() {
+                    load.arrival = 0.0;
+                }
+                ui.label(trf!("Phase (deg, harmonic)", "相位（度，谐响应）"));
+                ui.add(
+                    egui::DragValue::new(&mut load.phase_deg)
+                        .range(-3600.0..=3600.0)
+                        .speed(1.0),
+                );
+                if ui.small_button(trf!("Reset", "重置")).clicked() {
+                    load.phase_deg = 0.0;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
                 for (i, label) in ["Fx", "Fy", "Fz", "Mx", "My", "Mz"].iter().enumerate() {
                     ui.label(format!("{label} ({})", if i < 3 { "kN" } else { "kN·m" }));
                     let mut v = load.components[i] / 1000.0;
@@ -1292,6 +1318,8 @@ fn dynamic_loads_ui(ui: &mut egui::Ui, lw: f32, d: &mut AnalysisDraft, node_ids:
                 factor: 1.0,
                 components: [0.0; 6],
                 enabled: true,
+                arrival: 0.0,
+                phase_deg: 0.0,
             });
             d.error = None;
         } else {
@@ -1357,8 +1385,8 @@ fn time_varying_ui(
         &["analysis.time_history.time_varying"],
     );
     ui.label(theme::small(trf!(
-        "Time varying static load = whole static load case × factor × dimensionless time function. The function is the total load history from the zero initial state (a non-zero first ordinate applies the case suddenly — it is not an increment on a balanced static state). The pattern includes nodal loads, member-load equivalent nodal loads, plate/solid surface loads and the case self weight when on; specified displacements do not enter it (partial). Superposes with ground excitation and dynamic nodal loads; not in load combinations or construction stages.",
-        "时变静力荷载 = 整个静力工况 × 系数 × 无量纲时间函数。函数为从零初值出发的总荷载历程（首值非零即突加工况荷载——不是平衡静力态上的增量）。pattern 含节点荷载、梁荷载等效节点力、板/实体面荷载及工况自重（开启时）；支座强制位移不进入（partial）。与地面激励、动力节点荷载叠加；不进荷载组合、不在施工阶段内运行。"
+        "Time varying static load = whole static load case × factor × dimensionless time function. The function is the total load history from the zero initial state (a non-zero first ordinate applies the case suddenly — it is not an increment on a balanced static state). Arrival time (s, default 0): exactly zero before it, function shifted. The pattern includes nodal loads, member-load equivalent nodal loads, plate/solid surface loads and the case self weight when on; specified displacements do not enter it (partial). Superposes with ground excitation and dynamic nodal loads; not in load combinations or construction stages.",
+        "时变静力荷载 = 整个静力工况 × 系数 × 无量纲时间函数。函数为从零初值出发的总荷载历程（首值非零即突加工况荷载——不是平衡静力态上的增量）。到达时间（s，默认 0）：到达前严格为零、函数平移。pattern 含节点荷载、梁荷载等效节点力、板/实体面荷载及工况自重（开启时）；支座强制位移不进入（partial）。与地面激励、动力节点荷载叠加；不进荷载组合、不在施工阶段内运行。"
     )));
     let dimless: Vec<(u32, String)> = dynamic
         .functions
@@ -1415,6 +1443,15 @@ fn time_varying_ui(
                         .range(-1.0e6..=1.0e6)
                         .speed(0.01),
                 );
+                ui.label(trf!("Arrival (s)", "到达时间 (s)"));
+                ui.add(
+                    egui::DragValue::new(&mut load.arrival)
+                        .range(0.0..=1.0e6)
+                        .speed(0.01),
+                );
+                if ui.small_button(trf!("Reset", "重置")).clicked() {
+                    load.arrival = 0.0;
+                }
                 if ui.button(trf!("Delete", "删除")).clicked() {
                     delete = Some(load.id);
                 }
@@ -1436,6 +1473,7 @@ fn time_varying_ui(
                 function: *fid,
                 factor: 1.0,
                 enabled: true,
+                arrival: 0.0,
             });
             *error = None;
         } else {
@@ -1460,6 +1498,7 @@ fn result_functions_ui(
     node_ids: &[u32],
     member_ids: &[u32],
     gl_ids: &[u32],
+    member_geom: &[(u32, [f64; 3], [f64; 3])],
     output: &Option<AnalysisRoundOutput>,
 ) {
     theme::section_anchor(
@@ -1762,6 +1801,203 @@ fn result_functions_ui(
                     r.own_peak_time
                 )));
             }
+            // TH2b Force Diagram (partial): recorded member-force
+            // channels of one component at the governing channel's
+            // peak instant (end values on the member geometry,
+            // XZ projection) plus the per-end min/max envelope.
+            // Along-member distribution is not recorded (partial)
+            // — only defined/recorded ends are drawn, never
+            // interpolated or fabricated.
+            ui.separator();
+            theme::section_anchor(
+                ui,
+                "Force Diagram (Beam/Truss/General Link)",
+                &["analysis.force_diagram"],
+            );
+            ui.label(theme::small(trf!(
+                "Peak-instant end values of the recorded member-force channels (component below) at the governing channel's peak time, with per-end min/max envelope. Only channels defined before the run are recorded; along-member distribution is not recorded (partial).",
+                "已记录构件内力通道（下方分量）在主控通道峰值时刻的端值，及逐端最小/最大包络。仅运行前定义的通道被记录；沿杆分布未记录（partial）。"
+            )));
+            let mf_values: Vec<_> = values
+                .iter()
+                .filter(|v| v.channel == ResultChannel::MemberForce && v.unavailable.is_none())
+                .collect();
+            if mf_values.is_empty() {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    trf!(
+                        "No recorded member-force channel — define one above, Apply, and rerun.",
+                        "尚无已记录的构件内力通道——请在上方定义、应用并重跑。"
+                    ),
+                );
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(trf!("Component", "分量"));
+                    egui::ComboBox::from_id_salt("fd_comp")
+                        .selected_text(ResultChannel::MemberForce.comp_label(d.fd_comp))
+                        .show_ui(ui, |ui| {
+                            for dir in 0..=5u8 {
+                                ui.selectable_value(
+                                    &mut d.fd_comp,
+                                    dir,
+                                    ResultChannel::MemberForce.comp_label(dir),
+                                );
+                            }
+                        });
+                    ui.label(trf!("Governing", "主控"));
+                    let gov_name = mf_values
+                        .iter()
+                        .find(|v| v.id == d.fd_gov)
+                        .map(|v| v.name.clone())
+                        .unwrap_or_else(|| mf_values[0].name.clone());
+                    egui::ComboBox::from_id_salt("fd_gov")
+                        .selected_text(gov_name)
+                        .show_ui(ui, |ui| {
+                            for v in &mf_values {
+                                ui.selectable_value(&mut d.fd_gov, v.id, &v.name);
+                            }
+                        });
+                });
+                let gov = mf_values
+                    .iter()
+                    .find(|v| v.id == d.fd_gov)
+                    .copied()
+                    .unwrap_or(mf_values[0]);
+                let rows: Vec<_> = mf_values
+                    .iter()
+                    .filter(|v| v.dir == d.fd_comp)
+                    .copied()
+                    .collect();
+                ui.label(theme::small(trf!(
+                    "{} at governing '{}' peak t = {:.3} s ({} recorded end(s))",
+                    "{} 于主控“{}”峰值时刻 t = {:.3} s（{} 个已记录端）",
+                    ResultChannel::MemberForce.comp_label(d.fd_comp),
+                    gov.name,
+                    gov.peak_time,
+                    rows.len()
+                )));
+                if !rows.is_empty() && !member_geom.is_empty() {
+                    let at = |v: &apus::dynamic_loads::ResultFunctionValue| {
+                        v.series.get(gov.peak_index).copied().unwrap_or(0.0)
+                    };
+                    let vmax = rows
+                        .iter()
+                        .map(|v| at(v).abs())
+                        .fold(0.0f64, f64::max)
+                        .max(1e-30);
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 230.0),
+                        egui::Sense::hover(),
+                    );
+                    let painter = ui.painter_at(rect);
+                    // Vertical colour legend on the right.
+                    let legend_w = 64.0;
+                    let plot_rect = egui::Rect::from_min_max(
+                        rect.min,
+                        egui::pos2(rect.max.x - legend_w, rect.max.y),
+                    );
+                    let (mut x0, mut x1, mut z0, mut z1) = (
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                    );
+                    for (_, a, b) in member_geom {
+                        for p in [a, b] {
+                            x0 = x0.min(p[0]);
+                            x1 = x1.max(p[0]);
+                            z0 = z0.min(p[2]);
+                            z1 = z1.max(p[2]);
+                        }
+                    }
+                    let sx = ((plot_rect.width() - 70.0) as f64 / (x1 - x0).max(1e-9))
+                        .min((plot_rect.height() - 40.0) as f64 / (z1 - z0).max(1e-9));
+                    let proj = |p: [f64; 3]| {
+                        egui::pos2(
+                            plot_rect.min.x + 35.0 + ((p[0] - x0) * sx) as f32,
+                            plot_rect.max.y - 20.0 - ((p[2] - z0) * sx) as f32,
+                        )
+                    };
+                    let colour = |v: f64| {
+                        let t = (v / vmax).clamp(-1.0, 1.0);
+                        if t >= 0.0 {
+                            egui::Color32::from_rgb(
+                                255,
+                                (255.0 * (1.0 - t)) as u8,
+                                (255.0 * (1.0 - t)) as u8,
+                            )
+                        } else {
+                            egui::Color32::from_rgb(
+                                (255.0 * (1.0 + t)) as u8,
+                                (255.0 * (1.0 + t)) as u8,
+                                255,
+                            )
+                        }
+                    };
+                    for (_, a, b) in member_geom {
+                        painter.line_segment(
+                            [proj(*a), proj(*b)],
+                            egui::Stroke::new(2.0, ui.visuals().weak_text_color()),
+                        );
+                    }
+                    for v in &rows {
+                        if let Some((_, a, b)) =
+                            member_geom.iter().find(|(id, _, _)| *id == v.member)
+                        {
+                            let pos = proj(if v.end == 0 { *a } else { *b });
+                            painter.circle_filled(pos, 6.0, colour(at(v)));
+                            painter.circle_stroke(
+                                pos,
+                                6.0,
+                                egui::Stroke::new(1.0, ui.visuals().text_color()),
+                            );
+                            painter.text(
+                                pos + egui::vec2(9.0, -6.0),
+                                egui::Align2::LEFT_CENTER,
+                                format!("{:.4e}", at(v)),
+                                egui::FontId::proportional(11.0),
+                                ui.visuals().text_color(),
+                            );
+                        }
+                    }
+                    // Legend: vertical gradient +vmax (top) .. -vmax.
+                    let lx = rect.max.x - legend_w + 8.0;
+                    let (ly0, ly1) = (rect.min.y + 14.0, rect.max.y - 14.0);
+                    for i in 0..40 {
+                        let t = 1.0 - 2.0 * i as f64 / 39.0;
+                        let y = ly0 + (ly1 - ly0) * i as f32 / 40.0;
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(lx, y),
+                                egui::pos2(lx + 14.0, y + (ly1 - ly0) / 40.0 + 1.0),
+                            ),
+                            0.0,
+                            colour(t * vmax),
+                        );
+                    }
+                    for (frac, val) in [(0.0f32, vmax), (0.5, 0.0), (1.0, -vmax)] {
+                        painter.text(
+                            egui::pos2(lx + 18.0, ly0 + (ly1 - ly0) * frac),
+                            egui::Align2::LEFT_CENTER,
+                            format!("{val:.3e}"),
+                            egui::FontId::proportional(10.0),
+                            ui.visuals().text_color(),
+                        );
+                    }
+                    for v in &rows {
+                        ui.label(theme::small(trf!(
+                            "member {} end {}: at peak instant {:.6e} {}, envelope min {:.6e} / max {:.6e}",
+                            "单元 {} 端 {}：峰值时刻 {:.6e} {}，包络最小 {:.6e} / 最大 {:.6e}",
+                            v.member,
+                            if v.end == 0 { "i" } else { "j" },
+                            at(v),
+                            v.channel.unit_for_dir(v.dir),
+                            v.min,
+                            v.max
+                        )));
+                    }
+                }
+            }
             if let Some(v) = values.iter().find(|v| v.id == d.rf_sel) {
                 let stride = v.series.len().div_ceil(4000).max(1);
                 let series: Vec<[f64; 2]> = hist
@@ -1862,20 +2098,31 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     } else {
         Vec::new()
     };
-    let (member_ids, gl_ids): (Vec<u32>, Vec<u32>) = if d.tool == AnalysisTool::ResultFunctions {
-        app.project
-            .model
-            .as_ref()
-            .map(|m| {
-                (
-                    m.members().iter().map(|x| x.id.0).collect(),
-                    m.boundary().general_links.iter().map(|l| l.id).collect(),
-                )
-            })
-            .unwrap_or_default()
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    let (member_ids, gl_ids, member_geom): (Vec<u32>, Vec<u32>, Vec<(u32, [f64; 3], [f64; 3])>) =
+        if d.tool == AnalysisTool::ResultFunctions {
+            app.project
+                .model
+                .as_ref()
+                .map(|m| {
+                    let geom = m
+                        .members()
+                        .iter()
+                        .filter_map(|x| {
+                            let a = m.node(x.node_i)?;
+                            let b = m.node(x.node_j)?;
+                            Some((x.id.0, [a.x, a.y, a.z], [b.x, b.y, b.z]))
+                        })
+                        .collect();
+                    (
+                        m.members().iter().map(|x| x.id.0).collect(),
+                        m.boundary().general_links.iter().map(|l| l.id).collect(),
+                        geom,
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
     let mass_summary = if d.tool == AnalysisTool::TimeHistory {
         app.project
             .model
@@ -3265,7 +3512,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     dynamic_loads_ui(ui, lw, &mut d, &node_ids);
                 }
                 AnalysisTool::ResultFunctions => {
-                    result_functions_ui(ui, lw, &mut d, &node_ids, &member_ids, &gl_ids, &output);
+                    result_functions_ui(ui, lw, &mut d, &node_ids, &member_ids, &gl_ids, &member_geom, &output);
                 }
                 AnalysisTool::VehicleLibrary => {
                     ui.label(theme::small(tr(
@@ -3760,7 +4007,7 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
         }
         return;
     }
-    if scenario.starts_with("th1b") || scenario.starts_with("th2a") {
+    if scenario.starts_with("th1b") || scenario.starts_with("th2a") || scenario == "th2b_fd" {
         // TH1b screenshots: portal with a seeded time varying
         // static load + result functions; the result-functions
         // shot pre-runs the time history so peaks/concurrent
@@ -3773,7 +4020,7 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
             .and_then(|m| m.load_cases().first().map(|c| c.id.0))
             .unwrap_or(0);
         let tool = match scenario.as_str() {
-            "th1b_rf" | "th2a_rf" => AnalysisTool::ResultFunctions,
+            "th1b_rf" | "th2a_rf" | "th2b_fd" => AnalysisTool::ResultFunctions,
             _ => AnalysisTool::TimeHistory,
         };
         let first_member = app
@@ -3806,6 +4053,7 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
                 function: 1,
                 factor: 1.0,
                 enabled: true,
+                arrival: 0.0,
             }];
             d.dynamic.next_time_varying_id = 2;
             d.dynamic.result_functions = vec![
@@ -3830,10 +4078,10 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
                 // TH2a force channels (recorded at run time).
                 ResultFunction {
                     id: 3,
-                    name: "MzCol".into(),
+                    name: "MyCol".into(),
                     channel: ResultChannel::MemberForce,
                     node: 0,
-                    dir: 5,
+                    dir: 4,
                     member: first_member,
                     end: 1,
                 },
@@ -3856,13 +4104,15 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
             }];
             d.dynamic.next_concurrent_group_id = 2;
             d.rf_sel = 1;
+            d.fd_comp = 4;
+            d.fd_gov = 3;
             d.data.th.ground_enabled = false;
             d.data.th.dynamic_enabled = false;
             d.data.th.time_varying_enabled = true;
             d.data.th.duration = 2.0;
             d.data.th.dt = 0.01;
         }
-        if matches!(scenario.as_str(), "th1b_rf" | "th2a_rf")
+        if matches!(scenario.as_str(), "th1b_rf" | "th2a_rf" | "th2b_fd")
             && let Some(model) = app.project.model.clone()
         {
             let mut m = model;
@@ -3886,11 +4136,11 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
         }
         return;
     }
-    if scenario.starts_with("th1a") {
+    if scenario.starts_with("th1a") || scenario == "th2b_dyn" {
         // TH1a screenshots: portal with seeded draft definitions.
         app.load_preset(crate::model::PresetModel::Portal);
         let tool = match scenario.as_str() {
-            "th1a_dyn" => AnalysisTool::DynamicNodalLoads,
+            "th1a_dyn" | "th2b_dyn" => AnalysisTool::DynamicNodalLoads,
             "th1a_th" => AnalysisTool::TimeHistory,
             "th1a_harm" => AnalysisTool::Harmonic,
             _ => AnalysisTool::TimeHistoryFunctions,
@@ -3931,6 +4181,9 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
                 factor: 1.5,
                 components: [80_000.0, 0.0, -20_000.0, 0.0, 5_000.0, 0.0],
                 enabled: true,
+                // TH2b screenshot seed values.
+                arrival: 0.75,
+                phase_deg: -30.0,
             }];
             d.dynamic.next_load_id = 2;
             d.fn_sel = 1;

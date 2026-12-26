@@ -210,6 +210,23 @@ impl TimeFunction {
         (0..n).map(|i| self.value_at(i as f64 * dt)).collect()
     }
 
+    /// TH2b arrival-time sampling: exactly zero before `arrival`
+    /// (never the outside-interval HOLD value — a load that has
+    /// not arrived applies nothing), then the function shifted
+    /// by the arrival time, `f(t - arrival)`.
+    pub fn sample_with_arrival(&self, dt: f64, n: usize, arrival: f64) -> Vec<f64> {
+        (0..n)
+            .map(|i| {
+                let t = i as f64 * dt;
+                if t < arrival {
+                    0.0
+                } else {
+                    self.value_at(t - arrival)
+                }
+            })
+            .collect()
+    }
+
     pub fn t_start(&self) -> f64 {
         self.points.first().map_or(0.0, |p| p[0])
     }
@@ -242,9 +259,11 @@ impl TimeFunction {
 /// N / N·m) × factor × time function.  Several loads may reference
 /// different functions (multi-pattern solver entry).
 ///
-/// Partial vs Civil NX: no arrival-time / phase fields (the
-/// function itself carries the phase), native Civil field layout
-/// unverified (no sample), plate/solid-node behaviour unvalidated.
+/// TH2b: `arrival` (s, time history only — exactly zero before
+/// it, function shifted) and `phase_deg` (harmonic only, degrees,
+/// ground reference phase 0, positive = load leads).
+/// Partial vs Civil NX: native Civil field layout unverified
+/// (no sample), plate/solid-node behaviour unvalidated.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DynamicNodalLoad {
     pub id: u32,
@@ -257,6 +276,17 @@ pub struct DynamicNodalLoad {
     pub components: [f64; 6],
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// TH2b arrival time (s, ≥ 0, default 0): time-history load
+    /// is exactly zero before it and the function is shifted by
+    /// it; harmonic runs warn that arrival does not participate.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub arrival: f64,
+    /// TH2b harmonic phase (degrees, default 0): complex load
+    /// factor e^{iφ} against the ground reference phase 0;
+    /// positive phase = load leads.  Time history ignores it
+    /// (the function carries the timing there).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub phase_deg: f64,
 }
 
 /// One Time Varying Static Load (TH1b, registry 760, partial):
@@ -281,6 +311,11 @@ pub struct TimeVaryingStaticLoad {
     pub factor: f64,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// TH2b arrival time (s, ≥ 0, default 0): exactly zero
+    /// before it, function shifted; harmonic does not take
+    /// time-varying static loads at all (labelled there).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub arrival: f64,
 }
 
 /// Channel of a Result Function (TH1b displacement class; TH2a
@@ -451,6 +486,10 @@ pub struct ResultFunction {
     /// TH2a member end: 0 = i, 1 = j.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub end: u8,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 fn is_zero_u8(v: &u8) -> bool {
@@ -742,6 +781,13 @@ impl DynamicLoadData {
                     l.id
                 ));
             }
+            if !l.arrival.is_finite() || l.arrival < 0.0 || !l.phase_deg.is_finite() {
+                return Err(trf!(
+                    "dynamic nodal load #{}: arrival time must be finite and ≥ 0 and phase finite (degrees)",
+                    "动力节点荷载 #{}：到达时间必须为有限且 ≥ 0，相位必须为有限值（度）",
+                    l.id
+                ));
+            }
         }
         // TH1b Time Varying Static Loads.
         let mut seen = std::collections::HashSet::new();
@@ -781,6 +827,13 @@ impl DynamicLoadData {
                 return Err(trf!(
                     "time varying static load #{}: factor must be finite",
                     "时变静力荷载 #{}：系数必须为有限值",
+                    l.id
+                ));
+            }
+            if !l.arrival.is_finite() || l.arrival < 0.0 {
+                return Err(trf!(
+                    "time varying static load #{}: arrival time must be finite and ≥ 0",
+                    "时变静力荷载 #{}：到达时间必须为有限且 ≥ 0",
                     l.id
                 ));
             }
@@ -1472,6 +1525,8 @@ mod tests {
             factor: 1.0,
             components: [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             enabled: true,
+            arrival: 0.0,
+            phase_deg: 0.0,
         });
         assert!(d.validate(&[7], &[0], &[], &[]).is_ok());
         assert!(d.validate(&[8], &[0], &[], &[]).is_err(), "missing node");
@@ -1509,6 +1564,7 @@ mod tests {
             function: fid,
             factor: 2.0,
             enabled: true,
+            arrival: 0.0,
         });
         for (name, channel, node, dir) in [
             ("Ux7", ResultChannel::Disp, 7, 0),

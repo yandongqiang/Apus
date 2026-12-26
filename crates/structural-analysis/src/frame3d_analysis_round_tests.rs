@@ -667,3 +667,44 @@ fn th2a_hinge_zero_and_link_force() {
     assert!(r.force_channels[2].unavailable.is_some());
     assert!(r.force_channels[2].series.is_empty());
 }
+
+/// TH2b benchmark (pitfall 10): harmonic phase sign convention.
+/// Two equal loads 180° apart cancel exactly; a single load at
+/// +90° leads the ground reference (response phase lag ≈ −90°
+/// at low frequency, amplitude unchanged).
+#[test]
+fn th2b_harmonic_phase_cancellation_and_lead() {
+    let (model, mass, k, _m) = sdof();
+    let mut pattern = vec![0.0; model.n_dof()];
+    pattern[6] = 10_000.0;
+    let phased = |deg: f64| {
+        let mut fp = ThForcePattern::new(pattern.clone(), vec![1.0]);
+        fp.phase_deg = deg;
+        fp
+    };
+    let freqs = [0.0, 1.0];
+    let cancel = ThExcitation {
+        ground: None,
+        forces: vec![phased(0.0), phased(180.0)],
+    };
+    let r = harmonic_response(&model, &mass, &cancel, &freqs, 3, 0.05).unwrap();
+    for i in 0..freqs.len() {
+        assert!(
+            r.amplitude[i][6] < 1e-9 * (10_000.0 / k),
+            "180° cancellation amp {}",
+            r.amplitude[i][6]
+        );
+    }
+    let lead = ThExcitation {
+        ground: None,
+        forces: vec![phased(90.0)],
+    };
+    let r = harmonic_response(&model, &mass, &lead, &freqs, 3, 0.05).unwrap();
+    // Static amplitude unchanged by phase; lag = −90° (lead).
+    assert!((r.amplitude[0][6] - 10_000.0 / k).abs() < 1e-9);
+    assert!(
+        (r.phase[0][6] + std::f64::consts::FRAC_PI_2).abs() < 1e-6,
+        "phase lag {} rad, expected -pi/2",
+        r.phase[0][6]
+    );
+}

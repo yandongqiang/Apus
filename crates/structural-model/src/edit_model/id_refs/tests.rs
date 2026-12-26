@@ -232,6 +232,8 @@ fn full_model() -> EditModel {
             factor: 1.0,
             components: [0.0, 0.0, -1000.0, 0.0, 0.0, 0.0],
             enabled: true,
+            arrival: 0.0,
+            phase_deg: 0.0,
         });
     l.dynamic
         .result_functions

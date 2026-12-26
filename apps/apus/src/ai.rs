@@ -2672,6 +2672,12 @@ pub enum AiCommand {
         mz: Option<f64>,
         #[serde(default)]
         enabled: Option<bool>,
+        /// TH2b arrival time (s, ≥ 0): exactly zero before it.
+        #[serde(default)]
+        arrival: Option<f64>,
+        /// TH2b harmonic phase (degrees, ground reference 0).
+        #[serde(default)]
+        phase_deg: Option<f64>,
         #[serde(default)]
         delete: Option<bool>,
     },
@@ -2694,6 +2700,9 @@ pub enum AiCommand {
         factor: Option<f64>,
         #[serde(default)]
         enabled: Option<bool>,
+        /// TH2b arrival time (s, ≥ 0): exactly zero before it.
+        #[serde(default)]
+        arrival: Option<f64>,
         #[serde(default)]
         delete: Option<bool>,
     },
@@ -3170,11 +3179,24 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         ],
         "time_function" => &["op", "name", "unit", "outside", "points", "delete"],
         "dynamic_nodal_load" => &[
-            "op", "id", "node", "function", "factor", "fx", "fy", "fz", "mx", "my", "mz",
-            "enabled", "delete",
+            "op",
+            "id",
+            "node",
+            "function",
+            "factor",
+            "fx",
+            "fy",
+            "fz",
+            "mx",
+            "my",
+            "mz",
+            "enabled",
+            "arrival",
+            "phase_deg",
+            "delete",
         ],
         "time_varying_static_load" => &[
-            "op", "id", "case_id", "case", "function", "factor", "enabled", "delete",
+            "op", "id", "case_id", "case", "function", "factor", "enabled", "arrival", "delete",
         ],
         "result_function" => &[
             "op", "name", "channel", "node", "dir", "member", "end", "delete",
@@ -7114,6 +7136,8 @@ pub fn apply_batch_with_mesh(
                 my,
                 mz,
                 enabled,
+                arrival,
+                phase_deg,
                 delete,
             } => {
                 use crate::dynamic_loads::DynamicNodalLoad;
@@ -7178,6 +7202,12 @@ pub fn apply_batch_with_mesh(
                                 if let Some(e) = enabled {
                                     load.enabled = *e;
                                 }
+                                if let Some(v) = arrival {
+                                    load.arrival = *v;
+                                }
+                                if let Some(v) = phase_deg {
+                                    load.phase_deg = *v;
+                                }
                             }
                             None => {
                                 if id.is_some() {
@@ -7194,6 +7224,8 @@ pub fn apply_batch_with_mesh(
                                     factor: factor.unwrap_or(1.0),
                                     components: [0.0; 6],
                                     enabled: enabled.unwrap_or(true),
+                                    arrival: arrival.unwrap_or(0.0),
+                                    phase_deg: phase_deg.unwrap_or(0.0),
                                 };
                                 for (a, v) in comps.iter().enumerate() {
                                     if let Some(v) = v {
@@ -7219,8 +7251,8 @@ pub fn apply_batch_with_mesh(
                         .map(|f| f.name.clone())
                         .unwrap_or_default();
                     lines.push(trf!(
-                        "Dynamic nodal load {} on node {} × function '{}' (factor {:.3}, Fx={:.1} Fy={:.1} Fz={:.1} kN, Mx={:.1} My={:.1} Mz={:.1} kN·m, {}){}",
-                        "动力节点荷载 {} 于节点 {} × 函数“{}” (系数 {:.3}，Fx={:.1} Fy={:.1} Fz={:.1} kN，Mx={:.1} My={:.1} Mz={:.1} kN·m，{}){}",
+                        "Dynamic nodal load {} on node {} × function '{}' (factor {:.3}, Fx={:.1} Fy={:.1} Fz={:.1} kN, Mx={:.1} My={:.1} Mz={:.1} kN·m, arrival {:.3} s, phase {:.1}°, {}){}",
+                        "动力节点荷载 {} 于节点 {} × 函数“{}” (系数 {:.3}，Fx={:.1} Fy={:.1} Fz={:.1} kN，Mx={:.1} My={:.1} Mz={:.1} kN·m，到达 {:.3} s，相位 {:.1}°，{}){}",
                         lid,
                         load.node,
                         fname,
@@ -7231,6 +7263,8 @@ pub fn apply_batch_with_mesh(
                         load.components[3] / 1000.0,
                         load.components[4] / 1000.0,
                         load.components[5] / 1000.0,
+                        load.arrival,
+                        load.phase_deg,
                         if load.enabled {
                             trf!("enabled", "启用")
                         } else {
@@ -7251,6 +7285,7 @@ pub fn apply_batch_with_mesh(
                 function,
                 factor,
                 enabled,
+                arrival,
                 delete,
             } => {
                 use crate::dynamic_loads::TimeVaryingStaticLoad;
@@ -7335,6 +7370,9 @@ pub fn apply_batch_with_mesh(
                                 if let Some(e) = enabled {
                                     load.enabled = *e;
                                 }
+                                if let Some(v) = arrival {
+                                    load.arrival = *v;
+                                }
                             }
                             None => {
                                 if id.is_some() {
@@ -7348,6 +7386,7 @@ pub fn apply_batch_with_mesh(
                                     function: function_id.unwrap_or(0),
                                     factor: factor.unwrap_or(1.0),
                                     enabled: enabled.unwrap_or(true),
+                                    arrival: arrival.unwrap_or(0.0),
                                 });
                             }
                         }
@@ -7373,12 +7412,13 @@ pub fn apply_batch_with_mesh(
                         .map(|f| f.name.clone())
                         .unwrap_or_default();
                     lines.push(trf!(
-                        "Time varying static load {}: case '{}' × factor {:.3} × function '{}' ({}; function = total history, zero initial state){}",
-                        "时变静力荷载 {}：工况“{}”× 系数 {:.3} × 函数“{}”({}；函数为总历程，零初值）{}",
+                        "Time varying static load {}: case '{}' × factor {:.3} × function '{}' (arrival {:.3} s, {}; function = total history, zero initial state){}",
+                        "时变静力荷载 {}：工况“{}”× 系数 {:.3} × 函数“{}” (到达 {:.3} s，{}；函数为总历程，零初值）{}",
                         lid,
                         case_name,
                         load.factor,
                         fname,
+                        load.arrival,
                         if load.enabled {
                             trf!("enabled", "启用")
                         } else {
@@ -10779,8 +10819,8 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - import_mgt {{text: MGT/MCT text, mode?: \"merge\" (default, renumbered append incl. boundary data) | \"replace\" (explicit only, discards current model)}} (text only, no file path; preview shows counts + coverage/warnings; *APUS-* extension sections and FRAME-RLS spring values are partial-labelled — relay that)\n\
 - export_mgt {{}} (auto-run query: MGT export section/record counts, byte size and not-carried warnings only; never returns file text or writes a file)\n\
 - time_function {{name, unit?: \"dimensionless\" (default, load scale) | \"g\" | \"mps2\" (ground acceleration), outside?: \"zero\" (default) | \"hold\", points: [[t, value], ...] strictly increasing t, delete?: true}} (define/update by name; delete rejected while referenced; preview-confirm)\n\
-- dynamic_nodal_load {{node, function: time-function name, factor?, fx?, fy?, fz? (kN), mx?, my?, mz? (kN·m, global axes), enabled?, id?: existing load id to update, delete?: true with id}} (amplitude × factor × dimensionless function; several loads on different functions superpose with ground excitation; preview-confirm)\n\
-- time_varying_static_load {{case_id? or case?: load-case name, function: time-function name, factor?, enabled?, id?: existing load id to update, delete?: true with id}} (whole static case x factor x dimensionless function; function = total load history from zero initial state, not an increment on a balanced state; superposes with ground/dynamic loads; preview-confirm)\n\
+- dynamic_nodal_load {{node, function: time-function name, factor?, fx?, fy?, fz? (kN), mx?, my?, mz? (kN·m, global axes), enabled?, arrival?: seconds ≥0 (exactly zero before, time history only), phase_deg?: harmonic phase degrees (ground reference 0, positive leads), id?: existing load id to update, delete?: true with id}} (amplitude × factor × dimensionless function; several loads on different functions superpose with ground excitation; preview-confirm)\n\
+- time_varying_static_load {{case_id? or case?: load-case name, function: time-function name, factor?, enabled?, arrival?: seconds ≥0 (exactly zero before), id?: existing load id to update, delete?: true with id}} (whole static case x factor x dimensionless function; function = total load history from zero initial state, not an increment on a balanced state; superposes with ground/dynamic loads; preview-confirm)\n\
 - result_function {{name, channel?: \"disp\" (default)|\"vel\"|\"accel_rel\"|\"accel_abs\"|\"base_shear\"|\"member_force\"|\"reaction\"|\"general_link_force\", node? (not for base_shear/member_force/general_link_force), member? (element id for member_force, general-link id for general_link_force), end?: \"i\"(default)|\"j\", dir?: \"dx\" (default)|\"dy\"|\"dz\"|\"rx\"|\"ry\"|\"rz\" or member_force \"n\"|\"vy\"|\"vz\"|\"t\"|\"my\"|\"mz\", delete?: true}} (named channel of the last time-history run; force channels are recorded at run time only for channels defined before the run — define them, then run; partial; define/update by name, delete rejected while a concurrent group references it; preview-confirm)\n\
 - concurrent_result_group {{name, governing: result-function name, members: [result-function names incl. governing], delete?: true}} (members read at the governing peak instant, never spliced peaks; distinct from moving-load concurrent groups; preview-confirm)\n\
 - run_analysis {{kind?: \"static\" (default full analysis incl. modal/buckling/p_delta/stages when configured) | \"nonlinear\" | \"pushover\" (runs the saved Pushover settings in the background, uniform steps; read the capacity curve in Pushover Text) | \"time_history\" (runs the saved Time History settings: ground + dynamic nodal + time varying static loads; not in combinations or construction stages)}}\n\

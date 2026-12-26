@@ -306,10 +306,16 @@ pub enum TableKind {
     TimeFunction,
     /// TH1a dynamic nodal loads (real table; registry done).
     DynamicNodalLoad,
+    /// TH2b time varying static loads table.
+    TimeVaryingStatic,
+    /// TH2b result functions table.
+    ResultFunction,
+    /// TH2b concurrent result groups table.
+    ConcurrentGroup,
 }
 
 impl TableKind {
-    pub const ALL: [TableKind; 103] = [
+    pub const ALL: [TableKind; 106] = [
         TableKind::Node,
         TableKind::Element,
         TableKind::Section,
@@ -413,6 +419,9 @@ impl TableKind {
         TableKind::ResultEnvelope,
         TableKind::TimeFunction,
         TableKind::DynamicNodalLoad,
+        TableKind::TimeVaryingStatic,
+        TableKind::ResultFunction,
+        TableKind::ConcurrentGroup,
     ];
 
     /// Result tables need an analysis result, not just the model.
@@ -565,6 +574,9 @@ impl TableKind {
             TableKind::ResultEnvelope => "Combination Envelope Result Table",
             TableKind::TimeFunction => "Time History Function Table",
             TableKind::DynamicNodalLoad => "Dynamic Nodal Loads Table",
+            TableKind::TimeVaryingStatic => "Time Varying Static Loads Table",
+            TableKind::ResultFunction => "Result Functions Table",
+            TableKind::ConcurrentGroup => "Concurrent Result Groups Table",
         }
     }
     /// Stable key for persisted per-kind table preferences (tail round
@@ -674,6 +686,9 @@ impl TableKind {
             TableKind::ResultEnvelope => "result_envelope",
             TableKind::TimeFunction => "time_function",
             TableKind::DynamicNodalLoad => "dynamic_nodal_load",
+            TableKind::TimeVaryingStatic => "time_varying_static",
+            TableKind::ResultFunction => "result_function",
+            TableKind::ConcurrentGroup => "concurrent_result_group",
         }
     }
 }
@@ -1275,6 +1290,8 @@ pub(crate) fn table_rows(model: &EditModel, kind: TableKind) -> (Vec<String>, Ve
                 h("Mx", Quantity::Moment),
                 h("My", Quantity::Moment),
                 h("Mz", Quantity::Moment),
+                s("Arrival (s)"),
+                s("Phase (deg)"),
                 s("Enabled"),
             ],
             model
@@ -1304,8 +1321,118 @@ pub(crate) fn table_rows(model: &EditModel, kind: TableKind) -> (Vec<String>, Ve
                             },
                         ));
                     }
+                    r.push(num(l.arrival, Quantity::None));
+                    r.push(num(l.phase_deg, Quantity::None));
                     r.push(if l.enabled { "YES" } else { "NO" }.to_string());
                     r
+                })
+                .collect(),
+        ),
+        TableKind::TimeVaryingStatic => (
+            vec![
+                s("ID"),
+                s("Load case"),
+                s("Function"),
+                s("Factor"),
+                s("Arrival (s)"),
+                s("Enabled"),
+            ],
+            model
+                .loads()
+                .dynamic
+                .time_varying
+                .iter()
+                .map(|l| {
+                    vec![
+                        l.id.to_string(),
+                        model
+                            .load_cases()
+                            .iter()
+                            .find(|c| c.id.0 == l.case)
+                            .map(|c| c.name.clone())
+                            .unwrap_or_else(|| format!("#{}", l.case)),
+                        model
+                            .loads()
+                            .dynamic
+                            .function(l.function)
+                            .map(|f| f.name.clone())
+                            .unwrap_or_else(|| format!("#{}", l.function)),
+                        num(l.factor, Quantity::None),
+                        num(l.arrival, Quantity::None),
+                        if l.enabled { "YES" } else { "NO" }.to_string(),
+                    ]
+                })
+                .collect(),
+        ),
+        TableKind::ResultFunction => (
+            vec![
+                s("ID"),
+                s("Name"),
+                s("Channel"),
+                s("Node"),
+                s("Member/Link"),
+                s("End"),
+                s("Component"),
+                s("Unit"),
+            ],
+            model
+                .loads()
+                .dynamic
+                .result_functions
+                .iter()
+                .map(|f| {
+                    vec![
+                        f.id.to_string(),
+                        f.name.clone(),
+                        f.channel.token().to_string(),
+                        if f.node == 0 {
+                            "-".to_string()
+                        } else {
+                            f.node.to_string()
+                        },
+                        if f.member == 0 {
+                            "-".to_string()
+                        } else {
+                            f.member.to_string()
+                        },
+                        match f.channel {
+                            apus::dynamic_loads::ResultChannel::MemberForce => {
+                                if f.end == 0 { "i" } else { "j" }.to_string()
+                            }
+                            _ => "-".to_string(),
+                        },
+                        f.channel.comp_label(f.dir).to_string(),
+                        f.channel.unit_for_dir(f.dir).to_string(),
+                    ]
+                })
+                .collect(),
+        ),
+        TableKind::ConcurrentGroup => (
+            vec![s("ID"), s("Name"), s("Governing"), s("Members")],
+            model
+                .loads()
+                .dynamic
+                .concurrent_groups
+                .iter()
+                .map(|g| {
+                    let name_of = |id: u32| {
+                        model
+                            .loads()
+                            .dynamic
+                            .result_function(id)
+                            .map(|f| f.name.clone())
+                            .unwrap_or_else(|| format!("#{id}"))
+                    };
+                    vec![
+                        g.id.to_string(),
+                        g.name.clone(),
+                        name_of(g.governing),
+                        g.members
+                            .iter()
+                            .map(|id| name_of(*id))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    ]
                 })
                 .collect(),
         ),

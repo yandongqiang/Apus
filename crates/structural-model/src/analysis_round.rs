@@ -1636,6 +1636,44 @@ pub fn nodal_masses(model: &EditModel) -> Result<Vec<f64>, String> {
 }
 
 /// Run the pushover analysis from the stored settings.
+/// W1 Perform Pushover Analysis (Select): pushover with hinges
+/// only at the selected members' ends (both bending axes, Nonlinear
+/// backbone), on a clone — the stored settings are untouched.
+/// Partial: Civil (Select) semantics unverified; fibre pushover is
+/// not used for this entry.
+pub fn run_pushover_selected(
+    model: &EditModel,
+    member_ids: &[u32],
+) -> Result<AnalysisRoundOutput, String> {
+    if member_ids.is_empty() {
+        return Err(trf!(
+            "Pushover (Select): no members selected — select members first, or use Perform Pushover Analysis (All)",
+            "推覆（选定）：未选择单元——请先选择单元，或使用推覆分析（全部）"
+        ));
+    }
+    let mut m = model.clone();
+    m.edit_loads(|l| {
+        l.analysis_round.pushover.use_fibre = false;
+        l.analysis_round.pushover.use_nonlinear_hinges = true;
+        l.nonlinear.hinge_mode = 1;
+        l.nonlinear.assignments = member_ids
+            .iter()
+            .flat_map(|id| {
+                (0..2).flat_map(move |end| {
+                    (1..=2).map(move |axis| crate::nonlinear::HingeAssignDef {
+                        member_id: *id,
+                        end,
+                        axis,
+                        my_knm: 0.0,
+                    })
+                })
+            })
+            .collect();
+    })
+    .map_err(|e| e.message())?;
+    run_pushover(&m)
+}
+
 pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
     let s = model.loads().analysis_round.pushover.clone();
     if !(s.capacity_gamma_phi > 0.0) || !(s.capacity_alpha > 0.0) {
@@ -1765,6 +1803,11 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
         let result = PushoverResult {
             curve: r.curve.clone(),
             displacements: r.displacements.clone(),
+            // Fibre path: per-step member forces / reactions / hinge
+            // states are not recorded (W1 surfaces say so, partial).
+            member_forces: Vec::new(),
+            reactions: Vec::new(),
+            hinge_states: Vec::new(),
             hinges: Vec::new(),
             mechanism: r.mechanism,
             peak_shear: r.curve.iter().map(|p| p[1].abs()).fold(0.0, f64::max),

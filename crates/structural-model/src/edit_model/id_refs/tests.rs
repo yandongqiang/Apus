@@ -144,6 +144,7 @@ fn full_model() -> EditModel {
                 dof: 2,
                 coeff: 1.0,
             }],
+            ..Default::default()
         });
     b.end_offsets.push(crate::boundary::EndOffset {
         member: M,

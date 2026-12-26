@@ -2744,6 +2744,46 @@ pub enum AiCommand {
         #[serde(default)]
         delete: Option<bool>,
     },
+    /// W1 V2 surface: per-structure-group member alpha
+    /// (preview-confirm; view state, not in the undo stack).
+    /// `alpha` 0.1–1.0; `clear: true` removes the group entry
+    /// (back to the global member alpha).  Members only (partial).
+    SetGroupAlpha {
+        group: String,
+        #[serde(default)]
+        alpha: Option<f64>,
+        #[serde(default)]
+        clear: Option<bool>,
+    },
+    /// W1 V2 surface: solid isosurface display (preview-confirm;
+    /// project-view state).  `level` in the contour quantity's SI
+    /// units; omit for the legend midpoint; `clear_level: true`
+    /// returns to the midpoint.  `alpha` 0.1–1.0.
+    SetIsosurface {
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        level: Option<f64>,
+        #[serde(default)]
+        clear_level: Option<bool>,
+        #[serde(default)]
+        alpha: Option<f64>,
+    },
+    /// W1 V2 surface: named plane (preview-confirm; project-view
+    /// state).  Define/update by name with `origin` + `x_axis` +
+    /// `y_axis` (m, global); `delete: true` removes it.  Drawing
+    /// on arbitrary planes is partial (axis-aligned only).
+    NamedPlane {
+        name: String,
+        #[serde(default)]
+        origin: Option<[f64; 3]>,
+        #[serde(default)]
+        x_axis: Option<[f64; 3]>,
+        #[serde(default)]
+        y_axis: Option<[f64; 3]>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
     /// Result sanity summary (PP4b, auto-run, read-only): equilibrium
     /// balance + magnitude outliers + adjacency jumps of the current
     /// result.  No paths / external data are accepted.
@@ -2830,6 +2870,9 @@ impl AiCommand {
             AiCommand::TimeVaryingStaticLoad { .. } => "time_varying_static_load",
             AiCommand::ResultFunction { .. } => "result_function",
             AiCommand::ConcurrentResultGroup { .. } => "concurrent_result_group",
+            AiCommand::SetGroupAlpha { .. } => "set_group_alpha",
+            AiCommand::SetIsosurface { .. } => "set_isosurface",
+            AiCommand::NamedPlane { .. } => "named_plane",
         }
     }
 }
@@ -3089,6 +3132,9 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         ],
         "run_analysis" => &["op", "kind"],
         "query_results" => &["op", "kind", "ids", "top_n"],
+        "set_group_alpha" => &["op", "group", "alpha", "clear"],
+        "set_isosurface" => &["op", "enabled", "level", "clear_level", "alpha"],
+        "named_plane" => &["op", "name", "origin", "x_axis", "y_axis", "delete"],
         "model_summary" => &["op"],
         "query_sanity" => &["op", "top_n"],
         "create_section" => &[
@@ -3918,7 +3964,8 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
         }
         AiCommand::QueryResults { kind, ids, top_n } => {
             match kind.as_str() {
-                "displacements" | "reactions" | "forces" | "design_ratios" | "digest" => {}
+                "displacements" | "reactions" | "forces" | "design_ratios" | "digest"
+                | "spring_forces" | "link_forces" | "rigid_forces" => {}
                 other => {
                     return Err(trf!(
                         "unknown query kind \"{other}\"",
@@ -3933,6 +3980,85 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 && (*n == 0 || *n > 200)
             {
                 return Err(tr("top_n must be within 1–200").to_string());
+            }
+            Ok(())
+        }
+        AiCommand::SetGroupAlpha {
+            group,
+            alpha,
+            clear,
+        } => {
+            if group.trim().is_empty() || group.len() > 128 {
+                return Err(tr("set_group_alpha needs a group name").to_string());
+            }
+            if clear != &Some(true) {
+                let Some(a) = alpha else {
+                    return Err(tr("set_group_alpha needs alpha (or clear: true)").to_string());
+                };
+                if !a.is_finite() || !(0.1..=1.0).contains(a) {
+                    return Err(tr("alpha must be within 0.1–1.0").to_string());
+                }
+            }
+            Ok(())
+        }
+        AiCommand::SetIsosurface {
+            enabled,
+            level,
+            clear_level,
+            alpha,
+        } => {
+            if enabled.is_none() && level.is_none() && clear_level != &Some(true) && alpha.is_none()
+            {
+                return Err(
+                    tr("set_isosurface needs enabled, level, clear_level or alpha").to_string(),
+                );
+            }
+            if let Some(l) = level
+                && !l.is_finite()
+            {
+                return Err(tr("level must be finite").to_string());
+            }
+            if let Some(a) = alpha
+                && (!a.is_finite() || !(0.1..=1.0).contains(a))
+            {
+                return Err(tr("alpha must be within 0.1–1.0").to_string());
+            }
+            Ok(())
+        }
+        AiCommand::NamedPlane {
+            name,
+            origin,
+            x_axis,
+            y_axis,
+            delete,
+        } => {
+            if name.trim().is_empty() || name.len() > 128 {
+                return Err(tr("named_plane needs a name").to_string());
+            }
+            if delete != &Some(true) {
+                let (Some(o), Some(x), Some(y)) = (origin, x_axis, y_axis) else {
+                    return Err(tr(
+                        "named_plane needs origin, x_axis and y_axis (or delete: true)",
+                    )
+                    .to_string());
+                };
+                for v in [o, x, y] {
+                    if v.iter().any(|c| !c.is_finite()) {
+                        return Err(tr("named_plane vectors must be finite").to_string());
+                    }
+                }
+                let norm = |v: &[f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                if norm(x) < 1e-9 || norm(y) < 1e-9 {
+                    return Err(tr("named_plane axes must be non-zero").to_string());
+                }
+                let cross = [
+                    x[1] * y[2] - x[2] * y[1],
+                    x[2] * y[0] - x[0] * y[2],
+                    x[0] * y[1] - x[1] * y[0],
+                ];
+                if norm(&cross) < 1e-9 * norm(x) * norm(y) {
+                    return Err(tr("named_plane axes must not be parallel").to_string());
+                }
             }
             Ok(())
         }
@@ -5192,6 +5318,27 @@ fn check_id_list(len: usize) -> Result<(), String> {
 
 // ── Atomic application ─────────────────────────────────────────────────
 
+/// W1 view-state effect of a batch (V2 surfaces): applied by the
+/// UI on confirm, like `mesh_settings` (project views / display
+/// state, not in the undo stack — partial, labelled in the line).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ViewEffect {
+    /// Per-structure-group member alpha (`None` = clear entry).
+    GroupAlpha { group: String, alpha: Option<f64> },
+    /// Solid isosurface display settings.
+    Isosurface {
+        enabled: Option<bool>,
+        /// Outer `Some` = set; inner `None` = legend midpoint.
+        level: Option<Option<f64>>,
+        alpha: Option<f64>,
+    },
+    /// Named plane define/update (`ucs: None` = delete).
+    NamedPlane {
+        name: String,
+        ucs: Option<structural_model::ucs::Ucs>,
+    },
+}
+
 /// Outcome of applying a batch to a (cloned) model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApplyOutcome {
@@ -5204,6 +5351,9 @@ pub struct ApplyOutcome {
     /// New free-mesh settings from `set_mesh` (round 3), to store
     /// with the project views on confirm (not in the undo stack).
     pub mesh_settings: Option<structural_model::free_mesh::FreeMeshSettings>,
+    /// W1 view-state effects (group alpha / isosurface / named
+    /// plane), applied by the UI on confirm.
+    pub view_effects: Vec<ViewEffect>,
     /// Query commands to execute after application (auto-run path).
     pub queries: Vec<AiCommand>,
     /// Whether the model actually changed.
@@ -5245,6 +5395,7 @@ pub fn apply_batch_with_mesh(
     let mut run_analysis: Option<String> = None;
     let mut run_design: Option<String> = None;
     let mut mesh_settings: Option<structural_model::free_mesh::FreeMeshSettings> = None;
+    let mut view_effects: Vec<ViewEffect> = Vec::new();
     let mut queries = Vec::new();
 
     let resolve_node =
@@ -6100,6 +6251,7 @@ pub fn apply_batch_with_mesh(
                                     slave_node: sn.0,
                                     slave_dof: sd,
                                     terms: resolved_terms.clone(),
+                                    ..Default::default()
                                 });
                                 written_id = cid;
                             }
@@ -7702,6 +7854,120 @@ pub fn apply_batch_with_mesh(
                     ));
                 }
             }
+            AiCommand::SetGroupAlpha {
+                group,
+                alpha,
+                clear,
+            } => {
+                let name = group.trim();
+                if !m
+                    .loads()
+                    .stage
+                    .structure_groups
+                    .iter()
+                    .any(|g| g.name == name)
+                {
+                    return Err(step(trf!(
+                        "structure group \"{name}\" does not exist",
+                        "结构组“{name}”不存在"
+                    )));
+                }
+                if *clear == Some(true) {
+                    view_effects.push(ViewEffect::GroupAlpha {
+                        group: name.to_string(),
+                        alpha: None,
+                    });
+                    lines.push(trf!(
+                        "Clear per-group alpha of structure group \"{}\" (members back to the global alpha; view state, not in undo stack)",
+                        "清除结构组“{}”的逐组透明度（单元回到全局透明度；视图状态，不进撤销栈）",
+                        name
+                    ));
+                } else {
+                    let a = alpha.unwrap_or(1.0);
+                    view_effects.push(ViewEffect::GroupAlpha {
+                        group: name.to_string(),
+                        alpha: Some(a),
+                    });
+                    lines.push(trf!(
+                        "Set member alpha of structure group \"{}\" to {:.2} (members only, plates/solids keep the global alpha — partial; view state, not in undo stack)",
+                        "将结构组“{}”的单元透明度设为 {:.2}（仅单元，板/实体保持全局透明度——partial；视图状态，不进撤销栈）",
+                        name,
+                        a
+                    ));
+                }
+            }
+            AiCommand::SetIsosurface {
+                enabled,
+                level,
+                clear_level,
+                alpha,
+            } => {
+                let level = if *clear_level == Some(true) {
+                    Some(None)
+                } else {
+                    level.map(Some)
+                };
+                view_effects.push(ViewEffect::Isosurface {
+                    enabled: *enabled,
+                    level,
+                    alpha: *alpha,
+                });
+                lines.push(trf!(
+                    "Set solid isosurface display (enabled: {}, level: {}, alpha: {}; project-view state, not in undo stack; nodal-averaged field — partial)",
+                    "设置实体等值面显示（启用：{}，等值：{}，透明度：{}；项目视图状态，不进撤销栈；节点平均场——partial）",
+                    enabled.map_or("—".to_string(), |v| v.to_string()),
+                    match level {
+                        Some(Some(v)) => format!("{v:.4e}"),
+                        Some(None) => trf!("legend midpoint", "图例中点"),
+                        None => "—".to_string(),
+                    },
+                    alpha.map_or("—".to_string(), |v| format!("{v:.2}"))
+                ));
+            }
+            AiCommand::NamedPlane {
+                name,
+                origin,
+                x_axis,
+                y_axis,
+                delete,
+            } => {
+                let name = name.trim();
+                if *delete == Some(true) {
+                    view_effects.push(ViewEffect::NamedPlane {
+                        name: name.to_string(),
+                        ucs: None,
+                    });
+                    lines.push(trf!(
+                        "Delete named plane \"{}\" (project-view state, not in undo stack)",
+                        "删除命名平面“{}” （项目视图状态，不进撤销栈）",
+                        name
+                    ));
+                } else {
+                    let o = origin.unwrap_or([0.0; 3]);
+                    let x = x_axis.unwrap_or([1.0, 0.0, 0.0]);
+                    let y = y_axis.unwrap_or([0.0, 1.0, 0.0]);
+                    let ucs = structural_model::ucs::Ucs::from_three_points(
+                        o,
+                        [o[0] + x[0], o[1] + x[1], o[2] + x[2]],
+                        [o[0] + y[0], o[1] + y[1], o[2] + y[2]],
+                    )
+                    .map_err(|_| {
+                        step(trf!(
+                            "named plane \"{name}\" axes are degenerate",
+                            "命名平面“{name}”的轴退化"
+                        ))
+                    })?;
+                    view_effects.push(ViewEffect::NamedPlane {
+                        name: name.to_string(),
+                        ucs: Some(ucs),
+                    });
+                    lines.push(trf!(
+                        "Save named plane \"{}\" (project-view state, not in undo stack; drawing on arbitrary planes is partial)",
+                        "保存命名平面“{}” （项目视图状态，不进撤销栈；在任意平面上绘图为 partial）",
+                        name
+                    ));
+                }
+            }
             AiCommand::QuerySanity { .. } => {
                 queries.push(cmd.clone());
                 lines.push(tr("Query: result sanity checks").to_string());
@@ -7719,6 +7985,9 @@ pub fn apply_batch_with_mesh(
                             "reactions" => "reactions",
                             "forces" => "element forces",
                             "digest" => "result digest",
+                            "spring_forces" => "spring forces",
+                            "link_forces" => "link forces",
+                            "rigid_forces" => "rigid constraint forces",
                             _ => "design ratios",
                         })
                     ),
@@ -7736,6 +8005,7 @@ pub fn apply_batch_with_mesh(
             run_analysis,
             run_design,
             mesh_settings,
+            view_effects,
             queries,
             changed,
         },
@@ -9229,6 +9499,10 @@ fn validate_query_ids(m: &EditModel, cmd: &AiCommand) -> Result<(), String> {
         for id in ids {
             let exists = match kind.as_str() {
                 "displacements" | "reactions" => m.node(NodeId(*id)).is_some(),
+                // W1 force-table row ids are boundary-object numbers,
+                // not member ids — no existence check here; an
+                // unmatched id simply returns no rows.
+                "spring_forces" | "link_forces" | "rigid_forces" => true,
                 _ => m.member(MemberId(*id)).is_some(),
             };
             if !exists {
@@ -10160,10 +10434,135 @@ fn toolbox_report(cmd: &AiCommand) -> Result<String, String> {
 /// Returns a plain-text table for the chat / log.  `result` must be
 /// the *current* analysis result (the caller passes `None` when it is
 /// stale or absent — queries then say so instead of inventing data).
+/// W1 spring/link force query over the V2a report (first case with
+/// rows; forces kN / kN·m).  `links_only` splits link classes from
+/// spring classes by the row class label.
+fn query_spring_link_forces(
+    report: Option<&structural_model::spring_link_force::SpringLinkForceReport>,
+    links_only: bool,
+    ids: Option<&[u32]>,
+    top: usize,
+) -> String {
+    use structural_model::spring_link_force::SpringLinkClass as Cl;
+    let Some(report) = report.filter(|r| r.has_defs) else {
+        return tr(
+            "No current spring/link force results. Run the analysis first (stale results are not queried), or no springs/links are defined.",
+        )
+        .to_string();
+    };
+    let is_link = |c: Cl| matches!(c, Cl::ElasticLink | Cl::GeneralLink | Cl::SeismicDevice);
+    let mut out = String::from(if links_only {
+        "Link forces (kN / kN·m, link axes; partial conventions as in the Link Force Table):\n"
+    } else {
+        "Spring forces (kN / kN·m, node axes; partial conventions as in the Spring Force Table):\n"
+    });
+    let mut shown = 0usize;
+    for case in &report.cases {
+        for r in &case.rows {
+            if is_link(r.class) != links_only {
+                continue;
+            }
+            if let Some(ids) = ids
+                && !ids.contains(&r.id)
+            {
+                continue;
+            }
+            if shown >= top {
+                break;
+            }
+            shown += 1;
+            out.push_str(&format!(
+                "  case {} {} #{} {} nodes {}->{} F=[{:.2}, {:.2}, {:.2}, {:.2}, {:.2}, {:.2}] status {}\n",
+                case.name,
+                r.class.label(),
+                r.id,
+                r.name,
+                r.node_i,
+                r.node_j.map_or("-".to_string(), |n| n.to_string()),
+                r.force[0] / 1000.0,
+                r.force[1] / 1000.0,
+                r.force[2] / 1000.0,
+                r.force[3] / 1000.0,
+                r.force[4] / 1000.0,
+                r.force[5] / 1000.0,
+                r.status()
+            ));
+        }
+    }
+    if shown == 0 {
+        out.push_str("  (no matching rows)\n");
+    }
+    out
+}
+
+/// W1 rigid constraint force query over the V2b report.
+fn query_rigid_forces(
+    report: Option<&structural_model::rigid_force::RigidForceReport>,
+    ids: Option<&[u32]>,
+    top: usize,
+) -> String {
+    let Some(report) = report.filter(|r| r.has_defs) else {
+        return tr(
+            "No current rigid constraint force results. Run the analysis first (stale results are not queried), or no rigid links / linear constraints are defined.",
+        )
+        .to_string();
+    };
+    let mut out = String::from(
+        "Rigid constraint forces (kN / kN·m at the slave; master reaction already includes them — do not add to reactions; partial):\n",
+    );
+    let mut shown = 0usize;
+    for case in &report.cases {
+        for r in &case.rows {
+            if let Some(ids) = ids
+                && !ids.contains(&r.id)
+            {
+                continue;
+            }
+            if shown >= top {
+                break;
+            }
+            shown += 1;
+            let f: Vec<String> = r
+                .force
+                .iter()
+                .map(|v| v.map_or("—".to_string(), |x| format!("{:.2}", x / 1000.0)))
+                .collect();
+            out.push_str(&format!(
+                "  case {} {} #{} {} slave {} [{}] F=[{}]\n",
+                case.name,
+                r.class.label(),
+                r.id,
+                r.name,
+                r.slave,
+                r.detail,
+                f.join(", ")
+            ));
+        }
+    }
+    if shown == 0 {
+        out.push_str("  (no matching rows)\n");
+    }
+    out
+}
+
 pub fn run_query(
     model: &EditModel,
     result: Option<&FrameAnalysisResult3D>,
     ratios: &[DesignRatioRow],
+    cmd: &AiCommand,
+) -> String {
+    run_query_with_forces(model, result, ratios, None, None, cmd)
+}
+
+/// [`run_query`] plus the V2a/V2b force-table reports of the
+/// current analysis (W1 `spring_forces` / `link_forces` /
+/// `rigid_forces` query kinds, auto-run read-only).
+pub fn run_query_with_forces(
+    model: &EditModel,
+    result: Option<&FrameAnalysisResult3D>,
+    ratios: &[DesignRatioRow],
+    spring_link: Option<&structural_model::spring_link_force::SpringLinkForceReport>,
+    rigid: Option<&structural_model::rigid_force::RigidForceReport>,
     cmd: &AiCommand,
 ) -> String {
     match cmd {
@@ -10173,6 +10572,13 @@ pub fn run_query(
             match kind.as_str() {
                 "digest" => result_digest(model, result, ratios, top),
                 "design_ratios" => query_ratios(ratios, None, ids.as_deref(), top),
+                "spring_forces" | "link_forces" => query_spring_link_forces(
+                    spring_link,
+                    kind == "link_forces",
+                    ids.as_deref(),
+                    top,
+                ),
+                "rigid_forces" => query_rigid_forces(rigid, ids.as_deref(), top),
                 _ => {
                     let Some(result) = result else {
                         return tr(
@@ -10561,7 +10967,7 @@ pub fn result_digest(
         ));
         for (_, check, id, ratio) in ng.iter().take(top) {
             out.push_str(&format!(
-                "  NG {check}, element {id} ({}), ratio {ratio:.3}\n",
+                "  NG {check}, element {id} ({}), ratio {ratio:.3} [partial coefficients may apply — see the app design report]\n",
                 element_location(model, *id)
             ));
         }
@@ -10571,7 +10977,7 @@ pub fn result_digest(
         out.push_str("highest design ratios:\n");
         for (_, check, id, ratio) in sorted.iter().take(top.min(10)) {
             out.push_str(&format!(
-                "  {check}, element {id} ({}), ratio {ratio:.3}\n",
+                "  {check}, element {id} ({}), ratio {ratio:.3} [partial coefficients may apply — see the app design report]\n",
                 element_location(model, *id)
             ));
         }
@@ -10824,7 +11230,10 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - result_function {{name, channel?: \"disp\" (default)|\"vel\"|\"accel_rel\"|\"accel_abs\"|\"base_shear\"|\"member_force\"|\"reaction\"|\"general_link_force\", node? (not for base_shear/member_force/general_link_force), member? (element id for member_force, general-link id for general_link_force), end?: \"i\"(default)|\"j\", dir?: \"dx\" (default)|\"dy\"|\"dz\"|\"rx\"|\"ry\"|\"rz\" or member_force \"n\"|\"vy\"|\"vz\"|\"t\"|\"my\"|\"mz\", delete?: true}} (named channel of the last time-history run; force channels are recorded at run time only for channels defined before the run — define them, then run; partial; define/update by name, delete rejected while a concurrent group references it; preview-confirm)\n\
 - concurrent_result_group {{name, governing: result-function name, members: [result-function names incl. governing], delete?: true}} (members read at the governing peak instant, never spliced peaks; distinct from moving-load concurrent groups; preview-confirm)\n\
 - run_analysis {{kind?: \"static\" (default full analysis incl. modal/buckling/p_delta/stages when configured) | \"nonlinear\" | \"pushover\" (runs the saved Pushover settings in the background, uniform steps; read the capacity curve in Pushover Text) | \"time_history\" (runs the saved Time History settings: ground + dynamic nodal + time varying static loads; not in combinations or construction stages)}}\n\
-- query_results {{kind: \"displacements\"|\"reactions\"|\"forces\"|\"design_ratios\"|\"digest\", ids?, top_n?}} (digest = structured summary with NG list)\n\
+- query_results {{kind: \"displacements\"|\"reactions\"|\"forces\"|\"design_ratios\"|\"digest\"|\"spring_forces\"|\"link_forces\"|\"rigid_forces\", ids?, top_n?}} (digest = structured summary with NG list, partial markers per row; force tables are the V2a/V2b reports, partial conventions — relay them)\n\
+- set_group_alpha {{group: structure-group name, alpha?: 0.1-1, clear?: true}} (per-group member transparency, members only partial; view state, preview-confirm)\n\
+- set_isosurface {{enabled?, level?: SI value, clear_level?: true (legend midpoint), alpha?: 0.1-1}} (solid isosurface display, nodal-averaged partial; project-view state, preview-confirm)\n\
+- named_plane {{name, origin?: [x,y,z], x_axis?: [x,y,z], y_axis?: [x,y,z], delete?: true}} (named plane define/update/delete; arbitrary-plane drawing partial; project-view state, preview-confirm)\n\
 - create_structure_group {{name, elements: [ids/refs]}}, create_boundary_group {{name, nodes: [ids/refs]}}, create_load_group {{name, case_ids: [ids]}}\n\
 - change_group {{kind: \"boundary\"|\"load\", target: existing group name, nodes?: [ids/refs] (boundary), case_ids?: [ids] (load), add_only?: true}} (batch-reassign into the target group; default exclusive move out of every other same-kind group, add_only keeps memberships; preview lists construction stages referencing affected groups + post-move counts; Shrink/Transparency/Select Volume are view operations with no AI command)\n\
 - create_stage {{name, duration_days, elements_on?: [{{group, age_days? (default 7)}}], elements_off?: [group names], boundaries_on?/boundaries_off?: [group names], loads_on?/loads_off?: [group names], extra_steps_days?: [days within duration]}} (groups must exist; create them first in the same batch)\n\
@@ -11800,6 +12209,59 @@ mod tests {
         assert_eq!(new_model.n_nodes(), 2);
         assert_eq!(new_model.n_members(), 1);
         assert_eq!(outcome.queries.len(), 1);
+    }
+
+    #[test]
+    fn w1_view_effects_and_force_queries() {
+        // V2 surfaces: group alpha needs an existing structure
+        // group; isosurface / named plane produce view effects;
+        // force-table query kinds parse and answer without reports.
+        let mut model = fixture_model();
+        model
+            .edit_loads(|l| {
+                l.stage
+                    .structure_groups
+                    .push(structural_model::stage::NamedGroup {
+                        name: "G1".into(),
+                        ids: vec![0],
+                    });
+            })
+            .unwrap();
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"set_group_alpha","group":"G1","alpha":0.5},
+                {"op":"set_isosurface","enabled":true,"level":1.5e6,"alpha":0.8},
+                {"op":"named_plane","name":"P1","origin":[0,0,3],"x_axis":[1,0,0],"y_axis":[0,1,0]},
+                {"op":"query_results","kind":"spring_forces"},
+                {"op":"query_results","kind":"rigid_forces","top_n":5}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(batch.commands[0].is_mutating());
+        assert!(!batch.commands[3].is_mutating());
+        let (_m, out) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(out.view_effects.len(), 3);
+        assert!(matches!(
+            out.view_effects[0],
+            ViewEffect::GroupAlpha { alpha: Some(a), .. } if (a - 0.5).abs() < 1e-12
+        ));
+        assert_eq!(out.queries.len(), 2);
+        let text = run_query(&model, None, &[], &out.queries[0]);
+        assert!(text.contains("No current spring/link"), "{text}");
+        // Unknown group and bad alpha are rejected, nothing applied.
+        let bad = parse_batch_json(
+            r#"{"commands":[{"op":"set_group_alpha","group":"nope","alpha":0.5}]}"#,
+        )
+        .unwrap();
+        assert!(apply_batch(&model, &bad).is_err());
+        assert!(
+            parse_batch_json(r#"{"commands":[{"op":"set_group_alpha","group":"G1","alpha":2}]}"#)
+                .is_err()
+        );
+        assert!(parse_batch_json(
+            r#"{"commands":[{"op":"named_plane","name":"P","origin":[0,0,0],"x_axis":[1,0,0],"y_axis":[2,0,0]}]}"#
+        )
+        .is_err());
     }
 
     #[test]

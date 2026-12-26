@@ -120,6 +120,10 @@ pub struct ReportSettings {
     pub paper: PaperSize,
     /// HTML print margin (mm).
     pub margin_mm: f64,
+    /// W1 Print Setup: landscape page orientation in the HTML
+    /// `@page` rule (default portrait).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub landscape: bool,
     /// Reinforcement section DXF settings (PP3b).
     #[serde(
         default,
@@ -168,6 +172,7 @@ impl Default for ReportSettings {
             auto_capture_images: true,
             paper: PaperSize::A4,
             margin_mm: 18.0,
+            landscape: false,
             rebar: crate::rebar_drawing::RebarDrawingSettings::default(),
         }
     }
@@ -678,7 +683,18 @@ fn markdown_to_html(md: &str, image_src: &dyn Fn(&str) -> String) -> String {
 }
 
 fn report_css(paper: PaperSize, margin_mm: f64) -> String {
-    format!("@page{{size:{};margin:{:.0}mm}}", paper.css(), margin_mm) + REPORT_CSS_BODY
+    report_css_oriented(paper, margin_mm, false)
+}
+
+/// W1 Print Setup orientation in the `@page` rule.
+fn report_css_oriented(paper: PaperSize, margin_mm: f64, landscape: bool) -> String {
+    let orient = if landscape { " landscape" } else { "" };
+    format!(
+        "@page{{size:{}{};margin:{:.0}mm}}",
+        paper.css(),
+        orient,
+        margin_mm
+    ) + REPORT_CSS_BODY
 }
 
 const REPORT_CSS_BODY: &str = "\
@@ -716,7 +732,11 @@ pub fn report_html(input: &ReportInput) -> String {
         "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n\
          <title>{}</title>\n<style>{}</style>\n</head>\n<body>\n{body}</body>\n</html>\n",
         html_escape(&input.title()),
-        report_css(input.settings.paper, input.settings.margin_mm)
+        report_css_oriented(
+            input.settings.paper,
+            input.settings.margin_mm,
+            input.settings.landscape
+        )
     )
 }
 

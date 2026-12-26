@@ -14001,6 +14001,109 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "set_self_weight 需要 enabled、factor 和/或 direction",
     ),
     (
+        "set_group_alpha needs a group name",
+        "set_group_alpha 需要组名",
+    ),
+    (
+        "set_group_alpha needs alpha (or clear: true)",
+        "set_group_alpha 需要 alpha（或 clear: true）",
+    ),
+    ("alpha must be within 0.1–1.0", "alpha 须在 0.1–1.0 内"),
+    (
+        "set_isosurface needs enabled, level, clear_level or alpha",
+        "set_isosurface 需要 enabled、level、clear_level 或 alpha",
+    ),
+    ("level must be finite", "level 须为有限值"),
+    (
+        "W1: standalone project of the chosen stage (end of stage) — inactive members and inactive boundary-group supports/springs removed through the delete cascade, stage list cleared, current model untouched; partial: load cases/combinations kept whole (loads not pruned by stage), tendon/age state not baked, plates/solids stay (no structure groups)",
+        "W1：所选阶段（阶段末）的独立项目——非激活单元与非激活边界组支座/弹簧经删除级联移除，阶段表清空，当前模型不动；partial：荷载工况/组合整表保留（荷载不按阶段剪除），预应力/龄期状态不烘焙，板/实体保留（无结构组）",
+    ),
+    (
+        "W1: calculation-report HTML written and opened in the browser for printing (paper/margin/orientation from Print Setup); partial: no native printer API (browser Ctrl+P), viewport figures not captured here",
+        "W1：计算书 HTML 写出并在浏览器打开打印（纸张/边距/方向取 Print Setup）；partial：无原生打印机 API（浏览器 Ctrl+P），视口图不在此捕获",
+    ),
+    (
+        "W1: print HTML generated and opened in the browser as the preview; partial: browser preview, not an in-app page preview",
+        "W1：打印 HTML 生成并在浏览器打开作为预览；partial：浏览器预览，非应用内页预览",
+    ),
+    (
+        "W1: paper (A4/A3/Letter), margin 5-50 mm and portrait/landscape orientation of the report/print HTML @page rule, stored per project; partial: printer/copies in the browser print dialog",
+        "W1：报告/打印 HTML @page 规则的纸张（A4/A3/Letter）、边距 5–50 mm 与纵/横向，逐项目存储；partial：打印机/份数在浏览器打印对话框",
+    ),
+    (
+        "not planned (W1 decision 2026-12-26): Civil meta-file format has no sample and unverified semantics; print goes through the report HTML instead; kept as a placeholder so the ribbon shape matches Civil NX",
+        "不做（W1 决定 2026-12-26）：Civil meta 文件格式无样例且语义未核实；打印改走报告 HTML；保留占位以与 Civil NX Ribbon 形状一致",
+    ),
+    (
+        "W1: section library with usage counts and computed A/Iy/Iz/J/depth/width + CSV, jump to the Section Table; partial: stiffness scale factors / reinforcement / stress points / virtual section not modelled",
+        "W1：截面库使用计数与计算 A/Iy/Iz/J/高/宽 + CSV，跳截面表；partial：刚度缩放系数/配筋/应力点/虚拟截面未建模",
+    ),
+    (
+        "W1: per composite section factor (default 1.0, GUI-editable + Reset) multiplying the final effective deck width (entered or estimated) in the composite design check; partial: the width estimate itself stays partial",
+        "W1：逐组合截面系数（默认 1.0，GUI 可编辑 + Reset）乘组合设计验算的最终有效翼缘宽度（输入或估算）；partial：宽度估算本身仍 partial",
+    ),
+    (
+        "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T M_r r_free (effective masses sum to the total) and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect), Define Constraint Label Direction is the W1 annotation entry; V2b multiplier in the Rigid constraint force table + CSV (slave node frame, equation in-row; ST + Add CB, envelope cleared)",
+        "B3b 子集：u_slave = Σ coeff·u_term，无常数项，系数在节点局部轴（无局部轴时全局），精确消元与刚性连接合并（混合链可解，环/重复约束从自由度拒绝），变长项对话框 + 表 + AI linear_constraint；模态参与 φᵀM_r r_free（有效质量和 = 总质量）与时程从节点输出精确；partial：施工阶段/非线性/推覆忽略（有警告），MGT 以 *APUS-LINEAR-CONSTRAINT 扩展节携带（X1b，非 Civil 方言），Define Constraint Label Direction 为 W1 标注入口；V2b Rigid 约束力表乘子 + CSV（从节点坐标系，方程行内；静力工况 + Add 组合，包络清空）",
+    ),
+    (
+        "W1: display label + direction per linear constraint (annotation only, no solver effect), carried in MGT *APUS-CONSTRAINT-LABEL; partial: Civil label semantics unverified",
+        "W1：逐线性约束显示标签 + 方向（仅标注，无求解影响），MGT 以 *APUS-CONSTRAINT-LABEL 携带；partial：Civil 标签语义未核实",
+    ),
+    (
+        "W1: record counts per load class + CSV; partial: Initial Forces Geometric Stiffness sub-table is the IF cluster, not included",
+        "W1：逐荷载类记录计数 + CSV；partial：Initial Forces Geometric Stiffness 子表属 IF 簇，未包含",
+    ),
+    (
+        "W1 Define/Plot: internal-force diagram components (N/V/M), amplitude scale (GUI-editable + Reset) and all/selected member scope of the viewport overlay; partial: no named diagram definitions",
+        "W1 Define/Plot：视口内力图分量（N/V/M）、幅值缩放（GUI 可编辑 + Reset）与全部/选定单元范围；partial：无命名内力图定义",
+    ),
+    (
+        "W1: final hinge state of the nonlinear run (theta/moment/state/ductility theta/theta_y/dissipated) + CSV; partial: event times not stored, truss/GL-link/deformation sub-tables not recorded",
+        "W1：非线性运行最终铰状态（θ/弯矩/状态/延性 θ/θy/耗散）+ CSV；partial：事件时刻未存储，桁架/一般连接/变形子表未记录",
+    ),
+    (
+        "W1: pushover with hinges only at the selected members ends (both bending axes, Nonlinear backbone, stored settings untouched); partial: Civil (Select) semantics unverified, fibre pushover not used here",
+        "W1：仅选定单元端部出铰的推覆（双弯曲轴，非线性骨架，存储设置不动）；partial：Civil (Select) 语义未核实，此处不用纤维推覆",
+    ),
+    (
+        "W1: support reactions recorded at run time per converged pushover step, step slider + table + all-steps CSV (true augmented-state values); partial: no viewport arrows, fibre pushover does not record",
+        "W1：逐收敛推覆步运行期记录的支座反力，步滑杆 + 表 + 全步 CSV（增广状态真值）；partial：无视口箭头，纤维推覆不记录",
+    ),
+    (
+        "W1: member end forces (local) recorded at run time per converged pushover step, step slider + table + CSV; yielded hinges show the backbone-capped moment; partial: fibre pushover does not record",
+        "W1：逐收敛推覆步运行期记录的单元端内力（局部），步滑杆 + 表 + CSV；屈服铰显示骨架封顶弯矩；partial：纤维推覆不记录",
+    ),
+    (
+        "W1: extreme-fibre stress estimate from the recorded end forces per step + CSV (same bounding-box formula as the Results beam-stress table); partial: elastic section stress, no fibre stress",
+        "W1：由逐步记录端内力估算极缘应力 + CSV（与 Results 梁应力表同一包络盒公式）；partial：弹性截面应力，无纤维应力",
+    ),
+    (
+        "W1: hinge rotation/moment/state per converged pushover step, step slider + table + CSV; partial: fibre pushover reports no lumped hinges",
+        "W1：逐收敛推覆步铰转角/弯矩/状态，步滑杆 + 表 + CSV；partial：纤维推覆不报集中铰",
+    ),
+    (
+        "W1: AISC 360 App. 8 style B1/B2 calculator (Cm/alpha/Pr/Pe1/Pstory/Pe,story/Mnt/Mlt GUI-editable, alpha*P/Pe >= 1 rejected); GB 50010 Cm*eta_ns runs inside Concrete Code Check; partial: secondary source, Pe user-entered not from the buckling run",
+        "W1：AISC 360 附录 8 式 B1/B2 计算器（Cm/α/Pr/Pe1/Pstory/Pe,story/Mnt/Mlt GUI 可编辑，α·P/Pe ≥ 1 拒绝）；GB 50010 Cm·ηns 在混凝土验算内运行；partial：二手来源，Pe 用户输入非取自屈曲运行",
+    ),
+    (
+        "W1: factor multiplying ULS design moments (both axes) in Concrete Code Check/Design, model default 1.0 + per-member override, applied factor noted in member warnings; partial: Civil column-only semantics unverified (applies to every member it is set on), serviceability untouched",
+        "W1：混凝土验算/设计中乘 ULS 设计弯矩（双轴）的系数，模型默认 1.0 + 逐单元覆盖，施加系数在单元警告中注明；partial：Civil 仅柱语义未核实（对所设每个单元生效），正常使用不动",
+    ),
+    ("named_plane needs a name", "named_plane 需要名称"),
+    (
+        "named_plane vectors must be finite",
+        "named_plane 向量须为有限值",
+    ),
+    (
+        "named_plane axes must be non-zero",
+        "named_plane 轴向量不得为零",
+    ),
+    (
+        "named_plane axes must not be parallel",
+        "named_plane 两轴不得平行",
+    ),
+    (
         "direction must be finite and non-zero",
         "方向须为有限非零向量",
     ),

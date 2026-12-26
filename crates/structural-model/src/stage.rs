@@ -1488,6 +1488,7 @@ mod tests {
                     dof: 2,
                     coeff: 1.0,
                 }],
+                ..Default::default()
             });
         })
         .unwrap();

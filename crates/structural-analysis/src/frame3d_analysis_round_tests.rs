@@ -223,6 +223,39 @@ fn pushover_portal_plastic_collapse() {
     for w in r.curve.windows(2) {
         assert!(w[1][0] >= w[0][0] - 1e-12);
     }
+    // W1 recording: aligned with the curve; yielded hinge moments are
+    // capped at the backbone (true state, not elastic recovery) and
+    // equal the recorded element end moment at the hinged DOF;
+    // base reactions balance the applied pattern shear.
+    assert_eq!(r.member_forces.len(), r.curve.len());
+    assert_eq!(r.reactions.len(), r.curve.len());
+    assert_eq!(r.hinge_states.len(), r.curve.len());
+    let last = r.curve.len() - 1;
+    let yielded: Vec<_> = r.hinge_states[last]
+        .iter()
+        .filter(|h| h.state >= 1)
+        .collect();
+    assert!(!yielded.is_empty());
+    for h in &yielded {
+        assert!(
+            h.moment.abs() <= my * 1.001,
+            "hinge moment {} exceeds backbone cap {my}",
+            h.moment
+        );
+        let comp = h.end * 6 + 3 + h.axis;
+        let f = r.member_forces[last][h.member][comp];
+        assert!(
+            (f - h.moment).abs() < 0.01 * my,
+            "end force {f} vs hinge moment {}",
+            h.moment
+        );
+    }
+    let rx: f64 = [0usize, 6].iter().map(|&i| r.reactions[last][i]).sum();
+    assert!(
+        (rx + r.curve[last][1]).abs() < 0.01 * v_collapse,
+        "reaction sum {rx} vs base shear {}",
+        r.curve[last][1]
+    );
 }
 
 /// X2: explicit hinge assignment reaches the pushover solver — only

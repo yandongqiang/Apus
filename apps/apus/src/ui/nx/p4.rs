@@ -1126,6 +1126,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                                 coeff,
                             })
                             .collect(),
+                        ..Default::default()
                     };
                     ui.strong(preview.equation());
                     ui.label(theme::small(tr("Exact elimination (no penalty stiffness), merged with rigid links: chains across both kinds resolve, cycles and doubly constrained slave DOFs are rejected. Coefficients are in node local axes (global when the node has none); no constant term. Apply replaces the selected constraint, or creates a new one; Delete removes it (new: constraints whose slave is selected).")));
@@ -1538,6 +1539,7 @@ pub(crate) fn apply_draft(
                             slave_node: d.lc_slave_node,
                             slave_dof: d.lc_slave_dof,
                             terms,
+                            ..Default::default()
                         });
                     }
                 }
@@ -1959,6 +1961,7 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
                     dof: 2,
                     coeff: 1.0,
                 }],
+                ..Default::default()
             });
         })
         .unwrap();

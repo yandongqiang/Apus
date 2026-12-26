@@ -118,6 +118,9 @@ pub struct CompositeSectionDef {
     /// Effective deck width; 0 = estimate from span / spacing / deck
     /// width (core `effective_width`, partial).
     pub deck_beff: f64,
+    /// W1 Effective Width Scale Factor: multiplies the final
+    /// effective width (entered or estimated); 1.0 = no scaling.
+    pub eff_width_factor: f64,
     pub deck_thickness: f64,
     pub haunch_height: f64,
     pub es: f64,
@@ -175,6 +178,7 @@ impl Default for CompositeSectionDef {
             bottom_flange_width: 600.0,
             bottom_flange_thickness: 28.0,
             deck_beff: 0.0,
+            eff_width_factor: 1.0,
             deck_thickness: 250.0,
             haunch_height: 0.0,
             es: 206_000.0,
@@ -256,6 +260,15 @@ impl CompositeSectionDef {
             )
             .beff;
         }
+        // W1 scale factor on the final width (entered or estimated).
+        if !(self.eff_width_factor > 0.0) || !self.eff_width_factor.is_finite() {
+            return Err(trf!(
+                "composite section {}: effective width scale factor must be positive",
+                "组合截面 {}：有效宽度系数必须为正",
+                self.name
+            ));
+        }
+        sec.deck_beff *= self.eff_width_factor;
         sec.validate().map_err(|e| format!("{}: {e}", self.name))?;
         if self.stud_diameter <= 0.0 || self.stud_fu <= 0.0 {
             return Err(trf!(

@@ -332,8 +332,9 @@ pub struct LinearConstraintTerm {
 /// resolve; cycles and doubly constrained slaves are rejected).
 /// Partial: construction stages / nonlinear / pushover ignore
 /// linear constraints (warned); MGT carries them in
-/// *APUS-LINEAR-CONSTRAINT extension sections (X1b); *Define Constraint Label Direction* is not
-/// implemented.
+/// *APUS-LINEAR-CONSTRAINT extension sections (X1b); W1 *Define
+/// Constraint Label Direction* stores a display label + direction
+/// (annotation only, no solver effect; Civil semantics unverified).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinearConstraint {
     pub id: u32,
@@ -341,6 +342,29 @@ pub struct LinearConstraint {
     /// `0..6`, node frame (see [`LinearConstraintTerm::dof`]).
     pub slave_dof: usize,
     pub terms: Vec<LinearConstraintTerm>,
+    /// W1 constraint label (display annotation only).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// W1 label direction (global, annotation only; zero = unset).
+    #[serde(default, skip_serializing_if = "is_zero_vec3")]
+    pub label_dir: [f64; 3],
+}
+
+fn is_zero_vec3(v: &[f64; 3]) -> bool {
+    *v == [0.0; 3]
+}
+
+impl Default for LinearConstraint {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            slave_node: 0,
+            slave_dof: 0,
+            terms: Vec::new(),
+            label: String::new(),
+            label_dir: [0.0; 3],
+        }
+    }
 }
 
 impl LinearConstraint {
@@ -1531,6 +1555,7 @@ mod tests {
                 .into_iter()
                 .map(|(node, dof, coeff)| LinearConstraintTerm { node, dof, coeff })
                 .collect(),
+            ..Default::default()
         }
     }
 

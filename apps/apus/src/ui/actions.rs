@@ -226,6 +226,7 @@ impl ViewportApp {
             about_open: false,
             toolbox: Default::default(),
             x2: Default::default(),
+            w1: Default::default(),
             update: super::update::UpdateUi::new(settings.update.clone()),
             snapview: Default::default(),
             results_view: Default::default(),

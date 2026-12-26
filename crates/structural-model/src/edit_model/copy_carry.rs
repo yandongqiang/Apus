@@ -523,6 +523,13 @@ impl EditModel {
                                 t.dof = d;
                                 t.coeff *= slave_sign * s;
                             }
+                            // W1 label carries; direction permutes
+                            // with the axes (annotation only).
+                            let mut label_dir = [0.0; 3];
+                            for a in 0..3 {
+                                let out_axis = (0..3).find(|&o| p[o] == a).unwrap();
+                                label_dir[out_axis] = sign[out_axis] * c.label_dir[a];
+                            }
                             let id = self.boundary.alloc_linear_constraint_id();
                             self.boundary.linear_constraints.push(
                                 crate::boundary::LinearConstraint {
@@ -530,6 +537,8 @@ impl EditModel {
                                     slave_node: s,
                                     slave_dof,
                                     terms: ts,
+                                    label: c.label.clone(),
+                                    label_dir,
                                 },
                             );
                             continue;
@@ -551,6 +560,8 @@ impl EditModel {
                                 slave_node: s,
                                 slave_dof: c.slave_dof,
                                 terms: ts,
+                                label: c.label.clone(),
+                                label_dir: c.label_dir,
                             });
                     }
                     (None, Some(_)) | (Some(_), None) => carry.warn_once(

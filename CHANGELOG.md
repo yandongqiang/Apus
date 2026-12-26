@@ -11,6 +11,69 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### W1 廉价入口与结果面
+
+- **推覆结果面 5 项**（Reactions/Forces/Stresses/Pushover
+  Hinge Table 占位转 partial + Perform Pushover
+  Analysis(Select)）：集中铰推覆运行时逐收敛步记录
+  单元端内力（局部）、支座反力与铰状态（增广状态
+  真值，屈服铰弯矩封顶骨架、与端弯矩相等、基底
+  反力与基底剪力平衡，手算基准锁定），步滑杆 +
+  表格 + 全步 CSV；应力为记录内力的边缘纤维估算
+  （与结果梁应力表同公式，partial）；初始步为重力
+  预载前并标注；纤维推覆不记录并明示。推覆（选定）
+  仅在选定单元端部设铰（双弯曲轴、非线性骨架、
+  不改存储设置，Civil 语义未核实 partial），后台
+  任务运行、结果按 revision 过滤。
+- **打印 3 项**（Print/Print Preview/Print Setup 占位
+  转 partial）：计算书 HTML 写出并在浏览器打开打印/
+  预览（Ctrl+P 输出纸质/PDF，无原生打印机 API
+  partial）；打印设置纸张 A4/A3/Letter、边距
+  5–50 mm、纵/横向（`@page` 规则，additive
+  `landscape` 字段随项目存）。Print Meta Files 标注
+  不做（无样本、语义未核实）。
+- **Save Current Stage As**（占位转 partial）：所选
+  施工阶段（阶段末）另存独立 `.saproject`——未激活
+  单元与未激活边界组支座/点/通用弹簧经删除级联
+  裁剪、阶段表清空、当前模型不动，预览计数；
+  partial：荷载工况/组合整体保留（不按阶段裁剪）、
+  钢束/龄期不固化、板/实体保留。
+- **设计/属性入口**：Section Manager（截面库+使用
+  计数+A/Iy/Iz/J/高/宽+CSV+跳截面表；刚度系数/
+  配筋/应力点未建模 partial）；Effective Width Scale
+  Factor（逐组合截面系数默认 1.0 GUI 可编辑+Reset，
+  乘最终 b_eff——输入或估算——用于组合设计）；
+  Define Constraint Label Direction（逐线性约束
+  标签+方向仅标注不影响求解，MGT 新增
+  `*APUS-CONSTRAINT-LABEL` 携带、复制携带方向随
+  轴置换变换、旧文件兼容；Civil 语义未核实）；
+  Moment Magnifier(B1|Delta_b,B2|Delta_s)（AISC 360
+  附录 8 风格 B1/B2 计算器，Cm/α/Pr/Pe1/Pstory/
+  Pe,story/Mnt/Mlt GUI 可编辑+Reset，α·P/Pe≥1
+  拒绝；二手来源、Pe 用户输入 partial；GB 50010
+  Cm·ηns 已在混凝土验算内）；Scale Up Factor for
+  Column（乘混凝土 ULS 设计弯矩双轴，模型默认
+  1.0+逐杆覆盖，生效系数写入构件警告；轴力/剪力/
+  正常使用不动；Civil 仅柱语义未核实 partial）。
+- **Misc. Load Tables / Diagram / Inelastic Hinge
+  Result Tables**（占位转 partial）：逐荷载类别记录
+  计数表+CSV（初始力几何刚度子表属 IF 簇未含）；
+  内力图定义/绘制（N/V/M 分量、幅值系数 GUI 可
+  编辑+Reset、全部/选定范围，与内力图开关同一
+  状态；无命名定义 partial）；非弹性铰最终状态表
+  （θ/弯矩/状态/延性 θ/θy/耗散+CSV；事件时刻未
+  存储、桁架/一般连接/变形子表未记录 partial）。
+- **AI V2 面同步**：新增 `set_group_alpha`（逐结构组
+  构件透明度，组须存在、alpha 0.1–1.0、clear 清除；
+  仅构件 partial）、`set_isosurface`（启用/等值/
+  清除等值回图例中点/透明度）、`named_plane`
+  （命名平面定义/更新/删除，轴退化拒绝）——均预览
+  确认、视图/项目视图状态不进撤销栈（标注）；
+  `query_results` 新增 `spring_forces`/`link_forces`/
+  `rigid_forces`（V2a/V2b 力表，自动运行只读，
+  过期不查）；结果 digest 的 NG 与最高比值行逐行
+  带 partial 标记。注册表 160/334/79，命令 409。
+
 ## [0.12.0] - 2026-12-26
 
 ### V2a 逐组透明 + 按组隐藏 + 弹簧/连接力表

@@ -215,6 +215,7 @@ mod tests {
                     dof: 1,
                     coeff: 2.0,
                 }],
+                ..Default::default()
             });
             // Framed slave: local components unchanged; the
             // unframed term still maps with its sign.
@@ -232,6 +233,7 @@ mod tests {
                     dof: 2,
                     coeff: 3.0,
                 }],
+                ..Default::default()
             });
         })
         .unwrap();

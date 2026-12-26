@@ -1088,6 +1088,7 @@ fn b3b_one_way_spring_on_linear_constraint_slave() {
                     dof: 2,
                     coeff: 1.0,
                 }],
+                ..Default::default()
             });
         })
         .unwrap();

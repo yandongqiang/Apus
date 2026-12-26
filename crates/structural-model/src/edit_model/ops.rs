@@ -610,91 +610,14 @@ impl EditModel {
         Ok(removed)
     }
 
-    /// Re-point everything from `remap` keys to values and drop the keys.
+    /// Re-point everything from `remap` keys to values and drop the
+    /// keys.  X3a: the full id-reference registry
+    /// (`super::id_refs`) — every class holding a node id follows the
+    /// merge with its registered policy, and members/plates/solids
+    /// that collapse or duplicate are cleaned up with their
+    /// references, so nothing dangles.
     fn apply_node_merge(&mut self, remap: &HashMap<NodeId, NodeId>) {
-        let r = |n: NodeId| *remap.get(&n).unwrap_or(&n);
-        self.plates.remap_nodes(|n| r(NodeId(n)).0);
-        self.solids.remap_nodes(|n| r(NodeId(n)).0);
-        for m in &mut self.members {
-            m.node_i = r(m.node_i);
-            m.node_j = r(m.node_j);
-        }
-        // Drop collapsed and duplicate members (keep the lowest ID).
-        let mut seen: BTreeSet<(u32, u32)> = BTreeSet::new();
-        let mut order: Vec<usize> = (0..self.members.len()).collect();
-        order.sort_by_key(|&i| self.members[i].id.0);
-        let mut keep = vec![false; self.members.len()];
-        for i in order {
-            let m = &self.members[i];
-            if m.node_i == m.node_j {
-                continue;
-            }
-            let key = (m.node_i.0.min(m.node_j.0), m.node_i.0.max(m.node_j.0));
-            if seen.insert(key) {
-                keep[i] = true;
-            }
-        }
-        let dropped: BTreeSet<MemberId> = self
-            .members
-            .iter()
-            .zip(&keep)
-            .filter(|(_, k)| !**k)
-            .map(|(m, _)| m.id)
-            .collect();
-        let mut k = keep.into_iter();
-        self.members.retain(|_| k.next().unwrap());
-        self.member_uniform_loads
-            .retain(|(m, _, _)| !dropped.contains(m));
-        self.member_point_loads
-            .retain(|(m, _, _)| !dropped.contains(m));
-        // Supports: survivor keeps its own, else inherits the first merged one.
-        let mut supports = Vec::new();
-        for (n, s) in self.supports.drain(..) {
-            let t = r(n);
-            if !supports.iter().any(|(x, _)| *x == t) {
-                supports.push((t, s));
-            } else if n == t {
-                // The survivor's own support wins.
-                if let Some(e) = supports.iter_mut().find(|(x, _)| *x == t) {
-                    e.1 = s;
-                }
-            }
-        }
-        self.supports = supports;
-        // Nodal loads: sum per (node, case).
-        let mut loads: Vec<(NodeId, super::NodalLoadSpec, super::LoadCaseId)> = Vec::new();
-        for (n, l, c) in self.nodal_loads.drain(..) {
-            let t = r(n);
-            if let Some(e) = loads.iter_mut().find(|(x, _, cc)| *x == t && *cc == c) {
-                e.1.fx += l.fx;
-                e.1.fy += l.fy;
-                e.1.fz += l.fz;
-                e.1.mx += l.mx;
-                e.1.my += l.my;
-                e.1.mz += l.mz;
-            } else {
-                loads.push((t, l, c));
-            }
-        }
-        self.nodal_loads = loads;
-        // B3b linear constraints follow the merge; one that becomes
-        // self-referential / duplicated by the merge is dropped
-        // rather than leaving an invalid equation behind.
-        for c in &mut self.boundary.linear_constraints {
-            c.slave_node = r(NodeId(c.slave_node)).0;
-            for t in &mut c.terms {
-                t.node = r(NodeId(t.node)).0;
-            }
-        }
-        let mut seen_slaves: BTreeSet<(u32, usize)> = BTreeSet::new();
-        self.boundary.linear_constraints.retain(|c| {
-            let mut seen_terms: BTreeSet<(u32, usize)> = BTreeSet::new();
-            seen_slaves.insert((c.slave_node, c.slave_dof))
-                && c.terms.iter().all(|t| {
-                    (t.node, t.dof) != (c.slave_node, c.slave_dof)
-                        && seen_terms.insert((t.node, t.dof))
-                })
-        });
+        self.merge_node_references(remap);
         self.nodes.retain(|n| !remap.contains_key(&n.id));
     }
 
@@ -948,6 +871,170 @@ impl EditModel {
                 def.members.splice(at..=at, ids.iter().map(|m| m.0));
             }
         }
+        // X3a: the remaining registered member references follow the
+        // split instead of silently covering only the first piece
+        // (which keeps the original id).  Trapezoidal loads clip
+        // per piece like distributed moments; per-member temperatures
+        // / design parameters / pretensions copy to every piece;
+        // id lists expand to every piece; end-specific rows
+        // (connections, hinges, end offset j) move to the last piece.
+        {
+            let old: Vec<_> = self
+                .loads
+                .trapezoids
+                .iter()
+                .filter(|l| l.member == id.0)
+                .cloned()
+                .collect();
+            self.loads.trapezoids.retain(|l| l.member != id.0);
+            for l in old {
+                let at = |x: f64| l.q1 + (l.q2 - l.q1) * (x - l.xi1) / (l.xi2 - l.xi1);
+                for k in 0..n {
+                    let (a, b) = (l.xi1.max(bounds[k]), l.xi2.min(bounds[k + 1]));
+                    if b - a > 1e-15 {
+                        let span = bounds[k + 1] - bounds[k];
+                        self.loads.trapezoids.push(crate::loads::TrapezoidLoad {
+                            member: ids[k].0,
+                            xi1: (a - bounds[k]) / span,
+                            xi2: (b - bounds[k]) / span,
+                            q1: at(a),
+                            q2: at(b),
+                            ..l.clone()
+                        });
+                    }
+                }
+            }
+        }
+        macro_rules! copy_to_pieces {
+            ($vec:expr) => {{
+                let old: Vec<_> = $vec.iter().filter(|t| t.member == id.0).cloned().collect();
+                for t in &old {
+                    for &pid in &ids[1..] {
+                        let mut t = t.clone();
+                        t.member = pid.0;
+                        $vec.push(t);
+                    }
+                }
+            }};
+        }
+        copy_to_pieces!(self.loads.element_temps);
+        copy_to_pieces!(self.loads.gradients);
+        copy_to_pieces!(self.loads.section_temps);
+        copy_to_pieces!(self.loads.cable.pretensions);
+        copy_to_pieces!(self.loads.cable.elements);
+        copy_to_pieces!(self.loads.stage.cable_install.cables);
+        copy_to_pieces!(self.loads.steel.members);
+        copy_to_pieces!(self.loads.concrete.members);
+        copy_to_pieces!(self.loads.steel_intl.members);
+        copy_to_pieces!(self.loads.timber.members);
+        copy_to_pieces!(self.loads.seismic.members);
+        copy_to_pieces!(self.loads.composite.members);
+        copy_to_pieces!(self.loads.building.src_members);
+        copy_to_pieces!(self.loads.bridge_design.fatigue);
+        copy_to_pieces!(self.loads.bridge_design.stiffeners);
+        copy_to_pieces!(self.loads.bridge_design.cracks);
+        // Tuple-keyed classes copy the same way.
+        {
+            let old: Vec<_> = self
+                .loads
+                .storey
+                .member_storey
+                .iter()
+                .filter(|(m, _)| *m == id.0)
+                .cloned()
+                .collect();
+            for (_, s) in &old {
+                for &pid in &ids[1..] {
+                    self.loads.storey.member_storey.push((pid.0, *s));
+                }
+            }
+            let old: Vec<_> = self
+                .loads
+                .psc
+                .design_sections
+                .iter()
+                .filter(|(m, _)| *m == id.0)
+                .cloned()
+                .collect();
+            for (_, s) in &old {
+                for &pid in &ids[1..] {
+                    self.loads.psc.design_sections.push((pid.0, *s));
+                }
+            }
+            let old: Vec<_> = self
+                .loads
+                .psc
+                .shear_extra
+                .iter()
+                .filter(|(m, _)| *m == id.0)
+                .cloned()
+                .collect();
+            for (_, j) in &old {
+                for &pid in &ids[1..] {
+                    self.loads.psc.shear_extra.push((pid.0, *j));
+                }
+            }
+        }
+        // Id lists expand in place (order preserved).
+        macro_rules! expand_list {
+            ($vec:expr) => {
+                if let Some(at) = $vec.iter().position(|&m| m == id.0) {
+                    $vec.splice(at..=at, ids.iter().map(|m| m.0));
+                }
+            };
+        }
+        for g in &mut self.tapered_groups {
+            expand_list!(g.members);
+        }
+        for g in &mut self.loads.stage.structure_groups {
+            expand_list!(g.ids);
+        }
+        for p in &mut self.loads.stage.tendons.profiles {
+            expand_list!(p.members);
+        }
+        for lane in &mut self.loads.moving.lanes {
+            expand_list!(lane.members);
+        }
+        for g in &mut self.loads.storey.temp_groups {
+            expand_list!(g.members);
+        }
+        expand_list!(self.loads.psc.members);
+        expand_list!(self.loads.nonlinear.fibre.member_ids);
+        for g in &mut self.loads.moving.concurrent_groups {
+            if g.kind == 1 {
+                expand_list!(g.entity_ids);
+            }
+        }
+        // End-specific rows: i-end stays on the first piece (the
+        // original id), j-end moves to the last piece.
+        if n > 1 {
+            let last = ids[n - 1].0;
+            for t in &mut self.loads.connections.connections {
+                if t.member == id.0 && t.end == 1 {
+                    t.member = last;
+                }
+            }
+            for h in &mut self.loads.nonlinear.assignments {
+                if h.member_id == id.0 && h.end == 1 {
+                    h.member_id = last;
+                }
+            }
+            let mut j_offset = None;
+            for o in &mut self.boundary.end_offsets {
+                if o.member == id.0 && o.j != [0.0; 3] {
+                    j_offset = Some(crate::boundary::EndOffset {
+                        member: last,
+                        coord: o.coord,
+                        i: [0.0; 3],
+                        j: o.j,
+                    });
+                    o.j = [0.0; 3];
+                }
+            }
+            if let Some(o) = j_offset {
+                self.boundary.end_offsets.push(o);
+            }
+        }
         ids
     }
 
@@ -1016,6 +1103,26 @@ impl EditModel {
             self.member(id).ok_or(EditError::MemberNotFound(id))?;
         }
         let mut sel: BTreeSet<MemberId> = ids.iter().copied().collect();
+        // X3a: a shared node carrying any registered reference
+        // beyond the two members (spring, dynamic load, mass, group,
+        // …) blocks the merge — removing it would strand that
+        // reference.  Computed once through the registry visitor.
+        let mut blocked: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
+        {
+            let mut classes: std::collections::HashMap<u32, BTreeSet<&'static str>> =
+                std::collections::HashMap::new();
+            self.for_each_node_ref(&mut |class, slot| {
+                classes.entry(*slot).or_default().insert(class);
+            });
+            for (node, set) in classes {
+                if set
+                    .iter()
+                    .any(|c| !matches!(*c, "members.node_i/node_j" | "supports" | "nodal_loads"))
+                {
+                    blocked.insert(NodeId(node));
+                }
+            }
+        }
         let mut removed = Vec::new();
         loop {
             let mut found = None;
@@ -1024,7 +1131,7 @@ impl EditModel {
                     if a.0 >= b.0 {
                         continue;
                     }
-                    if let Some(pair) = self.mergeable(a, b, sin_tol) {
+                    if let Some(pair) = self.mergeable(a, b, sin_tol, &blocked) {
                         found = Some(pair);
                         break 'outer;
                     }
@@ -1049,6 +1156,7 @@ impl EditModel {
         a: MemberId,
         b: MemberId,
         sin_tol: f64,
+        blocked: &std::collections::HashSet<NodeId>,
     ) -> Option<(MemberId, MemberId, NodeId)> {
         let ma = self.member(a)?;
         let mb = self.member(b)?;
@@ -1061,10 +1169,91 @@ impl EditModel {
             .filter(|m| m.node_i == shared || m.node_j == shared)
             .count();
         if degree != 2
+            || blocked.contains(&shared)
             || self.has_support(shared)
             || self.nodal_loads.iter().any(|(n, _, _)| *n == shared)
         {
             return None;
+        }
+        // X3a: per-member data that cannot be combined exactly
+        // blocks the merge instead of being silently dropped or
+        // averaged: conflicting temperatures / pretensions / cable
+        // definitions, end offsets in different coordinates.
+        {
+            let l = &self.loads;
+            let conflict = |same: bool| !same;
+            for t in l.element_temps.iter().filter(|t| t.member == a.0) {
+                if l.element_temps
+                    .iter()
+                    .any(|u| u.member == b.0 && u.case == t.case && conflict(u.dt == t.dt))
+                {
+                    return None;
+                }
+            }
+            for t in l.gradients.iter().filter(|t| t.member == a.0) {
+                if l.gradients.iter().any(|u| {
+                    u.member == b.0
+                        && u.case == t.case
+                        && conflict(
+                            u.dt_y == t.dt_y
+                                && u.h_y == t.h_y
+                                && u.dt_z == t.dt_z
+                                && u.h_z == t.h_z,
+                        )
+                }) {
+                    return None;
+                }
+            }
+            for t in l.section_temps.iter().filter(|t| t.member == a.0) {
+                if l.section_temps.iter().any(|u| {
+                    u.member == b.0
+                        && u.case == t.case
+                        && conflict(
+                            u.dir == t.dir
+                                && u.h == t.h
+                                && u.t_top == t.t_top
+                                && u.t_bottom == t.t_bottom,
+                        )
+                }) {
+                    return None;
+                }
+            }
+            for t in l.cable.pretensions.iter().filter(|t| t.member == a.0) {
+                if l.cable
+                    .pretensions
+                    .iter()
+                    .any(|u| u.member == b.0 && conflict(u.case == t.case && u.force == t.force))
+                {
+                    return None;
+                }
+            }
+            for t in l.cable.elements.iter().filter(|t| t.member == a.0) {
+                if l.cable.elements.iter().any(|u| {
+                    u.member == b.0
+                        && conflict(u.kind == t.kind && u.value == t.value && u.ernst == t.ernst)
+                }) {
+                    return None;
+                }
+            }
+            // Connection rows at the interior joint have no end on
+            // the merged element; refuse rather than re-point them
+            // at an outer joint.
+            let first_id = if ma.node_j == shared { a } else { b };
+            if self.loads.connections.connections.iter().any(|t| {
+                (t.member == first_id.0 && t.end == 1)
+                    || (t.member != first_id.0
+                        && t.member == if first_id == a { b.0 } else { a.0 }
+                        && t.end == 0)
+            }) {
+                return None;
+            }
+            let oa = self.boundary.end_offsets.iter().find(|o| o.member == a.0);
+            let ob = self.boundary.end_offsets.iter().find(|o| o.member == b.0);
+            if let (Some(oa), Some(ob)) = (oa, ob) {
+                if oa.coord != ob.coord {
+                    return None;
+                }
+            }
         }
         // Same orientation only (a → shared → b or b → shared → a), so
         // local load components need no change; reverse first otherwise.
@@ -1130,6 +1319,7 @@ impl EditModel {
         let (i, j) = (first.node_i, last.node_j);
         let pi = self.node_pos(i).unwrap();
         let total = length(sub(self.node_pos(j).unwrap(), pi));
+        let t0 = length(sub(self.node_pos(shared).unwrap(), pi)) / total;
         // Point loads: global position along the chain → merged xi.
         let mut moved = Vec::new();
         for (k, e) in self.member_point_loads.iter().enumerate() {
@@ -1181,6 +1371,149 @@ impl EditModel {
             }
         }
         self.boundary.soil_springs.retain(|d| !d.members.is_empty());
+        // X3a: every other registered member reference of `b`
+        // transfers to the merged element `a` instead of dangling.
+        // Classes whose meaning is positional or end-specific are
+        // extracted first and re-parametrised onto the merged
+        // element; the rest go through the registry transfer
+        // (survivor-wins / list dedup).  Conflicting temperatures /
+        // pretensions / cable definitions were refused in
+        // `mergeable`, so equal duplicates simply collapse.
+        let (first_id, last_id) = (first.id, last.id);
+        let map_xi = |member: u32, xi: f64| {
+            if member == first_id.0 {
+                xi * t0
+            } else {
+                t0 + xi * (1.0 - t0)
+            }
+        };
+        let mut trapezoids: Vec<crate::loads::TrapezoidLoad> = Vec::new();
+        self.loads.trapezoids.retain(|t| {
+            if t.member == a.0 || t.member == b.0 {
+                let mut t = t.clone();
+                t.xi1 = map_xi(t.member, t.xi1);
+                t.xi2 = map_xi(t.member, t.xi2);
+                t.member = a.0;
+                trapezoids.push(t);
+                false
+            } else {
+                true
+            }
+        });
+        let mut moments: Vec<crate::loads::BeamMomentLoad> = Vec::new();
+        self.loads.moment_loads.retain(|t| {
+            if t.member == a.0 || t.member == b.0 {
+                let mut t = t.clone();
+                t.kind = match t.kind {
+                    crate::loads::BeamMomentKind::Point { xi, m } => {
+                        crate::loads::BeamMomentKind::Point {
+                            xi: map_xi(t.member, xi),
+                            m,
+                        }
+                    }
+                    crate::loads::BeamMomentKind::Distributed { xi1, xi2, m1, m2 } => {
+                        crate::loads::BeamMomentKind::Distributed {
+                            xi1: map_xi(t.member, xi1),
+                            xi2: map_xi(t.member, xi2),
+                            m1,
+                            m2,
+                        }
+                    }
+                };
+                t.member = a.0;
+                moments.push(t);
+                false
+            } else {
+                true
+            }
+        });
+        macro_rules! extract_equal {
+            ($vec:expr) => {{
+                let mut held: Vec<_> = Vec::new();
+                $vec.retain(|t| {
+                    if t.member == a.0 || t.member == b.0 {
+                        let mut t = t.clone();
+                        t.member = a.0;
+                        if !held.contains(&t) {
+                            held.push(t);
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                });
+                held
+            }};
+        }
+        let element_temps = extract_equal!(self.loads.element_temps);
+        let gradients = extract_equal!(self.loads.gradients);
+        let section_temps = extract_equal!(self.loads.section_temps);
+        let pretensions = extract_equal!(self.loads.cable.pretensions);
+        let mut connections: Vec<crate::connection_design::ConnParam> = Vec::new();
+        self.loads.connections.connections.retain(|t| {
+            if t.member == a.0 || t.member == b.0 {
+                let mut t = t.clone();
+                // Only outer-end rows reach here (interior rows were
+                // refused in `mergeable`); their end field already
+                // names the merged element's end.
+                t.member = a.0;
+                connections.push(t);
+                false
+            } else {
+                true
+            }
+        });
+        // End offsets combine: first piece's i offset + last piece's
+        // j offset (coordinates matched in `mergeable`).
+        let mut offset: Option<crate::boundary::EndOffset> = None;
+        self.boundary.end_offsets.retain(|o| {
+            if o.member == first_id.0 || o.member == last_id.0 {
+                let e = offset.get_or_insert(crate::boundary::EndOffset {
+                    member: a.0,
+                    coord: o.coord,
+                    i: [0.0; 3],
+                    j: [0.0; 3],
+                });
+                if o.member == first_id.0 {
+                    e.i = o.i;
+                } else {
+                    e.j = o.j;
+                }
+                false
+            } else {
+                true
+            }
+        });
+        // Hinges at the interior joint drop with the joint; outer
+        // end hinges transfer.
+        let mut hinges: Vec<crate::nonlinear::HingeAssignDef> = Vec::new();
+        self.loads.nonlinear.assignments.retain(|h| {
+            if h.member_id == a.0 || h.member_id == b.0 {
+                if (h.member_id == first_id.0 && h.end == 0)
+                    || (h.member_id == last_id.0 && h.end == 1)
+                {
+                    let mut h = *h;
+                    h.member_id = a.0;
+                    hinges.push(h);
+                }
+                false
+            } else {
+                true
+            }
+        });
+        let dup: std::collections::HashMap<u32, u32> = [(b.0, a.0)].into_iter().collect();
+        self.transfer_duplicate_member_references(&dup);
+        self.loads.trapezoids.extend(trapezoids);
+        self.loads.moment_loads.extend(moments);
+        self.loads.element_temps.extend(element_temps);
+        self.loads.gradients.extend(gradients);
+        self.loads.section_temps.extend(section_temps);
+        self.loads.cable.pretensions.extend(pretensions);
+        self.loads.connections.connections.extend(connections);
+        if let Some(o) = offset {
+            self.boundary.end_offsets.push(o);
+        }
+        self.loads.nonlinear.assignments.extend(hinges);
     }
 
     /// *Intersect Elements*: split selected elements at their mutual
@@ -1242,51 +1575,27 @@ impl EditModel {
 
     // ── numbering ─────────────────────────────────────────────────────
 
-    /// Apply a node ID permutation everywhere.
+    /// Apply a node ID permutation everywhere.  X3a: every
+    /// registered node-id slot follows (`super::id_refs`); before
+    /// X3a only connectivity / supports / nodal loads / linear
+    /// constraints did, and the rest silently pointed at whichever
+    /// node inherited the old id.
     fn remap_node_ids(&mut self, map: &HashMap<NodeId, NodeId>) {
+        self.remap_node_references(map);
         let r = |n: NodeId| *map.get(&n).unwrap_or(&n);
-        self.plates.remap_nodes(|n| r(NodeId(n)).0);
-        self.solids.remap_nodes(|n| r(NodeId(n)).0);
         for n in &mut self.nodes {
             n.id = r(n.id);
-        }
-        for m in &mut self.members {
-            m.node_i = r(m.node_i);
-            m.node_j = r(m.node_j);
-        }
-        for s in &mut self.supports {
-            s.0 = r(s.0);
-        }
-        for l in &mut self.nodal_loads {
-            l.0 = r(l.0);
-        }
-        // B3b linear constraints follow node renumbering.
-        for c in &mut self.boundary.linear_constraints {
-            c.slave_node = r(NodeId(c.slave_node)).0;
-            for t in &mut c.terms {
-                t.node = r(NodeId(t.node)).0;
-            }
         }
         self.nodes.sort_by_key(|n| n.id.0);
         self.next_node_id = self.nodes.iter().map(|n| n.id.0 + 1).max().unwrap_or(0);
     }
 
+    /// Apply a member ID permutation everywhere (X3a registry).
     fn remap_member_ids(&mut self, map: &HashMap<MemberId, MemberId>) {
+        self.remap_member_references(map);
         let r = |m: MemberId| *map.get(&m).unwrap_or(&m);
         for m in &mut self.members {
             m.id = r(m.id);
-        }
-        for l in &mut self.member_uniform_loads {
-            l.0 = r(l.0);
-        }
-        for l in &mut self.member_point_loads {
-            l.0 = r(l.0);
-        }
-        // B1b: soil-spring definitions follow member renumbering.
-        for def in &mut self.boundary.soil_springs {
-            for m in &mut def.members {
-                *m = r(MemberId(*m)).0;
-            }
         }
         self.members.sort_by_key(|m| m.id.0);
         self.next_member_id = self.members.iter().map(|m| m.id.0 + 1).max().unwrap_or(0);

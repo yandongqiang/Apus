@@ -23,6 +23,7 @@ mod solids;
 mod storey;
 pub use solids::{MeshCounts, ModelMeshQuality, QualityRow};
 mod free_mesh;
+pub mod id_refs;
 pub use free_mesh::{AdaptiveRow, OptimizeReport, RefineReport, TriQualitySummary};
 mod ops;
 pub use gen_ops::{CurveKind, GEN_OP_ERRORS, ProjectTarget, curve_points};
@@ -1140,6 +1141,7 @@ impl EditModel {
         self.plates.remove_node(id.0);
         self.solids.remove_node(id.0);
         self.boundary.remove_plates(&gone_plates);
+        self.loads.remove_plates(&gone_plates);
         self.boundary.remove_node(id.0);
         self.loads.remove_node(id.0);
         self.bump_revision();
@@ -1186,8 +1188,12 @@ impl EditModel {
         self.plates.remove_node(id.0);
         self.solids.remove_node(id.0);
         self.boundary.remove_plates(&gone_plates);
+        self.loads.remove_plates(&gone_plates);
         self.boundary.remove_node(id.0);
         self.loads.remove_node(id.0);
+        for g in &mut self.tapered_groups {
+            g.members.retain(|m| !removed.iter().any(|r| r.0 == *m));
+        }
         for m in &removed {
             self.boundary.remove_member(m.0);
             self.loads.remove_member(m.0);
@@ -1281,6 +1287,9 @@ impl EditModel {
         self.members.retain(|m| m.id != id);
         self.member_uniform_loads.retain(|(mid, _, _)| *mid != id);
         self.member_point_loads.retain(|(mid, _, _)| *mid != id);
+        for g in &mut self.tapered_groups {
+            g.members.retain(|m| *m != id.0);
+        }
         self.boundary.remove_member(id.0);
         self.loads.remove_member(id.0);
         self.bump_revision();

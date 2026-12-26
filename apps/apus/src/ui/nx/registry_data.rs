@@ -408,7 +408,7 @@ pub const TABS: &[NxTab] = &[
                             done("Translate Elements", C::ModelTool(Op::TranslateElements)).note("move or n copies; copies keep section / releases, not loads"),
                             done("Divide Nodes", C::ModelTool(Op::DivideNodes)).note("equal divisions between two selected nodes"),
                             done("Divide Element", C::ModelTool(Op::DivideElements)).note("equal divisions, or unequal parts from a length list (sub-entry); loads and releases carried over").sub(&["Divide Element (Unequal)"]),
-                            done("Merge Nodes", C::ModelTool(Op::MergeNodes)).note("all / selected within tolerance; lowest number kept"),
+                            done("Merge Nodes", C::ModelTool(Op::MergeNodes)).note("all / selected within tolerance; lowest number kept; every registered reference re-points (springs/masses sum, survivor wins, self-links drop — X3a)"),
                             part("Merge Elements", C::ModelTool(Op::MergeElements), 9, "collinear, same-direction elements with matching properties"),
                             done("Delete Nodes", C::DeleteSelection).note("deletes the selection; attached elements cascade"),
                             done("Delete Elements", C::DeleteSelection).note("deletes the selection"),
@@ -423,10 +423,10 @@ pub const TABS: &[NxTab] = &[
                         &[
                             done("Node Numbering", C::ToggleNodeLabels),
                             done("Element Numbering", C::ToggleElementLabels),
-                            done("Renumbering Node", C::ModelTool(Op::RenumberNodes)).note("by coordinate order X/Y/Z, start number"),
-                            done("Renumbering Element", C::ModelTool(Op::RenumberElements)).note("by mid-point coordinate order"),
-                            done("Compact Node Numbers", C::ModelTool(Op::CompactNodes)),
-                            done("Compact Element Numbers", C::ModelTool(Op::CompactElements)),
+                            done("Renumbering Node", C::ModelTool(Op::RenumberNodes)).note("by coordinate order X/Y/Z, start number; every registered node-id reference follows (X3a registry: springs/links/dynamic loads/groups/design params/…)"),
+                            done("Renumbering Element", C::ModelTool(Op::RenumberElements)).note("by mid-point coordinate order; every registered element-id reference follows (X3a registry)"),
+                            done("Compact Node Numbers", C::ModelTool(Op::CompactNodes)).note("every registered node-id reference follows (X3a registry)"),
+                            done("Compact Element Numbers", C::ModelTool(Op::CompactElements)).note("every registered element-id reference follows (X3a registry)"),
                         ],
                     ),
                     panel(

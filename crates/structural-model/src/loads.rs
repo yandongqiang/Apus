@@ -698,6 +698,8 @@ impl LoadsData {
         }
     }
 
+    /// Drop every reference to node `n` (X3a registry: the loads-side
+    /// classes of `edit_model::id_refs::NODE_ID_REF_CLASSES`).
     pub fn remove_node(&mut self, n: u32) {
         self.storey.remove_node(n);
         self.settlements.retain(|s| s.node != n);
@@ -705,6 +707,7 @@ impl LoadsData {
         for b in &mut self.body_forces {
             b.nodes.retain(|x| *x != n);
         }
+        self.body_forces.retain(|b| !b.nodes.is_empty());
         self.masses.retain(|s| s.node != n);
         for line in &mut self.bridge.girder_lines {
             line.retain(|x| *x != n);
@@ -720,14 +723,47 @@ impl LoadsData {
         self.dynamic.remove_node(n);
         self.precamber.rows.retain(|r| r.node != n);
         self.precamber.applied.retain(|(x, _)| *x != n);
+        // X3a: classes the delete cascade used to strand.
+        for g in &mut self.stage.boundary_groups {
+            g.ids.retain(|x| *x != n);
+        }
+        self.stage
+            .cable_install
+            .adjust_loads
+            .retain(|a| a.node != n);
+        self.nonlinear
+            .gaps
+            .retain(|g| g.node_i != n && g.node_j != n);
+        self.building.punching.retain(|p| p.node != n);
+        self.bridge_design.bearings.retain(|p| p.node != n);
+        // Sentinel settings fall back to "highest node" / auto.
+        if self.analysis_round.th.out_node == n {
+            self.analysis_round.th.out_node = 0;
+        }
+        if self.analysis_round.harmonic.out_node == n {
+            self.analysis_round.harmonic.out_node = 0;
+        }
+        if self.analysis_round.pushover.control_node == n {
+            self.analysis_round.pushover.control_node = 0;
+        }
+        if self.nonlinear.control_node == n {
+            self.nonlinear.control_node = 0;
+        }
     }
 
-    /// Drop plate-temperature loads of deleted plates (L2; called
-    /// from the plate-deletion upkeep).
+    /// Drop every reference to deleted plates (plate temperatures,
+    /// plane loads, building plate/wall design params; surface
+    /// springs live in `BoundaryData::remove_plates`).
     pub fn remove_plates(&mut self, gone: &[u32]) {
-        if !gone.is_empty() {
-            self.plate_temps.retain(|l| !gone.contains(&l.plate));
+        if gone.is_empty() {
+            return;
         }
+        self.plate_temps.retain(|l| !gone.contains(&l.plate));
+        for &p in gone {
+            self.storey.remove_plate(p);
+        }
+        self.building.plates.retain(|p| !gone.contains(&p.plate));
+        self.building.walls.retain(|p| !gone.contains(&p.plate));
     }
 
     /// Drop combination terms whose RS / moving case no longer exists.
@@ -743,6 +779,9 @@ impl LoadsData {
         }
     }
 
+    /// Drop every reference to member `m` (X3a registry: the
+    /// loads-side classes of
+    /// `edit_model::id_refs::MEMBER_ID_REF_CLASSES`).
     pub fn remove_member(&mut self, m: u32) {
         self.storey.remove_member(m);
         self.cable.remove_member(m);
@@ -760,6 +799,32 @@ impl LoadsData {
         self.gradients.retain(|l| l.member != m);
         self.section_temps.retain(|l| l.member != m);
         self.moment_loads.retain(|l| l.member != m);
+        // X3a: classes the delete cascade used to strand (a dangling
+        // design parameter would silently re-attach if the id were
+        // ever reused by renumbering).
+        for g in &mut self.stage.structure_groups {
+            g.ids.retain(|x| *x != m);
+        }
+        for p in &mut self.stage.tendons.profiles {
+            p.members.retain(|x| *x != m);
+        }
+        self.stage.cable_install.cables.retain(|c| c.member != m);
+        self.psc.members.retain(|x| *x != m);
+        self.psc.design_sections.retain(|(x, _)| *x != m);
+        self.psc.shear_extra.retain(|(x, _)| *x != m);
+        self.steel.members.retain(|p| p.member != m);
+        self.concrete.members.retain(|p| p.member != m);
+        self.steel_intl.members.retain(|p| p.member != m);
+        self.timber.members.retain(|p| p.member != m);
+        self.connections.connections.retain(|p| p.member != m);
+        self.seismic.members.retain(|p| p.member != m);
+        self.composite.members.retain(|p| p.member != m);
+        self.building.src_members.retain(|p| p.member != m);
+        self.bridge_design.fatigue.retain(|p| p.member != m);
+        self.bridge_design.stiffeners.retain(|p| p.member != m);
+        self.bridge_design.cracks.retain(|p| p.member != m);
+        self.nonlinear.assignments.retain(|a| a.member_id != m);
+        self.nonlinear.fibre.member_ids.retain(|x| *x != m);
     }
 
     /// Validate values and references.  `combos` are the combination ids

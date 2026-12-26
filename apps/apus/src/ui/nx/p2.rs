@@ -1231,6 +1231,20 @@ impl ViewportApp {
                 self.commit_edit(out.model, out.label);
                 if out.renumbered {
                     self.selected.clear();
+                    // X3a: view-only id sets (hidden / stage-styled)
+                    // name entities by id; after renumbering they
+                    // would silently point at different entities, in
+                    // every viewport snapshot, not just the active one.
+                    let clear = |d: &mut apus::ResultDisplayState| {
+                        d.hidden_nodes.clear();
+                        d.hidden_members.clear();
+                        d.stage_styled.clear();
+                        d.stage_hidden.clear();
+                    };
+                    clear(&mut self.display);
+                    for v in &mut self.views {
+                        clear(&mut v.display);
+                    }
                 } else if !out.select.is_empty() {
                     self.selected.clear();
                     self.selected.extend_states(out.select);

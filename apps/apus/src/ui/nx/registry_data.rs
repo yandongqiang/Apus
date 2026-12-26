@@ -43,7 +43,7 @@ pub const FILE_MENU: NxTab = tab(
                         "Frame Section for Plate",
                         "IFC File",
                     ]),
-                    todo("Merge data file", 9),
+                    part("Merge data file", C::Io(Io::MergeDataFile), 9, "X3b: independent entry merging an Apus project (.saproject) or Civil MGT/MCT/JSON file into the current model (renumbered append, load cases renamed on clash); dry-run preview lists added counts and every uncarried block (stages/tendons, design settings, tapered groups, solids counted, never silent), confirmation tick, one undo step; partial: merge subset as Import merge, no coincident-node stitching of the two models"),
                     todo("Print", 9),
                     todo("Print Preview", 9),
                     todo("Print Setup", 9),
@@ -391,8 +391,8 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Edit",
                         &[
-                            done("Linear Array", C::ModelTool(Op::LinearArray)).note("extra (not a Civil NX command); MODELING M2: copy the mixed selection (nodes / elements / plates / solids) at equal spacing, Ctrl+D, ghost preview + dry-run counts, property / boundary / load carry-over options, coincident-node reuse tolerance"),
-                            done("Polar Array", C::ModelTool(Op::PolarArray)).note("extra (not a Civil NX command); MODELING M2: rotate-copy the mixed selection about an axis, step or total angle, ghost preview, carry-over options as Linear Array"),
+                            done("Linear Array", C::ModelTool(Op::LinearArray)).note("extra (not a Civil NX command); MODELING M2: copy the mixed selection (nodes / elements / plates / solids) at equal spacing, Ctrl+D, ghost preview + dry-run counts, property / boundary / load carry-over options (X3b: supports, springs, links, dynamic loads, masses, settlements, groups, design parameters carry per the id-reference registry; links need both ends, tendon profiles/lanes/storey assignment warn instead of silently dropping), coincident-node reuse tolerance"),
+                            done("Polar Array", C::ModelTool(Op::PolarArray)).note("extra (not a Civil NX command); MODELING M2: rotate-copy the mixed selection about an axis, step or total angle, ghost preview, carry-over options as Linear Array (X3b full carry with per-class warnings)"),
                             part("Mirror Selection", C::ModelTool(Op::MirrorSelection), 9, "extra (not a Civil NX command); MODELING M2: mirror the mixed selection in an XY / XZ / YZ plane + offset, keep or delete original, Shift+M, plate winding / solid connectivity corrected, member local qz sign flipped; oblique-plane support pattern and global pressure direction partial"),
                             done("Transform Selection", C::ModelTool(Op::TransformSelection)).note("extra (not a Civil NX command); MODELING M2: move / rotate / scale the whole mixed selection in one undo step, optionally as copies"),
                             done("Split Element at Ratio", C::ModelTool(Op::SplitElementAt)).note("extra (not a Civil NX command); MODELING M2: split at a length ratio or a distance from node i, loads and releases carried over"),

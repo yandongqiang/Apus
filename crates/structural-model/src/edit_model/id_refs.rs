@@ -12,9 +12,9 @@
 //! The registry fixes the root cause:
 //!
 //! * [`NODE_ID_REF_CLASSES`] / [`MEMBER_ID_REF_CLASSES`] name every
-//!   class, its merge policy, and its copy-carry status (the copy
-//!   column only *anticipates* X3b, which owns pitfall 4; nothing in
-//!   X3a changes copy behaviour).
+//!   class, its merge policy, and its copy-carry disposition (X3b:
+//!   carried / carried-if-complete / warned-not-carried, implemented
+//!   in `super::copy_carry`).
 //! * [`EditModel::for_each_node_ref`] /
 //!   [`EditModel::for_each_member_ref`] visit every id slot, tagged
 //!   with its registry name.  Renumbering is then just "apply the map
@@ -34,9 +34,9 @@
 //! **Adding a data class that stores node/member ids:** add a row to
 //! the table, a slot line to the visitor, the merge policy to
 //! [`EditModel::merge_node_references`] if it needs more than plain
-//! re-pointing, the drop to the owning container's `remove_*`, and an
-//! entry to the exhaustive test model.  The test fails until all of
-//! these agree.
+//! re-pointing, the drop to the owning container's `remove_*`, the
+//! copy disposition to `super::copy_carry`, and an entry to the
+//! exhaustive test model.  The tests fail until all of these agree.
 //!
 //! Deliberately *not* node/member references (audited, X3a): load
 //! case / combination ids (`combos`, `load_groups.cases`, ULF
@@ -95,15 +95,25 @@ pub enum MergePolicy {
     SentinelRepoint,
 }
 
-/// Copy-carry status, recorded so X3b (pitfall 4: array/mirror/
-/// transform copies) starts from the full list instead of re-auditing.
-/// X3a does not change copy behaviour.
+/// Copy-carry disposition (X3b, pitfall 4: array/mirror/transform
+/// copies), implemented in `super::copy_carry`.  Carry is gated by
+/// the copy options (boundary / loads / properties); an option that
+/// is off carries nothing of its classes and warns about nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyPolicy {
-    /// Already carried by copy-with-attributes today.
+    /// Cloned onto the copy (fresh ids, references remapped) or, for
+    /// membership lists, the copy joins the same list.
     Carried,
-    /// Not carried today; X3b decides carry vs. warn.
-    PendingX3b,
+    /// Pairwise / multi-node classes (links, rigid links, linear
+    /// constraints, gaps): cloned only when every referenced node
+    /// is part of the same copy, otherwise not carried with an
+    /// explicit warning.
+    CarriedIfComplete,
+    /// Paths / elevation-derived assignments (tapered groups,
+    /// tendon profiles, traffic lanes, storey assignments): joining
+    /// or cloning would be semantically wrong, so the copy skips
+    /// them with an explicit warning.
+    WarnedNotCarried,
     /// Connectivity / analysis settings / derived data: copying an
     /// entity must not duplicate these.
     NotApplicable,
@@ -137,7 +147,7 @@ const fn member_class(name: &'static str, merge: MergePolicy, copy: CopyPolicy) 
     }
 }
 
-use CopyPolicy::{Carried, NotApplicable, PendingX3b};
+use CopyPolicy::{Carried, CarriedIfComplete, NotApplicable, WarnedNotCarried};
 use MergePolicy::{
     CollapseDrop, DropInvalid, DropSelfLink, Repoint, RepointDedupList, SentinelRepoint, Sum,
     SurvivorWins,
@@ -150,39 +160,39 @@ pub const NODE_ID_REF_CLASSES: &[IdRefClass] = &[
     node_class("solids.nodes", CollapseDrop, NotApplicable),
     node_class("supports", SurvivorWins, Carried),
     node_class("nodal_loads", Sum, Carried),
-    node_class("boundary.point_springs.node", Sum, PendingX3b),
-    node_class("boundary.general_springs.node", Sum, PendingX3b),
+    node_class("boundary.point_springs.node", Sum, Carried),
+    node_class("boundary.general_springs.node", Sum, Carried),
     node_class(
         "boundary.elastic_links.node_i/node_j",
         DropSelfLink,
-        PendingX3b,
+        CarriedIfComplete,
     ),
     node_class(
         "boundary.rigid_links.master/slaves",
         RepointDedupList,
-        PendingX3b,
+        CarriedIfComplete,
     ),
-    node_class("boundary.node_axes.node", SurvivorWins, PendingX3b),
+    node_class("boundary.node_axes.node", SurvivorWins, Carried),
     node_class(
         "boundary.seismic_devices.node_i/node_j",
         DropSelfLink,
-        PendingX3b,
+        CarriedIfComplete,
     ),
     node_class(
         "boundary.general_links.node_i/node_j",
         DropSelfLink,
-        PendingX3b,
+        CarriedIfComplete,
     ),
     node_class(
         "boundary.linear_constraints.slave_node/terms.node",
         DropInvalid,
-        PendingX3b,
+        CarriedIfComplete,
     ),
     node_class("loads.nodal_temps.node", SurvivorWins, Carried),
-    node_class("loads.body_forces.nodes", RepointDedupList, PendingX3b),
-    node_class("loads.settlements.node", SurvivorWins, PendingX3b),
-    node_class("loads.masses.node", Sum, PendingX3b),
-    node_class("loads.dynamic.loads.node", Repoint, PendingX3b),
+    node_class("loads.body_forces.nodes", RepointDedupList, Carried),
+    node_class("loads.settlements.node", SurvivorWins, Carried),
+    node_class("loads.masses.node", Sum, Carried),
+    node_class("loads.dynamic.loads.node", Repoint, Carried),
     // BaseShear result functions store node 0 as a sentinel; the
     // visitor skips them entirely.
     node_class(
@@ -190,21 +200,17 @@ pub const NODE_ID_REF_CLASSES: &[IdRefClass] = &[
         Repoint,
         NotApplicable,
     ),
-    node_class(
-        "loads.stage.boundary_groups.ids",
-        RepointDedupList,
-        PendingX3b,
-    ),
+    node_class("loads.stage.boundary_groups.ids", RepointDedupList, Carried),
     node_class(
         "loads.stage.cable_install.adjust_loads.node",
         Repoint,
-        PendingX3b,
+        Carried,
     ),
-    node_class("loads.storey.node_storey", SurvivorWins, PendingX3b),
+    node_class("loads.storey.node_storey", SurvivorWins, WarnedNotCarried),
     node_class(
         "loads.storey.settlement_groups.nodes",
         RepointDedupList,
-        PendingX3b,
+        Carried,
     ),
     node_class("loads.bridge.girder_lines", RepointDedupList, NotApplicable),
     node_class("loads.precamber.rows.node", SurvivorWins, NotApplicable),
@@ -237,14 +243,10 @@ pub const NODE_ID_REF_CLASSES: &[IdRefClass] = &[
     node_class(
         "loads.nonlinear.gaps.node_i/node_j",
         DropSelfLink,
-        PendingX3b,
+        CarriedIfComplete,
     ),
-    node_class("loads.building.punching.node", SurvivorWins, PendingX3b),
-    node_class(
-        "loads.bridge_design.bearings.node",
-        SurvivorWins,
-        PendingX3b,
-    ),
+    node_class("loads.building.punching.node", SurvivorWins, Carried),
+    node_class("loads.bridge_design.bearings.node", SurvivorWins, Carried),
 ];
 
 /// Every persisted class holding a **member** (element) id.  The merge
@@ -255,86 +257,74 @@ pub const NODE_ID_REF_CLASSES: &[IdRefClass] = &[
 pub const MEMBER_ID_REF_CLASSES: &[IdRefClass] = &[
     member_class("member_uniform_loads", Repoint, Carried),
     member_class("member_point_loads", Repoint, Carried),
-    member_class("boundary.end_offsets.member", SurvivorWins, PendingX3b),
-    member_class(
-        "boundary.soil_springs.members",
-        RepointDedupList,
-        PendingX3b,
-    ),
-    member_class("loads.trapezoids.member", Repoint, PendingX3b),
-    member_class("loads.element_temps.member", Repoint, PendingX3b),
-    member_class("loads.gradients.member", Repoint, PendingX3b),
-    member_class("loads.section_temps.member", Repoint, PendingX3b),
-    member_class("loads.moment_loads.member", Repoint, PendingX3b),
-    member_class("tapered_groups.members", RepointDedupList, PendingX3b),
+    member_class("boundary.end_offsets.member", SurvivorWins, Carried),
+    member_class("boundary.soil_springs.members", RepointDedupList, Carried),
+    member_class("loads.trapezoids.member", Repoint, Carried),
+    member_class("loads.element_temps.member", Repoint, Carried),
+    member_class("loads.gradients.member", Repoint, Carried),
+    member_class("loads.section_temps.member", Repoint, Carried),
+    member_class("loads.moment_loads.member", Repoint, Carried),
+    member_class("tapered_groups.members", RepointDedupList, WarnedNotCarried),
     member_class(
         "loads.stage.structure_groups.ids",
         RepointDedupList,
-        PendingX3b,
+        Carried,
     ),
     member_class(
         "loads.stage.tendons.profiles.members",
         RepointDedupList,
-        PendingX3b,
+        WarnedNotCarried,
     ),
     member_class(
         "loads.stage.cable_install.cables.member",
         SurvivorWins,
-        PendingX3b,
+        Carried,
     ),
-    member_class("loads.cable.elements.member", SurvivorWins, PendingX3b),
-    member_class("loads.cable.pretensions.member", Repoint, PendingX3b),
-    member_class("loads.moving.lanes.members", RepointDedupList, PendingX3b),
+    member_class("loads.cable.elements.member", SurvivorWins, Carried),
+    member_class("loads.cable.pretensions.member", Repoint, Carried),
+    member_class(
+        "loads.moving.lanes.members",
+        RepointDedupList,
+        WarnedNotCarried,
+    ),
     member_class(
         "loads.moving.concurrent_groups(kind=1).governing_id/entity_ids",
         RepointDedupList,
         NotApplicable,
     ),
-    member_class("loads.storey.member_storey", SurvivorWins, PendingX3b),
+    member_class("loads.storey.member_storey", SurvivorWins, WarnedNotCarried),
     member_class(
         "loads.storey.temp_groups.members",
         RepointDedupList,
-        PendingX3b,
+        Carried,
     ),
-    member_class("loads.psc.members", RepointDedupList, PendingX3b),
-    member_class("loads.psc.design_sections", SurvivorWins, PendingX3b),
-    member_class("loads.psc.shear_extra", RepointDedupList, PendingX3b),
-    member_class("loads.steel.members.member", SurvivorWins, PendingX3b),
-    member_class("loads.concrete.members.member", SurvivorWins, PendingX3b),
-    member_class("loads.steel_intl.members.member", SurvivorWins, PendingX3b),
-    member_class("loads.timber.members.member", SurvivorWins, PendingX3b),
-    member_class("loads.connections.connections.member", Repoint, PendingX3b),
-    member_class("loads.seismic.members.member", SurvivorWins, PendingX3b),
-    member_class("loads.composite.members.member", SurvivorWins, PendingX3b),
-    member_class(
-        "loads.building.src_members.member",
-        SurvivorWins,
-        PendingX3b,
-    ),
-    member_class(
-        "loads.bridge_design.fatigue.member",
-        SurvivorWins,
-        PendingX3b,
-    ),
+    member_class("loads.psc.members", RepointDedupList, Carried),
+    member_class("loads.psc.design_sections", SurvivorWins, Carried),
+    member_class("loads.psc.shear_extra", RepointDedupList, Carried),
+    member_class("loads.steel.members.member", SurvivorWins, Carried),
+    member_class("loads.concrete.members.member", SurvivorWins, Carried),
+    member_class("loads.steel_intl.members.member", SurvivorWins, Carried),
+    member_class("loads.timber.members.member", SurvivorWins, Carried),
+    member_class("loads.connections.connections.member", Repoint, Carried),
+    member_class("loads.seismic.members.member", SurvivorWins, Carried),
+    member_class("loads.composite.members.member", SurvivorWins, Carried),
+    member_class("loads.building.src_members.member", SurvivorWins, Carried),
+    member_class("loads.bridge_design.fatigue.member", SurvivorWins, Carried),
     member_class(
         "loads.bridge_design.stiffeners.member",
         SurvivorWins,
-        PendingX3b,
+        Carried,
     ),
-    member_class(
-        "loads.bridge_design.cracks.member",
-        SurvivorWins,
-        PendingX3b,
-    ),
+    member_class("loads.bridge_design.cracks.member", SurvivorWins, Carried),
     member_class(
         "loads.nonlinear.assignments.member_id",
         SurvivorWins,
-        PendingX3b,
+        Carried,
     ),
     member_class(
         "loads.nonlinear.fibre.member_ids",
         RepointDedupList,
-        PendingX3b,
+        Carried,
     ),
 ];
 

@@ -845,3 +845,250 @@ fn divide_member_expands_references_to_pieces() {
         .unwrap();
     assert_eq!(last.j, [0.2, 0.0, 0.0]);
 }
+
+// ── X3b: copy carry-over ────────────────────────────────────────────
+
+use super::super::ops::{CopyMode, CopyOptions, EditSelection, TransformMode, TransformSpec};
+use super::CopyPolicy;
+
+/// Copy the whole full model by +100 in x through the M2 path and
+/// return (model, node copy of N, node copy of N2, member copy of M,
+/// warnings).  Copies are located by coordinates, not by outcome
+/// order.
+fn copy_full_model(opts: CopyOptions) -> (EditModel, u32, u32, u32, Vec<String>) {
+    let mut m = full_model();
+    let sel = EditSelection {
+        nodes: m.nodes().iter().map(|n| n.id).collect(),
+        members: m.members().iter().map(|x| x.id).collect(),
+        plates: Vec::new(),
+        solids: Vec::new(),
+    };
+    let src: Vec<(u32, f64, f64, f64)> =
+        m.nodes().iter().map(|n| (n.id.0, n.x, n.y, n.z)).collect();
+    let out = m
+        .transform_selection(
+            &sel,
+            &TransformSpec::Translate {
+                delta: [100.0, 0.0, 0.0],
+            },
+            TransformMode::Copy { times: 1 },
+            opts,
+        )
+        .unwrap();
+    let copy_of = |id: u32| {
+        let (_, x, y, z) = src.iter().find(|(i, ..)| *i == id).unwrap();
+        m.nodes()
+            .iter()
+            .find(|n| (n.x - (x + 100.0)).abs() < 1e-9 && n.y == *y && n.z == *z)
+            .unwrap()
+            .id
+            .0
+    };
+    let (cn, cn2) = (copy_of(N), copy_of(N2));
+    let proto = m.members().iter().find(|x| x.id.0 == M).unwrap().clone();
+    let (ci, cj) = (copy_of(proto.node_i.0), copy_of(proto.node_j.0));
+    let cm = m
+        .members()
+        .iter()
+        .find(|x| x.id.0 != M && x.node_i.0 == ci && x.node_j.0 == cj)
+        .unwrap()
+        .id
+        .0;
+    (m, cn, cn2, cm, out.warnings)
+}
+
+#[test]
+fn copy_carries_every_registered_class_or_warns() {
+    let (mut m, cn, cn2, cm, warnings) = copy_full_model(CopyOptions::default());
+    // Every Carried / CarriedIfComplete class now also names the
+    // copy; every WarnedNotCarried class does not, and warned.
+    let node_after = node_slots(&mut m);
+    for class in NODE_ID_REF_CLASSES {
+        let slots = node_after.get(class.name).cloned().unwrap_or_default();
+        match class.copy {
+            CopyPolicy::Carried | CopyPolicy::CarriedIfComplete => {
+                // Classes hanging on N or N2 in the full model.
+                if slots.contains(&N) || slots.contains(&N2) {
+                    assert!(
+                        slots.contains(&cn) || slots.contains(&cn2),
+                        "node class {} did not carry onto the copy: {slots:?}",
+                        class.name
+                    );
+                }
+            }
+            CopyPolicy::WarnedNotCarried => {
+                assert!(
+                    !slots.contains(&cn) && !slots.contains(&cn2),
+                    "warned class {} must not carry: {slots:?}",
+                    class.name
+                );
+            }
+            CopyPolicy::NotApplicable => {}
+        }
+    }
+    let member_after = member_slots(&mut m);
+    for class in MEMBER_ID_REF_CLASSES {
+        let slots = member_after.get(class.name).cloned().unwrap_or_default();
+        match class.copy {
+            CopyPolicy::Carried | CopyPolicy::CarriedIfComplete => {
+                if slots.contains(&M) {
+                    assert!(
+                        slots.contains(&cm),
+                        "member class {} did not carry onto the copy: {slots:?}",
+                        class.name
+                    );
+                }
+            }
+            CopyPolicy::WarnedNotCarried => {
+                assert!(
+                    !slots.contains(&cm),
+                    "warned class {} must not carry: {slots:?}",
+                    class.name
+                );
+            }
+            CopyPolicy::NotApplicable => {}
+        }
+    }
+    // The four warned classes each produced a warning, and nothing
+    // else warned on a plain translation.
+    assert_eq!(warnings.len(), 4, "{warnings:?}");
+    // Fresh ids / shared references: dynamic load is a new record
+    // sharing the time function; general link shares its property.
+    let dyn_loads = &m.loads.dynamic.loads;
+    assert_eq!(dyn_loads.len(), 2);
+    let copied = dyn_loads.iter().find(|d| d.node == cn).unwrap();
+    assert_ne!(copied.id, 1);
+    assert_eq!(copied.function, 1);
+    let links = &m.boundary.general_links;
+    assert_eq!(links.len(), 2);
+    let copied = links.iter().find(|l| l.node_i == cn).unwrap();
+    assert_ne!(copied.id, 1);
+    assert_eq!(copied.property_id, 1);
+    assert_eq!(copied.node_j, cn2);
+    // Soil definition cloned for the copied pile member.
+    assert_eq!(m.boundary.soil_springs.len(), 2);
+    assert!(
+        m.boundary
+            .soil_springs
+            .iter()
+            .any(|d| d.members == vec![cm])
+    );
+}
+
+#[test]
+fn copy_partial_selection_warns_for_incomplete_links() {
+    // Copy only member M (nodes 1–2): the elastic/general/seismic
+    // links and the gap span N–N2, so only one end is copied.
+    let mut m = full_model();
+    let sel = EditSelection {
+        nodes: Vec::new(),
+        members: vec![MemberId(M)],
+        plates: Vec::new(),
+        solids: Vec::new(),
+    };
+    let out = m
+        .transform_selection(
+            &sel,
+            &TransformSpec::Translate {
+                delta: [100.0, 0.0, 0.0],
+            },
+            TransformMode::Copy { times: 1 },
+            CopyOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(m.boundary.elastic_links.len(), 1, "link must not carry");
+    assert_eq!(m.boundary.general_links.len(), 1);
+    assert_eq!(m.boundary.seismic_devices.len(), 1);
+    assert_eq!(m.loads.nonlinear.gaps.len(), 1);
+    assert_eq!(m.boundary.rigid_links.len(), 1);
+    assert_eq!(m.boundary.linear_constraints.len(), 1);
+    // …but the dynamic load / mass / settlement on copied node N did.
+    assert_eq!(m.loads.dynamic.loads.len(), 2);
+    assert_eq!(m.loads.masses.len(), 2);
+    assert_eq!(m.loads.settlements.len(), 2);
+    // One warning per incomplete class (plus the warned classes).
+    assert!(
+        out.warnings.len() >= 6,
+        "expected per-class warnings: {:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn copy_options_off_carry_nothing_and_warn_nothing() {
+    let opts = CopyOptions {
+        properties: false,
+        boundary: false,
+        loads: false,
+        ..Default::default()
+    };
+    let (m, cn, _cn2, cm, warnings) = copy_full_model(opts);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(m.loads.dynamic.loads.len(), 1);
+    assert_eq!(m.loads.masses.len(), 1);
+    assert_eq!(m.boundary.point_springs.len(), 1);
+    assert!(m.loads.steel.members.iter().all(|p| p.member != cm));
+    assert!(m.supports().iter().all(|(n, _)| n.0 != cn));
+}
+
+#[test]
+fn classic_copy_with_attributes_carries_and_warns() {
+    let mut m = full_model();
+    let created = m
+        .translate_members(
+            &[MemberId(M)],
+            [100.0, 0.0, 0.0],
+            CopyMode::CopyWithAttributes { times: 1 },
+        )
+        .unwrap();
+    assert_eq!(created.len(), 1);
+    // Dynamic load, mass, settlement, spring, trapezoid, design
+    // parameter all followed (none did before X3b except loads).
+    assert_eq!(m.loads.dynamic.loads.len(), 2);
+    assert_eq!(m.loads.masses.len(), 2);
+    assert_eq!(m.loads.settlements.len(), 2);
+    assert_eq!(m.boundary.point_springs.len(), 2);
+    assert_eq!(m.loads.trapezoids.len(), 2);
+    assert_eq!(m.loads.steel.members.len(), 2);
+    let warnings = m.take_copy_warnings();
+    assert!(!warnings.is_empty(), "incomplete links must warn");
+    assert!(m.take_copy_warnings().is_empty(), "warnings drain once");
+    // Without attributes nothing carries and nothing warns.
+    let mut m = full_model();
+    m.translate_members(
+        &[MemberId(M)],
+        [100.0, 0.0, 0.0],
+        CopyMode::Copy { times: 1 },
+    )
+    .unwrap();
+    assert_eq!(m.loads.dynamic.loads.len(), 1);
+    assert!(m.take_copy_warnings().is_empty());
+}
+
+#[test]
+fn mirror_copy_flips_local_load_signs_and_carries() {
+    let mut m = full_model();
+    let sel = EditSelection {
+        nodes: Vec::new(),
+        members: vec![MemberId(M)],
+        plates: Vec::new(),
+        solids: Vec::new(),
+    };
+    m.transform_selection(
+        &sel,
+        &TransformSpec::Mirror {
+            point: [100.0, 0.0, 0.0],
+            normal: [1.0, 0.0, 0.0],
+        },
+        TransformMode::Copy { times: 1 },
+        CopyOptions::default(),
+    )
+    .unwrap();
+    // Trapezoid (local z) and gradient dt_z flip under reflection.
+    assert_eq!(m.loads.trapezoids.len(), 2);
+    let q: Vec<f64> = m.loads.trapezoids.iter().map(|t| t.q1).collect();
+    assert!(q.contains(&-10.0) && q.contains(&10.0), "{q:?}");
+    let dtz: Vec<f64> = m.loads.gradients.iter().map(|g| g.dt_z).collect();
+    assert!(dtz.contains(&2.0) && dtz.contains(&-2.0), "{dtz:?}");
+    assert_eq!(m.loads.dynamic.loads.len(), 2);
+}

@@ -15,9 +15,17 @@
 //! sections (`*APUS-*`, X1a) because the real dialect's boundary
 //! sections are uncalibrated, and the rest stays **partial** (see
 //! `structural_model::mgt`).  The IFC output is partial — not yet
-//! checked by an external IFC validator.  MXT, Merge data file,
-//! Print, Import Analysis Result, Dynamic Report and Convert Meta
-//! Files stay placeholders.
+//! checked by an external IFC validator.  MXT, Print, Import
+//! Analysis Result, Dynamic Report and Convert Meta Files stay
+//! placeholders.
+//!
+//! X3b: **Merge data file** is an independent entry (File menu +
+//! command palette): an Apus project (`.saproject`) or Civil
+//! MGT/MCT/JSON file is parsed, dry-run merged on a clone, and the
+//! preview (added counts + every uncarried-block warning) must be
+//! reviewed and confirmed before the merge commits as one undo
+//! step.  Partial: merge semantics are `merge_models` (renumbered
+//! append; uncarried blocks counted, never silent).
 //!
 //! MODELING M4b (2026-12-20): **table batch import** (CSV/TSV paste
 //! or file; nodes / elements / sections / materials / nodal-loads
@@ -81,6 +89,8 @@ pub enum IoTool {
     /// IFC import, bounded subset (M4b; Ribbon + palette only).
     ImportIfc,
     ExportIfc,
+    /// Merge another data file into the current model (X3b).
+    MergeDataFile,
     ResultsCsv,
     DesignTables,
     ExcelReport,
@@ -89,7 +99,7 @@ pub enum IoTool {
 
 impl IoTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [IoTool; 12] = [
+    pub const ALL: [IoTool; 13] = [
         IoTool::ImportMgt,
         IoTool::ExportMgt,
         IoTool::ImportDxf,
@@ -102,6 +112,7 @@ impl IoTool {
         IoTool::DesignTables,
         IoTool::ExcelReport,
         IoTool::MctShell,
+        IoTool::MergeDataFile,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -118,6 +129,7 @@ impl IoTool {
             IoTool::DesignTables => "Design Result Tables",
             IoTool::ExcelReport => "Print Result / Excel Report (CSV)",
             IoTool::MctShell => "MCT Command Shell",
+            IoTool::MergeDataFile => "Merge data file",
         }
     }
 
@@ -131,6 +143,7 @@ impl IoTool {
             IoTool::DesignTables => "design_results.csv",
             IoTool::ExcelReport => "excel_report.csv",
             IoTool::MctShell => "commands.mct",
+            IoTool::MergeDataFile => "model.mgt",
         }
     }
 
@@ -142,13 +155,18 @@ impl IoTool {
             IoTool::ImportIfc | IoTool::ExportIfc => "ifc",
             IoTool::ResultsCsv | IoTool::DesignTables | IoTool::ExcelReport => "csv",
             IoTool::MctShell => "mct",
+            IoTool::MergeDataFile => "mgt",
         }
     }
 
     fn is_import(self) -> bool {
         matches!(
             self,
-            IoTool::ImportMgt | IoTool::ImportDxf | IoTool::ImportTable | IoTool::ImportIfc
+            IoTool::ImportMgt
+                | IoTool::ImportDxf
+                | IoTool::ImportTable
+                | IoTool::ImportIfc
+                | IoTool::MergeDataFile
         )
     }
 
@@ -161,6 +179,16 @@ impl IoTool {
             IoTool::ImportMgt | IoTool::ImportDxf | IoTool::ImportIfc
         )
     }
+}
+
+/// X3b dry-run merge preview: the merged model as it will be
+/// committed, plus what the merge adds and what it cannot carry.
+#[derive(Debug, Clone)]
+pub struct MergePreview {
+    pub path: String,
+    pub summary: String,
+    pub warnings: Vec<String>,
+    pub model: apus::edit_model::EditModel,
 }
 
 #[derive(Debug, Clone)]
@@ -236,6 +264,10 @@ pub struct IoDraft {
     pub ifc_extra_scale: f64,
     pub ifc_preview: Option<IfcPreview>,
     pub ifc_preview_path: String,
+    /// X3b Merge data file: dry-run preview (merged model + counts
+    /// + uncarried warnings) for `merge_preview.path`; applying
+    /// commits exactly this model.
+    pub merge_preview: Option<MergePreview>,
     pub error: Option<String>,
     pub message: Option<String>,
 }
@@ -293,6 +325,7 @@ impl IoDraft {
             ifc_extra_scale: ifc_prefs.extra_scale,
             ifc_preview: None,
             ifc_preview_path: String::new(),
+            merge_preview: None,
             error: None,
             message: None,
         }
@@ -553,10 +586,12 @@ fn commit_import(
         trs(d.tool.label()),
         if d.merge { tr("merge") } else { tr("replace") }
     );
+    let mut merge_warnings: Vec<String> = Vec::new();
     let committed = if d.merge {
         match app.project.model.clone() {
             Some(mut current) => {
-                merge_models(&mut current, &imported);
+                // X3b: uncarried-block warnings reach the user.
+                merge_warnings = merge_models(&mut current, &imported).warnings;
                 app.commit_edit(current, label)
             }
             None => app.commit_edit(imported, label),
@@ -573,10 +608,83 @@ fn commit_import(
             "已导入：{}",
             summary
         )));
-        for w in warnings {
+        for w in warnings.iter().chain(merge_warnings.iter()) {
             app.messages.push(AppMessage::warning(w.clone()));
         }
         app.rebuild_scene();
+    }
+}
+
+/// Parse a merge source file: Apus project (`.saproject`), Civil
+/// JSON, or MGT/MCT text (GBK tolerated by the importer).
+fn parse_merge_source(
+    path: &str,
+    bytes: &[u8],
+) -> Result<(apus::edit_model::EditModel, Vec<String>), String> {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".saproject") {
+        let text = String::from_utf8_lossy(bytes);
+        let model = apus::persistence::deserialize_project(&text).map_err(|e| e.to_string())?;
+        return Ok((model, Vec::new()));
+    }
+    let is_json =
+        lower.ends_with(".json") || bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
+    if is_json {
+        import_civil_json_bytes(bytes).map(|(m, r)| (m, r.warnings))
+    } else {
+        import_mgt_bytes(bytes).map(|(m, r)| (m, r.warnings))
+    }
+}
+
+/// X3b: compute the Merge data file preview — parse the file and
+/// dry-run `merge_models` on a clone of the current model.  Nothing
+/// is committed; the preview model is what Apply will commit.
+fn compute_merge_preview(app: &ViewportApp, d: &mut IoDraft) {
+    let Some(current) = app.project.model.clone() else {
+        d.error = Some(tr("No model loaded").into());
+        return;
+    };
+    let bytes = match std::fs::read(&d.path) {
+        Ok(b) => b,
+        Err(e) => {
+            d.error = Some(trf!("read failed: {e}", "读取失败：{e}"));
+            return;
+        }
+    };
+    match parse_merge_source(&d.path, &bytes) {
+        Ok((imported, mut warnings)) => {
+            let mut merged = current;
+            let report = merge_models(&mut merged, &imported);
+            warnings.extend(report.warnings);
+            let summary = trf!(
+                "Merge adds {} node(s), {} element(s), {} plate(s), {} material(s), {} section(s), {} load case(s), {} combination(s); result: {} node(s), {} element(s); {} warning(s)",
+                "合并将新增 {} 节点、{} 单元、{} 板、{} 材料、{} 截面、{} 荷载工况、{} 组合；合并后 {} 节点、{} 单元；{} 条警告",
+                report.nodes,
+                report.members,
+                report.plates,
+                report.materials,
+                report.sections,
+                report.load_cases,
+                report.combinations,
+                merged.n_nodes(),
+                merged.n_members(),
+                warnings.len()
+            );
+            d.merge_preview = Some(MergePreview {
+                path: d.path.clone(),
+                summary,
+                warnings,
+                model: merged,
+            });
+            d.error = None;
+            d.message = Some(
+                tr("Preview ready — review the warnings, tick the confirmation, then Merge").into(),
+            );
+        }
+        Err(e) => {
+            d.merge_preview = None;
+            d.error = Some(e);
+        }
     }
 }
 
@@ -996,6 +1104,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 IoTool::ImportMgt | IoTool::ImportDxf | IoTool::ImportTable | IoTool::ImportIfc => {
                     tr("Import")
                 }
+                IoTool::MergeDataFile => tr("Merge"),
                 IoTool::DxfUnderlay => tr("Add underlay"),
                 IoTool::MctShell => tr("Execute"),
                 IoTool::DesignTables => tr("Export CSV"),
@@ -1134,6 +1243,30 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         }
                     });
                 }
+                IoTool::MergeDataFile => {
+                    ui.horizontal_wrapped(|ui| {
+                        theme::status_badge_label(ui, "partial");
+                        ui.label(theme::small(tr(
+                            "Merge another data file into the current model: an Apus project (.saproject) or a Civil MGT/MCT/JSON file is appended with renumbered ids (load cases renamed on clash). Preview first — the counts and every block the merge cannot carry are listed before anything is applied; the merge is one undo step. Partial: stages/tendons, design settings, tapered groups and solids of the source are not merged and are counted in the warnings.",
+                        )));
+                    });
+                    if ui.button(tr("Preview merge")).clicked() {
+                        preview_clicked = true;
+                    }
+                    if let Some(pv) = &d.merge_preview {
+                        if pv.path == d.path {
+                            ui.label(theme::small(pv.summary.clone()));
+                            for w in &pv.warnings {
+                                ui.label(theme::small(format!("• {w}")));
+                            }
+                        } else {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                tr("Preview is stale — the file path changed; preview again"),
+                            );
+                        }
+                    }
+                }
                 IoTool::MctShell => {
                     ui.label(theme::small(tr(
                         "Paste MCT commands and execute them on the current model (same parser as Import; later records override earlier supports/loads). The whole execution is one undo step. Boundary springs/links survive via the Apus extension sections; if anything else would be lost on re-import, the list is shown and execution needs your confirmation first. Partial: same subset as MGT import.",
@@ -1235,6 +1368,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
         match d.tool {
             IoTool::ImportTable => compute_table_preview(app, &mut d),
             IoTool::ImportIfc => compute_ifc_preview(&mut d),
+            IoTool::MergeDataFile => compute_merge_preview(app, &mut d),
             _ => compute_dxf_preview(app, &mut d),
         }
     }
@@ -2158,6 +2292,38 @@ fn run_action(app: &mut ViewportApp, d: &mut IoDraft) {
             let text = results_export::render_tables(&tables, delim, d.bom);
             write_text(app, d, &text, &[]);
         }
+        IoTool::MergeDataFile => {
+            // X3b: preview/confirm before applying.  Without a fresh
+            // preview, Merge only computes one; with preview +
+            // confirmation tick it commits exactly the previewed
+            // model as one undo step.
+            let fresh = d.merge_preview.as_ref().is_some_and(|pv| pv.path == d.path);
+            if !fresh {
+                compute_merge_preview(app, d);
+                return;
+            }
+            if !d.confirm {
+                d.error =
+                    Some(tr("Tick the confirmation first — review the preview warnings").into());
+                return;
+            }
+            let pv = d.merge_preview.take().unwrap();
+            let label = trs(d.tool.label()).to_string();
+            if app.commit_edit(pv.model, label) {
+                d.error = None;
+                d.confirm = false;
+                d.message = Some(trf!("Merged: {}", "已合并：{}", pv.summary));
+                app.messages.push(AppMessage::info(trf!(
+                    "Merged: {}",
+                    "已合并：{}",
+                    pv.summary
+                )));
+                for w in &pv.warnings {
+                    app.messages.push(AppMessage::warning(w.clone()));
+                }
+                app.rebuild_scene();
+            }
+        }
         IoTool::MctShell => {
             // Execute on the current model: export, append the commands,
             // re-import (later records win).  Without a model the text
@@ -2429,7 +2595,7 @@ ENDSEC
 EOF
 ";
 
-/// `NX_IO_DEMO=import|export|results|design|shell|dxfimport|underlay|
+/// `NX_IO_DEMO=import|export|results|design|shell|dxfimport|underlay|merge|
 /// tableimport|ifcimport` (debug builds only) stages a screenshot on
 /// the portal frame; the M4a scenarios stage the DXF import preview /
 /// underlay tracing, the M4b ones the table-import preview with
@@ -2530,6 +2696,27 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
         }
         if let Some(mut d) = app.io.draft.take() {
             compute_ifc_preview(&mut d);
+            app.io.draft = Some(d);
+        }
+        app.io.pin_right = true;
+        return;
+    }
+    if scenario == "merge" {
+        // Stage the Merge data file dialog with a preview of
+        // merging the portal frame into itself.
+        app.load_preset(crate::model::PresetModel::Portal);
+        let path = std::env::temp_dir().join("apus-demo-merge.mgt");
+        if let Some(model) = app.project.model.as_ref() {
+            let (text, _) = export_mgt(model);
+            let _ = std::fs::write(&path, text);
+        }
+        app.open_io_tool(IoTool::MergeDataFile);
+        if let Some(d) = app.io.draft.as_mut() {
+            d.path = path.display().to_string();
+            d.confirm = true;
+        }
+        if let Some(mut d) = app.io.draft.take() {
+            compute_merge_preview(app, &mut d);
             app.io.draft = Some(d);
         }
         app.io.pin_right = true;
@@ -2654,6 +2841,38 @@ mod tests {
     }
 
     #[test]
+    fn merge_data_file_previews_then_commits_one_undo() {
+        let mut app = ViewportApp::new(
+            apus::persistence::AppSettings::default(),
+            std::env::temp_dir().join("apus-unused-settings.json"),
+            None,
+        );
+        app.load_preset(crate::model::PresetModel::Portal);
+        let before = app.project.model.as_ref().unwrap().n_nodes();
+        let path = std::env::temp_dir().join("apus-test-merge.mgt");
+        let (text, _) = export_mgt(app.project.model.as_ref().unwrap());
+        std::fs::write(&path, text).unwrap();
+        app.open_io_tool(IoTool::MergeDataFile);
+        let mut d = app.io.draft.take().unwrap();
+        d.path = path.display().to_string();
+        // First Merge only previews — nothing is applied yet.
+        run_action(&mut app, &mut d);
+        assert!(d.merge_preview.is_some(), "{:?}", d.error);
+        assert_eq!(app.project.model.as_ref().unwrap().n_nodes(), before);
+        // Without the confirmation tick it still does not apply.
+        run_action(&mut app, &mut d);
+        assert!(d.error.is_some());
+        assert_eq!(app.project.model.as_ref().unwrap().n_nodes(), before);
+        // Confirmed: commits exactly the preview, one undo step.
+        d.confirm = true;
+        run_action(&mut app, &mut d);
+        assert!(d.error.is_none(), "{:?}", d.error);
+        assert_eq!(app.project.model.as_ref().unwrap().n_nodes(), before * 2);
+        assert!(app.history.can_undo());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn tool_labels_and_files() {
         for t in IoTool::ALL {
             assert!(!t.label().is_empty());
@@ -2665,5 +2884,7 @@ mod tests {
         assert!(!IoTool::ImportTable.is_whole_model_import());
         assert!(IoTool::ImportIfc.is_whole_model_import());
         assert!(!IoTool::ExportMgt.is_import());
+        assert!(IoTool::MergeDataFile.is_import());
+        assert!(!IoTool::MergeDataFile.is_whole_model_import());
     }
 }

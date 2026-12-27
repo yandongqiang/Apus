@@ -25,6 +25,10 @@ use structural_analysis::moving::{
 use structural_analysis::{FrameAnalysisResult3D, FrameSolver3D, ModalResult};
 
 use crate::edit_model::EditModel;
+pub use crate::moving_mvb::{
+    LaneSupport, LaneSupportScope, OptimizationRow, ReactionPosition, ReactionPositionRow,
+    ReductionMomentRow, VehicleClass, VehicleClassEntry, VehicleClassMode,
+};
 use crate::moving_surface as surf;
 use nx_i18n::trf;
 
@@ -351,6 +355,11 @@ pub struct MovingLoadCase {
     /// lanes or surface lanes, never both (mixing is rejected).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surface_lanes: Vec<u32>,
+    /// MVb vehicle class id; when set, the case loads the class
+    /// (envelope / weighted sum over its vehicles) instead of the
+    /// single `vehicle` (kept as the fallback / first entry).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vehicle_class: Option<u32>,
 }
 
 fn one_u32() -> u32 {
@@ -619,6 +628,15 @@ pub struct MovingLoadData {
     /// MVa selected influence-surface response channels.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surface_channels: Vec<SurfaceChannel>,
+    /// MVb vehicle classes (partial).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vehicle_classes: Vec<VehicleClass>,
+    /// MVb lane supports (partial coefficients, GUI-editable).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lane_supports: Vec<LaneSupport>,
+    /// MVb reaction-by-position definitions (partial).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reaction_positions: Vec<ReactionPosition>,
 }
 
 impl MovingLoadData {
@@ -637,6 +655,9 @@ impl MovingLoadData {
     }
     pub fn surface_lane(&self, id: u32) -> Option<&SurfaceLane> {
         self.surface_lanes.iter().find(|l| l.id == id)
+    }
+    pub fn vehicle_class(&self, id: u32) -> Option<&VehicleClass> {
+        self.vehicle_classes.iter().find(|c| c.id == id)
     }
 
     /// Next free id of a list.
@@ -663,6 +684,10 @@ impl MovingLoadData {
         // MVa: member-force channels of the deleted member drop.
         self.surface_channels
             .retain(|c| !(c.kind == ChannelKind::MemberForce && c.id == m));
+        // MVb: lane supports / reaction positions on a lane that
+        // died with the member drop with it.
+        self.lane_supports.retain(|x| !gone.contains(&x.lane));
+        self.reaction_positions.retain(|x| !gone.contains(&x.lane));
     }
 
     /// Drop channels referencing deleted node `n` (MVa).
@@ -670,6 +695,10 @@ impl MovingLoadData {
         self.surface_channels.retain(|c| {
             !(matches!(c.kind, ChannelKind::Displacement | ChannelKind::Reaction) && c.id == n)
         });
+        // MVb: lane supports / reaction positions at the deleted
+        // node drop.
+        self.lane_supports.retain(|x| x.node != n);
+        self.reaction_positions.retain(|x| x.node != n);
     }
 
     /// Drop deleted plates from surface lanes (empty lanes are
@@ -847,6 +876,111 @@ impl MovingLoadData {
                 ));
             }
         }
+        // MVb vehicle classes / lane supports / reaction positions.
+        let mut ids = std::collections::HashSet::new();
+        for c in &self.vehicle_classes {
+            if !ids.insert(c.id) {
+                return Err(trf!(
+                    "duplicate vehicle class id {}",
+                    "车辆类编号 {} 重复",
+                    c.id
+                ));
+            }
+            if c.entries.is_empty() {
+                return Err(trf!(
+                    "vehicle class '{}' has no vehicles",
+                    "车辆类“{}”没有车辆",
+                    c.name
+                ));
+            }
+            for e in &c.entries {
+                if self.vehicle(e.vehicle).is_none() {
+                    return Err(trf!(
+                        "vehicle class '{}': vehicle #{} does not exist",
+                        "车辆类“{}”：车辆 #{} 不存在",
+                        c.name,
+                        e.vehicle
+                    ));
+                }
+                if !(e.factor.is_finite() && e.factor >= 0.0) {
+                    return Err(trf!(
+                        "vehicle class '{}': entry factors must be finite and \u{2265} 0",
+                        "车辆类“{}”：条目系数必须为有限值且 \u{2265} 0",
+                        c.name
+                    ));
+                }
+            }
+        }
+        let mut ids = std::collections::HashSet::new();
+        for x in &self.lane_supports {
+            if !ids.insert(x.id) {
+                return Err(trf!(
+                    "duplicate lane support id {}",
+                    "车道支承编号 {} 重复",
+                    x.id
+                ));
+            }
+            if self.lane(x.lane).is_none() {
+                return Err(trf!(
+                    "lane support '{}': lane #{} does not exist",
+                    "车道支承“{}”：车道 #{} 不存在",
+                    x.name,
+                    x.lane
+                ));
+            }
+            if !nodes.is_empty() && !nodes.contains(&x.node) {
+                return Err(trf!(
+                    "lane support '{}': node {} does not exist",
+                    "车道支承“{}”：节点 {} 不存在",
+                    x.name,
+                    x.node
+                ));
+            }
+            if !(x.width.is_finite() && x.width >= 0.0)
+                || !(x.span_ref.is_finite() && x.span_ref >= 0.0)
+                || !x.coefficient.is_finite()
+                || !(x.min_factor.is_finite() && (0.0..=1.0).contains(&x.min_factor))
+            {
+                return Err(trf!(
+                    "lane support '{}': width / span \u{2265} 0, coefficient finite, min factor in [0, 1] (partial coefficients)",
+                    "车道支承“{}”：宽度 / 跨径 \u{2265} 0，系数有限，最小系数 \u{2208} [0, 1]（partial 系数）",
+                    x.name
+                ));
+            }
+        }
+        let mut ids = std::collections::HashSet::new();
+        for x in &self.reaction_positions {
+            if !ids.insert(x.id) {
+                return Err(trf!(
+                    "duplicate reaction-by-position id {}",
+                    "按位置反力编号 {} 重复",
+                    x.id
+                ));
+            }
+            if self.lane(x.lane).is_none() {
+                return Err(trf!(
+                    "reaction by position '{}': lane #{} does not exist",
+                    "按位置反力“{}”：车道 #{} 不存在",
+                    x.name,
+                    x.lane
+                ));
+            }
+            if !nodes.is_empty() && !nodes.contains(&x.node) {
+                return Err(trf!(
+                    "reaction by position '{}': node {} does not exist",
+                    "按位置反力“{}”：节点 {} 不存在",
+                    x.name,
+                    x.node
+                ));
+            }
+            if !x.angle_deg.is_finite() {
+                return Err(trf!(
+                    "reaction by position '{}': local angle must be finite",
+                    "按位置反力“{}”：局部角度必须为有限值",
+                    x.name
+                ));
+            }
+        }
         let mut ids = std::collections::HashSet::new();
         for c in &self.cases {
             if !ids.insert(c.id) {
@@ -896,29 +1030,51 @@ impl MovingLoadData {
                     ));
                 }
             }
+            if let Some(cid) = c.vehicle_class
+                && self.vehicle_class(cid).is_none()
+            {
+                return Err(trf!(
+                    "moving load case '{}': vehicle class #{} does not exist",
+                    "移动荷载工况“{}”：车辆类 #{} 不存在",
+                    c.name,
+                    cid
+                ));
+            }
             // Surface lanes carry user surface loads and vehicles
             // only; JTG / user line loads stay on line lanes (no
             // width conversion).  A user surface load on line lanes
-            // is likewise rejected.
-            let vk = &self.vehicle(c.vehicle).unwrap().kind;
-            if !c.surface_lanes.is_empty()
-                && matches!(
-                    vk,
-                    VehicleKind::JtgLane { .. } | VehicleKind::UserLane { .. }
-                )
-            {
-                return Err(trf!(
-                    "moving load case '{}': surface lanes support user surface loads and vehicles only (JTG lane load stays on line lanes)",
-                    "移动荷载工况“{}”：面车道仅支持用户面荷载与车辆（JTG 车道荷载仍走线车道）",
-                    c.name
-                ));
-            }
-            if c.surface_lanes.is_empty() && matches!(vk, VehicleKind::UserSurface { .. }) {
-                return Err(trf!(
-                    "moving load case '{}': a user surface load needs surface lanes",
-                    "移动荷载工况“{}”：用户面荷载须使用面车道",
-                    c.name
-                ));
+            // is likewise rejected.  MVb: every vehicle of a class
+            // must satisfy the same rule.
+            let kinds: Vec<&VehicleKind> =
+                match c.vehicle_class.and_then(|id| self.vehicle_class(id)) {
+                    Some(class) => class
+                        .entries
+                        .iter()
+                        .filter_map(|e| self.vehicle(e.vehicle))
+                        .map(|v| &v.kind)
+                        .collect(),
+                    None => vec![&self.vehicle(c.vehicle).unwrap().kind],
+                };
+            for vk in kinds {
+                if !c.surface_lanes.is_empty()
+                    && matches!(
+                        vk,
+                        VehicleKind::JtgLane { .. } | VehicleKind::UserLane { .. }
+                    )
+                {
+                    return Err(trf!(
+                        "moving load case '{}': surface lanes support user surface loads and vehicles only (JTG lane load stays on line lanes)",
+                        "移动荷载工况“{}”：面车道仅支持用户面荷载与车辆（JTG 车道荷载仍走线车道）",
+                        c.name
+                    ));
+                }
+                if c.surface_lanes.is_empty() && matches!(vk, VehicleKind::UserSurface { .. }) {
+                    return Err(trf!(
+                        "moving load case '{}': a user surface load needs surface lanes",
+                        "移动荷载工况“{}”：用户面荷载须使用面车道",
+                        c.name
+                    ));
+                }
             }
             if c.min_lanes < 1 || c.max_lanes < c.min_lanes {
                 return Err(trf!(
@@ -1402,6 +1558,17 @@ pub struct MovingCaseResult {
     pub surface_load: Option<SurfaceLoadModel>,
     /// Solver components of `channels` (same order).
     pub channel_components: Vec<SurfaceComponent>,
+    /// MVb vehicle-class name when the case loads a class.
+    pub class_name: Option<String>,
+    /// MVb governing vehicle summary (envelope classes; per
+    /// channel for surface cases, overall extremum for line).
+    pub governing_vehicle: Option<String>,
+    /// MVb per-vehicle variant results of a class case (tracer /
+    /// optimization re-trace the governing variant; concurrent
+    /// results are never spliced from the class envelope).
+    pub class_variants: Vec<MovingCaseResult>,
+    /// MVb class combination mode (when `class_name` is set).
+    pub class_mode: Option<VehicleClassMode>,
 }
 
 /// Load model of a surface-lane case (MVa).
@@ -1456,6 +1623,10 @@ pub struct MovingResults {
     pub surface_base: Option<structural_analysis::FrameModel3D>,
     /// Solver selection of the run (for re-solves).
     pub surface_selection: Option<section_properties::SolverSelection>,
+    /// MVb Reduction Moment rows (lane supports × cases).
+    pub reduction_rows: Vec<ReductionMomentRow>,
+    /// MVb reaction-by-position station rows (global + local).
+    pub reaction_rows: Vec<ReactionPositionRow>,
 }
 
 impl MovingResults {
@@ -1484,6 +1655,27 @@ impl MovingResults {
         template: &FrameAnalysisResult3D,
     ) -> Result<TracerResult, String> {
         let c = self.case(case).ok_or("moving load case not solved")?;
+        if !c.class_variants.is_empty() {
+            // MVb vehicle class: re-trace every variant; envelope
+            // picks the governing one, weighted sum adds the
+            // concurrent results (never an envelope splice).
+            let mut traces = Vec::new();
+            for v in &c.class_variants {
+                traces.push(self.trace_case(v, component, maximize, template)?);
+            }
+            return Ok(combine_class_traces(c, traces, maximize));
+        }
+        self.trace_case(c, component, maximize, template)
+    }
+
+    fn trace_case(
+        &self,
+        c: &MovingCaseResult,
+        component: ResponseComponent,
+        maximize: bool,
+        template: &FrameAnalysisResult3D,
+    ) -> Result<TracerResult, String> {
+        let case = c.id;
         if c.surface {
             // Only selected channels can be traced; anything else is
             // explicitly unavailable, never a zero envelope splice.
@@ -1509,7 +1701,7 @@ impl MovingResults {
                         c.name
                     )
                 })?;
-            return self.trace_surface(case, ci, maximize);
+            return self.trace_surface_case(c, ci, maximize);
         }
         let sc = self.solver_case(c);
         let nn = sc.lanes.first().map_or(0, |t| t.n_nodes);
@@ -1575,6 +1767,23 @@ impl MovingResults {
         maximize: bool,
     ) -> Result<TracerResult, String> {
         let c = self.case(case).ok_or("moving load case not solved")?;
+        if !c.class_variants.is_empty() {
+            let mut traces = Vec::new();
+            for v in &c.class_variants {
+                traces.push(self.trace_surface_case(v, ci, maximize)?);
+            }
+            return Ok(combine_class_traces(c, traces, maximize));
+        }
+        self.trace_surface_case(c, ci, maximize)
+    }
+
+    fn trace_surface_case(
+        &self,
+        c: &MovingCaseResult,
+        ci: usize,
+        maximize: bool,
+    ) -> Result<TracerResult, String> {
+        let case = c.id;
         if !c.surface {
             return Err("not a surface-lane case".into());
         }
@@ -1670,6 +1879,147 @@ impl MovingResults {
             surface_arrangement: Some(arr),
             surface_loads,
         })
+    }
+
+    /// MVb entry-level Moving Load Optimization scan (partial):
+    /// critical-placement value of one component for every loaded
+    /// lane count in the case's min..=max range.  Line cases take
+    /// `component`; surface cases take the selected channel index
+    /// `channel` (unselected components are unavailable, never
+    /// zero).  Vehicle-class cases scan every variant and combine
+    /// per lane count.  This is an entry surface over the existing
+    /// critical-arrangement search — Civil NX native optimization
+    /// semantics are unverified and no new algorithm is invented.
+    pub fn optimization_scan(
+        &self,
+        case: u32,
+        component: Option<ResponseComponent>,
+        channel: Option<usize>,
+        component_label: &str,
+        maximize: bool,
+    ) -> Result<Vec<OptimizationRow>, String> {
+        let c = self.case(case).ok_or("moving load case not solved")?;
+        if !c.class_variants.is_empty() {
+            let mut per_variant = Vec::new();
+            for v in &c.class_variants {
+                per_variant.push(self.optimization_scan_case(
+                    v,
+                    component,
+                    channel,
+                    component_label,
+                    maximize,
+                )?);
+            }
+            let mut rows = Vec::new();
+            for (i, row0) in per_variant[0].iter().enumerate() {
+                let mut row = row0.clone();
+                match c.class_mode {
+                    Some(VehicleClassMode::WeightedSum) => {
+                        row.value = per_variant.iter().map(|r| r[i].value).sum();
+                        row.governing_vehicle = c.governing_vehicle.clone();
+                    }
+                    _ => {
+                        let best = per_variant
+                            .iter()
+                            .enumerate()
+                            .max_by(|(_, a), (_, b)| {
+                                let ord = a[i].value.total_cmp(&b[i].value);
+                                if maximize { ord } else { ord.reverse() }
+                            })
+                            .map(|(vi, _)| vi)
+                            .unwrap_or(0);
+                        row.value = per_variant[best][i].value;
+                        row.lane_factor = per_variant[best][i].lane_factor;
+                        row.description = per_variant[best][i].description.clone();
+                        row.governing_vehicle = Some(format!("variant {}", best + 1));
+                    }
+                }
+                rows.push(row);
+            }
+            return Ok(rows);
+        }
+        self.optimization_scan_case(c, component, channel, component_label, maximize)
+    }
+
+    fn optimization_scan_case(
+        &self,
+        c: &MovingCaseResult,
+        component: Option<ResponseComponent>,
+        channel: Option<usize>,
+        component_label: &str,
+        maximize: bool,
+    ) -> Result<Vec<OptimizationRow>, String> {
+        let n_lanes = if c.surface {
+            c.surface_lane_idx.len()
+        } else {
+            c.lane_idx.len()
+        };
+        if n_lanes == 0 {
+            return Err("moving load case has no lanes".into());
+        }
+        let lo = c.min_lanes.clamp(1, n_lanes);
+        let hi = c.max_lanes.clamp(lo, n_lanes);
+        let mut rows = Vec::new();
+        for k in lo..=hi {
+            let (value, lane_factor, description) = if c.surface {
+                let ci = channel.ok_or_else(|| {
+                    trf!(
+                        "surface optimization needs a selected channel — unselected components are unavailable (not zero)",
+                        "面车道优化须选定通道——未选定分量不可用（非零）"
+                    )
+                })?;
+                if ci >= c.channel_components.len() {
+                    return Err("channel index out of range".into());
+                }
+                let load = c
+                    .surface_load
+                    .as_ref()
+                    .ok_or("surface case has no load model")?;
+                let per_lane: Vec<_> = c
+                    .surface_lane_idx
+                    .iter()
+                    .map(|&li| {
+                        let (value, loads, desc) =
+                            surf::lane_extreme(&self.surface_lanes[li], ci, load, maximize);
+                        (li, value, loads, desc)
+                    })
+                    .collect();
+                let arr =
+                    surf::combine_extremes(per_lane, k, k, &c.factors, c.multiplier, maximize);
+                (arr.value, arr.lane_factor, arr.description)
+            } else {
+                let component = component.ok_or("line optimization needs a component")?;
+                let mut sc = self.solver_case(c);
+                sc.min_lanes = k;
+                sc.max_lanes = k;
+                let nn = sc.lanes.first().map_or(0, |t| t.n_nodes);
+                let ci = component.index(nn);
+                if sc.lanes.first().is_none_or(|t| ci >= t.n_components()) {
+                    return Err("response component out of range".into());
+                }
+                let arr = sc.critical(ci, maximize);
+                let desc = arr
+                    .lanes
+                    .iter()
+                    .map(|(li, _)| self.lanes[c.lane_idx[*li]].name.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (arr.value, arr.lane_factor, desc)
+            };
+            rows.push(OptimizationRow {
+                case_id: c.id,
+                case_name: c.name.clone(),
+                surface: c.surface,
+                component: component_label.to_string(),
+                maximize,
+                loaded_lanes: k,
+                value,
+                lane_factor,
+                governing_vehicle: c.governing_vehicle.clone(),
+                description,
+            });
+        }
+        Ok(rows)
     }
 
     /// Displacement snapshots for animating moving case `case_id`
@@ -1949,6 +2299,287 @@ pub fn lane_point(lane: &LaneInfluence, s: f64) -> Option<[f64; 3]> {
     }
 }
 
+/// MVb: combine the per-vehicle variant results of a vehicle-class
+/// case.  Envelope: component-wise max of maxes / min of mins with
+/// the governing vehicle reported.  Weighted sum: Σ of the variant
+/// bounds (entry factors already folded into the variant scales).
+/// The availability mask is the AND of the variants — unselected
+/// surface components stay unavailable, never zero-filled.
+fn combine_class_case(
+    class: &VehicleClass,
+    variant_names: &[String],
+    variants: Vec<MovingCaseResult>,
+) -> MovingCaseResult {
+    let mode = class.mode;
+    let mut out = variants[0].clone();
+    let combine_vec = |get: &dyn Fn(&MovingCaseResult) -> &Vec<f64>, maximize: bool| -> Vec<f64> {
+        let n = get(&variants[0]).len();
+        (0..n)
+            .map(|i| match mode {
+                VehicleClassMode::WeightedSum => variants.iter().map(|v| get(v)[i]).sum(),
+                VehicleClassMode::Envelope => variants.iter().map(|v| get(v)[i]).fold(
+                    if maximize {
+                        f64::NEG_INFINITY
+                    } else {
+                        f64::INFINITY
+                    },
+                    if maximize { f64::max } else { f64::min },
+                ),
+            })
+            .collect()
+    };
+    out.max.displacements = combine_vec(&|v| &v.max.displacements, true);
+    out.min.displacements = combine_vec(&|v| &v.min.displacements, false);
+    out.max.reactions = combine_vec(&|v| &v.max.reactions, true);
+    out.min.reactions = combine_vec(&|v| &v.min.reactions, false);
+    for (dst, maximize) in [(&mut out.max, true), (&mut out.min, false)] {
+        for (mi, row) in dst.member_end_forces.iter_mut().enumerate() {
+            for k in 0..12 {
+                row[k] = match mode {
+                    VehicleClassMode::WeightedSum => variants
+                        .iter()
+                        .map(|v| {
+                            if maximize {
+                                v.max.member_end_forces[mi][k]
+                            } else {
+                                v.min.member_end_forces[mi][k]
+                            }
+                        })
+                        .sum(),
+                    VehicleClassMode::Envelope => variants
+                        .iter()
+                        .map(|v| {
+                            if maximize {
+                                v.max.member_end_forces[mi][k]
+                            } else {
+                                v.min.member_end_forces[mi][k]
+                            }
+                        })
+                        .fold(
+                            if maximize {
+                                f64::NEG_INFINITY
+                            } else {
+                                f64::INFINITY
+                            },
+                            if maximize { f64::max } else { f64::min },
+                        ),
+                };
+            }
+        }
+        // Plate centroid resultants follow the same rule; the
+        // availability mask (AND below) decides what is readable.
+        for (si, sr) in dst.shell_results.iter_mut().enumerate() {
+            let get = |v: &MovingCaseResult| -> [f64; 8] {
+                let r = if maximize { &v.max } else { &v.min };
+                r.shell_results
+                    .get(si)
+                    .map(|x| {
+                        let q = x.at_centroid.resultants;
+                        [q.nx, q.ny, q.nxy, q.mx, q.my, q.mxy, q.qx, q.qy]
+                    })
+                    .unwrap_or([0.0; 8])
+            };
+            let mut vals = [0.0; 8];
+            for (k, val) in vals.iter_mut().enumerate() {
+                *val = match mode {
+                    VehicleClassMode::WeightedSum => variants.iter().map(|v| get(v)[k]).sum(),
+                    VehicleClassMode::Envelope => variants.iter().map(|v| get(v)[k]).fold(
+                        if maximize {
+                            f64::NEG_INFINITY
+                        } else {
+                            f64::INFINITY
+                        },
+                        if maximize { f64::max } else { f64::min },
+                    ),
+                };
+            }
+            sr.at_centroid = structural_analysis::ShellPointResult::from_resultants(
+                structural_analysis::ShellStressResultants {
+                    nx: vals[0],
+                    ny: vals[1],
+                    nxy: vals[2],
+                    mx: vals[3],
+                    my: vals[4],
+                    mxy: vals[5],
+                    qx: vals[6],
+                    qy: vals[7],
+                },
+                sr.thickness,
+            );
+        }
+        dst.applied_resultant = None;
+    }
+    // Selected channels + governing vehicle per channel.
+    let mut governing_parts: Vec<String> = Vec::new();
+    for (ci, ch) in out.channels.iter_mut().enumerate() {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut lo_i, mut hi_i) = (0usize, 0usize);
+        let (mut sum_lo, mut sum_hi) = (0.0, 0.0);
+        for (vi, v) in variants.iter().enumerate() {
+            if let Some(vch) = v.channels.get(ci) {
+                sum_lo += vch.min;
+                sum_hi += vch.max;
+                if vch.min < lo {
+                    lo = vch.min;
+                    lo_i = vi;
+                }
+                if vch.max > hi {
+                    hi = vch.max;
+                    hi_i = vi;
+                }
+            }
+        }
+        match mode {
+            VehicleClassMode::Envelope => {
+                ch.min = lo;
+                ch.max = hi;
+                governing_parts.push(trf!(
+                    "{}: max {}, min {}",
+                    "{}：最大 {}，最小 {}",
+                    ch.channel.label(),
+                    variant_names[hi_i],
+                    variant_names[lo_i]
+                ));
+            }
+            VehicleClassMode::WeightedSum => {
+                ch.min = sum_lo;
+                ch.max = sum_hi;
+            }
+        }
+    }
+    out.availability = variants
+        .iter()
+        .filter_map(|v| v.availability.clone())
+        .reduce(|a, b| a.and(&b));
+    out.class_name = Some(class.name.clone());
+    out.class_mode = Some(mode);
+    out.governing_vehicle = Some(match mode {
+        VehicleClassMode::Envelope => {
+            if governing_parts.is_empty() {
+                // Line case: governing by overall member-force
+                // extremum of each variant.
+                let extremum = |v: &MovingCaseResult, maximize: bool| {
+                    v.max
+                        .member_end_forces
+                        .iter()
+                        .chain(v.min.member_end_forces.iter())
+                        .flat_map(|r| r.iter().copied())
+                        .fold(
+                            if maximize {
+                                f64::NEG_INFINITY
+                            } else {
+                                f64::INFINITY
+                            },
+                            if maximize { f64::max } else { f64::min },
+                        )
+                };
+                let hi_i = (0..variants.len())
+                    .max_by(|&a, &b| {
+                        extremum(&variants[a], true).total_cmp(&extremum(&variants[b], true))
+                    })
+                    .unwrap_or(0);
+                let lo_i = (0..variants.len())
+                    .min_by(|&a, &b| {
+                        extremum(&variants[a], false).total_cmp(&extremum(&variants[b], false))
+                    })
+                    .unwrap_or(0);
+                trf!(
+                    "member-force extremum: max {}, min {} (component-wise governing varies)",
+                    "构件内力极值：最大 {}，最小 {}（各分量控制车辆不同）",
+                    variant_names[hi_i],
+                    variant_names[lo_i]
+                )
+            } else {
+                governing_parts.join("; ")
+            }
+        }
+        VehicleClassMode::WeightedSum => trf!(
+            "weighted sum of {}",
+            "加权和：{}",
+            variant_names.join(" + ")
+        ),
+    });
+    let w = trf!(
+        "vehicle class '{}' ({}): {} vehicle(s) combined (partial: Civil native vehicle-class semantics unverified); concurrent results via the tracer re-trace of the governing variant; animation follows the first vehicle (partial)",
+        "车辆类“{}” （{}）：{} 辆车组合（partial：Civil 原生车辆类语义未核实）；并发结果经追踪器复追控制车辆；动画按第一辆车（partial）",
+        class.name,
+        class.mode.label(),
+        variants.len()
+    );
+    out.warnings = variants
+        .iter()
+        .flat_map(|v| v.warnings.iter().cloned())
+        .collect::<Vec<_>>();
+    out.warnings.dedup();
+    out.warnings.push(w);
+    out.class_variants = variants;
+    out
+}
+
+/// Component-wise sum of two full results (weighted-sum class
+/// tracer concurrent result).
+fn add_results(a: &FrameAnalysisResult3D, b: &FrameAnalysisResult3D) -> FrameAnalysisResult3D {
+    let mut o = a.clone();
+    for (x, y) in o.displacements.iter_mut().zip(&b.displacements) {
+        *x += y;
+    }
+    for (x, y) in o.reactions.iter_mut().zip(&b.reactions) {
+        *x += y;
+    }
+    for (x, y) in o.member_end_forces.iter_mut().zip(&b.member_end_forces) {
+        for (p, q) in x.iter_mut().zip(y) {
+            *p += q;
+        }
+    }
+    for (x, y) in o.shell_results.iter_mut().zip(&b.shell_results) {
+        let (p, q) = (x.at_centroid.resultants, y.at_centroid.resultants);
+        x.at_centroid = structural_analysis::ShellPointResult::from_resultants(
+            structural_analysis::ShellStressResultants {
+                nx: p.nx + q.nx,
+                ny: p.ny + q.ny,
+                nxy: p.nxy + q.nxy,
+                mx: p.mx + q.mx,
+                my: p.my + q.my,
+                mxy: p.mxy + q.mxy,
+                qx: p.qx + q.qx,
+                qy: p.qy + q.qy,
+            },
+            x.thickness,
+        );
+    }
+    o.applied_resultant = None;
+    o
+}
+
+/// MVb: combine per-variant tracer results of a vehicle-class
+/// case (envelope = governing variant; weighted sum = summed
+/// concurrent results and loads).
+fn combine_class_traces(
+    case: &MovingCaseResult,
+    traces: Vec<TracerResult>,
+    maximize: bool,
+) -> TracerResult {
+    match case.class_mode {
+        Some(VehicleClassMode::WeightedSum) => {
+            let mut out = traces[0].clone();
+            out.value = traces.iter().map(|t| t.value).sum();
+            for t in &traces[1..] {
+                out.result = add_results(&out.result, &t.result);
+                out.loads.extend(t.loads.iter().cloned());
+                out.surface_loads.extend(t.surface_loads.iter().cloned());
+            }
+            out
+        }
+        _ => traces
+            .into_iter()
+            .max_by(|a, b| {
+                let ord = a.value.total_cmp(&b.value);
+                if maximize { ord } else { ord.reverse() }
+            })
+            .unwrap(),
+    }
+}
+
 impl EditModel {
     /// P7 moving-load input.
     pub fn moving(&self) -> &MovingLoadData {
@@ -1994,15 +2625,436 @@ impl EditModel {
         best
     }
 
-    /// Run the moving-load analysis (`None` when no moving case exists).
-    /// `modal` supplies the fundamental frequency for the impact factor.
+    /// Run the moving-load analysis (`None` when no moving case
+    /// and no reaction-by-position definition exists).  `modal`
+    /// supplies the fundamental frequency for the impact factor.
+    ///
+    /// MVb: a case loading a vehicle class is solved once per
+    /// class vehicle (entry factor folded into the case scale) on
+    /// a cloned model and combined as an envelope or weighted sum;
+    /// lane supports then reduce the envelopes (availability mask
+    /// respected — unselected surface components stay unavailable,
+    /// counted in warnings, never zero-filled).
     pub fn run_moving(
         &self,
         selection: section_properties::SolverSelection,
         modal: Option<&ModalResult>,
     ) -> Result<Option<MovingResults>, String> {
         let data = self.moving();
-        if data.cases.is_empty() {
+        if data.cases.is_empty() && data.reaction_positions.is_empty() {
+            return Ok(None);
+        }
+        // First class case, if any: expand it vehicle by vehicle.
+        if let Some(case) = data.cases.iter().find(|c| c.vehicle_class.is_some()) {
+            let class = data
+                .vehicle_class(case.vehicle_class.unwrap())
+                .ok_or("vehicle class missing")?
+                .clone();
+            if class.entries.is_empty() {
+                return Err(trf!(
+                    "vehicle class '{}' has no vehicles",
+                    "车辆类“{}”没有车辆",
+                    class.name
+                ));
+            }
+            let mut runs = Vec::new();
+            let mut variant_names = Vec::new();
+            for entry in &class.entries {
+                let vname = data
+                    .vehicle(entry.vehicle)
+                    .map(|v| v.name.clone())
+                    .ok_or("vehicle class entry vehicle missing")?;
+                variant_names.push(format!("{vname} ×{}", entry.factor));
+                let mut m = self.clone();
+                let cid = case.id;
+                m.edit_loads(|l| {
+                    if let Some(c) = l.moving.cases.iter_mut().find(|c| c.id == cid) {
+                        c.vehicle = entry.vehicle;
+                        c.vehicle_class = None;
+                        c.scale *= entry.factor;
+                    }
+                })
+                .map_err(|e| e.message())?;
+                let run = m
+                    .run_moving(selection.clone(), modal)?
+                    .ok_or("vehicle class variant produced no moving result")?;
+                runs.push(run);
+            }
+            let mut out = runs[0].clone();
+            // Combine the expanded case across the variant runs;
+            // every other case is identical across runs.
+            let variants: Vec<MovingCaseResult> = runs
+                .iter()
+                .map(|r| {
+                    r.case(case.id)
+                        .cloned()
+                        .ok_or("vehicle class variant case missing")
+                })
+                .collect::<Result<_, _>>()?;
+            let combined = combine_class_case(&class, &variant_names, variants);
+            if let Some(slot) = out.cases.iter_mut().find(|c| c.id == case.id) {
+                *slot = combined;
+            }
+            out.warnings.retain(|w| !w.contains("vehicle class"));
+            for c in &out.cases {
+                for w in &c.warnings {
+                    if !out.warnings.contains(w) {
+                        out.warnings.push(w.clone());
+                    }
+                }
+            }
+            out.reduction_rows = self.reduction_rows(&out);
+            out.reaction_rows = self.reaction_rows(&out);
+            return Ok(Some(out));
+        }
+        let mut out = match self.run_moving_base(selection, modal)? {
+            Some(o) => o,
+            None => return Ok(None),
+        };
+        self.apply_lane_supports(&mut out);
+        out.reduction_rows = self.reduction_rows(&out);
+        out.reaction_rows = self.reaction_rows(&out);
+        Ok(Some(out))
+    }
+
+    /// Lane members meeting at a lane support's node:
+    /// `(member index, end offset 0/6, member id, member length)`.
+    fn support_ends(&self, sup: &LaneSupport) -> Vec<(usize, usize, u32, f64)> {
+        let Some(lane) = self.moving().lane(sup.lane) else {
+            return Vec::new();
+        };
+        let coord = |id: u32| {
+            self.nodes()
+                .iter()
+                .find(|n| n.id.0 == id)
+                .map(|n| [n.x, n.y, n.z])
+        };
+        let mut out = Vec::new();
+        for mid in &lane.members {
+            let Some(m) = self.members().iter().find(|m| m.id.0 == *mid) else {
+                continue;
+            };
+            let end = if m.node_i.0 == sup.node {
+                Some(0usize)
+            } else if m.node_j.0 == sup.node {
+                Some(6usize)
+            } else {
+                None
+            };
+            if let Some(end) = end
+                && let (Some(a), Some(b)) = (coord(m.node_i.0), coord(m.node_j.0))
+                && let Some(mi) = self.member_index(crate::edit_model::MemberId(*mid))
+            {
+                let len =
+                    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+                out.push((mi, end, *mid, len));
+            }
+        }
+        out
+    }
+
+    /// Reference span of a lane support (manual or mean adjacent
+    /// lane-member length).
+    fn support_span(&self, sup: &LaneSupport) -> f64 {
+        if sup.span_ref > 0.0 {
+            return sup.span_ref;
+        }
+        let ends = self.support_ends(sup);
+        if ends.is_empty() {
+            0.0
+        } else {
+            ends.iter().map(|e| e.3).sum::<f64>() / ends.len() as f64
+        }
+    }
+
+    /// MVb lane-support envelope reduction (partial coefficients).
+    /// Unavailable (unselected surface) components are skipped and
+    /// counted — the availability mask is never bypassed.
+    fn apply_lane_supports(&self, out: &mut MovingResults) {
+        for sup in &self.moving().lane_supports {
+            let span = self.support_span(sup);
+            let factor = sup.factor(span);
+            let ends = self.support_ends(sup);
+            let node_idx = self.node_index(crate::edit_model::NodeId(sup.node));
+            if ends.is_empty() && node_idx.is_none() {
+                out.warnings.push(trf!(
+                    "lane support '{}': node {} is not on lane #{} — not applied",
+                    "车道支承“{}”：节点 {} 不在车道 #{} 上——未应用",
+                    sup.name,
+                    sup.node,
+                    sup.lane
+                ));
+                continue;
+            }
+            if !sup.apply {
+                continue;
+            }
+            for case in &mut out.cases {
+                let mut applied = 0usize;
+                let mut unavailable = 0usize;
+                match sup.scope {
+                    LaneSupportScope::NegativeMoment | LaneSupportScope::AllForces => {
+                        for (mi, end, mid, _) in &ends {
+                            let comps: Vec<usize> = if sup.scope == LaneSupportScope::NegativeMoment
+                            {
+                                vec![end + 4, end + 5]
+                            } else {
+                                (*end..end + 6).collect()
+                            };
+                            for k in comps {
+                                let avail = case
+                                    .availability
+                                    .as_ref()
+                                    .is_none_or(|a| a.member_available(*mi, k));
+                                if !avail {
+                                    unavailable += 1;
+                                    continue;
+                                }
+                                if sup.scope == LaneSupportScope::NegativeMoment {
+                                    if case.min.member_end_forces[*mi][k] < 0.0 {
+                                        case.min.member_end_forces[*mi][k] *= factor;
+                                        applied += 1;
+                                    }
+                                } else {
+                                    case.min.member_end_forces[*mi][k] *= factor;
+                                    case.max.member_end_forces[*mi][k] *= factor;
+                                    applied += 1;
+                                }
+                                for ch in &mut case.channels {
+                                    if ch.channel.kind == ChannelKind::MemberForce
+                                        && ch.channel.id == *mid
+                                        && ch.channel.component as usize == k
+                                    {
+                                        if sup.scope == LaneSupportScope::NegativeMoment {
+                                            if ch.min < 0.0 {
+                                                ch.min *= factor;
+                                            }
+                                        } else {
+                                            ch.min *= factor;
+                                            ch.max *= factor;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    LaneSupportScope::Reaction => {
+                        if let Some(ni) = node_idx {
+                            for dof in 0..6 {
+                                let avail = case
+                                    .availability
+                                    .as_ref()
+                                    .is_none_or(|a| a.reaction_available(ni, dof));
+                                if !avail {
+                                    unavailable += 1;
+                                    continue;
+                                }
+                                case.min.reactions[ni * 6 + dof] *= factor;
+                                case.max.reactions[ni * 6 + dof] *= factor;
+                                applied += 1;
+                                for ch in &mut case.channels {
+                                    if ch.channel.kind == ChannelKind::Reaction
+                                        && ch.channel.id == sup.node
+                                        && ch.channel.component as usize == dof
+                                    {
+                                        ch.min *= factor;
+                                        ch.max *= factor;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let w = trf!(
+                    "lane support '{}' ({}): factor {:.4} (b = {} m, L = {:.2} m, k = {}, partial) applied to {} component(s) of case '{}'; {} unavailable component(s) skipped (not zero-filled)",
+                    "车道支承“{}” （{}）：系数 {:.4}（b = {} m，L = {:.2} m，k = {}，partial）应用于工况“{}”的 {} 个分量；跳过 {} 个不可用分量（未填零）",
+                    sup.name,
+                    sup.scope.label(),
+                    factor,
+                    sup.width,
+                    span,
+                    sup.coefficient,
+                    case.name,
+                    applied,
+                    unavailable
+                );
+                case.warnings.push(w.clone());
+                out.warnings.push(w);
+            }
+        }
+    }
+
+    /// MVb Reduction Moment rows from the final case envelopes.
+    fn reduction_rows(&self, out: &MovingResults) -> Vec<ReductionMomentRow> {
+        let mut rows = Vec::new();
+        for sup in &self.moving().lane_supports {
+            let span = self.support_span(sup);
+            let factor = sup.factor(span);
+            let ends = self.support_ends(sup);
+            let node_idx = self.node_index(crate::edit_model::NodeId(sup.node));
+            for case in &out.cases {
+                // Governing support-end moment bounds (available
+                // components only; None when none is available).
+                let mut mmin: Option<f64> = None;
+                let mut mmax: Option<f64> = None;
+                for (mi, end, _, _) in &ends {
+                    for k in [end + 4, end + 5] {
+                        if case
+                            .availability
+                            .as_ref()
+                            .is_some_and(|a| !a.member_available(*mi, k))
+                        {
+                            continue;
+                        }
+                        let lo = case.min.member_end_forces[*mi][k];
+                        let hi = case.max.member_end_forces[*mi][k];
+                        mmin = Some(mmin.map_or(lo, |v: f64| v.min(lo)));
+                        mmax = Some(mmax.map_or(hi, |v: f64| v.max(hi)));
+                    }
+                }
+                let (rmin, rmax) = match node_idx {
+                    Some(ni)
+                        if case
+                            .availability
+                            .as_ref()
+                            .is_none_or(|a| a.reaction_available(ni, 2)) =>
+                    {
+                        (
+                            Some(case.min.reactions[ni * 6 + 2]),
+                            Some(case.max.reactions[ni * 6 + 2]),
+                        )
+                    }
+                    _ => (None, None),
+                };
+                // Reconstruct the pre-reduction bounds when the
+                // factor was applied to the envelope.
+                let un = |v: Option<f64>, reduced: bool| -> Option<f64> {
+                    match v {
+                        Some(x) if sup.apply && reduced && factor > 0.0 => Some(x / factor),
+                        other => other,
+                    }
+                };
+                let moment_min_before = un(
+                    mmin,
+                    sup.scope != LaneSupportScope::Reaction
+                        && mmin
+                            .is_some_and(|v| v < 0.0 || sup.scope == LaneSupportScope::AllForces),
+                );
+                let moment_max_before = un(mmax, sup.scope == LaneSupportScope::AllForces);
+                let reaction_reduced = sup.scope == LaneSupportScope::Reaction;
+                rows.push(ReductionMomentRow {
+                    support_id: sup.id,
+                    support_name: sup.name.clone(),
+                    case_id: case.id,
+                    case_name: case.name.clone(),
+                    lane_id: sup.lane,
+                    node_id: sup.node,
+                    scope: sup.scope,
+                    width: sup.width,
+                    span_ref: span,
+                    coefficient: sup.coefficient,
+                    factor,
+                    applied: sup.apply,
+                    moment_min_before,
+                    moment_max_before,
+                    moment_min_after: if sup.apply {
+                        mmin
+                    } else {
+                        mmin.map(|v| if v < 0.0 { v * factor } else { v })
+                    },
+                    moment_max_after: if sup.apply || sup.scope != LaneSupportScope::AllForces {
+                        mmax
+                    } else {
+                        mmax.map(|v| v * factor)
+                    },
+                    reaction_min_before: un(rmin, reaction_reduced),
+                    reaction_max_before: un(rmax, reaction_reduced),
+                    reaction_min_after: if sup.apply || !reaction_reduced {
+                        rmin
+                    } else {
+                        rmin.map(|v| v * factor)
+                    },
+                    reaction_max_after: if sup.apply || !reaction_reduced {
+                        rmax
+                    } else {
+                        rmax.map(|v| v * factor)
+                    },
+                    note: if mmin.is_none() && rmin.is_none() {
+                        trf!(
+                            "unavailable: no selected channel at this pier (not zero) — select the channel and re-run; partial coefficients",
+                            "不可用：该墩处无选定通道（非零）——选定通道后重算；系数 partial"
+                        )
+                    } else if sup.apply {
+                        trf!(
+                            "factor applied to the case envelope (partial coefficients, Civil native semantics unverified)",
+                            "系数已应用于工况包络（系数 partial，Civil 原生语义未核实）"
+                        )
+                    } else {
+                        trf!(
+                            "report only: envelope unchanged (partial coefficients)",
+                            "仅报告：包络未改（系数 partial）"
+                        )
+                    },
+                });
+            }
+        }
+        rows
+    }
+
+    /// MVb reaction-by-position station rows (global + local).
+    fn reaction_rows(&self, out: &MovingResults) -> Vec<ReactionPositionRow> {
+        let mut rows = Vec::new();
+        for def in &self.moving().reaction_positions {
+            let (Some(lane), Some(ni)) = (
+                out.lanes.iter().find(|l| l.id == def.lane),
+                self.node_index(crate::edit_model::NodeId(def.node)),
+            ) else {
+                continue;
+            };
+            let angle = if def.use_lane_heading {
+                let st = &lane.table.stations;
+                match (st.first(), st.last()) {
+                    (Some(a), Some(b)) => (b.point[1] - a.point[1])
+                        .atan2(b.point[0] - a.point[0])
+                        .to_degrees(),
+                    _ => def.angle_deg,
+                }
+            } else {
+                def.angle_deg
+            };
+            for (k, st) in lane.table.stations.iter().enumerate() {
+                let mut global = [0.0; 6];
+                for dof in 0..6 {
+                    let ci =
+                        ResponseComponent::Reaction { node: ni, dof }.index(lane.table.n_nodes);
+                    global[dof] = lane.table.values[k].get(ci).copied().unwrap_or(0.0);
+                }
+                rows.push(ReactionPositionRow {
+                    def_id: def.id,
+                    def_name: def.name.clone(),
+                    lane_id: def.lane,
+                    lane_name: lane.name.clone(),
+                    node_id: def.node,
+                    s: st.s,
+                    point: st.point,
+                    global,
+                    local: crate::moving_mvb::to_local(global, angle),
+                    angle_deg: angle,
+                });
+            }
+        }
+        rows
+    }
+
+    /// Base moving-load run (single-vehicle cases only; vehicle
+    /// classes are expanded by [`run_moving`](Self::run_moving)).
+    fn run_moving_base(
+        &self,
+        selection: section_properties::SolverSelection,
+        modal: Option<&ModalResult>,
+    ) -> Result<Option<MovingResults>, String> {
+        let data = self.moving();
+        if data.cases.is_empty() && data.reaction_positions.is_empty() {
             return Ok(None);
         }
         let first_case = self
@@ -2017,11 +3069,14 @@ impl EditModel {
         solver.set_solver(selection.clone());
         // Geometry template of the result vectors (values are overwritten).
         let template = solver.solve().map_err(|e| format!("{e}"))?;
-        let used: std::collections::BTreeSet<u32> = data
+        let mut used: std::collections::BTreeSet<u32> = data
             .cases
             .iter()
             .flat_map(|c| c.lanes.iter().copied())
             .collect();
+        // MVb: reaction-by-position lanes need their influence
+        // table even when no case loads them.
+        used.extend(data.reaction_positions.iter().map(|r| r.lane));
         let mut out = MovingResults::default();
         for lane in data.lanes.iter().filter(|l| used.contains(&l.id)) {
             let members: Vec<usize> = lane
@@ -2219,20 +3274,24 @@ impl EditModel {
                 "移动荷载规范取值：{e}"
             ));
         }
-        let (mu, freq) = match ctl.impact {
-            ImpactMode::None => (0.0, None),
-            ImpactMode::Fixed { mu } => (mu, None),
-            ImpactMode::JtgFrequency { f } => (prm.impact_factor(f), Some(f)),
-            ImpactMode::JtgMode => {
-                let m = modal.ok_or(
+        let (mu, freq) = if data.cases.is_empty() {
+            (0.0, None)
+        } else {
+            match ctl.impact {
+                ImpactMode::None => (0.0, None),
+                ImpactMode::Fixed { mu } => (mu, None),
+                ImpactMode::JtgFrequency { f } => (prm.impact_factor(f), Some(f)),
+                ImpactMode::JtgMode => {
+                    let m = modal.ok_or(
                     "impact factor from the eigen mode needs an eigenvalue analysis (Analysis → Eigenvalue Analysis Control) or a user frequency",
                 )?;
-                let i = (ctl.impact_mode.max(1) - 1) as usize;
-                let f = *m
-                    .frequency
-                    .get(i)
-                    .ok_or("impact factor: eigen mode not computed")?;
-                (prm.impact_factor(f), Some(f))
+                    let i = (ctl.impact_mode.max(1) - 1) as usize;
+                    let f = *m
+                        .frequency
+                        .get(i)
+                        .ok_or("impact factor: eigen mode not computed")?;
+                    (prm.impact_factor(f), Some(f))
+                }
             }
         };
         for c in &data.cases {
@@ -2447,6 +3506,10 @@ impl EditModel {
                     warnings,
                     surface_load: Some(surface_load),
                     channel_components: channel_components.clone(),
+                    class_name: None,
+                    governing_vehicle: None,
+                    class_variants: Vec::new(),
+                    class_mode: None,
                 });
                 continue;
             }
@@ -2526,6 +3589,10 @@ impl EditModel {
                 warnings: Vec::new(),
                 surface_load: None,
                 channel_components: Vec::new(),
+                class_name: None,
+                governing_vehicle: None,
+                class_variants: Vec::new(),
+                class_mode: None,
             };
             let sc = out.solver_case(&res);
             let mut env = sc.envelope();
@@ -2638,6 +3705,7 @@ pub fn p7_demo_bridge() -> EditModel {
             span: 0.0,
             lane_factors: true,
             surface_lanes: Vec::new(),
+            vehicle_class: None,
         });
         mv.cases.push(MovingLoadCase {
             id: 2,
@@ -2650,6 +3718,7 @@ pub fn p7_demo_bridge() -> EditModel {
             span: 0.0,
             lane_factors: true,
             surface_lanes: Vec::new(),
+            vehicle_class: None,
         });
     })
     .unwrap();
@@ -2794,6 +3863,7 @@ pub fn mv_demo_deck() -> EditModel {
                 span: 0.0,
                 lane_factors: true,
                 surface_lanes: vec![1, 2],
+                vehicle_class: None,
             });
         }
     })
@@ -2877,6 +3947,10 @@ mod tests {
             warnings: Vec::new(),
             surface_load: None,
             channel_components: Vec::new(),
+            class_name: None,
+            governing_vehicle: None,
+            class_variants: Vec::new(),
+            class_mode: None,
         };
         // Vehicle: one 100 N axle, factor 2, multiplier 3.
         let mut res = MovingResults {
@@ -2985,6 +4059,10 @@ mod tests {
             warnings: Vec::new(),
             surface_load: None,
             channel_components: Vec::new(),
+            class_name: None,
+            governing_vehicle: None,
+            class_variants: Vec::new(),
+            class_mode: None,
         };
         // Vehicle: axles 100 N at front, 50 N 2 m behind; multiplier 2.
         let res = MovingResults {
@@ -3479,5 +4557,320 @@ mod tests {
                 .count()
                 == 1
         );
+    }
+
+    #[test]
+    fn mvb_vehicle_class_lane_support_reaction_optimization() {
+        // Demo bridge + MVb definitions: envelope class of the JTG
+        // lane load and the 550 kN truck, a lane support at the
+        // first interior pier (node after the 30 m span: nodes are
+        // every 5 m with ids from 0, so pier node id 6), a reaction
+        // position there.
+        let mut m = p7_demo_bridge();
+        m.edit_loads(|l| {
+            let mv = &mut l.moving;
+            mv.vehicle_classes.push(VehicleClass {
+                id: 1,
+                name: "Class A".into(),
+                mode: VehicleClassMode::Envelope,
+                entries: vec![
+                    VehicleClassEntry {
+                        vehicle: 1,
+                        factor: 1.0,
+                    },
+                    VehicleClassEntry {
+                        vehicle: 2,
+                        factor: 1.0,
+                    },
+                ],
+            });
+            mv.vehicle_classes.push(VehicleClass {
+                id: 2,
+                name: "Class W".into(),
+                mode: VehicleClassMode::WeightedSum,
+                entries: vec![
+                    VehicleClassEntry {
+                        vehicle: 1,
+                        factor: 0.5,
+                    },
+                    VehicleClassEntry {
+                        vehicle: 2,
+                        factor: 0.5,
+                    },
+                ],
+            });
+            for (id, class) in [(3u32, 1u32), (4, 2)] {
+                mv.cases.push(MovingLoadCase {
+                    id,
+                    name: format!("MV-Class{id}"),
+                    vehicle: 1,
+                    lanes: vec![1, 2],
+                    min_lanes: 1,
+                    max_lanes: 2,
+                    scale: 1.0,
+                    span: 0.0,
+                    lane_factors: true,
+                    surface_lanes: Vec::new(),
+                    vehicle_class: Some(class),
+                });
+            }
+            mv.lane_supports.push(LaneSupport {
+                id: 1,
+                name: "Pier 1".into(),
+                lane: 1,
+                node: 6,
+                scope: LaneSupportScope::NegativeMoment,
+                width: 2.0,
+                span_ref: 40.0,
+                coefficient: 0.5,
+                min_factor: 0.75,
+                apply: true,
+            });
+            mv.reaction_positions.push(ReactionPosition {
+                id: 1,
+                name: "Pier 1 reaction".into(),
+                lane: 1,
+                node: 6,
+                angle_deg: 0.0,
+                use_lane_heading: true,
+            });
+        })
+        .unwrap();
+        // Serde roundtrip of the new data classes.
+        let js = serde_json::to_string(m.moving()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<MovingLoadData>(&js).unwrap(),
+            *m.moving()
+        );
+        assert!(js.contains("vehicle_classes") && js.contains("lane_supports"));
+        let mut p = Project::empty();
+        p.load_model("mvb".into(), m);
+        p.solve().unwrap();
+        let mv = p.analysis.as_ref().unwrap().moving.as_ref().unwrap();
+        assert_eq!(mv.cases.len(), 4);
+        let (lane, truck, class, weighted) =
+            (&mv.cases[0], &mv.cases[1], &mv.cases[2], &mv.cases[3]);
+        assert_eq!(class.class_name.as_deref(), Some("Class A"));
+        assert_eq!(class.class_variants.len(), 2);
+        assert!(class.governing_vehicle.is_some());
+        // Envelope class = component-wise envelope of the two
+        // single-vehicle cases (lane support reduction applied to
+        // all of them alike, factor 0.975 at the pier ends).
+        for mi in 0..lane.max.member_end_forces.len() {
+            for k in 0..12 {
+                let hi = lane.max.member_end_forces[mi][k].max(truck.max.member_end_forces[mi][k]);
+                let lo = lane.min.member_end_forces[mi][k].min(truck.min.member_end_forces[mi][k]);
+                assert!((class.max.member_end_forces[mi][k] - hi).abs() < 1e-6 * hi.abs().max(1.0));
+                assert!((class.min.member_end_forces[mi][k] - lo).abs() < 1e-6 * lo.abs().max(1.0));
+                let whi =
+                    0.5 * (lane.max.member_end_forces[mi][k] + truck.max.member_end_forces[mi][k]);
+                assert!(
+                    (weighted.max.member_end_forces[mi][k] - whi).abs() < 1e-6 * whi.abs().max(1.0)
+                );
+            }
+        }
+        // Reduction rows: one per case, factor 1 − 0.5·2/40.
+        assert_eq!(mv.reduction_rows.len(), 4);
+        let row = &mv.reduction_rows[0];
+        assert!((row.factor - 0.975).abs() < 1e-12, "factor {}", row.factor);
+        assert!(row.applied);
+        let (before, after) = (
+            row.moment_min_before.unwrap(),
+            row.moment_min_after.unwrap(),
+        );
+        assert!(before < 0.0 && (after - before * 0.975).abs() < 1e-6 * before.abs());
+        assert!(mv.warnings.iter().any(|w| w.contains("lane support")));
+        // Reaction by position: station rows, local = global for a
+        // lane along +X; the pier reaction ordinate peaks at the
+        // pier station (unit load on the pier → reaction ≈ 1
+        // shared by the two lanes' eccentricity, here lane 1).
+        assert!(!mv.reaction_rows.is_empty());
+        // Unit load exactly on the pier: Fz ordinate = 1 (the
+        // continuous-girder peak nearby exceeds 1, other supports
+        // going negative — equilibrium ΣR = 1).
+        let at_pier = mv
+            .reaction_rows
+            .iter()
+            .find(|r| (r.s - 30.0).abs() < 1e-9)
+            .unwrap();
+        assert!(
+            (at_pier.global[2] - 1.0).abs() < 1e-9,
+            "Fz at pier {}",
+            at_pier.global[2]
+        );
+        let peak = mv
+            .reaction_rows
+            .iter()
+            .max_by(|a, b| a.global[2].total_cmp(&b.global[2]))
+            .unwrap();
+        assert!(peak.global[2] >= 1.0, "peak Fz {}", peak.global[2]);
+        for r in &mv.reaction_rows {
+            assert!((r.local[2] - r.global[2]).abs() < 1e-12);
+            assert!(r.angle_deg.abs() < 1e-9);
+        }
+        // Optimization scan (line): loaded-lane counts 1 and 2,
+        // values bracketed by the case envelope of the component.
+        let comp = ResponseComponent::Reaction { node: 6, dof: 2 };
+        let rows = mv
+            .optimization_scan(1, Some(comp), None, "Reaction N6 Fz", true)
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].loaded_lanes, rows[1].loaded_lanes), (1, 2));
+        assert!(rows[1].value >= rows[0].value - 1e-9);
+        assert!(
+            (rows[1].value - lane.max.reactions[6 * 6 + 2]).abs()
+                < 1e-6 * rows[1].value.abs().max(1.0)
+        );
+        // Class scan combines the variants per lane count.
+        let crows = mv
+            .optimization_scan(3, Some(comp), None, "Reaction N6 Fz", true)
+            .unwrap();
+        assert_eq!(crows.len(), 2);
+        assert!(crows[1].value >= rows[1].value - 1e-9);
+        // Class tracer re-traces the governing variant: its value
+        // equals the class envelope bound of the component.
+        let tpl = p.analysis.as_ref().unwrap().cases[0].result.clone();
+        let tr = mv.trace(3, comp, true, &tpl).unwrap();
+        assert!((tr.value - class.max.reactions[6 * 6 + 2]).abs() < 1e-6 * tr.value.abs().max(1.0));
+        // Validation: dangling class / support references rejected.
+        let mut d = mv_case_data(&p);
+        d.cases[2].vehicle_class = Some(99);
+        let ids: Vec<u32> = (1..=20).collect();
+        let nodes: Vec<u32> = (1..=21).collect();
+        assert!(d.validate(&ids, &nodes, &[]).is_err());
+        let mut d = mv_case_data(&p);
+        d.lane_supports[0].lane = 99;
+        assert!(d.validate(&ids, &nodes, &[]).is_err());
+        // Delete cascade: removing the pier node drops the support
+        // and the reaction position.
+        let mut d = mv_case_data(&p);
+        d.remove_node(6);
+        assert!(d.lane_supports.is_empty() && d.reaction_positions.is_empty());
+    }
+
+    fn mv_case_data(p: &Project) -> MovingLoadData {
+        p.model.as_ref().unwrap().moving().clone()
+    }
+
+    #[test]
+    fn mvb_surface_class_and_lane_support_availability() {
+        // Surface deck + envelope class (surface load + vehicle)
+        // and a lane support whose pier components are NOT selected
+        // channels: reduction must skip + count them, never
+        // zero-fill, and the class envelope covers channels only.
+        let mut m = mv_demo_deck();
+        m.edit_loads(|l| {
+            let mv = &mut l.moving;
+            mv.vehicle_classes.push(VehicleClass {
+                id: 1,
+                name: "Deck class".into(),
+                mode: VehicleClassMode::Envelope,
+                entries: vec![
+                    VehicleClassEntry {
+                        vehicle: 1,
+                        factor: 1.0,
+                    },
+                    VehicleClassEntry {
+                        vehicle: 2,
+                        factor: 1.0,
+                    },
+                ],
+            });
+            mv.cases.push(MovingLoadCase {
+                id: 3,
+                name: "MV-DeckClass".into(),
+                vehicle: 1,
+                lanes: Vec::new(),
+                min_lanes: 1,
+                max_lanes: 2,
+                scale: 1.0,
+                span: 0.0,
+                lane_factors: true,
+                surface_lanes: vec![1, 2],
+                vehicle_class: Some(1),
+            });
+            // A line lane over the edge beams so the lane support
+            // has a chain; its node is not a selected channel.
+            let beams: Vec<u32> = mv
+                .surface_channels
+                .iter()
+                .filter(|c| c.kind == ChannelKind::MemberForce)
+                .map(|c| c.id)
+                .collect();
+            mv.lanes.push(TrafficLane {
+                id: 9,
+                name: "Edge".into(),
+                members: beams,
+                eccentricity: 0.0,
+                width: 3.5,
+                direction: LaneDirection::Both,
+                subdivisions: 2,
+            });
+            mv.lane_supports.push(LaneSupport {
+                id: 1,
+                name: "Edge pier".into(),
+                lane: 9,
+                node: 2,
+                scope: LaneSupportScope::Reaction,
+                width: 1.0,
+                span_ref: 20.0,
+                coefficient: 0.5,
+                min_factor: 0.75,
+                apply: true,
+            });
+        })
+        .unwrap();
+        let mut p = Project::empty();
+        p.load_model("mvb-deck".into(), m);
+        p.solve().unwrap();
+        let mv = p.analysis.as_ref().unwrap().moving.as_ref().unwrap();
+        let class = mv.case(3).unwrap();
+        assert!(class.surface);
+        assert_eq!(class.channels.len(), 5);
+        let avail = class.availability.as_ref().unwrap();
+        assert_eq!(avail.available_count(), 5);
+        // Class channel envelope = envelope of the two single cases.
+        for (ci, ch) in class.channels.iter().enumerate() {
+            let hi = mv.cases[0].channels[ci]
+                .max
+                .max(mv.cases[1].channels[ci].max);
+            let lo = mv.cases[0].channels[ci]
+                .min
+                .min(mv.cases[1].channels[ci].min);
+            assert!(
+                (ch.max - hi).abs() < 1e-6 * hi.abs().max(1.0),
+                "channel {ci} max"
+            );
+            assert!(
+                (ch.min - lo).abs() < 1e-6 * lo.abs().max(1.0),
+                "channel {ci} min"
+            );
+        }
+        assert!(class.governing_vehicle.as_ref().unwrap().contains("max"));
+        // Lane support on unselected reaction components: counted
+        // unavailable in the warning; reduction row shows the
+        // reaction as unavailable (None), not zero.
+        assert!(
+            mv.warnings.iter().any(|w| w.contains("unavailable")),
+            "warnings: {:?}",
+            mv.warnings
+        );
+        let row = mv.reduction_rows.iter().find(|r| r.case_id == 3).unwrap();
+        assert!(row.reaction_min_before.is_none() && row.reaction_max_after.is_none());
+        // Surface optimization scan over a selected channel; a
+        // missing channel is refused, not zero-filled.
+        let rows = mv
+            .optimization_scan(3, None, Some(0), "Plate Mx", false)
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.surface));
+        assert!(
+            mv.optimization_scan(3, None, None, "Plate Mx", false)
+                .is_err()
+        );
+        // Surface class tracer: governing variant re-solve value
+        // equals the class channel bound.
+        let tr = mv.trace_surface(3, 0, false).unwrap();
+        assert!((tr.value - class.channels[0].min).abs() < 1e-6 * tr.value.abs().max(1.0));
     }
 }

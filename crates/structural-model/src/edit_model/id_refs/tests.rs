@@ -360,6 +360,28 @@ fn full_model() -> EditModel {
             id: M,
             component: 4,
         });
+    l.moving.lane_supports.push(crate::moving::LaneSupport {
+        id: 1,
+        name: "Pier".into(),
+        lane: 1,
+        node: N,
+        scope: Default::default(),
+        width: 1.0,
+        span_ref: 0.0,
+        coefficient: 0.5,
+        min_factor: 0.75,
+        apply: true,
+    });
+    l.moving
+        .reaction_positions
+        .push(crate::moving::ReactionPosition {
+            id: 1,
+            name: "R".into(),
+            lane: 1,
+            node: N,
+            angle_deg: 0.0,
+            use_lane_heading: true,
+        });
     l.moving
         .concurrent_groups
         .push(crate::x2cheap::ConcurrentGroup {
@@ -1008,10 +1030,11 @@ fn copy_carries_every_registered_class_or_warns() {
             CopyPolicy::NotApplicable => {}
         }
     }
-    // The five warned classes each produced a warning, and nothing
-    // else warned on a plain translation (MVa added the
-    // influence-surface channel warning).
-    assert_eq!(warnings.len(), 5, "{warnings:?}");
+    // The seven warned classes each produced a warning, and
+    // nothing else warned on a plain translation (MVa added the
+    // influence-surface channel warning; MVb added the lane
+    // support and reaction-by-position warnings).
+    assert_eq!(warnings.len(), 7, "{warnings:?}");
     // Fresh ids / shared references: dynamic load is a new record
     // sharing the time function; general link shares its property.
     let dyn_loads = &m.loads.dynamic.loads;

@@ -1182,9 +1182,13 @@ pub(crate) fn result_rows(
             }
             (h, rows)
         }
-        T::InfluenceLine | T::InfluenceSurface | T::SurfaceEnvelope | T::MovingTracer => {
-            super::p7::result_rows(app, kind)
-        }
+        T::InfluenceLine
+        | T::InfluenceSurface
+        | T::SurfaceEnvelope
+        | T::MovingTracer
+        | T::ReactionPositionLocal
+        | T::ReactionPositionGlobal
+        | T::ReductionMoment => super::p7::result_rows(app, kind),
         T::TendonLoss | T::CsHistory => super::p8::result_rows(app, kind),
         T::CableForce | T::UlfResult => super::p10::result_rows(app, kind),
         T::BackwardCable | T::BackwardCamber | T::BackwardResidual | T::CableTuning => {

@@ -1704,6 +1704,15 @@ pub struct AiSurfaceChannel {
     pub component: u8,
 }
 
+/// MVb one vehicle-class entry in `vehicle_class`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiVehicleClassEntry {
+    /// Vehicle name (as in the model summary).
+    pub vehicle: String,
+    #[serde(default)]
+    pub factor: Option<f64>,
+}
+
 /// One typed AI command (schema v1, extended in rounds 2–3).
 /// Unknown fields are rejected by
 /// [`parse_batch_value`] before deserialisation, so a hallucinated
@@ -2863,6 +2872,77 @@ pub enum AiCommand {
         #[serde(default)]
         wheel_track: Option<f64>,
     },
+    /// MVb vehicle class definition (preview-confirm, partial).
+    VehicleClass {
+        #[serde(default)]
+        name: Option<String>,
+        /// `envelope` (default) / `weighted_sum`.
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        entries: Option<Vec<AiVehicleClassEntry>>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
+    /// MVb lane support definition (preview-confirm, partial
+    /// coefficients GUI-editable).
+    LaneSupport {
+        #[serde(default)]
+        name: Option<String>,
+        /// Traffic line lane name.
+        #[serde(default)]
+        lane: Option<String>,
+        #[serde(default)]
+        node: Option<u32>,
+        /// `negative_moment` (default) / `all_forces` / `reaction`.
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        width: Option<f64>,
+        #[serde(default)]
+        span_ref: Option<f64>,
+        #[serde(default)]
+        coefficient: Option<f64>,
+        #[serde(default)]
+        min_factor: Option<f64>,
+        #[serde(default)]
+        apply: Option<bool>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
+    /// MVb reaction-by-position definition (preview-confirm).
+    ReactionPosition {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        lane: Option<String>,
+        #[serde(default)]
+        node: Option<u32>,
+        #[serde(default)]
+        angle_deg: Option<f64>,
+        #[serde(default)]
+        use_lane_heading: Option<bool>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
+    /// MVb entry-level moving-load optimization scan (auto-run,
+    /// read-only, partial): critical value per loaded-lane count.
+    QueryMovingOptimization {
+        /// Moving load case name.
+        case: String,
+        #[serde(default)]
+        maximize: Option<bool>,
+        /// Line cases: `reaction` / `displacement` / `member_force`.
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        id: Option<u32>,
+        #[serde(default)]
+        component: Option<u8>,
+        /// Surface cases: selected channel index.
+        #[serde(default)]
+        channel: Option<usize>,
+    },
     /// Result sanity summary (PP4b, auto-run, read-only): equilibrium
     /// balance + magnitude outliers + adjacency jumps of the current
     /// result.  No paths / external data are accepted.
@@ -2883,6 +2963,7 @@ impl AiCommand {
                 | AiCommand::RunDesign { .. }
                 | AiCommand::QueryDesign { .. }
                 | AiCommand::QuerySanity { .. }
+                | AiCommand::QueryMovingOptimization { .. }
                 | AiCommand::ToolboxCheck { .. }
                 | AiCommand::ExportMgt {}
         )
@@ -2956,6 +3037,10 @@ impl AiCommand {
             AiCommand::SurfaceLane { .. } => "surface_lane",
             AiCommand::SurfaceChannels { .. } => "surface_channels",
             AiCommand::UserSurfaceLoad { .. } => "user_surface_load",
+            AiCommand::VehicleClass { .. } => "vehicle_class",
+            AiCommand::LaneSupport { .. } => "lane_support",
+            AiCommand::ReactionPosition { .. } => "reaction_position",
+            AiCommand::QueryMovingOptimization { .. } => "query_moving_optimization",
         }
     }
 }
@@ -3241,6 +3326,38 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         ],
         "surface_channels" => &["op", "channels", "clear"],
         "user_surface_load" => &["op", "name", "q_kn_m2", "p_kn", "wheel_track"],
+        "vehicle_class" => &["op", "name", "mode", "entries", "delete"],
+        "lane_support" => &[
+            "op",
+            "name",
+            "lane",
+            "node",
+            "scope",
+            "width",
+            "span_ref",
+            "coefficient",
+            "min_factor",
+            "apply",
+            "delete",
+        ],
+        "reaction_position" => &[
+            "op",
+            "name",
+            "lane",
+            "node",
+            "angle_deg",
+            "use_lane_heading",
+            "delete",
+        ],
+        "query_moving_optimization" => &[
+            "op",
+            "case",
+            "maximize",
+            "kind",
+            "id",
+            "component",
+            "channel",
+        ],
         "model_summary" => &["op"],
         "query_sanity" => &["op", "top_n"],
         "create_section" => &[
@@ -4844,6 +4961,133 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                     )
                     .to_string());
                 }
+            }
+            Ok(())
+        }
+        AiCommand::VehicleClass {
+            name,
+            mode,
+            entries,
+            delete,
+        } => {
+            if name
+                .as_ref()
+                .is_some_and(|n| n.trim().is_empty() || n.len() > 128)
+            {
+                return Err(tr("vehicle_class name must be 1-128 chars").to_string());
+            }
+            if mode
+                .as_deref()
+                .is_some_and(|m| !matches!(m, "envelope" | "weighted_sum"))
+            {
+                return Err(tr("vehicle_class mode must be envelope or weighted_sum").to_string());
+            }
+            if *delete != Some(true)
+                && entries
+                    .as_ref()
+                    .is_none_or(|v| v.is_empty() || v.len() > 100)
+            {
+                return Err(tr("vehicle_class needs a non-empty entries list").to_string());
+            }
+            if let Some(entries) = entries {
+                for e in entries {
+                    if e.vehicle.trim().is_empty()
+                        || e.factor.is_some_and(|f| !f.is_finite() || f < 0.0)
+                    {
+                        return Err(tr(
+                            "vehicle_class entries need a vehicle name and factor >= 0",
+                        )
+                        .to_string());
+                    }
+                }
+            }
+            Ok(())
+        }
+        AiCommand::LaneSupport {
+            name,
+            lane,
+            node,
+            scope,
+            width,
+            span_ref,
+            coefficient,
+            min_factor,
+            delete,
+            ..
+        } => {
+            if name
+                .as_ref()
+                .is_some_and(|n| n.trim().is_empty() || n.len() > 128)
+            {
+                return Err(tr("lane_support name must be 1-128 chars").to_string());
+            }
+            if scope
+                .as_deref()
+                .is_some_and(|sc| !matches!(sc, "negative_moment" | "all_forces" | "reaction"))
+            {
+                return Err(tr(
+                    "lane_support scope must be negative_moment, all_forces or reaction",
+                )
+                .to_string());
+            }
+            if *delete != Some(true) && (lane.is_none() || node.is_none()) {
+                return Err(tr("lane_support needs lane (name) and node").to_string());
+            }
+            let fin = |v: &Option<f64>| v.is_none_or(|x| x.is_finite());
+            if !fin(width)
+                || !fin(span_ref)
+                || !fin(coefficient)
+                || !fin(min_factor)
+                || width.is_some_and(|w| w < 0.0)
+                || span_ref.is_some_and(|w| w < 0.0)
+                || min_factor.is_some_and(|f| !(0.0..=1.0).contains(&f))
+            {
+                return Err(tr("lane_support coefficients out of range (partial)").to_string());
+            }
+            Ok(())
+        }
+        AiCommand::ReactionPosition {
+            name,
+            lane,
+            node,
+            angle_deg,
+            delete,
+            ..
+        } => {
+            if name
+                .as_ref()
+                .is_some_and(|n| n.trim().is_empty() || n.len() > 128)
+            {
+                return Err(tr("reaction_position name must be 1-128 chars").to_string());
+            }
+            if *delete != Some(true) && (lane.is_none() || node.is_none()) {
+                return Err(tr("reaction_position needs lane (name) and node").to_string());
+            }
+            if angle_deg.is_some_and(|a| !a.is_finite()) {
+                return Err(tr("reaction_position angle_deg must be finite").to_string());
+            }
+            Ok(())
+        }
+        AiCommand::QueryMovingOptimization {
+            case,
+            kind,
+            component,
+            ..
+        } => {
+            if case.trim().is_empty() {
+                return Err(tr("query_moving_optimization needs a case name").to_string());
+            }
+            if kind
+                .as_deref()
+                .is_some_and(|k| !matches!(k, "reaction" | "displacement" | "member_force"))
+            {
+                return Err(tr(
+                    "query_moving_optimization kind must be reaction, displacement or member_force",
+                )
+                .to_string());
+            }
+            if component.is_some_and(|c| c >= 12) {
+                return Err(tr("query_moving_optimization component out of range").to_string());
             }
             Ok(())
         }
@@ -8477,6 +8721,306 @@ pub fn apply_batch_with_mesh(
                     ));
                 }
             }
+            AiCommand::VehicleClass {
+                name,
+                mode,
+                entries,
+                delete,
+            } => {
+                use structural_model::moving::{
+                    MovingLoadData, VehicleClass, VehicleClassEntry, VehicleClassMode,
+                };
+                let cname = name.clone().unwrap_or_else(|| "Vehicle class".to_string());
+                if *delete == Some(true) {
+                    let Some(pos) = m
+                        .moving()
+                        .vehicle_classes
+                        .iter()
+                        .position(|c| c.name == cname)
+                    else {
+                        return Err(step(trf!(
+                            "vehicle class \"{cname}\" does not exist",
+                            "车辆类“{cname}”不存在"
+                        )));
+                    };
+                    let id = m.moving().vehicle_classes[pos].id;
+                    m.edit_loads(|l| {
+                        l.moving.vehicle_classes.remove(pos);
+                        for c in &mut l.moving.cases {
+                            if c.vehicle_class == Some(id) {
+                                c.vehicle_class = None;
+                            }
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Delete vehicle class \"{}\" (unassigned from moving cases)",
+                        "删除车辆类“{}” （已从移动工况取消指派）",
+                        cname
+                    ));
+                } else {
+                    let mut resolved = Vec::new();
+                    for e in entries.clone().unwrap_or_default() {
+                        let Some(v) = m.moving().vehicles.iter().find(|v| v.name == e.vehicle)
+                        else {
+                            return Err(step(trf!(
+                                "vehicle \"{}\" does not exist",
+                                "车辆“{}”不存在",
+                                e.vehicle
+                            )));
+                        };
+                        resolved.push(VehicleClassEntry {
+                            vehicle: v.id,
+                            factor: e.factor.unwrap_or(1.0),
+                        });
+                    }
+                    let existing = m
+                        .moving()
+                        .vehicle_classes
+                        .iter()
+                        .find(|c| c.name == cname)
+                        .map(|c| c.id);
+                    let id = existing.unwrap_or_else(|| {
+                        MovingLoadData::next_id(m.moving().vehicle_classes.iter().map(|c| c.id))
+                    });
+                    let class = VehicleClass {
+                        id,
+                        name: cname.clone(),
+                        mode: if mode.as_deref() == Some("weighted_sum") {
+                            VehicleClassMode::WeightedSum
+                        } else {
+                            VehicleClassMode::Envelope
+                        },
+                        entries: resolved,
+                    };
+                    let n = class.entries.len();
+                    m.edit_loads(|l| {
+                        if let Some(pos) = l.moving.vehicle_classes.iter().position(|x| x.id == id)
+                        {
+                            l.moving.vehicle_classes[pos] = class;
+                        } else {
+                            l.moving.vehicle_classes.push(class);
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "{} vehicle class \"{}\" ({} vehicles, {}; assign it in Moving Load Cases; partial: Civil native semantics unverified)",
+                        "{}车辆类“{}” （{} 辆车，{}；在移动荷载工况中指派；partial：Civil 原生语义未核实）",
+                        if existing.is_some() {
+                            tr("Update")
+                        } else {
+                            tr("Create")
+                        },
+                        cname,
+                        n,
+                        tr(mode.as_deref().unwrap_or("envelope"))
+                    ));
+                }
+            }
+            AiCommand::LaneSupport {
+                name,
+                lane,
+                node,
+                scope,
+                width,
+                span_ref,
+                coefficient,
+                min_factor,
+                apply,
+                delete,
+            } => {
+                use structural_model::moving::{LaneSupport, LaneSupportScope, MovingLoadData};
+                let sname = name.clone().unwrap_or_else(|| "Lane support".to_string());
+                if *delete == Some(true) {
+                    let Some(pos) = m
+                        .moving()
+                        .lane_supports
+                        .iter()
+                        .position(|x| x.name == sname)
+                    else {
+                        return Err(step(trf!(
+                            "lane support \"{sname}\" does not exist",
+                            "车道支承“{sname}”不存在"
+                        )));
+                    };
+                    m.edit_loads(|l| {
+                        l.moving.lane_supports.remove(pos);
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Delete lane support \"{}\"",
+                        "删除车道支承“{}”",
+                        sname
+                    ));
+                } else {
+                    let lane_name = lane.clone().unwrap_or_default();
+                    let Some(lane_id) = m
+                        .moving()
+                        .lanes
+                        .iter()
+                        .find(|l| l.name == lane_name)
+                        .map(|l| l.id)
+                    else {
+                        return Err(step(trf!(
+                            "traffic lane \"{lane_name}\" does not exist",
+                            "车道“{lane_name}”不存在"
+                        )));
+                    };
+                    let node_id = node.unwrap_or(0);
+                    if !m.nodes().iter().any(|n| n.id.0 == node_id) {
+                        return Err(step(trf!(
+                            "node {node_id} does not exist",
+                            "节点 {node_id} 不存在"
+                        )));
+                    }
+                    let existing = m
+                        .moving()
+                        .lane_supports
+                        .iter()
+                        .find(|x| x.name == sname)
+                        .map(|x| x.id);
+                    let id = existing.unwrap_or_else(|| {
+                        MovingLoadData::next_id(m.moving().lane_supports.iter().map(|x| x.id))
+                    });
+                    let support = LaneSupport {
+                        id,
+                        name: sname.clone(),
+                        lane: lane_id,
+                        node: node_id,
+                        scope: match scope.as_deref() {
+                            Some("all_forces") => LaneSupportScope::AllForces,
+                            Some("reaction") => LaneSupportScope::Reaction,
+                            _ => LaneSupportScope::NegativeMoment,
+                        },
+                        width: width.unwrap_or(1.0),
+                        span_ref: span_ref.unwrap_or(0.0),
+                        coefficient: coefficient.unwrap_or(0.5),
+                        min_factor: min_factor.unwrap_or(0.75),
+                        apply: apply.unwrap_or(true),
+                    };
+                    m.edit_loads(|l| {
+                        if let Some(pos) = l.moving.lane_supports.iter().position(|x| x.id == id) {
+                            l.moving.lane_supports[pos] = support;
+                        } else {
+                            l.moving.lane_supports.push(support);
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "{} lane support \"{}\" on lane \"{}\" node {} (partial coefficients, GUI-editable; unselected surface components skipped and counted)",
+                        "{}车道支承“{}” （车道“{}”，节点 {}；系数 partial、GUI 可编辑；未选面分量跳过并计数）",
+                        if existing.is_some() {
+                            tr("Update")
+                        } else {
+                            tr("Create")
+                        },
+                        sname,
+                        lane_name,
+                        node_id
+                    ));
+                }
+            }
+            AiCommand::ReactionPosition {
+                name,
+                lane,
+                node,
+                angle_deg,
+                use_lane_heading,
+                delete,
+            } => {
+                use structural_model::moving::{MovingLoadData, ReactionPosition};
+                let rname = name
+                    .clone()
+                    .unwrap_or_else(|| "Reaction position".to_string());
+                if *delete == Some(true) {
+                    let Some(pos) = m
+                        .moving()
+                        .reaction_positions
+                        .iter()
+                        .position(|x| x.name == rname)
+                    else {
+                        return Err(step(trf!(
+                            "reaction position \"{rname}\" does not exist",
+                            "按位置反力“{rname}”不存在"
+                        )));
+                    };
+                    m.edit_loads(|l| {
+                        l.moving.reaction_positions.remove(pos);
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Delete reaction position \"{}\"",
+                        "删除按位置反力“{}”",
+                        rname
+                    ));
+                } else {
+                    let lane_name = lane.clone().unwrap_or_default();
+                    let Some(lane_id) = m
+                        .moving()
+                        .lanes
+                        .iter()
+                        .find(|l| l.name == lane_name)
+                        .map(|l| l.id)
+                    else {
+                        return Err(step(trf!(
+                            "traffic lane \"{lane_name}\" does not exist",
+                            "车道“{lane_name}”不存在"
+                        )));
+                    };
+                    let node_id = node.unwrap_or(0);
+                    if !m.nodes().iter().any(|n| n.id.0 == node_id) {
+                        return Err(step(trf!(
+                            "node {node_id} does not exist",
+                            "节点 {node_id} 不存在"
+                        )));
+                    }
+                    let existing = m
+                        .moving()
+                        .reaction_positions
+                        .iter()
+                        .find(|x| x.name == rname)
+                        .map(|x| x.id);
+                    let id = existing.unwrap_or_else(|| {
+                        MovingLoadData::next_id(m.moving().reaction_positions.iter().map(|x| x.id))
+                    });
+                    let def = ReactionPosition {
+                        id,
+                        name: rname.clone(),
+                        lane: lane_id,
+                        node: node_id,
+                        angle_deg: angle_deg.unwrap_or(0.0),
+                        use_lane_heading: use_lane_heading.unwrap_or(true),
+                    };
+                    m.edit_loads(|l| {
+                        if let Some(pos) =
+                            l.moving.reaction_positions.iter().position(|x| x.id == id)
+                        {
+                            l.moving.reaction_positions[pos] = def;
+                        } else {
+                            l.moving.reaction_positions.push(def);
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "{} reaction-by-position \"{}\" (lane \"{}\", node {}; local/global station tables after analysis, partial)",
+                        "{}按位置反力“{}” （车道“{}”，节点 {}；分析后局部/全局计算点表，partial）",
+                        if existing.is_some() {
+                            tr("Update")
+                        } else {
+                            tr("Create")
+                        },
+                        rname,
+                        lane_name,
+                        node_id
+                    ));
+                }
+            }
+            AiCommand::QueryMovingOptimization { .. } => {
+                queries.push(cmd.clone());
+                lines.push(
+                    tr("Query: moving load optimization scan (entry-level, partial)").to_string(),
+                );
+            }
             AiCommand::QuerySanity { .. } => {
                 queries.push(cmd.clone());
                 lines.push(tr("Query: result sanity checks").to_string());
@@ -10152,6 +10696,49 @@ pub fn model_summary(model: &EditModel) -> String {
                 out.push_str(&format!("  channel: {}\n", c.label()));
             }
         }
+        if !mv.vehicle_classes.is_empty()
+            || !mv.lane_supports.is_empty()
+            || !mv.reaction_positions.is_empty()
+        {
+            out.push_str(&format!(
+                "vehicle classes / lane supports / reaction positions (MVb partial): {} class(es), {} lane support(s), {} reaction position(s); lane-support coefficients are GUI-editable partial values, not verified code values\n",
+                mv.vehicle_classes.len(),
+                mv.lane_supports.len(),
+                mv.reaction_positions.len()
+            ));
+            for c in mv.vehicle_classes.iter().take(20) {
+                out.push_str(&format!(
+                    "  vehicle class {}: {} mode={} entries={}\n",
+                    c.id,
+                    c.name,
+                    c.mode.label(),
+                    c.entries
+                        .iter()
+                        .map(|e| format!(
+                            "{}x{}",
+                            mv.vehicle(e.vehicle)
+                                .map(|v| v.name.clone())
+                                .unwrap_or_else(|| format!("#{}", e.vehicle)),
+                            e.factor
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ));
+            }
+            for x in mv.lane_supports.iter().take(20) {
+                out.push_str(&format!(
+                    "  lane support {}: {} lane={} node={} scope={} width={} span_ref={} coefficient={} min_factor={} apply={}\n",
+                    x.id, x.name, x.lane, x.node, x.scope.label(), x.width, x.span_ref,
+                    x.coefficient, x.min_factor, x.apply
+                ));
+            }
+            for x in mv.reaction_positions.iter().take(20) {
+                out.push_str(&format!(
+                    "  reaction position {}: {} lane={} node={} angle_deg={} use_lane_heading={}\n",
+                    x.id, x.name, x.lane, x.node, x.angle_deg, x.use_lane_heading
+                ));
+            }
+        }
     }
     if model.surface_springs().is_empty() {
         out.push_str("surface springs: none defined\n");
@@ -11186,9 +11773,109 @@ pub fn run_query_with_moving(
                 .to_string(),
             }
         }
+        AiCommand::QueryMovingOptimization {
+            case,
+            maximize,
+            kind,
+            id,
+            component,
+            channel,
+        } => query_moving_optimization(
+            model,
+            moving,
+            case,
+            maximize.unwrap_or(true),
+            kind.as_deref(),
+            *id,
+            *component,
+            *channel,
+        ),
         AiCommand::ToolboxCheck { .. } => toolbox_report(cmd).unwrap_or_else(|e| e),
         AiCommand::ExportMgt {} => export_mgt_summary(model),
         _ => tr("Not a query command.").to_string(),
+    }
+}
+
+/// MVb entry-level optimization scan query (partial): critical
+/// value per loaded-lane count; surface cases scan a selected
+/// channel only (unselected = unavailable, never zero).
+#[allow(clippy::too_many_arguments)]
+fn query_moving_optimization(
+    model: &EditModel,
+    moving: Option<&structural_model::moving::MovingResults>,
+    case_name: &str,
+    maximize: bool,
+    kind: Option<&str>,
+    id: Option<u32>,
+    component: Option<u8>,
+    channel: Option<usize>,
+) -> String {
+    use structural_analysis::moving::ResponseComponent;
+    let Some(mv) = moving else {
+        return tr(
+            "No current moving-load result. Run the analysis first (stale results are not queried).",
+        )
+        .to_string();
+    };
+    let Some(case) = mv.cases.iter().find(|c| c.name == case_name) else {
+        return trf!(
+            "moving load case \"{}\" was not analysed",
+            "移动荷载工况“{}”未分析",
+            case_name
+        );
+    };
+    let (comp, label) = if case.surface {
+        (None, format!("channel {}", channel.unwrap_or(0)))
+    } else {
+        let id = id.unwrap_or(1);
+        let dof = component.unwrap_or(2) as usize;
+        let comp = match kind {
+            Some("displacement") => model.nodes().iter().position(|n| n.id.0 == id).map(|node| {
+                ResponseComponent::Displacement {
+                    node,
+                    dof: dof.min(5),
+                }
+            }),
+            Some("member_force") => model
+                .member_index(structural_model::edit_model::MemberId(id))
+                .map(|member| ResponseComponent::MemberForce {
+                    member,
+                    index: dof.min(11),
+                }),
+            _ => model.nodes().iter().position(|n| n.id.0 == id).map(|node| {
+                ResponseComponent::Reaction {
+                    node,
+                    dof: dof.min(5),
+                }
+            }),
+        };
+        (
+            comp,
+            format!("{} {} component {}", kind.unwrap_or("reaction"), id, dof),
+        )
+    };
+    match mv.optimization_scan(case.id, comp, channel, &label, maximize) {
+        Ok(rows) => {
+            let mut out = trf!(
+                "Moving load optimization scan (entry-level partial, Civil native semantics unverified) case {} {} {}:\n",
+                "移动荷载优化扫描（入口级 partial，Civil 原生语义未核实）工况 {} {} {}：\n",
+                case.name,
+                label,
+                if maximize { "max" } else { "min" }
+            );
+            for r in &rows {
+                out.push_str(&format!(
+                    "  loaded lanes {}: value {:.5e}, lane factor {:.3}, governing {}, arrangement {}\n",
+                    r.loaded_lanes,
+                    r.value,
+                    r.lane_factor,
+                    r.governing_vehicle.clone().unwrap_or_default(),
+                    r.description
+                ));
+            }
+            out
+        }
+        Err(e) => e,
     }
 }
 
@@ -11880,6 +12567,10 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - surface_lane {{name?, plates: [plate ids], heading_deg? (default 0 = +X), offset? (m, left +), width? (default 3.5), direction?: \"forward\"|\"backward\"|\"both\", distribution_width? (default 0 = point wheel), delete?: true with name}} (MVa plate-deck surface lane, define/update by name; influence surfaces cover selected channels only — unselected components unavailable, never zero; partial: discrete placement, mesh-dependent peaks; preview-confirm)\n\
 - surface_channels {{channels: [{{kind: \"displacement\"|\"reaction\"|\"member_force\"|\"plate_centroid\", id, component}}] (replaces list; component: displacement/reaction 0-5, member_force 0-11 I then J, plate_centroid 0-7 Nx Ny Nxy Mx My Mxy Qx Qy, Mx>0 top tension), clear?: true}} (selected influence-surface channels, cap in model summary; preview-confirm)\n\
 - user_surface_load {{name?, q_kn_m2, p_kn, wheel_track? (default 1.8 m)}} (user surface load vehicle for surface lanes only; NOT a JTG lane load divided by width; partial; preview-confirm)\n\
+- vehicle_class {{name?, mode?: \"envelope\"(default)|\"weighted_sum\", entries: [{{vehicle: vehicle name, factor? (default 1)}}], delete?: true with name}} (MVb vehicle class, assign in Moving Load Cases GUI; envelope governing vehicle reported, weighted sum = proportions; partial, preview-confirm)\n\
+- lane_support {{name?, lane: traffic lane name, node, scope?: \"negative_moment\"(default)|\"all_forces\"|\"reaction\", width? (m, default 1), span_ref? (m, 0 = auto), coefficient? (default 0.5), min_factor? (default 0.75), apply? (default true), delete?: true with name}} (MVb interior-pier support-width reduction, coefficients partial/GUI-editable, not verified code values; preview-confirm)\n\
+- reaction_position {{name?, lane: traffic lane name, node, angle_deg?, use_lane_heading? (default true), delete?: true with name}} (MVb reaction-by-position definition, local/global station tables after analysis; partial, preview-confirm)\n\
+- query_moving_optimization {{case: moving case name, maximize? (default true), kind?: \"reaction\"|\"displacement\"|\"member_force\", id?, component?, channel?: selected channel index for surface cases}} (MVb entry-level loaded-lane-count scan of the critical arrangement, partial — relay the labelling; surface unselected components unavailable, never zero; auto-run query)\n\
 - create_structure_group {{name, elements: [ids/refs]}}, create_boundary_group {{name, nodes: [ids/refs]}}, create_load_group {{name, case_ids: [ids]}}\n\
 - change_group {{kind: \"boundary\"|\"load\", target: existing group name, nodes?: [ids/refs] (boundary), case_ids?: [ids] (load), add_only?: true}} (batch-reassign into the target group; default exclusive move out of every other same-kind group, add_only keeps memberships; preview lists construction stages referencing affected groups + post-move counts; Shrink/Transparency/Select Volume are view operations with no AI command)\n\
 - create_stage {{name, duration_days, elements_on?: [{{group, age_days? (default 7)}}], elements_off?: [group names], boundaries_on?/boundaries_off?: [group names], loads_on?/loads_off?: [group names], extra_steps_days?: [days within duration]}} (groups must exist; create them first in the same batch)\n\
@@ -13019,6 +13710,80 @@ mod tests {
         assert!(apply_batch(&model, &bad).is_err());
         assert!(system_prompt().contains("surface_lane"));
         assert!(system_prompt().contains("influence_surface"));
+    }
+
+    #[test]
+    fn mvb_vehicle_class_lane_support_reaction_optimization_query() {
+        let model = structural_model::moving::p7_demo_bridge();
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"vehicle_class","name":"AI class","mode":"envelope","entries":[
+                    {"vehicle":"CH-CD (Class I)","factor":1},
+                    {"vehicle":"CH-CL (550 kN)","factor":0.9}]},
+                {"op":"lane_support","name":"AI pier","lane":"Lane 1","node":6,
+                 "scope":"negative_moment","width":2,"span_ref":40,"coefficient":0.5},
+                {"op":"reaction_position","name":"AI reaction","lane":"Lane 1","node":6},
+                {"op":"query_moving_optimization","case":"MV-Lane","maximize":true,
+                 "kind":"reaction","id":6,"component":2}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(batch.has_mutations(), "preview-confirm path");
+        let (m, outcome) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(m.moving().vehicle_classes.len(), 1);
+        assert_eq!(m.moving().vehicle_classes[0].entries.len(), 2);
+        assert_eq!(m.moving().lane_supports.len(), 1);
+        assert_eq!(m.moving().reaction_positions.len(), 1);
+        assert!(outcome.lines.iter().any(|l| l.contains("partial")));
+        assert!(model_summary(&m).contains("MVb partial"));
+        // Optimization query is auto-run; without results it says
+        // so, with results it scans loaded-lane counts.
+        let q = parse_batch_json(
+            r#"{"commands":[{"op":"query_moving_optimization","case":"MV-Lane","kind":"reaction","id":6,"component":2}]}"#,
+        )
+        .unwrap();
+        assert!(!q.has_mutations(), "auto query");
+        let text = run_query_with_moving(&m, None, &[], None, None, None, &q.commands[0]);
+        assert!(text.contains("No current moving-load result"), "{text}");
+        let mut p = structural_model::app_state::Project::empty();
+        p.load_model("bridge".into(), m.clone());
+        p.solve().unwrap();
+        let mv = p.analysis.as_ref().unwrap().moving.as_ref().unwrap();
+        assert!(!mv.reaction_rows.is_empty());
+        assert_eq!(mv.reduction_rows.len(), 2);
+        let text = run_query_with_moving(
+            p.model.as_ref().unwrap(),
+            None,
+            &[],
+            None,
+            None,
+            Some(mv),
+            &q.commands[0],
+        );
+        assert!(text.contains("loaded lanes 1"), "{text}");
+        assert!(text.contains("partial"), "{text}");
+        // Bad mode / scope / vehicle rejected.
+        assert!(parse_batch_json(
+            r#"{"commands":[{"op":"vehicle_class","name":"x","mode":"banana","entries":[{"vehicle":"CH-CD (Class I)"}]}]}"#
+        )
+        .is_err());
+        assert!(parse_batch_json(
+            r#"{"commands":[{"op":"lane_support","name":"x","lane":"Lane 1","node":6,"scope":"banana"}]}"#
+        )
+        .is_err());
+        let bad = parse_batch_json(
+            r#"{"commands":[{"op":"vehicle_class","name":"x","entries":[{"vehicle":"nope"}]}]}"#,
+        )
+        .unwrap();
+        assert!(apply_batch(&model, &bad).is_err());
+        for needle in [
+            "vehicle_class",
+            "lane_support",
+            "reaction_position",
+            "query_moving_optimization",
+        ] {
+            assert!(system_prompt().contains(needle), "{needle}");
+        }
     }
 
     #[test]

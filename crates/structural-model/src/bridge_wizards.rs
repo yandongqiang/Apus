@@ -298,6 +298,7 @@ fn add_moving(
                     span: 0.0,
                     lane_factors: true,
                     surface_lanes: Vec::new(),
+                    vehicle_class: None,
                 });
             }
             l.analysis.eigen = Some(crate::dynamics::EigenControl {

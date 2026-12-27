@@ -1050,13 +1050,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 414 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 414);
+        // All 420 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 420);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/414");
+        println!("commands with a Ribbon location: {located}/420");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1115,6 +1115,8 @@ mod tests {
     /// V2b: Named Plane joins DefineUcs: 66 / 118.
     /// MVa: Traffic Surface Lanes + Plate Elements for Influence
     /// Surface share the SurfaceLanes dialog: 67 / 119.
+    /// MVb: the three Lane Supports entries share the LaneSupports
+    /// dialog: 68 / 121.
     #[test]
     fn deep_link_head_labels_are_all_registered() {
         let multi: Vec<usize> = Command::ALL
@@ -1122,10 +1124,10 @@ mod tests {
             .map(|&c| command_label_count(c))
             .filter(|&n| n >= 2)
             .collect();
-        assert_eq!(multi.len(), 67, "multi-label commands");
+        assert_eq!(multi.len(), 68, "multi-label commands");
         assert_eq!(
             multi.iter().map(|n| n - 1).sum::<usize>(),
-            119,
+            121,
             "redundant labels"
         );
         let dialog_src = [
@@ -1435,7 +1437,11 @@ mod tests {
         // Lanes, Plate Elements for Influence Surface, Influ.
         // Surfaces; selected-channel adjoint influence surfaces);
         // -> 160/340/73 (573), commands 414 (+2 MVa).
-        assert_eq!((d, p, t), (160, 340, 73), "registry status counts");
+        // MVb: Vehicle Classes + Lane Supports x3 + Optimization x2
+        // + Reaction by Position x3 + Reduction Moment todo ->
+        // partial (10 entries; the scope estimate 347/66 undercounted
+        // by 3) -> 160/350/63 (573), commands 420 (+6 MVb).
+        assert_eq!((d, p, t), (160, 350, 63), "registry status counts");
     }
 
     #[test]

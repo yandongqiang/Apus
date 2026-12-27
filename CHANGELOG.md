@@ -9,7 +9,7 @@ the feature surface is still growing; anything labelled **partial** must be
 independently checked before use in real design work. Partial coefficients
 are labelled in the UI/reports and are all GUI-editable.
 
-## [Unreleased]
+## [0.14.0] - 2026-12-27
 
 ### MVa 面车道影响面（partial）
 
@@ -36,8 +36,44 @@ are labelled in the UI/reports and are all GUI-editable.
   MGT 未携带面车道与通道并具名计数警告。
 - partial：离散布载扫描、峰值纵标网格相关、分布宽度扩散
   约定、板形心符号（Mx>0 顶面受拉）、组合板形心不进板
-  组合结果、面工况动画未做、Civil 原生字段未核实；MVb
-  （车辆等级/车道支承/移动荷载优化等）未做。
+  组合结果、面工况动画未做、Civil 原生字段未核实。
+
+### MVb 车辆类 / 车道支承 / 按位置反力 / 优化入口（partial）
+
+- **车辆类**（Vehicle Classes 占位转 partial）：多车型按
+  条目系数（GUI 可编辑 + Reset）包络（控制车辆具名报告，
+  追踪器复追控制车辆并发真值）或加权和（比例共同作用）
+  组合进移动工况，线/面车道均可；面工况可用性掩码贯穿
+  （未选分量不可用、绝不填零）。Civil 原生语义未核实。
+- **车道支承 ×3 + 中间墩折减弯矩**（Lane Supports All
+  Forces/Moments、Negative Moments、Reactions 与
+  Reduction Moment at the Inner Pier 占位转 partial）：
+  内支点支承宽度折减 f = clamp(1 − k·b/L, min, 1)，宽度/
+  参考跨径（0 = 相邻车道单元均长）/系数 k（默认 0.5）/
+  最小系数（默认 0.75）GUI 可编辑 + Reset，系数 partial、
+  非核实规范值；三作用域分别折减负弯矩包络/全部端内力/
+  支座反力包络，可仅报告不改包络；未选面分量跳过并计数
+  警告。折减前后弯矩/反力对话框 + 表 + CSV，不可用显式
+  标注（非零）。
+- **按位置反力 ×3**（Reaction by Position Data / Table
+  Local / Global 占位转 partial）：反力节点 + 车道定义
+  （局部系随车道走向或用户角度，GUI 可编辑 + Reset），
+  逐计算点单位下行荷载反力纵标局部（纵/横/竖）与全局
+  Fx Fy Fz Mx My Mz 两表 + CSV；Civil 原生布局未核实。
+- **移动荷载优化 ×2**（Line / Surface 占位转 partial，
+  入口级）：既有临界布置搜索按加载车道数（工况 min..max）
+  扫描选定分量/选定通道临界值与控制布置，不发明优化
+  算法，Civil 原生优化语义未核实；面扫描未选分量不可用。
+- 新表 5 张（车辆类/车道支承/按位置反力局部/全局/中间墩
+  折减弯矩，表格 112→117），命令 414→420，注册表
+  160/340/73→160/350/63（10 条占位转 partial；深核估算
+  347/66 少算 3 条，落地以断言为准）。
+- **AI/MGT**：`vehicle_class`/`lane_support`/
+  `reaction_position` 预览确认，`query_moving_optimization`
+  自动查询（加载车道数扫描，partial 标注随行）；模型摘要
+  具名三类定义；MGT 未携带三类定义并具名计数警告。
+  id 登记（车道支承/按位置反力节点）、删除级联、复制
+  携带警告同步。
 
 ## [0.13.0] - 2026-12-26
 

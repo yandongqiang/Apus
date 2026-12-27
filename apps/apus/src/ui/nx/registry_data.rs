@@ -716,23 +716,23 @@ pub const TABS: &[NxTab] = &[
                         "Moving Load Analysis Data",
                         &[
                             part("Traffic Line Lanes", C::Moving(Mv::Lanes), 9, "ordered element chain, eccentricity (adds e·P torque), width, direction, stations per element; no span start / skew / lane supports; lateral distribution via Traffic Surface Lanes (MVa partial)"),
-                            todo("Moving Load Optimization (Line Lanes)", 8),
+                            part("Moving Load Optimization (Line Lanes)", C::Moving(Mv::OptimizationLine), 8, "MVb entry-level partial: scans the existing critical-arrangement search over the loaded-lane count (case min..max) for a chosen component, governing arrangement reported; no new optimization algorithm, Civil native optimization semantics unverified"),
                             part("Traffic Surface Lanes", C::Moving(Mv::SurfaceLanes), 8, "MVa: plate-set surface lanes (heading/offset/width/direction/distribution width, GUI-editable + Reset) + selected response channels (cap 200 default, GUI-editable, refused before solving); user surface load q+P and vehicles only (no JTG lane-load width conversion); line/surface mixing and transverse overlap rejected; partial: discrete placement scan, mesh-dependent peaks, Civil native fields unverified"),
-                            todo("Moving Load Optimization (Surface Lanes)", 8),
+                            part("Moving Load Optimization (Surface Lanes)", C::Moving(Mv::OptimizationSurface), 8, "MVb entry-level partial: loaded-lane-count scan of the critical placement for a selected influence-surface channel only (unselected components unavailable, not zero); Civil native optimization semantics unverified"),
                             part("Vehicles", C::Moving(Mv::Vehicles), 9, "JTG lane load 公路-I/II级 + 550 kN vehicle, user lane load (q, P, P-shear), user axle train and MVa user surface load (q N/m2 + P, surface lanes only); wheel track GUI-editable (default 1.8 m); HL-93 / EN LM1 / AS 5100 presets via Vehicle Library (partial, secondary values); no variable spacing / fatigue vehicles"),
-                            part("Moving Load Cases", C::Moving(Mv::Cases), 9, "one vehicle on a set of lanes, scale factor, min / max loaded lanes with JTG multi-lane factors, span L0 (auto = longest supported span); no vehicle-class combinations"),
+                            part("Moving Load Cases", C::Moving(Mv::Cases), 9, "one vehicle on a set of lanes, scale factor, min / max loaded lanes with JTG multi-lane factors, span L0 (auto = longest supported span); MVb vehicle-class assignment (envelope / weighted sum, partial)"),
                         ],
                     ),
                     panel(
                         "Advanced",
                         &[
-                            todo("Lane Supports All Forces/Moments", 8),
-                            todo("Lane Supports (Negative Moments at Interior Piers)", 8),
-                            todo("Lane Supports (Reactions at Interior Piers)", 8),
+                            part("Lane Supports All Forces/Moments", C::Moving(Mv::LaneSupports), 8, "MVb partial: lane support at an interior pier, scope all member end forces/moments at the support ends reduced by f = clamp(1 − k·b/L, min, 1); width/span/coefficient/min factor GUI-editable + Reset, coefficients not verified code values"),
+                            part("Lane Supports (Negative Moments at Interior Piers)", C::Moving(Mv::LaneSupports), 8, "MVb partial: hogging-moment envelope at the pier reduced by the support-width factor (GUI-editable coefficients, partial); unselected surface components skipped and counted, never zero-filled"),
+                            part("Lane Supports (Reactions at Interior Piers)", C::Moving(Mv::LaneSupports), 8, "MVb partial: support reaction envelope reduced by the support-width factor (GUI-editable coefficients, partial)"),
                             part("Plate Elements for Influence Surface", C::Moving(Mv::SurfaceLanes), 8, "MVa: lane plates are the influence-surface domain; load points are plate nodes in the strip, wheel loads distributed by plate shape functions (distribution width GUI-editable, default 0 = point wheel); partial: peak ordinates mesh-dependent, spacing warning threshold GUI-editable"),
                             part("Concurrent Reaction Group", C::X2(X2::ConcurrentReaction), 8, "X2: moving-load cases only; critical arrangement re-traced, every row read from that one result (never splices envelope extremes); no combination / construction-stage concurrency (partial)"),
                             part("Concurrent Joint Force Group", C::X2(X2::ConcurrentJointForce), 8, "X2: moving-load cases only; critical arrangement re-traced, no envelope splicing; no combination / construction-stage concurrency (partial)"),
-                            todo("Vehicle Classes", 8),
+                            part("Vehicle Classes", C::Moving(Mv::VehicleClasses), 8, "MVb partial: named vehicle sets combined into a case as component-wise envelope (governing vehicle reported, tracer re-traces it) or weighted sum in entry proportions (factors GUI-editable); line and surface lanes, availability mask preserved; Civil native semantics unverified"),
                             todo("Railway Dynamic Factor", 8).note("deferred / not planned (yan decision 2026-12-21): railway cluster is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
                             todo("Railway Dynamic Factor by Element", 8).note("deferred / not planned (yan decision 2026-12-21): railway cluster is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
                             todo("Railway Dynamic Factor by Element Table", 8).note("deferred / not planned (yan decision 2026-12-21): railway cluster is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
@@ -958,7 +958,7 @@ pub const TABS: &[NxTab] = &[
                         "Detail Result",
                         &[
                             part("Local Direction Force Sum", C::Results(Rv::SectionResultant), 9, "PP1 section-cut resultant: N / V / T / M integrated where the cut plane crosses members (section forces at the crossing) and plates (membrane / bending / shear traction along the intersection), along-cut distribution curve + CSV (partial: solids excluded, nodal resultants interpolated, sign = traction on the +normal face)"),
-                            todo("Reduction Moment at the Inner Pier", 5),
+                            part("Reduction Moment at the Inner Pier", C::Moving(Mv::ReductionMoment), 5, "MVb partial: pier moment/reaction envelope before → after the lane-support width reduction, per support × case, dialog + table + CSV; unavailable (unselected channel) shown as unavailable, not zero; coefficients partial"),
                             part("Beam Detail Analysis", C::X2(X2::BeamDetail), 5, "X2: section forces along one member at editable stations (default 11, Reset), min/max with location, CSV; no stress recovery (partial)"),
                             part("Element Detail Results", C::X2(X2::ElementDetail), 5, "X2: stored member end forces / plate centroid+nodal resultants / solid centroid+nodal stresses; envelope, moving and RS combined plate/solid states not listed; no Gauss-point dump (partial)"),
                         ],
@@ -1028,9 +1028,9 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "ILM Reaction",
                         &[
-                            todo("Reaction by Position Data", 8),
-                            todo("Reaction by Position Table (Local)", 8),
-                            todo("Reaction by Position Table (Global)", 8),
+                            part("Reaction by Position Data", C::Moving(Mv::ReactionByPosition), 8, "MVb partial: reaction node + lane definitions, local frame follows the lane heading or a user angle (GUI-editable + Reset); Civil native layout unverified"),
+                            part("Reaction by Position Table (Local)", C::OpenTable(TableKind::ReactionPositionLocal), 8, "MVb partial: reaction ordinates per unit downward load at every lane station in local (longitudinal/transverse/vertical) components + CSV"),
+                            part("Reaction by Position Table (Global)", C::OpenTable(TableKind::ReactionPositionGlobal), 8, "MVb partial: reaction ordinates per unit downward load at every lane station in global Fx Fy Fz Mx My Mz + CSV"),
                         ],
                     ),
                     panel(

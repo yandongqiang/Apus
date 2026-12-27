@@ -322,10 +322,19 @@ pub enum TableKind {
     ResultFunction,
     /// TH2b concurrent result groups table.
     ConcurrentGroup,
+    /// MVb vehicle classes table.
+    VehicleClass,
+    /// MVb lane supports table.
+    LaneSupport,
+    /// MVb reaction-by-position tables (local / global).
+    ReactionPositionLocal,
+    ReactionPositionGlobal,
+    /// MVb Reduction Moment at the Inner Pier table.
+    ReductionMoment,
 }
 
 impl TableKind {
-    pub const ALL: [TableKind; 112] = [
+    pub const ALL: [TableKind; 117] = [
         TableKind::Node,
         TableKind::Element,
         TableKind::Section,
@@ -438,6 +447,11 @@ impl TableKind {
         TableKind::TimeVaryingStatic,
         TableKind::ResultFunction,
         TableKind::ConcurrentGroup,
+        TableKind::VehicleClass,
+        TableKind::LaneSupport,
+        TableKind::ReactionPositionLocal,
+        TableKind::ReactionPositionGlobal,
+        TableKind::ReductionMoment,
     ];
 
     /// Result tables need an analysis result, not just the model.
@@ -487,6 +501,9 @@ impl TableKind {
                 | TableKind::ResultSpringForce
                 | TableKind::ResultLinkForce
                 | TableKind::ResultRigidForce
+                | TableKind::ReactionPositionLocal
+                | TableKind::ReactionPositionGlobal
+                | TableKind::ReductionMoment
         )
     }
 
@@ -604,6 +621,11 @@ impl TableKind {
             TableKind::TimeVaryingStatic => "Time Varying Static Loads Table",
             TableKind::ResultFunction => "Result Functions Table",
             TableKind::ConcurrentGroup => "Concurrent Result Groups Table",
+            TableKind::VehicleClass => "Vehicle Classes Table",
+            TableKind::LaneSupport => "Lane Supports Table",
+            TableKind::ReactionPositionLocal => "Reaction by Position Table (Local)",
+            TableKind::ReactionPositionGlobal => "Reaction by Position Table (Global)",
+            TableKind::ReductionMoment => "Reduction Moment at the Inner Pier Table",
         }
     }
     /// Stable key for persisted per-kind table preferences (tail round
@@ -722,6 +744,11 @@ impl TableKind {
             TableKind::TimeVaryingStatic => "time_varying_static",
             TableKind::ResultFunction => "result_function",
             TableKind::ConcurrentGroup => "concurrent_result_group",
+            TableKind::VehicleClass => "vehicle_class",
+            TableKind::LaneSupport => "lane_support",
+            TableKind::ReactionPositionLocal => "reaction_position_local",
+            TableKind::ReactionPositionGlobal => "reaction_position_global",
+            TableKind::ReductionMoment => "reduction_moment",
         }
     }
 }
@@ -1231,6 +1258,9 @@ pub(crate) fn table_rows(model: &EditModel, kind: TableKind) -> (Vec<String>, Ve
         | TableKind::InfluenceSurface
         | TableKind::SurfaceEnvelope
         | TableKind::MovingTracer
+        | TableKind::ReactionPositionLocal
+        | TableKind::ReactionPositionGlobal
+        | TableKind::ReductionMoment
         | TableKind::TendonLoss
         | TableKind::CsHistory
         | TableKind::PscFlexure
@@ -1477,7 +1507,9 @@ pub(crate) fn table_rows(model: &EditModel, kind: TableKind) -> (Vec<String>, Ve
         TableKind::TrafficLane
         | TableKind::SurfaceLane
         | TableKind::Vehicle
-        | TableKind::MovingCase => super::p7::model_rows(model, kind),
+        | TableKind::MovingCase
+        | TableKind::VehicleClass
+        | TableKind::LaneSupport => super::p7::model_rows(model, kind),
         TableKind::MaterialLib | TableKind::SectionLib => {
             let (header, rows) = super::p3::property_rows(model, kind == TableKind::MaterialLib);
             (

@@ -480,6 +480,17 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
             l.moving.surface_channels.len()
         ));
     }
+    if !l.moving.vehicle_classes.is_empty()
+        || !l.moving.lane_supports.is_empty()
+        || !l.moving.reaction_positions.is_empty()
+    {
+        warnings.push(format!(
+            "{} vehicle class(es), {} lane support(s) and {} reaction-by-position definition(s) not {verb} (subset has no record for them)",
+            l.moving.vehicle_classes.len(),
+            l.moving.lane_supports.len(),
+            l.moving.reaction_positions.len()
+        ));
+    }
     if !l.moving.concurrent_groups.is_empty() {
         warnings.push(format!(
             "{} concurrent reaction/joint-force group(s) not {verb} (subset has no record for them)",
@@ -6003,6 +6014,7 @@ mod tests {
                 span: 0.0,
                 lane_factors: true,
                 surface_lanes: Vec::new(),
+                vehicle_class: None,
             });
             d.moving.vehicles.push(crate::moving::Vehicle {
                 id: 1,

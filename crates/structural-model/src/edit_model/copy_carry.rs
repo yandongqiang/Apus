@@ -1112,6 +1112,32 @@ impl EditModel {
                     ),
                 );
             }
+            if l.moving
+                .lane_supports
+                .iter()
+                .any(|x| dst_fresh_node(x.node).is_some())
+            {
+                carry.warn_once(
+                    "loads.moving.lane_supports.node",
+                    trf!(
+                        "Copy: lane support definitions not carried — define them for the copies manually",
+                        "复制：车道支承定义未携带——请手动为复制实体定义"
+                    ),
+                );
+            }
+            if l.moving
+                .reaction_positions
+                .iter()
+                .any(|x| dst_fresh_node(x.node).is_some())
+            {
+                carry.warn_once(
+                    "loads.moving.reaction_positions.node",
+                    trf!(
+                        "Copy: reaction-by-position definitions not carried — define them for the copies manually",
+                        "复制：按位置反力定义未携带——请手动为复制实体定义"
+                    ),
+                );
+            }
             if l.storey
                 .node_storey
                 .iter()

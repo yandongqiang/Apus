@@ -40,11 +40,17 @@ pub enum MovingTool {
     InfluenceLines,
     InfluenceSurfaces,
     Tracer,
+    VehicleClasses,
+    LaneSupports,
+    OptimizationLine,
+    OptimizationSurface,
+    ReactionByPosition,
+    ReductionMoment,
 }
 
 impl MovingTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [MovingTool; 9] = [
+    pub const ALL: [MovingTool; 15] = [
         MovingTool::Code,
         MovingTool::Lanes,
         MovingTool::SurfaceLanes,
@@ -54,6 +60,12 @@ impl MovingTool {
         MovingTool::InfluenceLines,
         MovingTool::InfluenceSurfaces,
         MovingTool::Tracer,
+        MovingTool::VehicleClasses,
+        MovingTool::LaneSupports,
+        MovingTool::OptimizationLine,
+        MovingTool::OptimizationSurface,
+        MovingTool::ReactionByPosition,
+        MovingTool::ReductionMoment,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -67,13 +79,24 @@ impl MovingTool {
             MovingTool::InfluenceLines => "Influence Lines",
             MovingTool::InfluenceSurfaces => "Influ. Surfaces",
             MovingTool::Tracer => "Moving Tracer",
+            MovingTool::VehicleClasses => "Vehicle Classes",
+            MovingTool::LaneSupports => "Lane Supports",
+            MovingTool::OptimizationLine => "Moving Load Optimization (Line Lanes)",
+            MovingTool::OptimizationSurface => "Moving Load Optimization (Surface Lanes)",
+            MovingTool::ReactionByPosition => "Reaction by Position Data",
+            MovingTool::ReductionMoment => "Reduction Moment at the Inner Pier",
         }
     }
 
     const fn is_result(self) -> bool {
         matches!(
             self,
-            MovingTool::InfluenceLines | MovingTool::InfluenceSurfaces | MovingTool::Tracer
+            MovingTool::InfluenceLines
+                | MovingTool::InfluenceSurfaces
+                | MovingTool::Tracer
+                | MovingTool::OptimizationLine
+                | MovingTool::OptimizationSurface
+                | MovingTool::ReductionMoment
         )
     }
 }
@@ -196,6 +219,8 @@ pub struct MvDraft {
     pub comp: CompSel,
     pub tr_case: u32,
     pub tr_max: bool,
+    /// MVb optimization scan rows (entry-level, partial).
+    pub opt_rows: Vec<apus::moving::OptimizationRow>,
 }
 
 pub struct P7State {
@@ -356,6 +381,7 @@ impl ViewportApp {
             comp,
             tr_case,
             tr_max: false,
+            opt_rows: Vec::new(),
         });
     }
 
@@ -858,7 +884,12 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     }
     let read_only = matches!(
         d.tool,
-        MovingTool::InfluenceLines | MovingTool::InfluenceSurfaces | MovingTool::Tracer
+        MovingTool::InfluenceLines
+            | MovingTool::InfluenceSurfaces
+            | MovingTool::Tracer
+            | MovingTool::OptimizationLine
+            | MovingTool::OptimizationSurface
+            | MovingTool::ReductionMoment
     );
     let is_result = d.tool.is_result();
     win.dockable(ctx, egui::Id::unique(("nx_p7_moving_r", d.tool.label())), trs(d.tool.label())).open(&mut open)
@@ -918,6 +949,10 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             for c in &mut data.cases {
                                 c.lanes.retain(|l| *l != id);
                             }
+                            // MVb: lane supports / reaction positions
+                            // on the deleted lane drop with it.
+                            data.lane_supports.retain(|x| x.lane != id);
+                            data.reaction_positions.retain(|x| x.lane != id);
                             d.sel = 0;
                             d.members_text = data.lanes.first().map(|l| ids_to_text(&l.members)).unwrap_or_default();
                         }
@@ -1203,7 +1238,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         }
                     });
                     if ui.add_enabled(d.sel < data.vehicles.len(), egui::Button::new(tr("Delete vehicle"))).clicked() {
-                        data.vehicles.remove(d.sel);
+                        let gone = data.vehicles.remove(d.sel).id;
+                        // MVb: drop the vehicle from vehicle classes.
+                        for c in &mut data.vehicle_classes {
+                            c.entries.retain(|e| e.vehicle != gone);
+                        }
                         d.sel = 0;
                     }
                     if let Some(v) = data.vehicles.get_mut(d.sel) {
@@ -1348,6 +1387,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                                 scale: 1.0,
                                 span: 0.0,
                                 lane_factors: true,
+                                vehicle_class: None,
                             });
                             d.sel = data.cases.len() - 1;
                         }
@@ -1360,6 +1400,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     let lanes: Vec<(u32, String)> = data.lanes.iter().map(|l| (l.id, l.name.clone())).collect();
                     let surface_lanes: Vec<(u32, String)> =
                         data.surface_lanes.iter().map(|l| (l.id, l.name.clone())).collect();
+                    let classes: Vec<(u32, String)> = data
+                        .vehicle_classes
+                        .iter()
+                        .map(|c| (c.id, c.name.clone()))
+                        .collect();
                     if let Some(c) = data.cases.get_mut(d.sel) {
                         egui::Grid::new("p7_case").num_columns(2).show(ui, |ui| {
                             ui.label(tr("Name"));
@@ -1372,6 +1417,31 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                                     ui.selectable_value(&mut c.vehicle, *id, trs(n));
                                 }
                             });
+                            ui.end_row();
+                            ui.label(tr("Vehicle class"));
+                            let cln = c
+                                .vehicle_class
+                                .and_then(|id| classes.iter().find(|x| x.0 == id))
+                                .map(|x| x.1.clone())
+                                .unwrap_or_else(|| tr("(single vehicle)").to_string());
+                            egui::ComboBox::from_id_salt("p7_cclass")
+                                .selected_text(trs(cln))
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(c.vehicle_class.is_none(), tr("(single vehicle)"))
+                                        .clicked()
+                                    {
+                                        c.vehicle_class = None;
+                                    }
+                                    for (id, n) in &classes {
+                                        if ui
+                                            .selectable_label(c.vehicle_class == Some(*id), trs(n))
+                                            .clicked()
+                                        {
+                                            c.vehicle_class = Some(*id);
+                                        }
+                                    }
+                                });
                             ui.end_row();
                             ui.label(tr("Lanes"));
                             ui.horizontal_wrapped(|ui| {
@@ -1618,6 +1688,443 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     }
                     ui.label(theme::small(tr(
                         "Partial: ordinates per unit downward load at the lane plate nodes (adjoint method), selected channels only; unselected components are unavailable, not zero. Plate centroid Mx > 0 = top face in tension (sagging negative). Peak ordinates are mesh-dependent. Tables: Influence Surface / Surface Envelope (CSV export there).",
+                    )));
+                }
+                MovingTool::VehicleClasses => {
+                    let mut new_sel = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, c) in data.vehicle_classes.iter().enumerate() {
+                            if ui.selectable_label(d.sel == i, trs(&c.name)).clicked() {
+                                new_sel = Some(i);
+                            }
+                        }
+                    });
+                    if let Some(i) = new_sel {
+                        d.sel = i;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(!data.vehicles.is_empty(), egui::Button::new(tr("Add vehicle class")))
+                            .clicked()
+                        {
+                            let id = MovingLoadData::next_id(data.vehicle_classes.iter().map(|c| c.id));
+                            data.vehicle_classes.push(apus::moving::VehicleClass {
+                                id,
+                                name: format!("Class {id}"),
+                                mode: Default::default(),
+                                entries: data
+                                    .vehicles
+                                    .iter()
+                                    .map(|v| apus::moving::VehicleClassEntry {
+                                        vehicle: v.id,
+                                        factor: 1.0,
+                                    })
+                                    .collect(),
+                            });
+                            d.sel = data.vehicle_classes.len() - 1;
+                        }
+                        if ui
+                            .add_enabled(d.sel < data.vehicle_classes.len(), egui::Button::new(tr("Delete vehicle class")))
+                            .clicked()
+                        {
+                            let gone = data.vehicle_classes.remove(d.sel).id;
+                            for c in &mut data.cases {
+                                if c.vehicle_class == Some(gone) {
+                                    c.vehicle_class = None;
+                                }
+                            }
+                            d.sel = 0;
+                        }
+                    });
+                    let vehicles: Vec<(u32, String)> =
+                        data.vehicles.iter().map(|v| (v.id, v.name.clone())).collect();
+                    if let Some(c) = data.vehicle_classes.get_mut(d.sel) {
+                        egui::Grid::new("p7_vclass").num_columns(2).show(ui, |ui| {
+                            ui.label(tr("Name"));
+                            ui.text_edit_singleline(&mut c.name);
+                            ui.end_row();
+                            ui.label(tr("Combination"));
+                            egui::ComboBox::from_id_salt("p7_vclass_mode")
+                                .selected_text(trs(c.mode.label()))
+                                .show_ui(ui, |ui| {
+                                    for mode in apus::moving::VehicleClassMode::ALL {
+                                        ui.selectable_value(&mut c.mode, mode, trs(mode.label()));
+                                    }
+                                });
+                            ui.end_row();
+                        });
+                        ui.strong(tr("Vehicles (factor editable, Reset = 1)"));
+                        for (vid, vname) in &vehicles {
+                            ui.horizontal_wrapped(|ui| {
+                                let pos = c.entries.iter().position(|e| e.vehicle == *vid);
+                                let mut on = pos.is_some();
+                                if ui.checkbox(&mut on, trs(vname)).changed() {
+                                    if on {
+                                        c.entries.push(apus::moving::VehicleClassEntry {
+                                            vehicle: *vid,
+                                            factor: 1.0,
+                                        });
+                                    } else {
+                                        c.entries.retain(|e| e.vehicle != *vid);
+                                    }
+                                }
+                                if let Some(e) = c.entries.iter_mut().find(|e| e.vehicle == *vid) {
+                                    ui.label(tr("factor"));
+                                    ui.add(egui::DragValue::new(&mut e.factor).speed(0.05).range(0.0..=100.0));
+                                    if theme::reset_button_hover(ui, e.factor != 1.0, "Reset to the default (1)") {
+                                        e.factor = 1.0;
+                                    }
+                                }
+                            });
+                        }
+                        if c.entries.is_empty() {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                tr("A vehicle class needs at least one vehicle."),
+                            );
+                        }
+                    }
+                    ui.label(theme::small(tr(
+                        "Partial: envelope = component-wise governing vehicle (reported); weighted sum = vehicles act together in the entry proportions. Assign the class in Moving Load Cases. Civil native vehicle-class semantics unverified.",
+                    )));
+                }
+                MovingTool::LaneSupports => {
+                    let mut new_sel = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, x) in data.lane_supports.iter().enumerate() {
+                            if ui.selectable_label(d.sel == i, trs(&x.name)).clicked() {
+                                new_sel = Some(i);
+                            }
+                        }
+                    });
+                    if let Some(i) = new_sel {
+                        d.sel = i;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(!data.lanes.is_empty(), egui::Button::new(tr("Add lane support")))
+                            .clicked()
+                        {
+                            let id = MovingLoadData::next_id(data.lane_supports.iter().map(|x| x.id));
+                            let lane = data.lanes[0].clone();
+                            let node = lane
+                                .members
+                                .first()
+                                .and_then(|m| model.members().iter().find(|x| x.id.0 == *m))
+                                .map_or(1, |m| m.node_j.0);
+                            data.lane_supports.push(apus::moving::LaneSupport {
+                                id,
+                                name: format!("Pier {id}"),
+                                lane: lane.id,
+                                node,
+                                scope: Default::default(),
+                                width: 1.0,
+                                span_ref: 0.0,
+                                coefficient: 0.5,
+                                min_factor: 0.75,
+                                apply: true,
+                            });
+                            d.sel = data.lane_supports.len() - 1;
+                        }
+                        if ui
+                            .add_enabled(d.sel < data.lane_supports.len(), egui::Button::new(tr("Delete lane support")))
+                            .clicked()
+                        {
+                            data.lane_supports.remove(d.sel);
+                            d.sel = 0;
+                        }
+                    });
+                    let lanes: Vec<(u32, String)> =
+                        data.lanes.iter().map(|l| (l.id, l.name.clone())).collect();
+                    if let Some(x) = data.lane_supports.get_mut(d.sel) {
+                        let (dw, dk, df) = apus::moving::LaneSupport::defaults();
+                        egui::Grid::new("p7_lsup").num_columns(3).show(ui, |ui| {
+                            ui.label(tr("Name"));
+                            ui.text_edit_singleline(&mut x.name);
+                            ui.label("");
+                            ui.end_row();
+                            ui.label(tr("Lane"));
+                            let ln = lanes.iter().find(|l| l.0 == x.lane).map(|l| l.1.clone()).unwrap_or_default();
+                            egui::ComboBox::from_id_salt("p7_lsup_lane")
+                                .selected_text(trs(ln))
+                                .show_ui(ui, |ui| {
+                                    for (id, n) in &lanes {
+                                        ui.selectable_value(&mut x.lane, *id, trs(n));
+                                    }
+                                });
+                            ui.label("");
+                            ui.end_row();
+                            ui.label(tr("Support node"));
+                            ui.add(egui::DragValue::new(&mut x.node).range(1..=u32::MAX));
+                            ui.label(theme::small(tr("must lie on the lane")));
+                            ui.end_row();
+                            ui.label(tr("Scope"));
+                            egui::ComboBox::from_id_salt("p7_lsup_scope")
+                                .selected_text(trs(x.scope.label()))
+                                .show_ui(ui, |ui| {
+                                    for scope in apus::moving::LaneSupportScope::ALL {
+                                        ui.selectable_value(&mut x.scope, scope, trs(scope.label()));
+                                    }
+                                });
+                            ui.label("");
+                            ui.end_row();
+                            ui.label(tr("Support width b (m)"));
+                            ui.add(egui::DragValue::new(&mut x.width).speed(0.1).range(0.0..=100.0));
+                            if theme::reset_button_hover(ui, x.width != dw, "Reset to the default (1 m)") {
+                                x.width = dw;
+                            }
+                            ui.end_row();
+                            ui.label(tr("Reference span L (m, 0 = auto)"));
+                            ui.add(egui::DragValue::new(&mut x.span_ref).speed(0.5).range(0.0..=5000.0));
+                            if theme::reset_button_hover(ui, x.span_ref != 0.0, "Reset to auto") {
+                                x.span_ref = 0.0;
+                            }
+                            ui.end_row();
+                            ui.label(tr("Coefficient k (partial)"));
+                            ui.add(egui::DragValue::new(&mut x.coefficient).speed(0.05).range(-10.0..=10.0));
+                            if theme::reset_button_hover(ui, x.coefficient != dk, "Reset to the default (0.5, partial)") {
+                                x.coefficient = dk;
+                            }
+                            ui.end_row();
+                            ui.label(tr("Minimum factor"));
+                            ui.add(egui::DragValue::new(&mut x.min_factor).speed(0.01).range(0.0..=1.0));
+                            if theme::reset_button_hover(ui, x.min_factor != df, "Reset to the default (0.75)") {
+                                x.min_factor = df;
+                            }
+                            ui.end_row();
+                            ui.label(tr("Apply to envelopes"));
+                            ui.checkbox(&mut x.apply, tr("off = Reduction Moment report only"));
+                            ui.label("");
+                            ui.end_row();
+                        });
+                        if x.span_ref > 0.0 {
+                            ui.label(theme::mono(trf!(
+                                "Reduction factor f = clamp(1 − k·b/L, min, 1) = {:.4}",
+                                "折减系数 f = clamp(1 − k·b/L, min, 1) = {:.4}",
+                                x.factor(x.span_ref)
+                            )));
+                        }
+                    }
+                    ui.label(theme::small(tr(
+                        "Partial: entry-level support-width reduction f = clamp(1 − k·b/L, min factor, 1); coefficients GUI-editable, not verified code values. Unselected surface components are skipped and counted, never zero-filled. See Reduction Moment at the Inner Pier.",
+                    )));
+                }
+                MovingTool::ReactionByPosition => {
+                    let mut new_sel = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, x) in data.reaction_positions.iter().enumerate() {
+                            if ui.selectable_label(d.sel == i, trs(&x.name)).clicked() {
+                                new_sel = Some(i);
+                            }
+                        }
+                    });
+                    if let Some(i) = new_sel {
+                        d.sel = i;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(!data.lanes.is_empty(), egui::Button::new(tr("Add reaction position")))
+                            .clicked()
+                        {
+                            let id = MovingLoadData::next_id(data.reaction_positions.iter().map(|x| x.id));
+                            data.reaction_positions.push(apus::moving::ReactionPosition {
+                                id,
+                                name: format!("Reaction {id}"),
+                                lane: data.lanes[0].id,
+                                node: model.nodes().first().map_or(1, |n| n.id.0),
+                                angle_deg: 0.0,
+                                use_lane_heading: true,
+                            });
+                            d.sel = data.reaction_positions.len() - 1;
+                        }
+                        if ui
+                            .add_enabled(d.sel < data.reaction_positions.len(), egui::Button::new(tr("Delete reaction position")))
+                            .clicked()
+                        {
+                            data.reaction_positions.remove(d.sel);
+                            d.sel = 0;
+                        }
+                    });
+                    let lanes: Vec<(u32, String)> =
+                        data.lanes.iter().map(|l| (l.id, l.name.clone())).collect();
+                    if let Some(x) = data.reaction_positions.get_mut(d.sel) {
+                        egui::Grid::new("p7_rpos").num_columns(2).show(ui, |ui| {
+                            ui.label(tr("Name"));
+                            ui.text_edit_singleline(&mut x.name);
+                            ui.end_row();
+                            ui.label(tr("Lane (unit load travels)"));
+                            let ln = lanes.iter().find(|l| l.0 == x.lane).map(|l| l.1.clone()).unwrap_or_default();
+                            egui::ComboBox::from_id_salt("p7_rpos_lane")
+                                .selected_text(trs(ln))
+                                .show_ui(ui, |ui| {
+                                    for (id, n) in &lanes {
+                                        ui.selectable_value(&mut x.lane, *id, trs(n));
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label(tr("Reaction node"));
+                            ui.add(egui::DragValue::new(&mut x.node).range(1..=u32::MAX));
+                            ui.end_row();
+                            ui.label(tr("Local frame"));
+                            ui.vertical(|ui| {
+                                ui.checkbox(&mut x.use_lane_heading, tr("Follow the lane heading"));
+                                if !x.use_lane_heading {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(tr("angle (deg from +X)"));
+                                        ui.add(egui::DragValue::new(&mut x.angle_deg).speed(1.0).range(-360.0..=360.0));
+                                        if theme::reset_button_hover(ui, x.angle_deg != 0.0, "Reset to the default (0)") {
+                                            x.angle_deg = 0.0;
+                                        }
+                                    });
+                                }
+                            });
+                            ui.end_row();
+                        });
+                    }
+                    if let Some(mv) = moving_res {
+                        ui.label(theme::mono(trf!(
+                            "{} station row(s) computed — tables: Reaction by Position (Local / Global), CSV export there",
+                            "已计算 {} 个计算点行——表格：按位置反力（局部 / 全局），在表格中导出 CSV",
+                            mv.reaction_rows.len()
+                        )));
+                    }
+                    ui.label(theme::small(tr(
+                        "Partial: reaction influence ordinates per unit downward load at every lane station; local x = longitudinal, y = transverse, z = global z. Civil native layout unverified.",
+                    )));
+                }
+                MovingTool::OptimizationLine | MovingTool::OptimizationSurface => {
+                    let surface = d.tool == MovingTool::OptimizationSurface;
+                    let cases: Vec<(u32, String, bool)> = model
+                        .moving()
+                        .cases
+                        .iter()
+                        .map(|c| (c.id, c.name.clone(), !c.surface_lanes.is_empty()))
+                        .collect();
+                    ui.horizontal_wrapped(|ui| {
+                        let cn = cases
+                            .iter()
+                            .find(|c| c.0 == d.tr_case)
+                            .map(|c| c.1.clone())
+                            .unwrap_or_else(|| "(none)".into());
+                        egui::ComboBox::from_label(tr("Moving load case"))
+                            .selected_text(trs(cn))
+                            .show_ui(ui, |ui| {
+                                for (id, n, surf) in cases.iter().filter(|c| c.2 == surface) {
+                                    ui.selectable_value(&mut d.tr_case, *id, trs(n));
+                                }
+                            });
+                        ui.radio_value(&mut d.tr_max, true, "max");
+                        ui.radio_value(&mut d.tr_max, false, "min");
+                    });
+                    if surface {
+                        let channels: Vec<String> =
+                            model.moving().surface_channels.iter().map(|c| c.label()).collect();
+                        if d.surf_channel >= channels.len() {
+                            d.surf_channel = 0;
+                        }
+                        let cn = channels.get(d.surf_channel).cloned().unwrap_or_else(|| "(none)".into());
+                        egui::ComboBox::from_label(tr("Selected channel"))
+                            .selected_text(trs(cn))
+                            .show_ui(ui, |ui| {
+                                for (i, n) in channels.iter().enumerate() {
+                                    ui.selectable_value(&mut d.surf_channel, i, trs(n));
+                                }
+                            });
+                    } else {
+                        comp_editor(ui, "p7_opt", &mut d.comp);
+                    }
+                    match moving_res {
+                        Some(mv) => {
+                            if ui.button(tr("Scan loaded-lane counts")).clicked() {
+                                let label = if surface {
+                                    model
+                                        .moving()
+                                        .surface_channels
+                                        .get(d.surf_channel)
+                                        .map(|c| c.label())
+                                        .unwrap_or_default()
+                                } else {
+                                    d.comp.label()
+                                };
+                                let comp = if surface { None } else { d.comp.resolve(model) };
+                                match mv.optimization_scan(
+                                    d.tr_case,
+                                    comp,
+                                    surface.then_some(d.surf_channel),
+                                    &label,
+                                    d.tr_max,
+                                ) {
+                                    Ok(rows) => {
+                                        d.opt_rows = rows;
+                                        d.error = None;
+                                    }
+                                    Err(e) => d.error = Some(e),
+                                }
+                            }
+                            if !d.opt_rows.is_empty() {
+                                egui::Grid::new("p7_opt_rows").num_columns(5).striped(true).show(ui, |ui| {
+                                    ui.strong(tr("Loaded lanes"));
+                                    ui.strong(tr("Critical value"));
+                                    ui.strong(tr("Lane factor"));
+                                    ui.strong(tr("Governing"));
+                                    ui.strong(tr("Arrangement"));
+                                    ui.end_row();
+                                    for r in &d.opt_rows {
+                                        ui.label(r.loaded_lanes.to_string());
+                                        ui.label(theme::mono(format!("{:.5e}", r.value)));
+                                        ui.label(format!("{:.3}", r.lane_factor));
+                                        ui.label(theme::small(r.governing_vehicle.clone().unwrap_or_default()));
+                                        ui.label(theme::small(r.description.clone()));
+                                        ui.end_row();
+                                    }
+                                });
+                            }
+                        }
+                        None => {
+                            ui.label(theme::small(tr("No current moving-load result: define moving load cases and run the analysis.")));
+                        }
+                    }
+                    ui.label(theme::small(tr(
+                        "Partial, entry-level: scans the existing critical-arrangement search over the loaded-lane count (min..max of the case); no new optimization algorithm, Civil native optimization semantics unverified. Surface scans cover selected channels only — unselected components are unavailable, not zero.",
+                    )));
+                }
+                MovingTool::ReductionMoment => {
+                    match moving_res {
+                        Some(mv) => {
+                            if mv.reduction_rows.is_empty() {
+                                ui.label(theme::small(tr(
+                                    "No lane support defined — define one in Lane Supports and re-run.",
+                                )));
+                            }
+                            egui::Grid::new("p7_reduction").num_columns(6).striped(true).show(ui, |ui| {
+                                ui.strong(tr("Pier / case"));
+                                ui.strong(tr("Factor"));
+                                ui.strong(tr("Moment min before → after"));
+                                ui.strong(tr("Moment max before → after"));
+                                ui.strong(tr("Reaction Fz before → after"));
+                                ui.strong(tr("Note"));
+                                ui.end_row();
+                                for r in &mv.reduction_rows {
+                                    let fmt_pair = |a: Option<f64>, b: Option<f64>| match (a, b) {
+                                        (Some(a), Some(b)) => format!("{a:.4e} → {b:.4e}"),
+                                        _ => tr("unavailable (not zero)").to_string(),
+                                    };
+                                    ui.label(theme::small(format!("{} N{} / {}", r.support_name, r.node_id, r.case_name)));
+                                    ui.label(theme::mono(format!("{:.4}", r.factor)));
+                                    ui.label(theme::mono(fmt_pair(r.moment_min_before, r.moment_min_after)));
+                                    ui.label(theme::mono(fmt_pair(r.moment_max_before, r.moment_max_after)));
+                                    ui.label(theme::mono(fmt_pair(r.reaction_min_before, r.reaction_min_after)));
+                                    ui.label(theme::small(r.note.clone()));
+                                    ui.end_row();
+                                }
+                            });
+                        }
+                        None => {
+                            ui.label(theme::small(tr("No current moving-load result: define lane supports + moving load cases and run the analysis.")));
+                        }
+                    }
+                    ui.label(theme::small(tr(
+                        "Partial: support-width reduction with GUI-editable coefficients (Lane Supports); table Reduction Moment at the Inner Pier has CSV export.",
                     )));
                 }
                 MovingTool::InfluenceLines | MovingTool::Tracer => {
@@ -2641,9 +3148,14 @@ pub(crate) fn model_rows(
                     vec![
                         c.id.to_string(),
                         c.name.clone(),
-                        d.vehicle(c.vehicle)
-                            .map(|v| v.name.clone())
-                            .unwrap_or_default(),
+                        c.vehicle_class
+                            .and_then(|id| d.vehicle_class(id))
+                            .map(|cl| format!("{} (class, partial)", cl.name))
+                            .unwrap_or_else(|| {
+                                d.vehicle(c.vehicle)
+                                    .map(|v| v.name.clone())
+                                    .unwrap_or_default()
+                            }),
                         c.lanes
                             .iter()
                             .map(|l| {
@@ -2672,6 +3184,72 @@ pub(crate) fn model_rows(
                             s("auto")
                         },
                         s(if c.lane_factors { "JTG" } else { "1.0" }),
+                    ]
+                })
+                .collect(),
+        ),
+        T::VehicleClass => (
+            vec![
+                s("ID"),
+                s("Vehicle class"),
+                s("Combination"),
+                s("Vehicles × factor"),
+                s("Note"),
+            ],
+            d.vehicle_classes
+                .iter()
+                .map(|c| {
+                    vec![
+                        c.id.to_string(),
+                        c.name.clone(),
+                        s(c.mode.label()),
+                        c.entries
+                            .iter()
+                            .map(|e| {
+                                format!(
+                                    "{} ×{}",
+                                    d.vehicle(e.vehicle)
+                                        .map(|v| v.name.clone())
+                                        .unwrap_or_else(|| format!("#{}", e.vehicle)),
+                                    fmt_num(e.factor)
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        s("partial (Civil native semantics unverified)"),
+                    ]
+                })
+                .collect(),
+        ),
+        T::LaneSupport => (
+            vec![
+                s("ID"),
+                s("Lane support"),
+                s("Lane"),
+                s("Node"),
+                s("Scope"),
+                s("Width b (m)"),
+                s("Span L (m, 0 = auto)"),
+                s("Coefficient k (partial)"),
+                s("Min factor"),
+                s("Apply"),
+            ],
+            d.lane_supports
+                .iter()
+                .map(|x| {
+                    vec![
+                        x.id.to_string(),
+                        x.name.clone(),
+                        d.lane(x.lane)
+                            .map(|l| l.name.clone())
+                            .unwrap_or_else(|| format!("#{}", x.lane)),
+                        x.node.to_string(),
+                        s(x.scope.label()),
+                        fmt_num(x.width),
+                        fmt_num(x.span_ref),
+                        fmt_num(x.coefficient),
+                        fmt_num(x.min_factor),
+                        s(if x.apply { "yes" } else { "report only" }),
                     ]
                 })
                 .collect(),
@@ -2925,6 +3503,142 @@ pub(crate) fn result_rows(
             ]);
             (h, rows)
         }
+        T::ReactionPositionLocal | T::ReactionPositionGlobal => {
+            let local = kind == T::ReactionPositionLocal;
+            let h = vec![
+                s("Definition"),
+                s("Lane"),
+                s("Reaction node"),
+                s("s (m)"),
+                s("x (m)"),
+                s("y (m)"),
+                s(if local { "Fx local" } else { "Fx global" }),
+                s(if local { "Fy local" } else { "Fy global" }),
+                s("Fz"),
+                s(if local { "Mx local" } else { "Mx global" }),
+                s(if local { "My local" } else { "My global" }),
+                s("Mz"),
+                s("Local angle (deg)"),
+                s("Note"),
+            ];
+            let mut rows: Vec<Vec<String>> = mv
+                .reaction_rows
+                .iter()
+                .map(|r| {
+                    let v = if local { r.local } else { r.global };
+                    vec![
+                        r.def_name.clone(),
+                        r.lane_name.clone(),
+                        r.node_id.to_string(),
+                        format!("{:.3}", r.s),
+                        format!("{:.3}", r.point[0]),
+                        format!("{:.3}", r.point[1]),
+                        format!("{:.5e}", v[0]),
+                        format!("{:.5e}", v[1]),
+                        format!("{:.5e}", v[2]),
+                        format!("{:.5e}", v[3]),
+                        format!("{:.5e}", v[4]),
+                        format!("{:.5e}", v[5]),
+                        format!("{:.2}", r.angle_deg),
+                        s("per unit downward load (partial)"),
+                    ]
+                })
+                .collect();
+            if rows.is_empty() {
+                rows.push(vec![
+                    s("(no reaction-by-position definition — Load → Reaction by Position Data)"),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ]);
+            }
+            (h, rows)
+        }
+        T::ReductionMoment => {
+            let h = vec![
+                s("Lane support"),
+                s("Node"),
+                s("Case"),
+                s("Scope"),
+                s("Width b (m)"),
+                s("Span L (m)"),
+                s("Coefficient k (partial)"),
+                s("Factor"),
+                s("Applied"),
+                s("Moment min before"),
+                s("Moment min after"),
+                s("Moment max before"),
+                s("Moment max after"),
+                s("Reaction Fz min before"),
+                s("Reaction Fz min after"),
+                s("Reaction Fz max before"),
+                s("Reaction Fz max after"),
+                s("Note"),
+            ];
+            let fmt_opt = |v: Option<f64>| match v {
+                Some(v) => format!("{v:.5e}"),
+                None => s("unavailable (not zero)"),
+            };
+            let mut rows: Vec<Vec<String>> = mv
+                .reduction_rows
+                .iter()
+                .map(|r| {
+                    vec![
+                        r.support_name.clone(),
+                        r.node_id.to_string(),
+                        r.case_name.clone(),
+                        s(r.scope.label()),
+                        fmt_num(r.width),
+                        format!("{:.3}", r.span_ref),
+                        fmt_num(r.coefficient),
+                        format!("{:.4}", r.factor),
+                        s(if r.applied { "yes" } else { "report only" }),
+                        fmt_opt(r.moment_min_before),
+                        fmt_opt(r.moment_min_after),
+                        fmt_opt(r.moment_max_before),
+                        fmt_opt(r.moment_max_after),
+                        fmt_opt(r.reaction_min_before),
+                        fmt_opt(r.reaction_min_after),
+                        fmt_opt(r.reaction_max_before),
+                        fmt_opt(r.reaction_max_after),
+                        r.note.clone(),
+                    ]
+                })
+                .collect();
+            if rows.is_empty() {
+                rows.push(vec![
+                    s("(no lane support — Load → Lane Supports)"),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ]);
+            }
+            (h, rows)
+        }
         _ => (Vec::new(), Vec::new()),
     }
 }
@@ -2985,6 +3699,86 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
             _ => comp,
         }
     };
+    if scenario.starts_with("mvb") {
+        // MVb demo: vehicle class + lane support + reaction
+        // position on the P7 bridge, class case assigned.
+        if let Some(m) = app.project.model.as_mut() {
+            let _ = m.edit_loads(|l| {
+                let mv = &mut l.moving;
+                mv.vehicle_classes.push(apus::moving::VehicleClass {
+                    id: 1,
+                    name: "Class A".into(),
+                    mode: Default::default(),
+                    entries: vec![
+                        apus::moving::VehicleClassEntry {
+                            vehicle: 1,
+                            factor: 1.0,
+                        },
+                        apus::moving::VehicleClassEntry {
+                            vehicle: 2,
+                            factor: 1.0,
+                        },
+                    ],
+                });
+                if let Some(c) = mv.cases.first_mut() {
+                    c.vehicle_class = Some(1);
+                }
+                mv.lane_supports.push(apus::moving::LaneSupport {
+                    id: 1,
+                    name: "Pier 1".into(),
+                    lane: 1,
+                    node: 7,
+                    scope: Default::default(),
+                    width: 2.0,
+                    span_ref: 40.0,
+                    coefficient: 0.5,
+                    min_factor: 0.75,
+                    apply: true,
+                });
+                mv.reaction_positions.push(apus::moving::ReactionPosition {
+                    id: 1,
+                    name: "Pier 1 reaction".into(),
+                    lane: 1,
+                    node: 7,
+                    angle_deg: 0.0,
+                    use_lane_heading: true,
+                });
+            });
+        }
+        app.rebuild_scene();
+        app.run_solve();
+        app.module = crate::ui::module::WorkModule::Load;
+        if let Some(t) =
+            crate::ui::nx::registry::tab_for_module(crate::ui::module::WorkModule::Load)
+        {
+            app.nx_tab = t;
+        }
+        app.camera.zoom(0.55);
+        match scenario.as_str() {
+            "mvb_supports" => {
+                app.table_kind = TableKind::ReductionMoment;
+                app.open_moving_tool(MovingTool::LaneSupports);
+            }
+            "mvb_optimization" => {
+                app.table_kind = TableKind::ReactionPositionGlobal;
+                app.open_moving_tool(MovingTool::OptimizationLine);
+                if let Some(d) = app.p7.draft.as_mut() {
+                    d.comp = CompSel {
+                        kind: 0,
+                        id: 7,
+                        dof: 2,
+                        end_j: false,
+                    };
+                    d.tr_max = true;
+                }
+            }
+            _ => {
+                app.table_kind = TableKind::VehicleClass;
+                app.open_moving_tool(MovingTool::VehicleClasses);
+            }
+        }
+        return;
+    }
     if scenario == "surface_lanes" {
         app.module = crate::ui::module::WorkModule::Load;
         if let Some(t) =

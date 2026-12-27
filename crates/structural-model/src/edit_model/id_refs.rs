@@ -225,6 +225,12 @@ pub const NODE_ID_REF_CLASSES: &[IdRefClass] = &[
         Repoint,
         WarnedNotCarried,
     ),
+    node_class("loads.moving.lane_supports.node", Repoint, WarnedNotCarried),
+    node_class(
+        "loads.moving.reaction_positions.node",
+        Repoint,
+        WarnedNotCarried,
+    ),
     node_class(
         "loads.analysis_round.th.out_node",
         SentinelRepoint,
@@ -476,6 +482,12 @@ impl EditModel {
             ) {
                 f("loads.moving.surface_channels.node", &mut ch.id);
             }
+        }
+        for x in &mut l.moving.lane_supports {
+            f("loads.moving.lane_supports.node", &mut x.node);
+        }
+        for x in &mut l.moving.reaction_positions {
+            f("loads.moving.reaction_positions.node", &mut x.node);
         }
         for g in &mut l.moving.concurrent_groups {
             if g.kind == 0 {

@@ -134,10 +134,13 @@
 //! *APUS-DYNAMIC-NEXT    ; next function/dynamic/time-varying/
 //!                       ;   result-function/concurrent-group numbers
 //! *APUS-INITIAL-FORCE-GEOM ; member, n (N, tension +) (IFa)
-//! *APUS-INITIAL-FORCE-ELEMENT ; member, f1..f12, stage_name|- (IFb reserved)
+//! *APUS-INITIAL-FORCE-ELEMENT ; member, f1..f12, stage_name|- (IFb)
 //! *APUS-INITIAL-FORCE-CONTROL ; mode, global_factor, p_delta_coupling,
 //!                       ;   p_delta_factor, buckling, buckling_factor,
-//!                       ;   modal_stiffening, modal_factor (IFa)
+//!                       ;   modal_stiffening, modal_factor
+//!                       ;   [, balance_force_tol, balance_moment_tol,
+//!                       ;    equilibrium_modal_stiffening] (IFa/IFb)
+//! *APUS-LOAD-CONTRIBUTION ; case_name, factor (IFb, partial)
 //! ```
 //!
 //! `*FRAME-RLS` with semi-rigid springs uses the real two-line
@@ -1875,9 +1878,9 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             }
         }
         use crate::initial_forces::{BucklingParticipation, InitialForceMode, PDeltaCoupling};
-        out.push_str("*APUS-INITIAL-FORCE-CONTROL    ; mode, global_factor, p_delta_coupling, p_delta_factor, buckling, buckling_factor, modal_stiffening, modal_factor\n");
+        out.push_str("*APUS-INITIAL-FORCE-CONTROL    ; mode, global_factor, p_delta_coupling, p_delta_factor, buckling, buckling_factor, modal_stiffening, modal_factor, balance_force_tol, balance_moment_tol, equilibrium_modal_stiffening\n");
         out.push_str(&format!(
-            "   {}, {}, {}, {}, {}, {}, {}, {}\n",
+            "   {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}\n",
             match ifd.mode {
                 InitialForceMode::GeometricOnly => "GEOMETRIC",
                 InitialForceMode::Equilibrium => "EQUILIBRIUM",
@@ -1896,8 +1899,26 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             },
             num(ifd.buckling_factor),
             u8::from(ifd.modal_stress_stiffening),
-            num(ifd.modal_factor)
+            num(ifd.modal_factor),
+            num(ifd.balance_force_tol),
+            num(ifd.balance_moment_tol),
+            u8::from(ifd.equilibrium_modal_stiffening)
         ));
+    }
+    // IFb Load Contribution (entry-level partial): carried by
+    // case name so renumbering cannot mis-point it.
+    let lc = &model.loads().load_contribution;
+    if !lc.entries.is_empty() {
+        out.push_str("*APUS-LOAD-CONTRIBUTION    ; case_name, factor\n");
+        for e in &lc.entries {
+            let name = model
+                .load_cases()
+                .iter()
+                .find(|c| c.id.0 == e.case)
+                .map(|c| clean_name(&c.name, "CASE"))
+                .unwrap_or_else(|| format!("CASE{}", e.case));
+            out.push_str(&format!("   {name}, {}\n", num(e.factor)));
+        }
     }
     out.push_str("*ENDDATA\n");
 
@@ -2561,6 +2582,12 @@ pub fn export_midas_json(model: &EditModel) -> Result<(String, Vec<String>), Str
             ifd.element.len()
         ));
     }
+    if !model.loads().load_contribution.entries.is_empty() {
+        warnings.push(format!(
+            "{} load-contribution entr(ies) not exported (JSON subset has no record for them; MGT export carries them in *APUS-LOAD-CONTRIBUTION)",
+            model.loads().load_contribution.entries.len()
+        ));
+    }
     warnings.extend(uncarried_warnings(model, "exported"));
 
     let root = json!({"DBG": Value::Object(dbg)});
@@ -2868,6 +2895,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     let mut dynamic = DynamicLoadData::default();
     // IF initial-force extension sections.
     let mut initial_forces = crate::initial_forces::InitialForceData::default();
+    let mut pending_load_contribution: Vec<(String, f64)> = Vec::new();
     // TH1b time varying static loads reference the case by name;
     // resolved after all cases are known.
     let mut pending_time_varying: Vec<(u32, String, u32, f64, bool, f64)> = Vec::new();
@@ -2989,7 +3017,8 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 | "APUS-DYNAMIC-NEXT"
                 | "APUS-INITIAL-FORCE-GEOM"
                 | "APUS-INITIAL-FORCE-ELEMENT"
-                | "APUS-INITIAL-FORCE-CONTROL" => {}
+                | "APUS-INITIAL-FORCE-CONTROL"
+                | "APUS-LOAD-CONTRIBUTION" => {}
                 _ if metadata_note(&kw).is_some() || partial_note(&kw).is_some() => {}
                 _ => {
                     if !unknown_sections.contains(&kw) {
@@ -4520,6 +4549,32 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 };
                 initial_forces.modal_factor =
                     fnum(&f, 7).ok_or_else(|| err("*APUS-INITIAL-FORCE-CONTROL"))?;
+                // IFb fields optional (IFa files have eight).
+                if let Some(v) = fnum(&f, 8) {
+                    initial_forces.balance_force_tol = v;
+                }
+                if let Some(v) = fnum(&f, 9) {
+                    initial_forces.balance_moment_tol = v;
+                }
+                match kw(10).as_str() {
+                    "" => {}
+                    "0" => initial_forces.equilibrium_modal_stiffening = false,
+                    "1" => initial_forces.equilibrium_modal_stiffening = true,
+                    _ => {
+                        return Err(err(
+                            "*APUS-INITIAL-FORCE-CONTROL equilibrium_modal_stiffening",
+                        ));
+                    }
+                }
+            }
+            "APUS-LOAD-CONTRIBUTION" => {
+                let name = f
+                    .first()
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| err("*APUS-LOAD-CONTRIBUTION"))?;
+                let factor = fnum(&f, 1).ok_or_else(|| err("*APUS-LOAD-CONTRIBUTION"))?;
+                pending_load_contribution.push((name, factor));
             }
             "APUS-DYNAMIC-NEXT" => {
                 dynamic.next_function_id = inum(&f, 0)
@@ -4879,14 +4934,35 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     // IF initial-force extension data: validated as a whole
     // (duplicates, both-tables, member existence) — hard error,
     // never silently dropped; mode + frozen table preserved.
-    if !initial_forces.is_default() {
-        let member_ids: Vec<u32> = model.members().iter().map(|m| m.id.0).collect();
-        initial_forces
-            .validate_against(&member_ids, |_| false, |_| false)
-            .map_err(|e| format!("initial-force extension data: {e}"))?;
+    if !initial_forces.is_default() || !pending_load_contribution.is_empty() {
         let mut loads = model.loads().clone();
         loads.initial_forces = initial_forces;
+        for (name, factor) in pending_load_contribution {
+            let case = model
+                .load_cases()
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.id.0)
+                .ok_or_else(|| {
+                    format!("load-contribution extension data: load case '{name}' does not exist")
+                })?;
+            loads
+                .load_contribution
+                .entries
+                .push(crate::initial_forces::LoadContributionEntry { case, factor });
+        }
+        loads
+            .load_contribution
+            .validate()
+            .map_err(|e| format!("load-contribution extension data: {e}"))?;
         model.set_loads_parts(loads);
+        // Full validation (balance / released ends / stage names
+        // / cable rule) — hard error, never silently dropped;
+        // mode + frozen table preserved without activation.
+        let if_warnings = model
+            .validate_initial_forces_opts(false, true)
+            .map_err(|e| format!("initial-force extension data: {e}"))?;
+        report.warnings.extend(if_warnings);
     }
     Ok((model, report))
 }
@@ -6003,6 +6079,9 @@ pub fn merge_models(dst: &mut EditModel, src: &EditModel) -> ImportReport {
             || cand.p_delta_coupling != src_if.p_delta_coupling
             || cand.buckling != src_if.buckling
             || cand.modal_stress_stiffening != src_if.modal_stress_stiffening
+            || cand.balance_force_tol != src_if.balance_force_tol
+            || cand.balance_moment_tol != src_if.balance_moment_tol
+            || cand.equilibrium_modal_stiffening != src_if.equilibrium_modal_stiffening
         {
             report.warnings.push(
                 "merge: initial-force control differs between destination and source; destination control kept, source entries merged under it (check the mode — frozen entries do not take effect, partial)"
@@ -6031,6 +6110,35 @@ pub fn merge_models(dst: &mut EditModel, src: &EditModel) -> ImportReport {
                     "merge: merged initial-force data invalid ({e}); destination initial forces kept (partial)"
                 ));
             }
+        }
+    }
+    // IFb Load Contribution merges via the case map.
+    for e in &src.loads().load_contribution.entries {
+        match case_map.get(&e.case) {
+            Some(case) => {
+                if loads
+                    .load_contribution
+                    .entries
+                    .iter()
+                    .any(|x| x.case == case.0)
+                {
+                    report.warnings.push(format!(
+                        "merge: load-contribution entry for case {} already exists; destination kept (partial)",
+                        case.0
+                    ));
+                } else {
+                    loads.load_contribution.entries.push(
+                        crate::initial_forces::LoadContributionEntry {
+                            case: case.0,
+                            factor: e.factor,
+                        },
+                    );
+                }
+            }
+            None => report.warnings.push(
+                "merge: load-contribution entry skipped — its load case was not merged (partial)"
+                    .into(),
+            ),
         }
     }
     merged.set_loads_parts(loads);
@@ -6230,7 +6338,7 @@ mod tests {
             "{warnings:?}"
         );
         assert!(text.contains("*APUS-LINEAR-CONSTRAINT"), "{text}");
-        let (back, _) = import_mgt(&text).unwrap();
+        let (back, report) = import_mgt(&text).unwrap();
         let lc = &back.boundary().linear_constraints[0];
         assert_eq!(lc.slave_node, b + 1);
         assert!(close(lc.terms[0].coeff, 1.5));
@@ -6420,7 +6528,7 @@ mod tests {
         text.push_str(
             "*CONSTRAINT\n   1, 000000, \n*USE-STLD, DL\n*CONLOAD\n   2, 12345, 0, 0, 0, 0, 0, \n",
         );
-        let (back, _) = import_mgt(&text).unwrap();
+        let (back, report) = import_mgt(&text).unwrap();
         // Node 1 (file id) support cleared by the later record.
         assert!(back.support(NodeId(1)).is_none() || back.support(NodeId(1)).unwrap().is_free());
         assert!(
@@ -7966,7 +8074,7 @@ mod tests {
         let (text, w) = export_mgt(&m).unwrap();
         assert!(!w.iter().any(|x| x.contains("thick")), "{w:?}");
         assert!(text.contains("*APUS-PLATE-RELEASE"), "{text}");
-        let (back, _) = import_mgt(&text).unwrap();
+        let (back, report) = import_mgt(&text).unwrap();
         assert_eq!(back.plates().plates[0].kind, PlateKind::Thick);
         assert_eq!(
             back.plates().plates[0].edge_releases,
@@ -8471,6 +8579,7 @@ mod tests {
         let mut m = PresetModel::Portal.build_edit();
         let col = m.members()[0].id.0;
         let beam = m.members()[1].id.0;
+        let case0 = m.load_cases()[0].id.0;
         m.edit_loads(|l| {
             l.initial_forces.mode = InitialForceMode::Equilibrium;
             l.initial_forces.geometric = vec![GeometricInitialForce {
@@ -8479,8 +8588,15 @@ mod tests {
             }];
             l.initial_forces.element = vec![crate::initial_forces::ElementInitialForce {
                 member: beam,
-                f: [1.0; 12],
+                f: crate::initial_forces::constant_fill(2.0e5, 3.0e4, -1.0e4),
                 stage: Some("CS1".into()),
+            }];
+            l.initial_forces.balance_force_tol = 1e-5;
+            l.initial_forces.balance_moment_tol = 2e-5;
+            l.initial_forces.equilibrium_modal_stiffening = false;
+            l.load_contribution.entries = vec![crate::initial_forces::LoadContributionEntry {
+                case: case0,
+                factor: 0.75,
             }];
             l.initial_forces.global_factor = 1.5;
             l.initial_forces.p_delta_coupling = PDeltaCoupling::Fixed;
@@ -8492,8 +8608,17 @@ mod tests {
         let (text, w) = export_mgt(&m).unwrap();
         assert!(text.contains("*APUS-INITIAL-FORCE-GEOM"), "{text}");
         assert!(text.contains("*APUS-INITIAL-FORCE-CONTROL"), "{text}");
+        assert!(text.contains("*APUS-INITIAL-FORCE-ELEMENT"), "{text}");
+        assert!(text.contains("*APUS-LOAD-CONTRIBUTION"), "{text}");
         assert!(!w.iter().any(|x| x.contains("initial-force")), "{w:?}");
-        let (back, _) = import_mgt(&text).unwrap();
+        let (back, report) = import_mgt(&text).unwrap();
+        // Stage definition itself is uncarried (counted): the CS
+        // entry is preserved with a warning, not applied.
+        assert!(
+            report.warnings.iter().any(|x| x.contains("CS1")),
+            "{:?}",
+            report.warnings
+        );
         let ifd = &back.loads().initial_forces;
         assert_eq!(ifd.mode, InitialForceMode::Equilibrium);
         assert_eq!(ifd.geometric.len(), 1);
@@ -8505,6 +8630,11 @@ mod tests {
         assert_eq!(ifd.buckling, BucklingParticipation::Variable);
         assert!(ifd.modal_stress_stiffening);
         assert_eq!(ifd.modal_factor, 0.8);
+        assert_eq!(ifd.balance_force_tol, 1e-5);
+        assert_eq!(ifd.balance_moment_tol, 2e-5);
+        assert!(!ifd.equilibrium_modal_stiffening);
+        assert_eq!(back.loads().load_contribution.entries.len(), 1);
+        assert_eq!(back.loads().load_contribution.entries[0].factor, 0.75);
         // Frozen geometric table stays frozen after round-trip.
         assert!(!ifd.geometric_active());
         // JSON export counts the uncarried definition.

@@ -3077,7 +3077,7 @@ impl EditModel {
             .map(|c| c.id)
             .ok_or("no load case")?;
         let base = self
-            .to_frame_model_for_case(first_case)
+            .to_frame_model_increment_for_case(first_case)
             .map_err(|e| e.message())?;
         let mut solver = FrameSolver3D::from_model(&base).map_err(|e| format!("{e}"))?;
         solver.set_solver(selection.clone());

@@ -580,8 +580,10 @@ impl ConstructionData {
 pub struct StageResults {
     pub stage_names: Vec<String>,
     pub result: StagedResult,
-    /// Final-stage "CS" cases: one per [`StageSource`] plus `Summation`
-    /// (index 5).
+    /// Final-stage "CS" cases: the five classic sources,
+    /// `Summation` (index 5, includes every source) and the IFb
+    /// `Initial` source (index 6, appended so stored combination
+    /// references to Summation keep their meaning).
     pub cs_cases: Vec<(String, FrameAnalysisResult3D)>,
     /// Tendon loss table (immediate + time-dependent, per tendon / point).
     pub tendon_losses: Vec<TendonLossRow>,
@@ -596,13 +598,14 @@ pub struct StageResults {
 }
 
 /// Names of the CS cases (index = `DynSource::Cs` id).
-pub const CS_CASES: [&str; 6] = [
+pub const CS_CASES: [&str; 7] = [
     "Dead Load (CS)",
     "Tendon (CS)",
     "Creep Secondary (CS)",
     "Shrinkage Secondary (CS)",
     "Erection Load (CS)",
     "Summation (CS)",
+    "Initial Force (CS)",
 ];
 
 impl StageResults {
@@ -767,6 +770,7 @@ impl EditModel {
                         ),
                     )],
                     member: Vec::new(),
+                    initial: Vec::new(),
                 },
                 lower: None,
             });
@@ -788,6 +792,9 @@ impl EditModel {
             return Ok(None);
         }
         cs.validate(self)?;
+        // IFb: dangling stage names / unbalanced f0 / released
+        // ends error before the stage run, never silently skip.
+        self.validate_initial_forces(true)?;
         cs.cable_install.validate()?;
         let first = self
             .load_cases()
@@ -999,6 +1006,7 @@ impl EditModel {
                         .iter()
                         .flat_map(|&m| sw_loads[m].iter().copied())
                         .collect(),
+                    initial: Vec::new(),
                 }
             };
             for (g, on) in lg_active.iter() {
@@ -1031,6 +1039,19 @@ impl EditModel {
             for t in &s.tendons_on {
                 if let Some(k) = tendon_names.iter().position(|n| n == t) {
                     st.activate_tendons.push(k);
+                }
+            }
+            // IFb Initial Element Forces (CS): entries naming
+            // this stage apply as increments here (active-member
+            // check in the staged solver).
+            {
+                let ifd = &self.loads().initial_forces;
+                for e in ifd.stage_entries() {
+                    if e.stage.as_deref() == Some(s.name.as_str()) {
+                        if let Some(&mi) = mem_idx.get(&e.member) {
+                            st.initial_forces.push((mi, ifd.effective_f0(e)));
+                        }
+                    }
                 }
             }
             stages.push(st);
@@ -1141,7 +1162,7 @@ impl EditModel {
             .stage_ends
             .last()
             .ok_or("construction stage analysis produced no stage")?;
-        let mut cs_cases: Vec<(String, FrameAnalysisResult3D)> = StageSource::ALL
+        let mut cs_cases: Vec<(String, FrameAnalysisResult3D)> = StageSource::ALL[..5]
             .iter()
             .map(|s| {
                 (
@@ -1151,7 +1172,13 @@ impl EditModel {
             })
             .collect();
         let last = result.steps.last().ok_or("no step")?;
+        // Summation = total of every source, Initial included by
+        // default (design taking Summation includes it).
         cs_cases.push((CS_CASES[5].to_string(), result.to_result(&last.total)));
+        cs_cases.push((
+            CS_CASES[6].to_string(),
+            result.to_result(&end.by_source[StageSource::Initial as usize]),
+        ));
         let active = result
             .stage_ends
             .iter()
@@ -1181,12 +1208,30 @@ impl EditModel {
                 // X2: external ducts are computed as internal tendons;
                 // warn for every referenced property so the stage
                 // report cannot silently carry external-tendon losses.
-                if let Some(warn) = self
-                    .loads()
-                    .initial_forces
-                    .not_followed_warning("construction stages", "施工阶段")
                 {
-                    w.push(warn);
+                    let ifd = &self.loads().initial_forces;
+                    if ifd.geometric_active() {
+                        if let Some(warn) =
+                            ifd.not_followed_warning("construction stages", "施工阶段")
+                        {
+                            w.push(warn);
+                        }
+                    } else if ifd.equilibrium_active() {
+                        if !ifd.baseline_entries().is_empty() {
+                            w.push(trf!(
+                                "initial forces: {} baseline (no-stage) entr(ies) do not enter the construction-stage analysis — stage results do not include them; tag entries with a stage name for Initial Element Forces (CS)",
+                                "初始力：{} 条基准（无阶段名）条目不进入施工阶段分析——阶段结果不含它们；如需 Initial Element Forces (CS) 请给条目标注阶段名",
+                                ifd.baseline_entries().len()
+                            ));
+                        }
+                        if !ifd.stage_entries().is_empty() {
+                            w.push(trf!(
+                                "initial forces: {} CS entr(ies) applied in their named stage under the Initial source; Summation (CS) and design include them by default; later stages redistribute / relax them (not held constant). Fill the force at application time, not the final force",
+                                "初始力：{} 条 CS 条目在指定阶段以 Initial 来源施加；Summation (CS) 与设计默认包含；后续阶段会重分布/松弛（不维持恒定）。请填施加时内力，不要填最终内力",
+                                ifd.stage_entries().len()
+                            ));
+                        }
+                    }
                 }
                 let td = &self.construction().tendons;
                 for p in &td.properties {
@@ -1450,7 +1495,7 @@ mod tests {
         let a = p.analysis.as_ref().unwrap();
         let st = a.stages.as_ref().unwrap();
         assert_eq!(st.stage_last_steps().len(), 4);
-        assert_eq!(st.cs_cases.len(), 6);
+        assert_eq!(st.cs_cases.len(), 7);
         // Stage 1: only span 1 active.
         assert!(st.active[0].iter().filter(|x| **x).count() == 6);
         assert!(st.active[3].iter().all(|x| *x));
@@ -1459,7 +1504,8 @@ mod tests {
         let sum = &st.cs_cases[5].1;
         let parts: f64 = (0..5)
             .map(|k| st.cs_cases[k].1.member_end_forces[10][4])
-            .sum();
+            .sum::<f64>()
+            + st.cs_cases[6].1.member_end_forces[10][4];
         assert!(
             (parts - sum.member_end_forces[10][4]).abs()
                 < 1e-6 * sum.member_end_forces[10][4].abs().max(1.0)

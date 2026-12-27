@@ -12,10 +12,15 @@
 //! forces, and that state is reported as an explicit warning
 //! instead of silently doing nothing.
 //!
-//! The equilibrium (eigenstress) form is IFb; its table structure
-//! is reserved here so the mode switch can freeze / preserve both
-//! tables without silent activation.  Civil NX native fields are
-//! unverified — everything in this module is partial.
+//! IFb adds the equilibrium (eigenstress) form: a per-member
+//! initial end-force vector `f0` with `f = k*u + f0` and RHS
+//! `-A^T f0` as a pair.  The global baseline state (initial
+//! forces alone) enters every load case once and every
+//! combination exactly once (baseline + factored increments);
+//! stage-tagged entries apply as increments in the named
+//! construction stage under the new `Initial` source, which
+//! Summation (CS) and design include by default.  Civil NX
+//! native fields are unverified — everything here is partial.
 //!
 //! Standing rules (locked scope, 2026-12-27):
 //! - one global initial state, never per load case;
@@ -185,6 +190,123 @@ pub struct InitialForceData {
     pub modal_stress_stiffening: bool,
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub modal_factor: f64,
+    /// IFb element-balance relative tolerance for the force
+    /// residual (normalised by max |F| of `f0`).
+    #[serde(
+        default = "default_balance_tol",
+        skip_serializing_if = "is_default_balance_tol"
+    )]
+    pub balance_force_tol: f64,
+    /// IFb element-balance relative tolerance for the moment
+    /// residual (normalised by max(max |M|, L * max |F|)).
+    #[serde(
+        default = "default_balance_tol",
+        skip_serializing_if = "is_default_balance_tol"
+    )]
+    pub balance_moment_tol: f64,
+    /// IFb: modal / RS stress stiffening from the equilibrium
+    /// baseline axial force (default on — the structure really
+    /// sits in that state; turning it off warns).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub equilibrium_modal_stiffening: bool,
+}
+
+fn default_balance_tol() -> f64 {
+    1e-6
+}
+
+fn is_default_balance_tol(v: &f64) -> bool {
+    *v == default_balance_tol()
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(v: &bool) -> bool {
+    *v
+}
+
+/// IFb Load Contribution for Non Linear Load Case (Design >
+/// Common Parameter, entry-level partial): per-load-case
+/// contribution factors for nonlinear results entering design
+/// combinations.  Civil NX native semantics are unverified, so
+/// the factors are recorded / validated / carried but **not**
+/// applied to any design combination — no invented algorithm.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoadContributionData {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<LoadContributionEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoadContributionEntry {
+    /// Load case id.
+    pub case: u32,
+    pub factor: f64,
+}
+
+impl Default for LoadContributionEntry {
+    fn default() -> Self {
+        Self {
+            case: 0,
+            factor: 1.0,
+        }
+    }
+}
+
+impl LoadContributionData {
+    pub fn is_default(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let mut seen: Vec<u32> = Vec::new();
+        for e in &self.entries {
+            if !e.factor.is_finite() {
+                return Err(trf!(
+                    "load contribution: case {} has a non-finite factor",
+                    "荷载贡献：工况 {} 的系数非有限",
+                    e.case
+                ));
+            }
+            if seen.contains(&e.case) {
+                return Err(trf!(
+                    "load contribution: case {} is defined twice",
+                    "荷载贡献：工况 {} 重复定义",
+                    e.case
+                ));
+            }
+            seen.push(e.case);
+        }
+        Ok(())
+    }
+}
+
+/// IFb constant-fill helper: the balanced `f0` of a constant
+/// axial force `n` (tension +) and constant mean bending
+/// moments `my` / `mz` (stage mean convention
+/// `My = (f[4]-f[10])/2`, `Mz = (f[11]-f[5])/2`).  Sign basis
+/// locked by benchmark: a tension member is
+/// `f = [-N, 0, 0, 0, My, -Mz, +N, 0, 0, 0, -My, +Mz]`.
+pub fn constant_fill(n: f64, my: f64, mz: f64) -> [f64; 12] {
+    [-n, 0.0, 0.0, 0.0, my, -mz, n, 0.0, 0.0, 0.0, -my, mz]
+}
+
+/// Element-equilibrium residual of `f0` for a member of length
+/// `l` (local axes, no member loads): `(sum F, sum M about i)`
+/// with the `L x F_j` term included.
+pub fn balance_residual(f: &[f64; 12], l: f64) -> ([f64; 3], [f64; 3]) {
+    (
+        [f[0] + f[6], f[1] + f[7], f[2] + f[8]],
+        [
+            f[3] + f[9],
+            f[4] + f[10] - l * f[8],
+            f[5] + f[11] + l * f[7],
+        ],
+    )
 }
 
 impl Default for InitialForceData {
@@ -200,6 +322,9 @@ impl Default for InitialForceData {
             buckling_factor: 1.0,
             modal_stress_stiffening: false,
             modal_factor: 1.0,
+            balance_force_tol: default_balance_tol(),
+            balance_moment_tol: default_balance_tol(),
+            equilibrium_modal_stiffening: true,
         }
     }
 }
@@ -226,6 +351,71 @@ impl InitialForceData {
         self.mode == InitialForceMode::GeometricOnly && !self.geometric.is_empty()
     }
 
+    /// True when the element table is the active mode and has
+    /// entries (the frozen table never counts as active).
+    pub fn equilibrium_active(&self) -> bool {
+        self.mode == InitialForceMode::Equilibrium && !self.element.is_empty()
+    }
+
+    /// Non-stage element entries (the global baseline state).
+    pub fn baseline_entries(&self) -> Vec<&ElementInitialForce> {
+        if self.mode != InitialForceMode::Equilibrium {
+            return Vec::new();
+        }
+        self.element.iter().filter(|e| e.stage.is_none()).collect()
+    }
+
+    /// Stage-tagged element entries (Initial Element Forces (CS)).
+    pub fn stage_entries(&self) -> Vec<&ElementInitialForce> {
+        if self.mode != InitialForceMode::Equilibrium {
+            return Vec::new();
+        }
+        self.element.iter().filter(|e| e.stage.is_some()).collect()
+    }
+
+    /// Effective `f0` of one entry (table x global factor).
+    pub fn effective_f0(&self, e: &ElementInitialForce) -> [f64; 12] {
+        e.f.map(|v| v * self.global_factor)
+    }
+
+    /// IFb balance check of one entry against its member length.
+    /// Force and moment residuals are normalised separately
+    /// (force by max |F|, moment by max(max |M|, L*max |F|));
+    /// an unbalanced `f0` is rejected by default — it is never
+    /// silently absorbed or converted to nodal loads.  `f0` is
+    /// the eigenstress end force **without member loads**: end
+    /// forces extracted from a result that balanced distributed
+    /// load / self weight / temperature must have the member-load
+    /// fixed-end forces deducted first.
+    pub fn check_balance(&self, e: &ElementInitialForce, length: f64) -> Result<(), String> {
+        let f = self.effective_f0(e);
+        let (rf, rm) = balance_residual(&f, length);
+        let max_f = [0, 1, 2, 6, 7, 8]
+            .iter()
+            .map(|&i| f[i].abs())
+            .fold(0.0f64, f64::max);
+        let max_m = [3, 4, 5, 9, 10, 11]
+            .iter()
+            .map(|&i| f[i].abs())
+            .fold(0.0f64, f64::max);
+        let scale_f = max_f.max(1e-12);
+        let scale_m = max_m.max(length.abs() * max_f).max(1e-12);
+        let res_f = rf.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+        let res_m = rm.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+        if res_f > self.balance_force_tol * scale_f || res_m > self.balance_moment_tol * scale_m {
+            return Err(trf!(
+                "initial forces: element {} initial end forces are not in element equilibrium (force residual {:.4e} N, moment residual {:.4e} N*m; tolerances {} / {} relative). f0 is the eigenstress end force without member loads — if it was extracted from a result balancing distributed load / self weight / temperature, deduct the member-load fixed-end forces first; anchorage / deviation concentrated forces belong in nodal loads or the tendon path, not f0",
+                "初始力：单元 {} 的初始端力不满足单元平衡（力残差 {:.4e} N、力矩残差 {:.4e} N·m；相对容差 {} / {}）。f0 是无构件荷载时的本征端力——若取自平衡着分布荷载/自重/温度的结果，须先扣除构件荷载固端力；锚固/转向集中力应走节点荷载或预应力筋路径，不要塞进 f0",
+                e.member,
+                res_f,
+                res_m,
+                self.balance_force_tol,
+                self.balance_moment_tol
+            ));
+        }
+        Ok(())
+    }
+
     /// Data-layer validation shared by GUI / CSV / AI / MGT:
     /// finite values, no duplicate member in a table, no member
     /// in both tables.  Member existence and the cable rule need
@@ -236,6 +426,8 @@ impl InitialForceData {
             ("P-Delta factor", self.p_delta_factor),
             ("buckling factor", self.buckling_factor),
             ("modal factor", self.modal_factor),
+            ("balance force tolerance", self.balance_force_tol),
+            ("balance moment tolerance", self.balance_moment_tol),
         ] {
             if !v.is_finite() {
                 return Err(trf!(
@@ -243,6 +435,12 @@ impl InitialForceData {
                     "初始力：{name} 必须有限"
                 ));
             }
+        }
+        if self.balance_force_tol < 0.0 || self.balance_moment_tol < 0.0 {
+            return Err(trf!(
+                "initial forces: balance tolerances must not be negative",
+                "初始力：平衡容差不得为负"
+            ));
         }
         let mut seen: Vec<u32> = Vec::new();
         for g in &self.geometric {
@@ -458,12 +656,21 @@ impl InitialForceData {
                         self.geometric.len()
                     ));
                 }
-                if !self.element.is_empty() {
+                if self.equilibrium_active() {
+                    let n_base = self.baseline_entries().len();
+                    let n_stage = self.stage_entries().len();
                     out.push(trf!(
-                        "initial forces: equilibrium (eigenstress) mode is not implemented yet (IFb, partial) — {} element entr(ies) do not take effect",
-                        "初始力：平衡（本征应力）模式尚未实现（IFb，partial）——{} 条单元内力条目不生效",
-                        self.element.len()
+                        "initial forces: equilibrium (eigenstress) baseline active ({} baseline entr(ies) counted once in every case / combination, {} CS entr(ies) applied in their stage under the Initial source, included in Summation (CS) and design by default; partial — Civil NX native semantics unverified). Design forces include the baseline",
+                        "初始力：平衡（本征应力）基准生效（{} 条基准条目在每个工况/组合中只计一次，{} 条 CS 条目在指定阶段以 Initial 来源施加，Summation (CS) 与设计默认包含；partial——Civil NX 原生语义未核实）。设计内力含基准",
+                        n_base,
+                        n_stage
                     ));
+                    if !self.equilibrium_modal_stiffening {
+                        out.push(trf!(
+                            "initial forces: equilibrium modal stress stiffening is OFF — modal / RS use the linear stiffness although the structure sits in the baseline state (partial)",
+                            "初始力：平衡型模态应力刚化已关闭——结构处于基准状态但模态/反应谱使用线性刚度（partial）"
+                        ));
+                    }
                 }
             }
         }
@@ -475,6 +682,12 @@ impl InitialForceData {
     /// stages / material nonlinearity use the linear stiffness):
     /// stated on the result, never silent.  `None` when inactive.
     pub fn not_followed_warning(&self, analysis_en: &str, analysis_zh: &str) -> Option<String> {
+        if self.equilibrium_active() {
+            return Some(trf!(
+                "initial forces: equilibrium baseline does not follow {analysis_en} as an increment (linear / uncoupled path, partial) — this result is the increment only; the baseline is counted once in static cases / combinations, not here",
+                "初始力：平衡基准不作为增量跟随{analysis_zh}（线性/未耦合路径，partial）——本结果仅为增量；基准在静力工况/组合中只计一次，不在此处"
+            ));
+        }
         if !self.geometric_active() {
             return None;
         }
@@ -488,6 +701,213 @@ impl InitialForceData {
     pub fn remove_member(&mut self, m: u32) {
         self.geometric.retain(|g| g.member != m);
         self.element.retain(|e| e.member != m);
+    }
+}
+
+impl crate::edit_model::EditModel {
+    /// IFb full data-layer validation against this model: table
+    /// rules, member existence, cable conditional rejection
+    /// (both tables), element balance, pin-released-end
+    /// rejection and stage-name existence.  `active_only`
+    /// limits the element checks to the active mode (analysis
+    /// runs); the GUI / AI / MGT apply path validates everything
+    /// so a frozen table cannot carry a silent error into a
+    /// later mode switch.
+    pub fn validate_initial_forces(&self, active_only: bool) -> Result<Vec<String>, String> {
+        self.validate_initial_forces_opts(active_only, false)
+    }
+
+    /// As [`Self::validate_initial_forces`], optionally allowing
+    /// dangling stage names as warnings (MGT import: construction
+    /// stages themselves are counted uncarried, so a CS entry's
+    /// stage may legitimately be absent until recreated — the
+    /// analysis run still errors on it, never silently skips).
+    pub fn validate_initial_forces_opts(
+        &self,
+        active_only: bool,
+        allow_dangling_stage: bool,
+    ) -> Result<Vec<String>, String> {
+        let ifd = &self.loads().initial_forces;
+        let member_ids: Vec<u32> = self.members().iter().map(|m| m.id.0).collect();
+        let cable = &self.loads().cable;
+        let counted = |m: u32| {
+            cable.element(m).is_some_and(|c| c.ernst)
+                || cable
+                    .pretensions
+                    .iter()
+                    .any(|p| p.member == m && p.force != 0.0)
+        };
+        let mut warnings =
+            ifd.validate_against(&member_ids, |m| cable.element(m).is_some(), counted)?;
+        let check_element = !active_only || ifd.mode == InitialForceMode::Equilibrium;
+        if check_element {
+            let stage_names: Vec<&str> = self
+                .construction()
+                .stages
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect();
+            for e in &ifd.element {
+                let member = self
+                    .member(crate::edit_model::MemberId(e.member))
+                    .ok_or_else(|| {
+                        trf!(
+                            "initial forces: element {} does not exist",
+                            "初始力：单元 {} 不存在",
+                            e.member
+                        )
+                    })?;
+                if counted(e.member) {
+                    return Err(trf!(
+                        "initial forces: element {} is a cable whose pretension stiffening is already counted (Ernst modulus / pretension load) — an equilibrium initial force would double-count the tension; remove the entry or the pretension",
+                        "初始力：单元 {} 是索且初拉力刚化已计入（Ernst 模量/初拉力荷载）——平衡初始力会重复计入张力；请删除该条目或初拉力",
+                        e.member
+                    ));
+                }
+                if cable.element(e.member).is_some() {
+                    warnings.push(trf!(
+                        "initial forces: element {} is a cable without counted pretension stiffening — the equilibrium initial force is its only tension source (partial)",
+                        "初始力：单元 {} 是索且初拉力刚化未计入——平衡初始力是其唯一的张力来源（partial）",
+                        e.member
+                    ));
+                }
+                // Pin-released rotational DOFs cannot carry f0:
+                // condensation + masking would silently swallow it.
+                let f = ifd.effective_f0(e);
+                let scale = f.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+                for (k, slot) in [3usize, 4, 5, 9, 10, 11].into_iter().enumerate() {
+                    if member.releases[k].is_pin() && f[slot].abs() > 1e-9 * scale.max(1.0) {
+                        return Err(trf!(
+                            "initial forces: element {} has an initial end force on a pin-released rotational DOF (component {}) — a hinge transmits no moment; remove the release or zero that component",
+                            "初始力：单元 {} 在铰释放转动自由度上有初始端力（分量 {}）——铰不传递弯矩；请取消释放或将该分量置零",
+                            e.member,
+                            slot
+                        ));
+                    }
+                    if member.releases[k].is_spring() && f[slot].abs() > 1e-9 * scale.max(1.0) {
+                        warnings.push(trf!(
+                            "initial forces: element {} initial end force acts on a semi-rigid (spring) end (component {}) — condensed recovery applies (partial)",
+                            "初始力：单元 {} 的初始端力作用于半刚性（弹簧）端（分量 {}）——按凝聚恢复处理（partial）",
+                            e.member,
+                            slot
+                        ));
+                    }
+                }
+                let length = self.member_length(member.id).unwrap_or(0.0);
+                ifd.check_balance(e, length)?;
+                if let Some(stage) = &e.stage {
+                    if !stage_names.contains(&stage.as_str()) {
+                        if allow_dangling_stage {
+                            warnings.push(trf!(
+                                "initial forces: element {} initial force (CS) names construction stage '{}', which does not exist in this model — recreate the stage before running; the entry is preserved, not applied",
+                                "初始力：单元 {} 的初始力（CS）指定施工阶段“{}”，本模型中不存在——运行前请重建该阶段；条目保留、不施加",
+                                e.member,
+                                stage
+                            ));
+                            continue;
+                        }
+                        return Err(trf!(
+                            "initial forces: element {} initial force (CS) names construction stage '{}', which does not exist (renamed or deleted?) — fix the stage name",
+                            "初始力：单元 {} 的初始力（CS）指定施工阶段“{}”，该阶段不存在（已改名或删除？）——请修正阶段名",
+                            e.member,
+                            stage
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(warnings)
+    }
+
+    /// Inject the active baseline (non-stage) equilibrium
+    /// entries into a frame model built from this model
+    /// (member order = storage order).  No-op outside
+    /// equilibrium mode.
+    pub fn apply_initial_forces_to_frame(&self, fm: &mut structural_analysis::FrameModel3D) {
+        let ifd = &self.loads().initial_forces;
+        if ifd.mode != InitialForceMode::Equilibrium {
+            return;
+        }
+        let forces: Vec<(usize, [f64; 12])> = ifd
+            .baseline_entries()
+            .iter()
+            .filter_map(|e| {
+                self.members()
+                    .iter()
+                    .position(|m| m.id.0 == e.member)
+                    .map(|pos| (pos, ifd.effective_f0(e)))
+            })
+            .collect();
+        if !forces.is_empty() {
+            fm.set_initial_element_forces(forces);
+        }
+    }
+
+    /// Frame model for an increment-only path (moving load,
+    /// time history, material / cable nonlinearity): the IFb
+    /// baseline is stripped so it cannot leak into increments;
+    /// callers warn via `not_followed_warning`.
+    pub fn to_frame_model_increment_for_case(
+        &self,
+        case: crate::edit_model::LoadCaseId,
+    ) -> Result<structural_analysis::FrameModel3D, crate::edit_model::EditError> {
+        let mut fm = self.to_frame_model_for_case(case)?;
+        fm.clear_initial_element_forces();
+        Ok(fm)
+    }
+
+    /// IFb baseline state: initial forces alone (no case loads),
+    /// solved on the same operator (`axial` = P-Delta axial
+    /// vector when active).  `None` without baseline entries.
+    pub fn initial_baseline_result(
+        &self,
+        axial: Option<&[f64]>,
+    ) -> Option<Result<structural_analysis::FrameAnalysisResult3D, String>> {
+        let ifd = &self.loads().initial_forces;
+        if ifd.baseline_entries().is_empty() {
+            return None;
+        }
+        let first = self.load_cases().first()?.id;
+        let solve = || -> Result<structural_analysis::FrameAnalysisResult3D, String> {
+            self.validate_initial_forces(true)?;
+            let mut fm = self
+                .to_frame_model_for_case(first)
+                .map_err(|e| e.message())?;
+            fm.clear_loads();
+            let mut solver = structural_analysis::FrameSolver3D::from_model_with_axial(&fm, axial)
+                .map_err(|e| format!("{e}"))?;
+            solver.set_solver(section_properties::SolverSelection::Auto);
+            solver.solve().map_err(|e| format!("{e}"))
+        };
+        Some(solve())
+    }
+
+    /// Baseline member axial forces (tension +), for P-Delta /
+    /// buckling constant term / modal stress stiffening.
+    pub fn initial_baseline_axial(&self) -> Option<Result<Vec<f64>, String>> {
+        self.initial_baseline_result(None)
+            .map(|r| r.map(|res| structural_analysis::member_axial_forces(&res)))
+    }
+
+    /// IFb Equilibrium Element Nodal Forces rows
+    /// `(member id, node id, [Fx, Fy, Fz, Mx, My, Mz])`, global
+    /// axes, read-only export of `-A^T f0` for the baseline
+    /// entries (stage entries listed with their stage in the
+    /// table surface; this export covers the baseline).
+    pub fn equilibrium_nodal_rows(&self) -> Result<Vec<(u32, u32, [f64; 6])>, String> {
+        let first = self
+            .load_cases()
+            .first()
+            .map(|c| c.id)
+            .ok_or("no load case")?;
+        let fm = self
+            .to_frame_model_for_case(first)
+            .map_err(|e| e.message())?;
+        let rows = fm.equilibrium_nodal_forces().map_err(|e| format!("{e}"))?;
+        Ok(rows
+            .into_iter()
+            .map(|(mi, ni, f)| (self.members()[mi].id.0, self.nodes()[ni].id.0, f))
+            .collect())
     }
 }
 
@@ -781,5 +1201,335 @@ mod tests {
             ),
             Err(e) => assert!(e.contains("supercritical") || e.contains("超临界"), "{e}"),
         }
+    }
+
+    // -- IFb benchmarks (locked scope) -------------------------------
+
+    fn bar_model(fixed_j: bool, n0: f64) -> (EditModel, u32, u32, u32) {
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(4.0, 0.0, 0.0).unwrap();
+        let mem = m.add_member(a, b).unwrap();
+        m.fix_node(a).unwrap();
+        if fixed_j {
+            m.fix_node(b).unwrap();
+        }
+        m.edit_loads(|l| {
+            l.initial_forces.mode = InitialForceMode::Equilibrium;
+            l.initial_forces.element = vec![ElementInitialForce {
+                member: mem.0,
+                f: constant_fill(n0, 0.0, 0.0),
+                stage: None,
+            }];
+        })
+        .unwrap();
+        (m, a.0, b.0, mem.0)
+    }
+
+    #[test]
+    fn ifb_sign_basis_and_balance() {
+        let f = constant_fill(100.0, 10.0, 20.0);
+        assert_eq!(f[0], -100.0);
+        assert_eq!(f[6], 100.0);
+        assert_eq!((f[4] - f[10]) / 2.0, 10.0);
+        assert_eq!((f[11] - f[5]) / 2.0, 20.0);
+        let (rf, rm) = balance_residual(&f, 4.0);
+        assert_eq!(rf, [0.0; 3]);
+        assert_eq!(rm, [0.0; 3]);
+        // Shear pair with L*F moment balance.
+        let mut g = [0.0; 12];
+        g[2] = 50.0;
+        g[8] = -50.0;
+        g[4] = -100.0;
+        g[10] = -100.0;
+        let (rf, rm) = balance_residual(&g, 4.0);
+        assert_eq!(rf, [0.0; 3]);
+        assert_eq!(rm, [0.0; 3]);
+    }
+
+    #[test]
+    fn ifb_determinate_release_three_way() {
+        // Free end: eigenstress releases fully — displacement
+        // -N*L/(EA), reactions zero, final axial force zero.
+        let (m, _a, _b, _mem) = bar_model(false, 1.0e5);
+        let base = m.initial_baseline_result(None).unwrap().unwrap();
+        let sec = m.members()[0].section;
+        let ea = sec.E() * sec.area();
+        let expect_u = -1.0e5 * 4.0 / ea;
+        assert!(
+            (base.displacements[6] - expect_u).abs() < 1e-9 * expect_u.abs(),
+            "u {} vs {expect_u}",
+            base.displacements[6]
+        );
+        assert!(base.reactions.iter().all(|r| r.abs() < 1e-6));
+        let ax = structural_analysis::member_axial_forces(&base);
+        assert!(ax[0].abs() < 1e-6, "final axial {}", ax[0]);
+    }
+
+    #[test]
+    fn ifb_hyperstatic_redistribution_hand_calc() {
+        // Two equal bars in series, both outer ends fixed, f0
+        // tension N in the left bar only: middle node moves
+        // -N/(2k), both bars end at N/2.
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(4.0, 0.0, 0.0).unwrap();
+        let c = m.add_node(8.0, 0.0, 0.0).unwrap();
+        let m1 = m.add_member(a, b).unwrap();
+        let _m2 = m.add_member(b, c).unwrap();
+        m.fix_node(a).unwrap();
+        m.fix_node(c).unwrap();
+        m.edit_loads(|l| {
+            l.initial_forces.mode = InitialForceMode::Equilibrium;
+            l.initial_forces.element = vec![ElementInitialForce {
+                member: m1.0,
+                f: constant_fill(1.0e5, 0.0, 0.0),
+                stage: None,
+            }];
+        })
+        .unwrap();
+        let base = m.initial_baseline_result(None).unwrap().unwrap();
+        let ax = structural_analysis::member_axial_forces(&base);
+        assert!((ax[0] - 5.0e4).abs() < 1e-3, "left {}", ax[0]);
+        assert!((ax[1] - 5.0e4).abs() < 1e-3, "right {}", ax[1]);
+        // Reactions balance the redistributed tension.
+        assert!(
+            (base.reactions[0] + 5.0e4).abs() < 1e-3,
+            "{}",
+            base.reactions[0]
+        );
+        assert!(
+            (base.reactions[12] - 5.0e4).abs() < 1e-3,
+            "{}",
+            base.reactions[12]
+        );
+    }
+
+    #[test]
+    fn ifb_combination_counts_baseline_once() {
+        // Fixed-fixed bar, baseline N; two cases with axial end
+        // loads; combination 2*case1 - 0.5*case2 must contain
+        // the baseline exactly once (not 1.5x).
+        // Free end: baseline releases, case increments are
+        // pure axial end forces.
+        let (mut m, _a, b, _mem) = bar_model(false, 1.0e5);
+        let case1 = m.load_cases()[0].id;
+        m.set_nodal_load(
+            crate::edit_model::NodeId(b),
+            crate::edit_model::NodalLoadSpec::new(3.0e4, 0.0, 0.0, 0.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let case2 = m.add_load_case("LL").unwrap();
+        m.set_active_case(case2).unwrap();
+        m.set_nodal_load(
+            crate::edit_model::NodeId(b),
+            crate::edit_model::NodalLoadSpec::new(-1.0e4, 0.0, 0.0, 0.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let combo = m.add_load_combination("C1").unwrap();
+        m.set_combination_terms(
+            combo,
+            vec![
+                crate::edit_model::ComboTerm {
+                    case: case1,
+                    factor: 2.0,
+                },
+                crate::edit_model::ComboTerm {
+                    case: case2,
+                    factor: -0.5,
+                },
+            ],
+        )
+        .unwrap();
+        let out =
+            crate::app_state::compute_analysis(&m, crate::app_state::SolverBackend::Auto).unwrap();
+        let base = out.initial_baseline.as_ref().unwrap();
+        let c1 = out.case_result(case1).unwrap();
+        let c2 = out.case_result(case2).unwrap();
+        let comb = out.combination_result(combo).unwrap();
+        for i in 0..base.displacements.len() {
+            let expect = base.displacements[i]
+                + 2.0 * (c1.displacements[i] - base.displacements[i])
+                - 0.5 * (c2.displacements[i] - base.displacements[i]);
+            assert!(
+                (comb.displacements[i] - expect).abs() < 1e-12,
+                "dof {i}: {} vs {expect}",
+                comb.displacements[i]
+            );
+        }
+        // Axial end force: baseline 0 (released) + 2*3e4 - 0.5*(-1e4).
+        let ax = structural_analysis::member_axial_forces(comb);
+        assert!((ax[0] - 6.5e4).abs() < 1e-3, "combo axial {}", ax[0]);
+    }
+
+    #[test]
+    fn ifb_unbalanced_and_released_rejected() {
+        let (mut m, _a, _b, mem) = bar_model(true, 1.0e5);
+        // Unbalanced: only i-end axial force.
+        m.edit_loads(|l| {
+            l.initial_forces.element[0].f = [
+                -1.0e5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            ];
+        })
+        .unwrap();
+        let err = m.validate_initial_forces(true).unwrap_err();
+        assert!(err.contains("equilibrium") || err.contains("平衡"), "{err}");
+        // Moment imbalance beyond the separate moment tolerance.
+        m.edit_loads(|l| {
+            l.initial_forces.element[0].f = constant_fill(0.0, 1.0e4, 0.0);
+            l.initial_forces.element[0].f[10] = 0.0;
+        })
+        .unwrap();
+        assert!(m.validate_initial_forces(true).is_err());
+        // Pin-released end carrying a moment: rejected.
+        m.edit_loads(|l| {
+            l.initial_forces.element[0].f = constant_fill(0.0, 1.0e4, 0.0);
+        })
+        .unwrap();
+        m.set_member_releases(
+            crate::edit_model::MemberId(mem),
+            [
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Pin,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+                crate::edit_model::EndFixity::Rigid,
+            ],
+        )
+        .unwrap();
+        let err = m.validate_initial_forces(true).unwrap_err();
+        assert!(err.contains("pin") || err.contains("铰"), "{err}");
+    }
+
+    #[test]
+    fn ifb_ij_reversal_and_split_invariance() {
+        // Fixed-fixed bar: final axial = N either direction.
+        let (m, ..) = bar_model(true, 8.0e4);
+        let ax1 = m.initial_baseline_axial().unwrap().unwrap()[0];
+        let mut m2 = EditModel::new();
+        let a = m2.add_node(4.0, 0.0, 0.0).unwrap();
+        let b = m2.add_node(0.0, 0.0, 0.0).unwrap();
+        let mem = m2.add_member(a, b).unwrap();
+        m2.fix_node(a).unwrap();
+        m2.fix_node(b).unwrap();
+        m2.edit_loads(|l| {
+            l.initial_forces.mode = InitialForceMode::Equilibrium;
+            l.initial_forces.element = vec![ElementInitialForce {
+                member: mem.0,
+                f: constant_fill(8.0e4, 0.0, 0.0),
+                stage: None,
+            }];
+        })
+        .unwrap();
+        let ax2 = m2.initial_baseline_axial().unwrap().unwrap()[0];
+        assert!((ax1 - 8.0e4).abs() < 1e-3 && (ax2 - ax1).abs() < 1e-3);
+        // Split into two pieces each carrying f0: same final N.
+        let mut m3 = EditModel::new();
+        let a = m3.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m3.add_node(2.0, 0.0, 0.0).unwrap();
+        let c = m3.add_node(4.0, 0.0, 0.0).unwrap();
+        let p1 = m3.add_member(a, b).unwrap();
+        let p2 = m3.add_member(b, c).unwrap();
+        m3.fix_node(a).unwrap();
+        m3.fix_node(c).unwrap();
+        m3.edit_loads(|l| {
+            l.initial_forces.mode = InitialForceMode::Equilibrium;
+            l.initial_forces.element = [p1, p2]
+                .iter()
+                .map(|p| ElementInitialForce {
+                    member: p.0,
+                    f: constant_fill(8.0e4, 0.0, 0.0),
+                    stage: None,
+                })
+                .collect();
+        })
+        .unwrap();
+        let ax3 = m3.initial_baseline_axial().unwrap().unwrap();
+        assert!(ax3.iter().all(|v| (v - 8.0e4).abs() < 1e-3), "{ax3:?}");
+    }
+
+    #[test]
+    fn ifb_cs_initial_matches_tension_member_axial() {
+        // Staged solver directly: fixed-fixed member activated
+        // in CS1; f0 tension N vs tension_members jacked to N
+        // give the same final axial force (axial special case).
+        use structural_analysis::stage::{
+            ConstructionStage, StageBoundary, StageSource, StagedModel,
+        };
+        let build = |initial: bool| {
+            let (m, ..) = bar_model(true, 0.0);
+            let base = m.to_frame_model().unwrap();
+            let mut st = ConstructionStage {
+                name: "CS1".into(),
+                duration: 0.0,
+                activate_members: vec![(0, 28.0)],
+                activate_boundaries: vec![0, 1],
+                ..Default::default()
+            };
+            if initial {
+                st.initial_forces = vec![(0, constant_fill(6.0e4, 0.0, 0.0))];
+            } else {
+                st.activate_members.clear();
+                st.tension_members = vec![(0, 6.0e4)];
+            }
+            StagedModel {
+                base,
+                member_law: vec![None],
+                boundaries: vec![
+                    StageBoundary::Fix {
+                        node: 0,
+                        dofs: [true; 6],
+                    },
+                    StageBoundary::Fix {
+                        node: 1,
+                        dofs: [true; 6],
+                    },
+                ],
+                stages: vec![st],
+                ..Default::default()
+            }
+        };
+        let r_init = build(true).analyze().unwrap();
+        let r_tens = build(false).analyze().unwrap();
+        let ax = |r: &structural_analysis::stage::StagedResult| {
+            let f = r.steps.last().unwrap().total.f[0];
+            (f[6] - f[0]) / 2.0
+        };
+        assert!((ax(&r_init) - 6.0e4).abs() < 1e-3, "{}", ax(&r_init));
+        assert!((ax(&r_init) - ax(&r_tens)).abs() < 1e-3);
+        // Initial source carries it; total includes it.
+        let end = r_init.stage_ends.last().unwrap();
+        let src = &end.by_source[StageSource::Initial as usize];
+        assert!(((src.f[0][6] - src.f[0][0]) / 2.0 - 6.0e4).abs() < 1e-3);
+        // Not-yet-active member: error, not a silent skip.
+        let mut sm = build(true);
+        sm.stages[0].activate_members.clear();
+        let err = sm.analyze().unwrap_err();
+        assert!(format!("{err}").contains("not active"), "{err}");
+    }
+
+    #[test]
+    fn ifb_stage_name_dangling_rejected() {
+        let (mut m, _a, _b, _mem) = bar_model(true, 1.0e5);
+        m.edit_loads(|l| {
+            l.initial_forces.element[0].stage = Some("CS9".into());
+        })
+        .unwrap();
+        let err = m.validate_initial_forces(true).unwrap_err();
+        assert!(err.contains("CS9"), "{err}");
+    }
+
+    #[test]
+    fn ifb_equilibrium_nodal_rows_balance() {
+        let (m, a, b, mem) = bar_model(true, 1.0e5);
+        let rows = m.equilibrium_nodal_rows().unwrap();
+        assert_eq!(rows.len(), 2);
+        // -A^T f0: i node +N (x), j node -N.
+        let ri = rows.iter().find(|r| r.1 == a).unwrap();
+        let rj = rows.iter().find(|r| r.1 == b).unwrap();
+        assert_eq!(ri.0, mem);
+        assert!((ri.2[0] - 1.0e5).abs() < 1e-9);
+        assert!((rj.2[0] + 1.0e5).abs() < 1e-9);
     }
 }

@@ -49,7 +49,7 @@ Three user-requested chrome changes, landed after 159-D:
 | Branch | `main` |
 | Working tree | carries **all of Phases 159-A → 159-D plus the 方案 B chrome revision** un-committed (project is under a no-commit instruction). New files: `src/commands.rs`, `src/ui/commands.rs`, `src/ui/palette.rs`, `src/ui/titlebar.rs`, `src/ui/workspace.rs` (now the module-driven centre composer). Deleted: `src/ui/ribbon.rs`. |
 
-Nothing was committed. The window title, the `.saproject` **model** format
+Nothing was committed. The window title, the `.apm` **model** format
 (v3) and `crates/**` are untouched; only the *settings* file grew additively
 (§7).
 

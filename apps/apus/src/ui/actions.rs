@@ -83,6 +83,27 @@ impl ViewportApp {
                 "设置：{warning}"
             )));
         }
+        // EXT1 audit #7: a crash-recovery autosave from the
+        // pre-`.apm` version is never opened automatically, but
+        // it must not be silently ignored either — hint at the
+        // rename that makes it recoverable.
+        let mut legacy_autosaves: Vec<std::path::PathBuf> = settings
+            .legacy_autosave_candidates
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        legacy_autosaves.push(settings_path.with_file_name("untitled.autosave.saproject"));
+        for cand in legacy_autosaves {
+            if cand.is_file() {
+                let renamed = cand.with_extension("apm");
+                messages.push(AppMessage::warning(trf!(
+                    "Found a crash-recovery autosave from the previous version: {}. It was not opened (model files are .apm now). Rename it to {} and restart to get the recovery offer, or rename it to any .apm name and open it directly.",
+                    "发现旧版本的崩溃恢复自动保存文件：{}。它未被打开（模型文件现为 .apm）。将其改名为 {} 并重启即可获得恢复提示，或改名为任意 .apm 文件名后直接打开。",
+                    cand.display(),
+                    renamed.display()
+                )));
+            }
+        }
         let mut app = Self {
             project: Project::empty(),
             scene: None,
@@ -318,6 +339,7 @@ impl ViewportApp {
             show_unimplemented: self.show_unimplemented,
             multiview: self.saved_multiview(),
             floating_views: self.saved_floating_views(),
+            legacy_autosave_candidates: Vec::new(),
         };
         if let Err(e) = persistence::save_settings(&self.settings_path, &settings) {
             self.messages.push(AppMessage::warning(trf!(
@@ -2232,7 +2254,7 @@ impl ViewportApp {
     /// - once per launch, if the last project's autosave is newer
     ///   than the project file, offer recovery (never auto-overwrite);
     /// - every interval (default 5 min, GUI-editable, default on),
-    ///   write a dirty model to `<stem>.autosave.saproject` beside
+    ///   write a dirty model to `<stem>.autosave.apm` beside
     ///   the project (config dir when untitled), skipping unchanged
     ///   fingerprints.  Autosaving does not clear the dirty flag.
     pub(crate) fn autosave_tick(&mut self, ctx: &egui::Context) {
@@ -2393,6 +2415,18 @@ impl ViewportApp {
         let path = path_in.to_path_buf();
         // Mirror the chosen path into the field so the user sees what was used.
         self.file_path_input = path.to_string_lossy().to_string();
+        // EXT1: `.apm` is the only model extension — anything else
+        // (dialog "All files", CLI argument, stale recent entry) is
+        // refused explicitly, never opened by content sniffing.
+        if !persistence::is_model_path(&path) {
+            self.reveal_project_path();
+            self.messages.push(AppMessage::error(trf!(
+                "Only .apm model files can be opened: {}. If this is an Apus model file, rename it to .apm (the format is unchanged) and open it again.",
+                "只能打开 .apm 模型文件：{}。若这是 Apus 模型文件，请改名为 .apm（格式不变）后重新打开。",
+                path.display()
+            )));
+            return;
+        }
         match persistence::load_project_with_section(&path) {
             Ok(loaded) => {
                 // U4b: saved Project Information wins; older files
@@ -2509,7 +2543,7 @@ impl ViewportApp {
     }
 
     /// Default file name offered by the Save As dialog: the last known file
-    /// name, else `<project name>.saproject`.
+    /// name, else `<project name>.apm`.
     fn default_save_name(&self) -> Option<String> {
         if let Some(name) = self
             .known_project_path()
@@ -2542,7 +2576,24 @@ impl ViewportApp {
 
     /// Internal: save the model to `path` and update state on success.
     /// Returns `true` on success.
-    pub(crate) fn save_to_path(&mut self, path: &std::path::Path) -> bool {
+    pub(crate) fn save_to_path(&mut self, path_in: &std::path::Path) -> bool {
+        // EXT1: models are written as `.apm` only.  A path with no
+        // extension gains `.apm`; any other extension is refused
+        // explicitly instead of writing an unopenable file.
+        let path_buf;
+        let path = if path_in.extension().is_none() {
+            path_buf = path_in.with_extension(PROJECT_EXTENSION);
+            &path_buf
+        } else if persistence::is_model_path(path_in) {
+            path_in
+        } else {
+            self.messages.push(AppMessage::error(trf!(
+                "Models are saved as .apm files only: {}. Change the extension to .apm and save again.",
+                "模型只能保存为 .apm 文件：{}。请把扩展名改为 .apm 后重新保存。",
+                path_in.display()
+            )));
+            return false;
+        };
         let Some(model) = self.project.model.as_ref() else {
             self.messages
                 .push(AppMessage::error(tr("No model to save.")));
@@ -2577,6 +2628,304 @@ impl ViewportApp {
             Err(e) => {
                 self.messages
                     .push(AppMessage::error(trf!("Save failed: {e}", "保存失败：{e}")));
+                false
+            }
+        }
+    }
+
+    /// EXT1 audit #9: whether any design-check state holds a
+    /// result current at `revision` (steel / concrete / intl /
+    /// timber / seismic / composite / building / bridge / PSC /
+    /// connections — every design state tags its result with the
+    /// model revision it ran on).
+    fn design_results_current(&self, revision: u64) -> bool {
+        fn cur<T>(r: &Option<(u64, T)>, revision: u64) -> bool {
+            r.as_ref().is_some_and(|(rev, _)| *rev == revision)
+        }
+        cur(&self.steel.results, revision)
+            || cur(&self.concrete.results, revision)
+            || cur(&self.steel_intl.results, revision)
+            || cur(&self.timber.results, revision)
+            || cur(&self.seismic.results, revision)
+            || cur(&self.composite.results, revision)
+            || cur(&self.building.results, revision)
+            || cur(&self.bridge_design.results, revision)
+            || cur(&self.p9.results, revision)
+            || cur(&self.connections.results, revision)
+    }
+
+    /// Drop every design-check result (EXT1 audit #5: loading a
+    /// `.aps` must not leave design results computed from the
+    /// previous analysis standing as current beside the loaded
+    /// one).  Returns whether any were current at `revision`.
+    fn clear_design_results(&mut self, revision: u64) -> bool {
+        let had_current = self.design_results_current(revision);
+        self.steel.results = None;
+        self.concrete.results = None;
+        self.steel_intl.results = None;
+        self.timber.results = None;
+        self.seismic.results = None;
+        self.composite.results = None;
+        self.building.results = None;
+        self.bridge_design.results = None;
+        self.p9.results = None;
+        self.connections.results = None;
+        had_current
+    }
+
+    /// EXT1: save current results to the same-stem `.aps` beside
+    /// the model file.  Only current results are written; stale
+    /// slots / a stale main analysis are named in the message and
+    /// recorded in the file's `not_stored`, never silently dropped.
+    /// The model file on disk must be the model in memory (audit
+    /// #4): with unsaved model changes the `.aps` fingerprint
+    /// would not match the `.apm` beside it and the file could
+    /// never be loaded — refused up front instead.  (View /
+    /// project-info dirtiness does not orphan a `.aps` and does
+    /// not block.)  Returns `true` on success.
+    pub(crate) fn do_save_results(&mut self) -> bool {
+        if self.refuse_if_locked("Save Results (.aps)") {
+            return false;
+        }
+        let Some(model) = self.project.model.as_ref() else {
+            self.messages.push(AppMessage::error(tr("No model loaded")));
+            return false;
+        };
+        let Some(project_path) = self.project_path.clone() else {
+            self.messages.push(AppMessage::error(tr(
+                "Save the model first (.apm) — results are written beside it as the same-stem .aps file.",
+            )));
+            return false;
+        };
+        if self.saved_fingerprint != Some(model.fingerprint()) {
+            self.messages.push(AppMessage::error(tr(
+                "The model has unsaved changes — save the model (.apm) first, then save the results. Saving results now would write a .aps whose model fingerprint does not match the .apm on disk, and it could never be loaded.",
+            )));
+            return false;
+        }
+        let revision = Some(model.revision());
+        let status = self.project.analysis_status();
+        let analysis = (status == apus::app_state::AnalysisStatus::Current)
+            .then(|| self.project.analysis.as_ref())
+            .flatten();
+        let slots: Vec<(String, &apus::analysis_round::AnalysisRoundOutput)> = self
+            .analysis_round
+            .current_slots(revision)
+            .into_iter()
+            .map(|(k, o)| (k.code().to_string(), o))
+            .collect();
+        let mut not_stored: Vec<String> = Vec::new();
+        if analysis.is_none() && self.project.analysis.is_some() {
+            not_stored.push("main_analysis_not_current".to_string());
+        }
+        let stale = self.analysis_round.stale_kinds(revision);
+        for k in &stale {
+            not_stored.push(format!("stale_slot:{}", k.code()));
+        }
+        // Audit #9: current design-check results are not stored
+        // (they recompute from the loaded analysis) — named in
+        // the file and the message, like the stale slots.
+        if self.design_results_current(model.revision()) {
+            not_stored.push(apus::result_file::NOT_STORED_DESIGN_RESULTS.to_string());
+        }
+        if analysis.is_none() && slots.is_empty() {
+            self.messages.push(AppMessage::error(tr(
+                "No current analysis results to save. Run the analysis first (stale results are not saved).",
+            )));
+            return false;
+        }
+        let aps = apus::result_file::result_path_for(&project_path);
+        match apus::result_file::save_results(&aps, model, analysis, &slots, &not_stored) {
+            Ok(()) => {
+                let mut msg = trf!(
+                    "Results saved to {} ({} load case(s), {} combination(s), {} analysis-round slot(s); model fingerprint recorded).",
+                    "结果已保存到 {}（{} 个工况、{} 个组合、{} 个分析槽位；已记录模型指纹）。",
+                    aps.display(),
+                    analysis.map_or(0, |a| a.cases.len()),
+                    analysis.map_or(0, |a| a.combinations.len()),
+                    slots.len()
+                );
+                if !not_stored.is_empty() {
+                    msg.push_str(&trf!(
+                        " Not stored: {}.",
+                        "未存入：{}。",
+                        not_stored
+                            .iter()
+                            .map(|c| Self::not_stored_label(c))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                if analysis
+                    .and_then(|a| a.moving.as_ref())
+                    .is_some_and(|m| m.surface_base.is_some())
+                {
+                    msg.push_str(&trf!(
+                        " Not stored: {}.",
+                        "未存入：{}。",
+                        Self::not_stored_label(apus::result_file::NOT_STORED_SURFACE_BASE)
+                    ));
+                }
+                self.messages.push(AppMessage::info(msg));
+                true
+            }
+            Err(e) => {
+                self.messages.push(AppMessage::error(trf!(
+                    "Saving results failed: {e}",
+                    "保存结果失败：{e}"
+                )));
+                false
+            }
+        }
+    }
+
+    /// Bilingual label of a `.aps` `not_stored` code (unknown
+    /// codes from a newer file are shown verbatim).
+    fn not_stored_label(code: &str) -> String {
+        match code {
+            "main_analysis_not_current" => tr("main analysis (not current)").to_string(),
+            apus::result_file::NOT_STORED_DESIGN_RESULTS => {
+                tr("design-check results (recomputed from the loaded analysis)").to_string()
+            }
+            apus::result_file::NOT_STORED_SURFACE_BASE => {
+                tr("moving-load surface re-solve base (re-run the analysis to use it)").to_string()
+            }
+            _ => match code.strip_prefix("stale_slot:") {
+                Some(kind) => trf!(
+                    "stale {} result",
+                    "过期的 {} 结果",
+                    apus::i18n::trs(match kind {
+                        "time_history" => "Time History Analysis",
+                        "nonlinear_time_history" => "Nonlinear Time History",
+                        "harmonic" => "Harmonic Response",
+                        "pushover" => "Pushover Analysis",
+                        "nonlinear" => "Nonlinear (Hinge/Gap/Arc-Length)",
+                        "optimize" => "Section Optimization",
+                        other => other,
+                    })
+                ),
+                None => code.to_string(),
+            },
+        }
+    }
+
+    /// EXT1: load results from the same-stem `.aps` beside the
+    /// model file.  The core fingerprint check refuses a file
+    /// that does not belong to the current model — nothing is
+    /// applied on mismatch.  Loaded results join the ordinary
+    /// staleness rules.  Returns `true` on success.
+    pub(crate) fn do_load_results(&mut self) -> bool {
+        if self.refuse_if_locked("Load Results (.aps)") {
+            return false;
+        }
+        let Some(model) = self.project.model.clone() else {
+            self.messages.push(AppMessage::error(tr("No model loaded")));
+            return false;
+        };
+        let Some(project_path) = self.project_path.clone() else {
+            self.messages.push(AppMessage::error(tr(
+                "Open or save the model first (.apm) — results are loaded from the same-stem .aps beside it.",
+            )));
+            return false;
+        };
+        let aps = apus::result_file::result_path_for(&project_path);
+        match apus::result_file::load_results(&aps, &model) {
+            Ok(loaded) => {
+                let revision = model.revision();
+                let backend_before = self.project.solver_backend();
+                let (cases, combos) = loaded
+                    .analysis
+                    .as_ref()
+                    .map_or((0, 0), |a| (a.cases.len(), a.combinations.len()));
+                let slots = loaded.round_outputs.len();
+                // Audit #5: clear the main analysis, every
+                // analysis-round slot and the design-check
+                // results before installing, so state the file
+                // does not carry cannot survive beside the loaded
+                // results as a mixed "current" set.  What was
+                // current and is not replaced is named below.
+                let had_main_current =
+                    self.project.analysis_status() == apus::app_state::AnalysisStatus::Current;
+                let loaded_kinds: Vec<&str> = loaded
+                    .round_outputs
+                    .iter()
+                    .map(|(k, _)| k.as_str())
+                    .collect();
+                let cleared_slots: Vec<String> = self
+                    .analysis_round
+                    .current_slots(Some(revision))
+                    .into_iter()
+                    .map(|(k, _)| k)
+                    .filter(|k| !loaded_kinds.contains(&k.code()))
+                    .map(|k| apus::i18n::trs(k.label()).to_string())
+                    .collect();
+                self.project.clear_analysis();
+                self.analysis_round.clear_outputs();
+                let cleared_design = self.clear_design_results(revision);
+                let mut cleared: Vec<String> = Vec::new();
+                if had_main_current && loaded.analysis.is_none() {
+                    cleared.push(tr("main analysis").to_string());
+                }
+                cleared.extend(cleared_slots);
+                if cleared_design {
+                    cleared.push(
+                        tr("design-check results (recomputed from the loaded analysis)")
+                            .to_string(),
+                    );
+                }
+                let has_analysis = loaded.analysis.is_some();
+                if let Some(analysis) = loaded.analysis {
+                    self.project
+                        .install_loaded_analysis(analysis, loaded.solver_backend);
+                }
+                for (_kind, output) in loaded.round_outputs {
+                    self.analysis_round.store_loaded(revision, output);
+                }
+                let mut msg = trf!(
+                    "Results loaded from {} ({} load case(s), {} combination(s), {} analysis-round slot(s)); model fingerprint matched.",
+                    "已从 {} 加载结果（{} 个工况、{} 个组合、{} 个分析槽位）；模型指纹匹配。",
+                    aps.display(),
+                    cases,
+                    combos,
+                    slots
+                );
+                if has_analysis
+                    && let Some(b) = loaded.solver_backend
+                    && b != backend_before
+                {
+                    msg.push_str(&trf!(
+                        " Solver backend switched to {} (recorded in the result file).",
+                        "求解器后端已切换为 {}（结果文件中记录的后端）。",
+                        b.label()
+                    ));
+                }
+                if !loaded.not_stored.is_empty() {
+                    msg.push_str(&trf!(
+                        " Not in the file: {}.",
+                        "文件中未包含：{}。",
+                        loaded
+                            .not_stored
+                            .iter()
+                            .map(|c| Self::not_stored_label(c))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                if !cleared.is_empty() {
+                    msg.push_str(&trf!(
+                        " Previous current results not in the file were cleared: {}.",
+                        "文件中未包含的既有当前结果已被清除：{}。",
+                        cleared.join(", ")
+                    ));
+                }
+                self.messages.push(AppMessage::info(msg));
+                true
+            }
+            Err(e) => {
+                self.messages.push(AppMessage::error(trf!(
+                    "Loading results failed: {e}",
+                    "加载结果失败：{e}"
+                )));
                 false
             }
         }
@@ -2969,7 +3318,7 @@ impl ViewportApp {
 // ── Native file dialogs (rfd) ────────────────────────────────────────
 
 /// Extension of a project file (no leading dot).
-const PROJECT_EXTENSION: &str = "saproject";
+const PROJECT_EXTENSION: &str = "apm";
 
 /// Outcome of a native file dialog request.
 ///
@@ -3015,11 +3364,11 @@ pub(crate) fn existing_dir(path: &std::path::Path) -> Option<std::path::PathBuf>
     None
 }
 
-/// Build the shared Open / Save dialog: the `.saproject` filter plus
+/// Build the shared Open / Save dialog: the `.apm` filter plus
 /// "All files", opening in `start_dir` when one is known and exists.
 fn project_dialog(start_dir: Option<&std::path::Path>) -> rfd::FileDialog {
     let mut dialog = rfd::FileDialog::new()
-        .add_filter("雨燕 Apus project", &[PROJECT_EXTENSION])
+        .add_filter("Apus project", &[PROJECT_EXTENSION])
         .add_filter("All files", &["*"]);
     if let Some(dir) = start_dir.and_then(existing_dir) {
         dialog = dialog.set_directory(dir);
@@ -3040,7 +3389,7 @@ fn pick_open_file(start_dir: Option<&std::path::Path>) -> DialogOutcome {
 }
 
 /// Show the native **Save As** dialog, defaulting to `default_name`.  A chosen
-/// path without an extension gets `.saproject` appended.
+/// path without an extension gets `.apm` appended.
 fn pick_save_file(
     start_dir: Option<&std::path::Path>,
     default_name: Option<&str>,
@@ -3109,11 +3458,11 @@ mod tests {
         std::fs::create_dir_all(base.join("模型")).unwrap();
         assert_eq!(existing_dir(&base), Some(base.clone()));
         assert_eq!(
-            existing_dir(&base.join("模型").join("桥.saproject")),
+            existing_dir(&base.join("模型").join("桥.apm")),
             Some(base.join("模型"))
         );
         assert_eq!(
-            existing_dir(&base.join("已删除").join("子目录").join("x.saproject")),
+            existing_dir(&base.join("已删除").join("子目录").join("x.apm")),
             Some(base.clone())
         );
         assert_eq!(existing_dir(std::path::Path::new("")), None);
@@ -3497,7 +3846,7 @@ mod tests {
 
     #[test]
     fn do_save_with_a_current_path_writes_without_a_dialog() {
-        let path = std::env::temp_dir().join("apus_save_direct.saproject");
+        let path = std::env::temp_dir().join("apus_save_direct.apm");
         let _ = std::fs::remove_file(&path);
         let (mut app, _a, _mid) = beam_app();
         // A live current path makes Save write straight to it — no dialog.
@@ -3514,7 +3863,7 @@ mod tests {
     #[test]
     fn do_save_as_without_a_dialog_falls_back_to_the_path_field() {
         // Test builds report no native dialog, so Save As uses the typed path.
-        let path = std::env::temp_dir().join("apus_save_as_field.saproject");
+        let path = std::env::temp_dir().join("apus_save_as_field.apm");
         let _ = std::fs::remove_file(&path);
         let (mut app, _a, _mid) = beam_app();
         app.file_path_input = path.to_string_lossy().to_string();
@@ -3526,7 +3875,7 @@ mod tests {
 
     #[test]
     fn do_open_without_a_dialog_uses_the_typed_path_field() {
-        let path = std::env::temp_dir().join("apus_open_field.saproject");
+        let path = std::env::temp_dir().join("apus_open_field.apm");
         let _ = std::fs::remove_file(&path);
         let mut model = EditModel::new();
         let a = model.add_node(0.0, 0.0, 0.0).unwrap();
@@ -3601,5 +3950,223 @@ mod tests {
         assert_eq!(m.n_nodes(), 2);
         assert_eq!(m.n_members(), 1);
         assert!((m.member(mid).unwrap().section.area() - 5e-3).abs() < 1e-12);
+    }
+
+    // ── EXT1: .apm only + .aps result file ───────────────────────
+
+    /// A solved cantilever app saved to `dir/name.apm`.
+    fn solved_saved_app(dir: &std::path::Path, name: &str) -> ViewportApp {
+        let mut app = empty_app();
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(4.0, 0.0, 0.0).unwrap();
+        m.add_member(a, b).unwrap();
+        m.set_support(a, apus::edit_model::SupportSpec::fixed())
+            .unwrap();
+        m.set_nodal_load(
+            b,
+            apus::edit_model::NodalLoadSpec {
+                fx: 0.0,
+                fy: 0.0,
+                fz: -10_000.0,
+                mx: 0.0,
+                my: 0.0,
+                mz: 0.0,
+            },
+        )
+        .unwrap();
+        app.project.load_model(name.to_string(), m);
+        app.project.solve().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        assert!(app.save_to_path(&dir.join(format!("{name}.apm"))));
+        app
+    }
+
+    #[test]
+    fn ext1_results_save_load_round_trip_and_stale_after_edit() {
+        let dir = std::env::temp_dir().join("apus_ext1_round_trip");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = solved_saved_app(&dir, "bridge");
+        assert!(app.do_save_results(), "{}", last_message(&app));
+        let aps = dir.join("bridge.aps");
+        assert!(aps.exists(), "same-stem .aps written");
+
+        // Fresh app: open the model (no results), load the .aps.
+        let mut app2 = empty_app();
+        app2.open_from_path(&dir.join("bridge.apm"));
+        assert!(!app2.project.has_results());
+        assert!(app2.do_load_results(), "{}", last_message(&app2));
+        assert!(app2.project.has_results());
+        assert!(app2.analysis_result().is_some());
+        // Loaded results join the staleness rules: an edit stales.
+        let mut edited = app2.project.model.as_ref().unwrap().clone();
+        edited.add_node(9.0, 0.0, 0.0).unwrap();
+        app2.commit_edit(edited, "edit".to_string());
+        assert!(app2.project.results_are_stale());
+        assert!(app2.analysis_result().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ext1_load_results_refuses_fingerprint_mismatch() {
+        let dir = std::env::temp_dir().join("apus_ext1_mismatch");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = solved_saved_app(&dir, "bridge");
+        assert!(app.do_save_results());
+        // Edit + save the model: the .aps no longer belongs to it.
+        let mut edited = app.project.model.as_ref().unwrap().clone();
+        edited.add_node(9.0, 0.0, 0.0).unwrap();
+        app.commit_edit(edited, "edit".to_string());
+        assert!(app.do_save());
+        assert!(!app.do_load_results(), "mismatch must refuse");
+        assert!(
+            last_message(&app).contains("fingerprint") || last_message(&app).contains("指纹"),
+            "{}",
+            last_message(&app)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ext1_open_and_save_refuse_non_apm_extensions() {
+        let dir = std::env::temp_dir().join("apus_ext1_ext_gate");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = solved_saved_app(&dir, "bridge");
+        // A model file under another extension is not opened, even
+        // though the content is a valid model.
+        let other = dir.join("bridge.txt");
+        std::fs::copy(dir.join("bridge.apm"), &other).unwrap();
+        let mut app2 = empty_app();
+        app2.open_from_path(&other);
+        assert!(app2.project.model.is_none(), "{}", last_message(&app2));
+        assert!(last_message(&app2).contains(".apm"));
+        // Save refuses a foreign extension and appends `.apm` to an
+        // extensionless path.
+        assert!(!app.save_to_path(&dir.join("x.txt")));
+        assert!(!dir.join("x.txt").exists());
+        assert!(app.save_to_path(&dir.join("plain")));
+        assert!(dir.join("plain.apm").exists());
+        assert_eq!(
+            app.project_path.as_deref(),
+            Some(dir.join("plain.apm").as_path())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ext1_save_results_refuses_stale_and_unsaved() {
+        let dir = std::env::temp_dir().join("apus_ext1_stale");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = solved_saved_app(&dir, "bridge");
+        let mut edited = app.project.model.as_ref().unwrap().clone();
+        edited.add_node(9.0, 0.0, 0.0).unwrap();
+        app.commit_edit(edited, "edit".to_string());
+        assert!(app.project.results_are_stale());
+        assert!(!app.do_save_results(), "stale results are not saved");
+        assert!(!dir.join("bridge.aps").exists());
+        // Unsaved model: no same-stem file to write beside.
+        let mut app2 = solved_saved_app(&dir, "other");
+        app2.project_path = None;
+        assert!(!app2.do_save_results());
+        assert!(!app2.do_load_results());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ext1_audit_save_results_refuses_unsaved_model() {
+        // Audit #4: current results + unsaved model edits must
+        // not produce an orphan .aps.
+        let dir = std::env::temp_dir().join("apus_ext1_audit_dirty");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = solved_saved_app(&dir, "bridge");
+        let mut edited = app.project.model.as_ref().unwrap().clone();
+        edited
+            .set_nodal_load(
+                apus::edit_model::NodeId(1),
+                apus::edit_model::NodalLoadSpec {
+                    fx: 0.0,
+                    fy: 0.0,
+                    fz: -20_000.0,
+                    mx: 0.0,
+                    my: 0.0,
+                    mz: 0.0,
+                },
+            )
+            .unwrap();
+        app.commit_edit(edited, "edit".to_string());
+        app.project.solve().unwrap();
+        assert!(!app.do_save_results(), "{}", last_message(&app));
+        assert!(
+            last_message(&app).contains("unsaved") || last_message(&app).contains("未保存"),
+            "{}",
+            last_message(&app)
+        );
+        assert!(!dir.join("bridge.aps").exists());
+        // Saving the model first unblocks it.
+        assert!(app.do_save());
+        assert!(app.do_save_results(), "{}", last_message(&app));
+        assert!(dir.join("bridge.aps").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ext1_audit_load_clears_unstored_slots_and_design() {
+        // Audit #5 + #9: loading a main-only .aps clears a
+        // current slot and current design results instead of
+        // leaving a mixed "current" set, and names them.
+        let dir = std::env::temp_dir().join("apus_ext1_audit_clear");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = solved_saved_app(&dir, "bridge");
+        assert!(app.do_save_results());
+        let revision = app.project.model.as_ref().unwrap().revision();
+        app.analysis_round.store_output(
+            revision,
+            apus::analysis_round::AnalysisRoundOutput::Optimize {
+                proposal: Box::new(apus::section_optimize::OptimizeProposal {
+                    groups: Vec::new(),
+                    iterations: 0,
+                    converged: true,
+                    max_ratio_before: 0.0,
+                    max_ratio_after: 0.0,
+                    weight_before_kg: 0.0,
+                    weight_after_kg: 0.0,
+                    warnings: Vec::new(),
+                }),
+            },
+        );
+        app.steel.results = Some((revision, Default::default()));
+        assert!(app.do_load_results(), "{}", last_message(&app));
+        assert!(app.project.has_results(), "loaded main analysis installed");
+        assert!(
+            app.analysis_round.current_slots(Some(revision)).is_empty(),
+            "slot not in the file was cleared"
+        );
+        assert!(app.steel.results.is_none(), "design results cleared");
+        assert!(
+            last_message(&app).contains("cleared") || last_message(&app).contains("清除"),
+            "{}",
+            last_message(&app)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ext1_audit_design_results_named_not_stored() {
+        // Audit #9: current design results at save time are
+        // recorded in the file's not_stored and named.
+        let dir = std::env::temp_dir().join("apus_ext1_audit_design");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = solved_saved_app(&dir, "bridge");
+        let revision = app.project.model.as_ref().unwrap().revision();
+        app.steel.results = Some((revision, Default::default()));
+        assert!(app.do_save_results(), "{}", last_message(&app));
+        let text = std::fs::read_to_string(dir.join("bridge.aps")).unwrap();
+        assert!(text.contains("\"design_results\""), "not_stored in file");
+        assert!(
+            last_message(&app).contains("design-check") || last_message(&app).contains("设计验算"),
+            "{}",
+            last_message(&app)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

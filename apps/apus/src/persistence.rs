@@ -184,6 +184,11 @@ impl NavPrefs {
     /// Clamp / de-duplicate values from a hand-edited settings file.
     pub fn sanitized(mut self) -> Self {
         self.recent_limit = self.recent_limit.clamp(1, 50);
+        // EXT1: only `.apm` model files are recognised; recent
+        // entries under any other extension (older settings) are
+        // dropped instead of offered and then refused.
+        self.recent_files
+            .retain(|p| is_model_path(std::path::Path::new(p)));
         dedupe_keep_first(&mut self.recent_files);
         self.recent_files.truncate(self.recent_limit);
         dedupe_keep_first(&mut self.recent_commands);
@@ -299,7 +304,7 @@ impl AutosavePrefs {
     }
 }
 
-/// Autosave file next to a project file: `<stem>.autosave.saproject`
+/// Autosave file next to a project file: `<stem>.autosave.apm`
 /// in the same directory (L1).  For an untitled project the caller
 /// passes the config-dir fallback from [`untitled_autosave_path`].
 pub fn autosave_path_for(project: &Path) -> PathBuf {
@@ -307,13 +312,13 @@ pub fn autosave_path_for(project: &Path) -> PathBuf {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "project".to_string());
-    project.with_file_name(format!("{stem}.autosave.saproject"))
+    project.with_file_name(format!("{stem}.autosave.apm"))
 }
 
 /// Autosave location for a project with no file yet: beside the
 /// settings file (config directory).
 pub fn untitled_autosave_path(settings: &Path) -> PathBuf {
-    settings.with_file_name("untitled.autosave.saproject")
+    settings.with_file_name("untitled.autosave.apm")
 }
 
 /// L1 crash-recovery check: the autosave file to offer for recovery,
@@ -489,6 +494,15 @@ pub struct AppSettings {
     /// unchanged; written only when a floating window is open.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floating_views: Vec<crate::multiview::SavedFloatingView>,
+    /// EXT1 audit #7: crash-recovery autosave paths of the
+    /// pre-`.apm` extension (`<stem>.autosave.saproject`) derived
+    /// from remembered project paths that sanitizing drops.
+    /// Runtime-only (never serialized): the app checks existence
+    /// at startup and hints at renaming instead of silently
+    /// ignoring a possible crash recovery.  The files are never
+    /// opened automatically.
+    #[serde(skip)]
+    pub legacy_autosave_candidates: Vec<String>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -498,6 +512,41 @@ fn is_false(v: &bool) -> bool {
 impl AppSettings {
     /// Clamp out-of-range values from a hand-edited settings file.
     pub fn sanitized(mut self) -> Self {
+        // EXT1 audit #7: before dropping remembered paths under
+        // the old extension, remember where their crash-recovery
+        // autosave would be, so startup can hint at renaming it
+        // (never opened automatically) instead of silently
+        // ignoring a possible recovery.
+        let mut legacy: Vec<String> = Vec::new();
+        let remembered = self
+            .last_project_path
+            .iter()
+            .chain(self.nav.recent_files.iter());
+        for p in remembered {
+            let path = std::path::Path::new(p);
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("saproject"))
+                && let Some(stem) = path.file_stem()
+            {
+                let cand =
+                    path.with_file_name(format!("{}.autosave.saproject", stem.to_string_lossy()));
+                let cand = cand.to_string_lossy().to_string();
+                if !legacy.contains(&cand) {
+                    legacy.push(cand);
+                }
+            }
+        }
+        self.legacy_autosave_candidates = legacy;
+        // EXT1: a remembered project under a non-`.apm` extension
+        // is no longer recognised (no recovery offer / Open target).
+        if self
+            .last_project_path
+            .as_deref()
+            .is_some_and(|p| !is_model_path(std::path::Path::new(p)))
+        {
+            self.last_project_path = None;
+        }
         self.window = self.window.and_then(WindowPrefs::sanitized);
         self.font_scale = self.font_scale.map(snap_font_scale);
         self.view = self.view.sanitized();
@@ -563,6 +612,7 @@ impl Default for AppSettings {
             show_unimplemented: false,
             multiview: None,
             floating_views: Vec::new(),
+            legacy_autosave_candidates: Vec::new(),
         }
     }
 }
@@ -889,6 +939,7 @@ mod tests {
             show_unimplemented: false,
             multiview: None,
             floating_views: Vec::new(),
+            legacy_autosave_candidates: Vec::new(),
         };
         save_settings(&path, &settings).unwrap();
         let (loaded, warning) = load_settings_or_default(&path);
@@ -1069,7 +1120,7 @@ mod tests {
         let settings = AppSettings {
             dark_mode: true,
             window: None,
-            last_project_path: Some("D:/models/portal_frame.saproject".to_string()),
+            last_project_path: Some("D:/models/portal_frame.apm".to_string()),
             language: Some("en".to_string()),
             gpu_backend: None,
             render: Default::default(),
@@ -1090,13 +1141,14 @@ mod tests {
             show_unimplemented: false,
             multiview: None,
             floating_views: Vec::new(),
+            legacy_autosave_candidates: Vec::new(),
         };
         save_settings(&path, &settings).unwrap();
         let (loaded, warning) = load_settings_or_default(&path);
         assert!(warning.is_none());
         assert_eq!(
             loaded.last_project_path.as_deref(),
-            Some("D:/models/portal_frame.saproject")
+            Some("D:/models/portal_frame.apm")
         );
 
         // A settings file written before this field existed still loads, with
@@ -1263,6 +1315,7 @@ mod tests {
                 show_unimplemented: false,
                 multiview: None,
                 floating_views: Vec::new(),
+                legacy_autosave_candidates: Vec::new(),
             },
         )
         .unwrap();
@@ -1440,6 +1493,7 @@ mod tests {
                 show_unimplemented: false,
                 multiview: None,
                 floating_views: Vec::new(),
+                legacy_autosave_candidates: Vec::new(),
             },
         )
         .unwrap();
@@ -1528,8 +1582,8 @@ mod tests {
         let mut changed = AppSettings::default();
         changed.nav.show_start_page = false;
         changed.nav.recent_limit = 5;
-        changed.nav.push_recent_file("D:/models/a.saproject");
-        changed.nav.push_recent_file("D:/models/b.saproject");
+        changed.nav.push_recent_file("D:/models/a.apm");
+        changed.nav.push_recent_file("D:/models/b.apm");
         changed.nav.push_recent_command("analysis.run");
         changed.nav.toggle_favorite("tools.palette");
         save_settings(&path, &changed).unwrap();
@@ -1538,7 +1592,7 @@ mod tests {
         assert_eq!(loaded.nav, changed.nav);
         assert_eq!(
             loaded.nav.recent_files,
-            ["D:/models/b.saproject", "D:/models/a.saproject"],
+            ["D:/models/b.apm", "D:/models/a.apm"],
             "newest first"
         );
         // Older settings file (no nav field) → start page on, empty lists.
@@ -1552,6 +1606,33 @@ mod tests {
 
     /// Recent lists de-duplicate, move-to-front, cap, and survive a
     /// hand-edited file with duplicates / blanks / an out-of-range limit.
+    #[test]
+    fn legacy_saproject_paths_yield_autosave_candidates() {
+        // EXT1 audit #7: remembered old-extension paths are
+        // dropped, but their crash-recovery autosave location is
+        // remembered for the startup rename hint.
+        let mut settings = AppSettings::default();
+        settings.last_project_path = Some("D:/models/bridge.saproject".to_string());
+        settings.nav.recent_files = vec![
+            "D:/models/bridge.saproject".to_string(),
+            "D:/models/other.saproject".to_string(),
+            "D:/models/new.apm".to_string(),
+        ];
+        let settings = settings.sanitized();
+        assert_eq!(settings.last_project_path, None);
+        assert_eq!(settings.nav.recent_files, ["D:/models/new.apm"]);
+        assert_eq!(
+            settings.legacy_autosave_candidates,
+            [
+                "D:/models/bridge.autosave.saproject",
+                "D:/models/other.autosave.saproject",
+            ]
+        );
+        // Runtime-only: never written back to the settings file.
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(!json.contains("legacy_autosave"), "{json}");
+    }
+
     #[test]
     fn nav_recent_lists_dedupe_cap_and_sanitize() {
         let mut nav = NavPrefs {
@@ -1579,14 +1660,21 @@ mod tests {
 
         let messy = NavPrefs {
             show_start_page: true,
-            recent_files: vec!["x".into(), "x".into(), "".into(), "y".into()],
+            // EXT1: non-`.apm` entries are dropped by sanitize.
+            recent_files: vec![
+                "x.apm".into(),
+                "x.apm".into(),
+                "".into(),
+                "old.txt".into(),
+                "y.apm".into(),
+            ],
             recent_limit: 999,
             recent_commands: vec!["a".into(), "a".into()],
             favorite_commands: vec!["f".into(), "f".into()],
         }
         .sanitized();
         assert_eq!(messy.recent_limit, 50, "limit clamps to 1..=50");
-        assert_eq!(messy.recent_files, ["x", "y"]);
+        assert_eq!(messy.recent_files, ["x.apm", "y.apm"]);
         assert_eq!(messy.recent_commands, ["a"]);
         assert_eq!(messy.favorite_commands, ["f"]);
     }
@@ -1691,12 +1779,12 @@ mod tests {
         assert_eq!(std::fs::read(&bak).unwrap(), b"{ corrupt");
         // A parseable backup is restored when the main file is corrupt.
         let mut good = AppSettings::default();
-        good.nav.push_recent_file("D:/模型/桥.saproject");
+        good.nav.push_recent_file("D:/模型/桥.apm");
         std::fs::write(&bak, serde_json::to_string(&good).unwrap()).unwrap();
         std::fs::write(&path, b"not json at all").unwrap();
         let (loaded, warning) = load_settings_or_default(&path);
         assert!(warning.is_some());
-        assert_eq!(loaded.nav.recent_files, ["D:/模型/桥.saproject"]);
+        assert_eq!(loaded.nav.recent_files, ["D:/模型/桥.apm"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1709,12 +1797,12 @@ mod tests {
         let path = dir.join("设置.json");
         let long = format!("D:/工程/{}", "很长的目录名/".repeat(30));
         let mut settings = AppSettings {
-            last_project_path: Some(format!("{long}连续梁桥.saproject")),
+            last_project_path: Some(format!("{long}连续梁桥.apm")),
             ..AppSettings::default()
         };
         settings
             .nav
-            .push_recent_file(&format!("{long}连续梁桥.saproject"));
+            .push_recent_file(&format!("{long}连续梁桥.apm"));
         save_settings(&path, &settings).unwrap();
         let (loaded, warning) = load_settings_or_default(&path);
         assert!(warning.is_none());
@@ -1794,12 +1882,12 @@ mod tests {
 
         // Recovery: no autosave -> None; autosave newer -> Some;
         // project newer -> None.
-        let proj = dir.join("桥.saproject");
+        let proj = dir.join("桥.apm");
         assert_eq!(recovery_candidate(&proj), None);
         std::fs::write(&proj, "old").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         let auto = autosave_path_for(&proj);
-        assert_eq!(auto.file_name().unwrap(), "桥.autosave.saproject");
+        assert_eq!(auto.file_name().unwrap(), "桥.autosave.apm");
         std::fs::write(&auto, "new").unwrap();
         assert_eq!(recovery_candidate(&proj), Some(auto.clone()));
         std::thread::sleep(std::time::Duration::from_millis(20));

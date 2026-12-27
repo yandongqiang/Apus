@@ -97,6 +97,12 @@ pub enum Command {
     Save,
     /// Save to the path in the file path input.
     SaveAs,
+    /// Save current analysis results to the same-stem `.aps`
+    /// result file beside the model file (EXT1).
+    SaveResults,
+    /// Load analysis results from the same-stem `.aps` result
+    /// file, fingerprint-checked against the current model (EXT1).
+    LoadResults,
     /// Clear the project back to the empty state (dirty-guarded).
     ClearProject,
     /// Close the application.
@@ -391,7 +397,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 420] = [
+    pub const ALL: [Command; 422] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -408,6 +414,8 @@ impl Command {
         Command::Open,
         Command::Save,
         Command::SaveAs,
+        Command::SaveResults,
+        Command::LoadResults,
         Command::ClearProject,
         Command::Exit,
         // Edit
@@ -837,6 +845,8 @@ impl Command {
             Command::Open => "file.open".into(),
             Command::Save => "file.save".into(),
             Command::SaveAs => "file.save_as".into(),
+            Command::SaveResults => "file.save_results".into(),
+            Command::LoadResults => "file.load_results".into(),
             Command::ClearProject => "file.clear".into(),
             Command::Exit => "file.exit".into(),
             Command::Undo => "edit.undo".into(),
@@ -971,6 +981,8 @@ impl Command {
             Command::Open => "Open Project\u{2026}".into(),
             Command::Save => "Save".into(),
             Command::SaveAs => "Save Project As\u{2026}".into(),
+            Command::SaveResults => "Save Results (.aps)".into(),
+            Command::LoadResults => "Load Results (.aps)".into(),
             Command::ClearProject => "Clear Project".into(),
             Command::Exit => "Exit".into(),
             Command::Undo => "Undo".into(),
@@ -1118,6 +1130,8 @@ impl Command {
             | Command::Open
             | Command::Save
             | Command::SaveAs
+            | Command::SaveResults
+            | Command::LoadResults
             | Command::ClearProject
             | Command::Exit => CommandCategory::File,
             Command::Undo | Command::Redo | Command::DeleteSelection | Command::ClearSelection => {
@@ -1608,6 +1622,12 @@ impl ViewportApp {
             Command::SaveAs => {
                 self.do_save_as();
             }
+            Command::SaveResults => {
+                self.do_save_results();
+            }
+            Command::LoadResults => {
+                self.do_load_results();
+            }
             Command::ClearProject => self.request_clear(),
             Command::Exit => {
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close)
@@ -1991,19 +2011,19 @@ mod tests {
     }
 
     /// GUI round G1: empty query opens with favourites then recent, every
-    /// command exactly once (420 reachable); unknown ids are skipped.
+    /// command exactly once (422 reachable; EXT1 +Save/Load Results); unknown ids are skipped.
     #[test]
     fn search_ranked_puts_favorites_then_recent_first() {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 420);
+        assert_eq!(out.len(), 422);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 420, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 422, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);
@@ -2309,7 +2329,7 @@ mod tests {
     #[test]
     fn successful_open_remembers_and_persists_the_path() {
         let dir = std::env::temp_dir();
-        let path = dir.join("apus_open_remembers.saproject");
+        let path = dir.join("apus_open_remembers.apm");
         let settings_path = dir.join("apus_open_remembers_settings.json");
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&settings_path);

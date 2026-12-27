@@ -786,12 +786,28 @@ pub fn run_model_op(
                     .map_err(e)?;
             }
             select.extend(pieces.iter().map(|x| SelectionState::Member(*x)));
-            trf!(
+            let mut msg = trf!(
                 "Split {} element(s) into {} piece(s)",
                 "已将 {} 个单元分割为 {} 段",
                 elems.len(),
                 pieces.len()
-            )
+            );
+            // IFb: element initial forces are not auto-allocated
+            // to split pieces (would fabricate imbalance at the
+            // new internal node) — warn explicitly.
+            if elems.iter().any(|id| {
+                m.loads()
+                    .initial_forces
+                    .element
+                    .iter()
+                    .any(|e| e.member == id.0)
+            }) {
+                msg.push_str(&trf!(
+                    " — warning: split element(s) carry initial element forces (f0), which stay on the first piece only and were NOT allocated to the new pieces; re-enter f0 for every piece (partial)",
+                    "——警告：被分割单元带有初始单元内力（f0），仅保留在第一段、未分配到新段；请为每段重新填写 f0（partial）"
+                ));
+            }
+            msg
         }
         ModelOp::ExtendTrimElement => {
             let end = if st.extend_end_j {

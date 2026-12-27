@@ -11,6 +11,8 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-27
+
 ### EXT1 模型扩展名 .apm 与结果文件 .aps（partial）
 
 - **模型文件扩展名统一为 `.apm`，不兼容旧扩展名**：打开/保存
@@ -130,7 +132,52 @@ are labelled in the UI/reports and are all GUI-editable.
   字段未核实；弯/扭/剪几何刚度与轴力沿构件变化未包含；
   板/实体初始应力不支持；初始力不是初始几何缺陷。**
   注册表 160/352/63→160/354/61（575），命令 423→425。
-  0.15.0 在 IFb 折叠，本轮不 bump。
+
+### IFb 初始力平衡型 + CS + Load Contribution（partial，折叠 0.15.0）
+
+- **Initial Element Forces 平衡（本征应力）型**（Loads ▸
+  Misc. ▸ Initial Forces，命令面板与 AI
+  `set_initial_forces` 扩展 element/CS + 查询同步）：逐构件
+  初始端力 f0（局部 12 分量单字段编辑、N/My/Mz 常值填充
+  助手，符号基准锁定拉力杆 f = [−N, …, +N]），
+  f = k·u + f0 与右端项 −Aᵀf0 成对出现，变形释放/重分布
+  f0。单元平衡残差校验（力/力矩容差分别归一化、力矩引入
+  特征长度，容差 GUI 可编辑带重置），不平衡 f0 默认拒绝
+  并点名来源口径（无构件荷载本征端力，提取结果须先扣
+  固端力）；铰释放端 f0 拒绝，索条件拒绝沿 IFa。全局基准
+  状态在每个工况计一次、任意系数组合/包络/反力/设计只计
+  一次（基准 + 工况增量）；P-Delta 轴力含基准一次、屈曲
+  基准轴力为常数项、模态/反应谱基准应力刚化默认开
+  （可关并警告），时程/移动/材料非线性/索非线性为增量
+  并警告标注。设计报告标注含/不含初始力。
+- **Equilibrium Element Nodal Forces**：−Aᵀf0 等效节点力
+  只读导出表（全局系，表格窗口 + CSV），不自动施加；
+  转节点荷载改变语义（维持型预载）须显式操作并警告。
+- **Initial Element Forces (CS)**：带阶段名 f0 在指定
+  施工阶段以增量施加（校验当时构件已激活未拆除，阶段
+  改名/删除报错），新 Initial 来源类，Summation (CS) 与
+  设计默认包含，后续阶段重分布/徐变松弛；无阶段名 f0
+  不进阶段且运行时警告。CS 工况追加 Initial Force (CS)
+  （Summation 序号不变，旧组合引用自动含新来源）。
+- **Load Contribution for Non Linear Load Case**（Design ▸
+  Common Parameter）：入口级 partial——逐工况贡献系数
+  记录/校验/携带（项目文件 + MGT
+  `*APUS-LOAD-CONTRIBUTION`），不应用于设计组合，
+  不发明算法冒充。
+- **同步面**：id 注册表 element 表 member 引用（IFa 已
+  登记）、MGT `*APUS-INITIAL-FORCE-ELEMENT/-CONTROL`
+  真携带往返（含平衡容差/平衡模态开关，冻结表不静默
+  激活；阶段定义本身未携带时 CS 条目保留并警告、运行
+  报错），JSON 导出计数警告，合并真携带；复制携带、
+  删除级联、模式互斥冻结、构件分割不自动分配 f0 并
+  警告重填。基准单测锁定静定释放三对照、超静定重分布
+  手算、组合只计一次、不平衡/释放端拒绝、CS 与等效
+  张拉轴力一致、符号基准、i-j 反转/拆分不变性、阶段
+  未激活报错。**partial：Civil NX 原生语义未核实；板/
+  实体初始应力、铰/纤维耦合未包含。** 注册表
+  160/354/61→160/358/57（575），命令 425→429，
+  表格 118→119。0.15.0 折叠 EXT1/EXT2/IFa/IFb，
+  版本 0.14.0→0.15.0。
 
 ## [0.14.0] - 2026-12-27
 

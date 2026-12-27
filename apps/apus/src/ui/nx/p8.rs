@@ -674,7 +674,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                      Method: Bažant step-by-step (midpoint rule), J(t,τ) = 1/E(τ) + φ(t,τ)/E28; first-order in the step size."),
                 ));
                 ui.label(theme::small(tr("Final-stage results enter load combinations as CS cases: ").to_string() + &CS_CASES.join(", ")));
-                ui.label(theme::small(tr("Not implemented: nonlinear / large-displacement CS, tangential installation of new nodes, initial forces of geometric stiffness, re-tensioning.")));
+                ui.label(theme::small(tr("Not implemented: nonlinear / large-displacement CS, tangential installation of new nodes, geometric-stiffness initial forces in stages, re-tensioning. Equilibrium Initial Element Forces (CS) apply in their named stage under the Initial source (partial).")));
             }
             StageTool::TdMaterial => td_material_ui(ui, &mut d, model),
             StageTool::TdLink => {

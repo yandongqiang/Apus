@@ -532,7 +532,13 @@ impl AppSettings {
                 let cand =
                     path.with_file_name(format!("{}.autosave.saproject", stem.to_string_lossy()));
                 let cand = cand.to_string_lossy().to_string();
-                if !legacy.contains(&cand) {
+                // Dedupe separator-insensitively: the same file
+                // remembered as `D:/models/x.saproject` and
+                // `D:\models\x.saproject` yields candidates that
+                // differ only in separators (with_file_name pushes
+                // the platform separator on Windows).
+                let key = cand.replace('\\', "/");
+                if !legacy.iter().any(|c| c.replace('\\', "/") == key) {
                     legacy.push(cand);
                 }
             }
@@ -1621,11 +1627,18 @@ mod tests {
         let settings = settings.sanitized();
         assert_eq!(settings.last_project_path, None);
         assert_eq!(settings.nav.recent_files, ["D:/models/new.apm"]);
+        // Compare as paths: with_file_name pushes the platform
+        // separator, so on Windows the candidates carry `\`
+        // before the file name even for `/`-style remembered paths.
         assert_eq!(
-            settings.legacy_autosave_candidates,
+            settings
+                .legacy_autosave_candidates
+                .iter()
+                .map(std::path::PathBuf::from)
+                .collect::<Vec<_>>(),
             [
-                "D:/models/bridge.autosave.saproject",
-                "D:/models/other.autosave.saproject",
+                std::path::PathBuf::from("D:/models/bridge.autosave.saproject"),
+                std::path::PathBuf::from("D:/models/other.autosave.saproject"),
             ]
         );
         // Runtime-only: never written back to the settings file.

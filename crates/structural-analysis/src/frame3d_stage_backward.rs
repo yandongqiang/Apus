@@ -249,7 +249,7 @@ impl StagedModel {
         }
         let mut total = target.clone();
         let mut by_src: Vec<StageResponse> =
-            (0..5).map(|_| StageResponse::zero(nn * 6, nm)).collect();
+            (0..6).map(|_| StageResponse::zero(nn * 6, nm)).collect();
         let mut template: Option<FrameAnalysisResult3D> = None;
         let mut out: Vec<BackwardStage> = Vec::new();
         for si in (0..self.stages.len()).rev() {
@@ -302,7 +302,7 @@ impl StagedModel {
             // 3. release the jacking: lack of fit that brings the tensioned
             //    members back to zero force.
             if !tensioned.is_empty() {
-                let zero: [LoadPacket; 5] = Default::default();
+                let zero: [LoadPacket; 6] = Default::default();
                 let eps = self.lack_of_fit_for(
                     &st,
                     &bnd,
@@ -315,7 +315,7 @@ impl StagedModel {
                     &vec![0.0; tensioned.len()],
                     &mut template,
                 )?;
-                let mut src: [LoadPacket; 5] = Default::default();
+                let mut src: [LoadPacket; 6] = Default::default();
                 for (k, &m) in tensioned.iter().enumerate() {
                     src[1].member.push(FrameMemberLoad::Thermal {
                         member_idx: m,
@@ -409,8 +409,8 @@ impl StagedModel {
     }
 }
 
-fn one(p: LoadPacket) -> [LoadPacket; 5] {
-    let mut a: [LoadPacket; 5] = Default::default();
+fn one(p: LoadPacket) -> [LoadPacket; 6] {
+    let mut a: [LoadPacket; 6] = Default::default();
     a[0] = p;
     a
 }

@@ -636,6 +636,13 @@ pub struct LoadsData {
         skip_serializing_if = "crate::initial_forces::InitialForceData::is_default"
     )]
     pub initial_forces: crate::initial_forces::InitialForceData,
+    /// IFb Load Contribution for Non Linear Load Case
+    /// (entry-level partial; recorded, not applied).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::initial_forces::LoadContributionData::is_default"
+    )]
+    pub load_contribution: crate::initial_forces::LoadContributionData,
 }
 
 impl LoadsData {
@@ -669,6 +676,7 @@ impl LoadsData {
     }
 
     pub fn remove_case(&mut self, case: u32) {
+        self.load_contribution.entries.retain(|e| e.case != case);
         self.dynamic.remove_case(case);
         self.storey.remove_case(case);
         self.cable.remove_case(case);
@@ -1063,6 +1071,10 @@ impl LoadsData {
                         .any(|p| p.member == m && p.force != 0.0)
             },
         )?;
+        self.load_contribution.validate()?;
+        for e in &self.load_contribution.entries {
+            case(e.case)?;
+        }
         self.moving.validate(members, nodes, plates)?;
         self.pushover_increment.validate()?;
         for g in &self.moving.concurrent_groups {

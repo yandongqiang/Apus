@@ -1051,14 +1051,14 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 425 commands reachable through the palette registry
-        // (IFa +2 initial-force entries).
-        assert_eq!(Command::ALL.len(), 425);
+        // All 429 commands reachable through the palette registry
+        // (IFa +2 / IFb +4 initial-force entries).
+        assert_eq!(Command::ALL.len(), 429);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/425");
+        println!("commands with a Ribbon location: {located}/429");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1452,7 +1452,12 @@ mod tests {
         // (geometric definition + control data; equilibrium entries
         // stay todo for IFb) -> 160/354/61 (575), commands 425
         // (+2 IFa), tables 118 (+1 Misc sub-table).
-        assert_eq!((d, p, t), (160, 354, 61), "registry status counts");
+        // IFb equilibrium initial forces: 4 todo -> partial
+        // (element forces, equilibrium nodal forces, element
+        // forces CS, load contribution) -> 160/358/57 (575),
+        // commands 429 (+4 IFb), tables 119 (+1 equilibrium
+        // nodal-force table).
+        assert_eq!((d, p, t), (160, 358, 57), "registry status counts");
     }
 
     #[test]

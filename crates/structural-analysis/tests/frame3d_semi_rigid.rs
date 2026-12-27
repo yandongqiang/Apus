@@ -390,6 +390,7 @@ fn stage_creep_spring_end_moment_unchanged() {
                 member_idx: 0,
                 q_z: q,
             }],
+            initial: vec![],
         }],
         stages: vec![ConstructionStage {
             name: "CS1".into(),

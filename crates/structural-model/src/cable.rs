@@ -943,7 +943,7 @@ impl EditModel {
                     .map_err(|e| e.message())?;
             }
             let fm = beams
-                .to_frame_model_for_case(cid)
+                .to_frame_model_increment_for_case(cid)
                 .map_err(|e| e.message())?;
             // IF geometric initial forces on beam members: constant
             // axial offset in the beam geometric-stiffness outer

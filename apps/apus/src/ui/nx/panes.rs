@@ -333,10 +333,12 @@ pub enum TableKind {
     ReductionMoment,
     /// IFa Initial Forces Geometric Stiffness sub-table (Misc).
     InitialForceGeometric,
+    /// IFb Equilibrium Element Nodal Forces table (read-only).
+    EquilibriumNodalForce,
 }
 
 impl TableKind {
-    pub const ALL: [TableKind; 118] = [
+    pub const ALL: [TableKind; 119] = [
         TableKind::Node,
         TableKind::Element,
         TableKind::Section,
@@ -455,6 +457,7 @@ impl TableKind {
         TableKind::ReactionPositionGlobal,
         TableKind::ReductionMoment,
         TableKind::InitialForceGeometric,
+        TableKind::EquilibriumNodalForce,
     ];
 
     /// Result tables need an analysis result, not just the model.
@@ -630,6 +633,7 @@ impl TableKind {
             TableKind::ReactionPositionGlobal => "Reaction by Position Table (Global)",
             TableKind::ReductionMoment => "Reduction Moment at the Inner Pier Table",
             TableKind::InitialForceGeometric => "Initial Forces Geometric Stiffness Table",
+            TableKind::EquilibriumNodalForce => "Equilibrium Element Nodal Forces Table",
         }
     }
     /// Stable key for persisted per-kind table preferences (tail round
@@ -754,6 +758,7 @@ impl TableKind {
             TableKind::ReactionPositionGlobal => "reaction_position_global",
             TableKind::ReductionMoment => "reduction_moment",
             TableKind::InitialForceGeometric => "initial_force_geometric",
+            TableKind::EquilibriumNodalForce => "equilibrium_nodal_force",
         }
     }
 }
@@ -1231,6 +1236,19 @@ pub(crate) fn table_raw(model: &EditModel, kind: TableKind) -> Option<apus::tabl
                         None,
                         None,
                     ]
+                })
+                .collect(),
+        ),
+        TableKind::EquilibriumNodalForce => Some(
+            model
+                .equilibrium_nodal_rows()
+                .unwrap_or_default()
+                .iter()
+                .map(|(mem, node, f)| {
+                    let mut row = vec![id(*mem), id(*node)];
+                    row.extend(f[..3].iter().map(|v| d(*v, Quantity::Force)));
+                    row.extend(f[3..].iter().map(|v| d(*v, Quantity::Moment)));
+                    row
                 })
                 .collect(),
         ),
@@ -1738,6 +1756,37 @@ pub(crate) fn table_rows(model: &EditModel, kind: TableKind) -> (Vec<String>, Ve
                         } else {
                             "Frozen (non-current mode)".into()
                         },
+                    ]
+                })
+                .collect(),
+        ),
+        TableKind::EquilibriumNodalForce => (
+            vec![
+                s("Element"),
+                s("Node"),
+                h("Fx (-A^T f0)", Quantity::Force),
+                h("Fy", Quantity::Force),
+                h("Fz", Quantity::Force),
+                h("Mx", Quantity::Moment),
+                h("My", Quantity::Moment),
+                h("Mz", Quantity::Moment),
+                s("Note"),
+            ],
+            model
+                .equilibrium_nodal_rows()
+                .unwrap_or_default()
+                .iter()
+                .map(|(mem, node, f)| {
+                    vec![
+                        mem.to_string(),
+                        node.to_string(),
+                        num(f[0], Quantity::Force),
+                        num(f[1], Quantity::Force),
+                        num(f[2], Quantity::Force),
+                        num(f[3], Quantity::Moment),
+                        num(f[4], Quantity::Moment),
+                        num(f[5], Quantity::Moment),
+                        "read-only export; not applied as nodal loads (partial)".into(),
                     ]
                 })
                 .collect(),

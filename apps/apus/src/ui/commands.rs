@@ -399,7 +399,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 425] = [
+    pub const ALL: [Command; 429] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -840,6 +840,10 @@ impl Command {
         // IFa geometric initial forces
         Command::InitialForces(super::nx::initial_forces::IfTool::Geometric),
         Command::InitialForces(super::nx::initial_forces::IfTool::ControlData),
+        Command::InitialForces(super::nx::initial_forces::IfTool::Element),
+        Command::InitialForces(super::nx::initial_forces::IfTool::EquilibriumNodal),
+        Command::InitialForces(super::nx::initial_forces::IfTool::ElementCs),
+        Command::InitialForces(super::nx::initial_forces::IfTool::LoadContribution),
         Command::Redraw,
     ];
 
@@ -2022,19 +2026,19 @@ mod tests {
     }
 
     /// GUI round G1: empty query opens with favourites then recent, every
-    /// command exactly once (425 reachable; IFa +2 initial-force entries); unknown ids are skipped.
+    /// command exactly once (429 reachable; IFa +2 / IFb +4 initial-force entries); unknown ids are skipped.
     #[test]
     fn search_ranked_puts_favorites_then_recent_first() {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 425);
+        assert_eq!(out.len(), 429);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 425, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 429, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);

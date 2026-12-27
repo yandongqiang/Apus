@@ -877,7 +877,7 @@ pub fn rayleigh_anchor_freqs(model: &EditModel) -> Result<[f64; 2], String> {
         .ok_or_else(|| trf!("no load case", "没有荷载工况"))?
         .id;
     let frame = model
-        .to_frame_model_for_case(first)
+        .to_frame_model_increment_for_case(first)
         .map_err(|e| e.message())?;
     let mass = model.mass_input()?;
     let solver = FrameSolver3D::from_model(&frame).map_err(|e| format!("{e}"))?;
@@ -1230,7 +1230,7 @@ fn assemble_th_excitation(
                 function_grid_warnings(f, dt, s.function_dt_warn_ratio, &mut warnings);
             }
             let case_frame = model
-                .to_frame_model_for_case(LoadCaseId(load.case))
+                .to_frame_model_increment_for_case(LoadCaseId(load.case))
                 .map_err(|e| e.message())?;
             let solver = FrameSolver3D::from_model(&case_frame).map_err(|e| format!("{e}"))?;
             let mut pattern = solver.load_vector_node_frame();
@@ -1492,7 +1492,7 @@ pub fn run_time_history(
         .ok_or_else(|| trf!("no load case", "没有荷载工况"))?
         .id;
     let frame = model
-        .to_frame_model_for_case(first)
+        .to_frame_model_increment_for_case(first)
         .map_err(|e| e.message())?;
     let mass = model.mass_input()?;
     let assembled = assemble_th_excitation(model, &frame, record)?;
@@ -1618,7 +1618,7 @@ pub fn run_harmonic(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
         .ok_or_else(|| trf!("no load case", "没有荷载工况"))?
         .id;
     let frame = model
-        .to_frame_model_for_case(first)
+        .to_frame_model_increment_for_case(first)
         .map_err(|e| e.message())?;
     let mass = model.mass_input()?;
     let dir = (s.dir.min(2)) as usize;
@@ -1823,7 +1823,7 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
         .ok_or_else(|| trf!("no load case", "没有荷载工况"))?
         .id;
     let frame = model
-        .to_frame_model_for_case(first)
+        .to_frame_model_increment_for_case(first)
         .map_err(|e| e.message())?;
     let dir = (s.dir.min(1)) as usize;
     let masses = nodal_masses(model)?;
@@ -1856,7 +1856,7 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
     let gravity =
         if s.gravity_case != u32::MAX && model.load_case(LoadCaseId(s.gravity_case)).is_some() {
             let gframe = model
-                .to_frame_model_for_case(LoadCaseId(s.gravity_case))
+                .to_frame_model_increment_for_case(LoadCaseId(s.gravity_case))
                 .map_err(|e| e.message())?;
             FrameSolver3D::from_model(&gframe)
                 .map_err(|e| format!("{e}"))?
@@ -2492,7 +2492,7 @@ pub fn seismic_storey_forces(model: &EditModel) -> Result<(Vec<(f64, f64)>, f64,
             .ok_or_else(|| trf!("no load case", "没有荷载工况"))?
             .id;
         let frame = model
-            .to_frame_model_for_case(first)
+            .to_frame_model_increment_for_case(first)
             .map_err(|e| e.message())?;
         let mass = model.mass_input()?;
         let solver = FrameSolver3D::from_model(&frame).map_err(|e| format!("{e}"))?;

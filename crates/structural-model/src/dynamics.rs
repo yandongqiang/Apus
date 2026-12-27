@@ -1043,12 +1043,21 @@ impl EditModel {
         let Some(p) = &self.analysis_control().p_delta else {
             return Ok(None);
         };
+        let equilibrium = self.loads().initial_forces.equilibrium_active();
         let models: Vec<(structural_analysis::FrameModel3D, f64)> = p
             .terms
             .iter()
             .map(|(c, f)| {
                 self.to_frame_model_for_case(LoadCaseId(*c))
-                    .map(|m| (m, *f))
+                    .map(|mut m| {
+                        // IFb: term models are increments; the
+                        // baseline axial force enters once as the
+                        // constant offset below (never per term).
+                        if equilibrium {
+                            m.clear_initial_element_forces();
+                        }
+                        (m, *f)
+                    })
                     .map_err(|e| e.message())
             })
             .collect::<Result<_, _>>()?;
@@ -1058,11 +1067,26 @@ impl EditModel {
         // N0 (additive or fixed coupling; Ignore = no offset).
         let ifd = &self.loads().initial_forces;
         let member_ids: Vec<u32> = self.members().iter().map(|m| m.id.0).collect();
-        let offset = match ifd.p_delta_coupling {
-            crate::initial_forces::PDeltaCoupling::Ignore => None,
-            _ => ifd.axial_vector(&member_ids, ifd.p_delta_factor),
+        // IFb equilibrium: N_total = N_baseline + N_combination(u)
+        // iterated; the same force is never re-added as N0.
+        let baseline_axial = if equilibrium {
+            match self.initial_baseline_axial() {
+                Some(r) => Some(r?),
+                None => None,
+            }
+        } else {
+            None
         };
-        let fixed = ifd.p_delta_coupling == crate::initial_forces::PDeltaCoupling::Fixed;
+        let offset = if equilibrium {
+            baseline_axial
+        } else {
+            match ifd.p_delta_coupling {
+                crate::initial_forces::PDeltaCoupling::Ignore => None,
+                _ => ifd.axial_vector(&member_ids, ifd.p_delta_factor),
+            }
+        };
+        let fixed =
+            !equilibrium && ifd.p_delta_coupling == crate::initial_forces::PDeltaCoupling::Fixed;
         p_delta_iterate_with_offset(
             &refs,
             p.max_iterations as usize,
@@ -1123,6 +1147,17 @@ impl EditModel {
                 }
             }
         }
+        if ifd.equilibrium_active() {
+            out.initial_force_warnings.push(trf!(
+                "initial forces: equilibrium baseline counted once in static cases / combinations and design; P-Delta axial force includes the baseline once, buckling takes the baseline axial force as a constant term (not scaled by lambda), modal / RS stress stiffening from the baseline is {} (RS results are increments — the baseline is added once in combinations); time history / moving load are increments only (partial)",
+                "初始力：平衡基准在静力工况/组合与设计中只计一次；P-Delta 轴力含基准一次，屈曲以基准轴力为常数项（不随 λ 缩放），基准模态/反应谱应力刚化为{}（反应谱结果为增量——基准在组合中只加一次）；时程/移动荷载仅为增量（partial）",
+                if ifd.equilibrium_modal_stiffening {
+                    "on"
+                } else {
+                    "OFF"
+                }
+            ));
+        }
         if !need_modal && !need_buckling {
             return Ok(out);
         }
@@ -1131,14 +1166,26 @@ impl EditModel {
             .first()
             .map(|c| c.id)
             .ok_or("no load case")?;
-        let base = self
+        let mut base = self
             .to_frame_model_for_case(first_case)
             .map_err(|e| e.message())?;
+        // Modal / buckling operators carry no f0 load vector;
+        // the baseline enters through K_G(baseline axial) only.
+        base.clear_initial_element_forces();
         // IF modal / RS stress stiffening: K + K_G(N0) when the
         // control switch is on (default off = linear K, existing
         // results bit-identical).  RS recovery uses the same
         // stiffened solver.
-        let modal_axial = if ifd.modal_stress_stiffening {
+        let modal_axial = if ifd.equilibrium_active() {
+            if ifd.equilibrium_modal_stiffening {
+                match self.initial_baseline_axial() {
+                    Some(r) => Some(r?),
+                    None => None,
+                }
+            } else {
+                None
+            }
+        } else if ifd.modal_stress_stiffening {
             ifd.axial_vector(&member_ids, ifd.modal_factor)
         } else {
             None
@@ -1294,9 +1341,12 @@ impl EditModel {
             let mut cst = vec![0.0; n_mem];
             let mut any_const = false;
             for t in &b.terms {
-                let fm = self
+                let mut fm = self
                     .to_frame_model_for_case(LoadCaseId(t.case))
                     .map_err(|e| e.message())?;
+                // Reference increments only; baseline axial is
+                // the constant term below (never scaled by lambda).
+                fm.clear_initial_element_forces();
                 let r = fm
                     .solve()
                     .map_err(|e| trf!("buckling reference case: {e}", "屈曲参考工况：{e}"))?;
@@ -1341,8 +1391,22 @@ impl EditModel {
                     crate::initial_forces::BucklingParticipation::Ignore => {}
                 }
             }
-            let if_const_active = ifd.geometric_active()
-                && ifd.buckling == crate::initial_forces::BucklingParticipation::Constant;
+            if ifd.equilibrium_active() {
+                if let Some(r) = self.initial_baseline_axial() {
+                    let base_ax = r?;
+                    any_const = true;
+                    for (a, v) in cst.iter_mut().zip(&base_ax) {
+                        *a += v;
+                    }
+                    out.initial_force_warnings.push(trf!(
+                        "initial forces: equilibrium baseline axial force enters buckling as a constant term (not scaled by lambda); reference-case increments scale with lambda",
+                        "初始力：平衡基准轴力以常数项进入屈曲（不随 λ 缩放）；参考工况增量随 λ 缩放"
+                    ));
+                }
+            }
+            let if_const_active = (ifd.geometric_active()
+                && ifd.buckling == crate::initial_forces::BucklingParticipation::Constant)
+                || ifd.equilibrium_active();
             let res = buckling_analysis(
                 &base,
                 &var,

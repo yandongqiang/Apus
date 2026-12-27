@@ -1774,6 +1774,11 @@ pub struct FrameModel3D {
     solids: Vec<crate::solid::SolidElement3D>,
     /// Solid face-pressure / self-weight loads.
     solid_loads: Vec<crate::solid::SolidLoad>,
+    /// IFb equilibrium (eigenstress) initial element forces:
+    /// `(member index, local end-force vector f0)`.  The solver
+    /// applies RHS `-A^T f0` and recovery `f = k*u + f0` as a
+    /// pair; see [`FrameModel3D::set_initial_element_forces`].
+    initial_forces: Vec<(usize, [f64; 12])>,
 }
 
 impl Default for FrameModel3D {
@@ -1799,6 +1804,7 @@ impl FrameModel3D {
             shell_loads: Vec::new(),
             solids: Vec::new(),
             solid_loads: Vec::new(),
+            initial_forces: Vec::new(),
         }
     }
 
@@ -1809,6 +1815,88 @@ impl FrameModel3D {
     /// Number of members.
     pub fn n_members(&self) -> usize {
         self.members.len()
+    }
+
+    /// IFb: set the equilibrium (eigenstress) initial element
+    /// forces `(member index, f0)` with `f0` the 12-component
+    /// local end-force vector (tension member: `f = [-N, .., +N]`).
+    /// The solver adds `-A^T f0` to the right-hand side and
+    /// `+f0` to end-force recovery — always as a pair, so an
+    /// unrestrained self-equilibrated `f0` releases through
+    /// deformation instead of posing as a permanent load.
+    /// Entries on pin-released rotational DOFs are rejected by
+    /// the caller (data layer); the solver masks them exactly
+    /// like recovered end forces.
+    pub fn set_initial_element_forces(&mut self, forces: Vec<(usize, [f64; 12])>) {
+        self.initial_forces = forces;
+    }
+
+    /// IFb initial element forces currently set (see
+    /// [`Self::set_initial_element_forces`]).
+    pub fn initial_element_forces(&self) -> &[(usize, [f64; 12])] {
+        &self.initial_forces
+    }
+
+    /// Drop every applied load (nodal / member / shell / solid),
+    /// keeping structure, supports and IFb initial forces.  Used
+    /// to solve the initial-force baseline state alone.
+    pub fn clear_loads(&mut self) {
+        self.nodal_forces.clear();
+        self.member_loads.clear();
+        self.shell_loads.clear();
+        self.solid_loads.clear();
+    }
+
+    /// Drop the IFb initial element forces (increment-only
+    /// paths: moving load, time history, material nonlinearity).
+    pub fn clear_initial_element_forces(&mut self) {
+        self.initial_forces.clear();
+    }
+
+    /// IFb Equilibrium Element Nodal Forces: the equivalent
+    /// nodal force `-A^T f0` of every initial element force, as
+    /// `(member index, node index, [Fx, Fy, Fz, Mx, My, Mz])`
+    /// rows in global axes (rigid-arm `H^T` included, node local
+    /// axes not applied).  Read-only export of the eigenstress
+    /// right-hand side — applying these as nodal loads instead
+    /// would change the semantics to a maintained preload.
+    pub fn equilibrium_nodal_forces(&self) -> Result<Vec<(usize, usize, [f64; 6])>, FemError> {
+        let mut out = Vec::new();
+        for &(mid, f0) in &self.initial_forces {
+            let m = self.members.get(mid).ok_or_else(|| {
+                FemError::InvalidMember(format!("initial element force member {mid} out of bounds"))
+            })?;
+            let (pi, pj) =
+                m.flexible_ends(self.nodes[m.node_i].coords(), self.nodes[m.node_j].coords());
+            let t = m.transformation_matrix(pi, pj)?;
+            let mut f_g = [0.0f64; 12];
+            for (a, fa) in f_g.iter_mut().enumerate() {
+                for b in 0..12 {
+                    *fa += t[b][a] * f0[b];
+                }
+            }
+            // Rigid-arm carry H^T, without node-frame rotation.
+            let f_g = if m.has_offsets() {
+                let h = rigid_arm_h(m.offsets[0], m.offsets[1]);
+                let mut o = [0.0f64; 12];
+                for a in 0..12 {
+                    for c in 0..12 {
+                        o[a] += h[c][a] * f_g[c];
+                    }
+                }
+                o
+            } else {
+                f_g
+            };
+            for (end, node) in [(0usize, m.node_i), (6usize, m.node_j)] {
+                let mut row = [0.0f64; 6];
+                for k in 0..6 {
+                    row[k] = -f_g[end + k];
+                }
+                out.push((mid, node, row));
+            }
+        }
+        Ok(out)
     }
     /// Borrow node at `idx`, or `None` if out of bounds.
     pub fn node(&self, idx: usize) -> Option<&FrameNode3D> {
@@ -2596,6 +2684,42 @@ impl FrameSolver3D {
         // Solid face pressures / self-weight.
         model.add_solid_loads(&mut f_global)?;
 
+        // IFb eigenstress initial forces: RHS `-A^T f0` (the
+        // recovery offset `+f0` is in `member_end_force`; the two
+        // must always appear as a pair).  `A^T` is the same
+        // local->global->node-frame map (incl. rigid-arm H^T) the
+        // member equivalent loads use.
+        for &(mid, f0) in &model.initial_forces {
+            if mid >= model.members.len() {
+                return Err(FemError::InvalidMember(format!(
+                    "initial element force references member {mid} out of bounds (max {})",
+                    model.members.len().saturating_sub(1)
+                )));
+            }
+            if f0.iter().any(|v| !v.is_finite()) {
+                return Err(FemError::InvalidInput(format!(
+                    "initial element force on member {mid} is non-finite"
+                )));
+            }
+            let m = &model.members[mid];
+            let (pi, pj) = m.flexible_ends(
+                model.nodes[m.node_i].coords(),
+                model.nodes[m.node_j].coords(),
+            );
+            let t = m.transformation_matrix(pi, pj)?;
+            let mut f_g = [0.0f64; 12];
+            for (a, fa) in f_g.iter_mut().enumerate() {
+                for b in 0..12 {
+                    *fa += t[b][a] * f0[b];
+                }
+            }
+            let f_g = model.to_node_frame_vec(m, f_g);
+            for a in 0..12 {
+                let node = if a < 6 { m.node_i } else { m.node_j };
+                f_global[model.dof_index(node, a % 6)] -= f_g[a];
+            }
+        }
+
         // Apply boundary conditions
         let mut fixed_dofs = vec![false; n_dof];
         let mut prescribed_values = vec![None; n_dof];
@@ -2887,6 +3011,14 @@ impl FrameSolver3D {
                 f_local[i] += k_local[i][j] * u_local[j];
             }
             f_local[i] -= f_eq[i];
+        }
+        // IFb recovery offset `+f0`, paired with the RHS `-A^T f0`.
+        for &(mid, f0) in &self.model.initial_forces {
+            if mid == member_idx {
+                for i in 0..12 {
+                    f_local[i] += f0[i];
+                }
+            }
         }
         Ok(m.mask_released_end_forces(f_local))
     }

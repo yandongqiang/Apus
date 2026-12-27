@@ -69,11 +69,14 @@ pub struct LoadPacket {
     pub nodal: Vec<(usize, [f64; 6])>,
     /// Member loads (member indices of the base model).
     pub member: Vec<FrameMemberLoad>,
+    /// IFb equilibrium initial element forces `(member, f0)`
+    /// (local 12-vector, eigenstress semantics).
+    pub initial: Vec<(usize, [f64; 12])>,
 }
 
 impl LoadPacket {
     fn is_empty(&self) -> bool {
-        self.nodal.is_empty() && self.member.is_empty()
+        self.nodal.is_empty() && self.member.is_empty() && self.initial.is_empty()
     }
 
     fn scaled(&self, s: f64) -> LoadPacket {
@@ -87,7 +90,16 @@ impl LoadPacket {
             .iter()
             .map(|(n, f)| (*n, f.map(|v| v * s)))
             .collect();
-        LoadPacket { nodal, member }
+        let initial = self
+            .initial
+            .iter()
+            .map(|(m, f)| (*m, f.map(|v| v * s)))
+            .collect();
+        LoadPacket {
+            nodal,
+            member,
+            initial,
+        }
     }
 }
 
@@ -296,6 +308,14 @@ pub struct ConstructionStage {
     /// current (linearised) chord at activation.  In linear analysis the
     /// final state only depends on `L0`, not on the erection sequence.
     pub unstressed_members: Vec<(usize, f64)>,
+    /// IFb Initial Element Forces (CS): eigenstress end forces
+    /// `(member, f0)` applied as an increment in this stage's
+    /// instantaneous step.  The member must be active (activated
+    /// earlier or in this stage, not removed); otherwise the
+    /// analysis errors instead of silently skipping.  Later
+    /// stages redistribute / relax it naturally (creep history
+    /// includes the increment); it is not held constant.
+    pub initial_forces: Vec<(usize, [f64; 12])>,
 }
 
 /// Staged-analysis control (Civil NX *Construction Stage Analysis Control*).
@@ -362,16 +382,19 @@ pub enum StageSource {
     Shrinkage = 3,
     /// Released reactions and removed members.
     Erection = 4,
+    /// IFb Initial Element Forces (CS) increments.
+    Initial = 5,
 }
 
 impl StageSource {
     /// All sources in index order.
-    pub const ALL: [StageSource; 5] = [
+    pub const ALL: [StageSource; 6] = [
         StageSource::Load,
         StageSource::Tendon,
         StageSource::Creep,
         StageSource::Shrinkage,
         StageSource::Erection,
+        StageSource::Initial,
     ];
 
     /// Civil NX-style label.
@@ -382,6 +405,7 @@ impl StageSource {
             StageSource::Creep => "Creep Secondary",
             StageSource::Shrinkage => "Shrinkage Secondary",
             StageSource::Erection => "Erection Load",
+            StageSource::Initial => "Initial Force",
         }
     }
 }
@@ -558,6 +582,16 @@ impl StagedModel {
                     ));
                 }
             }
+            for &(m, f) in &s.initial_forces {
+                if m >= nm {
+                    return bad(format!("stage {n}: initial-force member {m} out of range"));
+                }
+                if f.iter().any(|v| !v.is_finite()) {
+                    return bad(format!(
+                        "stage {n}: initial force of member {m} must be finite"
+                    ));
+                }
+            }
             if let Some(&(m, _)) = s.unstressed_members.iter().find(|(_, l0)| *l0 <= 0.0) {
                 return bad(format!(
                     "stage {n}: unstressed length of member {m} must be > 0"
@@ -635,7 +669,7 @@ impl StagedModel {
         let mut tendon_state: Vec<Option<(f64, Vec<f64>)>> = vec![None; self.tendons.len()];
         let mut total = StageResponse::zero(n_dof, nm);
         let mut by_src: Vec<StageResponse> =
-            (0..5).map(|_| StageResponse::zero(n_dof, nm)).collect();
+            (0..6).map(|_| StageResponse::zero(n_dof, nm)).collect();
         let mut steps = Vec::new();
         let mut ends = Vec::new();
         let mut template: Option<FrameAnalysisResult3D> = None;
@@ -646,7 +680,7 @@ impl StagedModel {
                 "construction stage",
             )?;
             // ---- instantaneous step --------------------------------------
-            let mut src: [LoadPacket; 5] = Default::default();
+            let mut src: [LoadPacket; 6] = Default::default();
             for &m in &s.deactivate_members {
                 if st[m].active {
                     // Release the member's end forces onto its nodes.
@@ -767,6 +801,18 @@ impl StagedModel {
                     }
                 }
             }
+            // IFb CS initial forces: increment in this stage,
+            // member must be active now (not removed / not yet
+            // activated) — error, never a silent skip.
+            for &(m, f0) in &s.initial_forces {
+                if !st[m].active {
+                    return Err(FemError::InvalidInput(format!(
+                        "stage {}: initial element force on member {m}, which is not active at this stage (not yet activated or already removed)",
+                        s.name
+                    )));
+                }
+                src[5].initial.push((m, f0));
+            }
             let mods: Vec<f64> = (0..nm)
                 .map(|m| {
                     if st[m].active {
@@ -815,7 +861,7 @@ impl StagedModel {
             for (k, dt) in self.step_times(si).into_iter().enumerate() {
                 crate::progress::check()?;
                 let tn = t0 + dt;
-                let mut src: [LoadPacket; 5] = Default::default();
+                let mut src: [LoadPacket; 6] = Default::default();
                 let mut mods = vec![1.0; nm];
                 let mut taus = vec![0.0; nm];
                 for m in 0..nm {
@@ -1029,14 +1075,14 @@ impl StagedModel {
         bnd: &[bool],
         mods: &[f64],
         taus: &[f64],
-        src: &[LoadPacket; 5],
+        src: &[LoadPacket; 6],
         total: &StageResponse,
         by_src: &[StageResponse],
         ms: &[usize],
         target: &[f64],
         template: &mut Option<FrameAnalysisResult3D>,
     ) -> Result<Vec<f64>, FemError> {
-        let forces = |src: &[LoadPacket; 5],
+        let forces = |src: &[LoadPacket; 6],
                       template: &mut Option<FrameAnalysisResult3D>|
          -> Result<Vec<f64>, FemError> {
             let inc = self.solve_step(st, bnd, mods, src, template)?;
@@ -1055,7 +1101,7 @@ impl StagedModel {
         let mut mat = vec![vec![0.0; n + 1]; n];
         for (j, &m) in ms.iter().enumerate() {
             crate::progress::check()?;
-            let mut sj: [LoadPacket; 5] = src.clone();
+            let mut sj: [LoadPacket; 6] = src.clone();
             sj[1].member.push(FrameMemberLoad::Thermal {
                 member_idx: m,
                 strain: unit,
@@ -1087,9 +1133,9 @@ impl StagedModel {
         st: &[MemberState],
         bnd: &[bool],
         mods: &[f64],
-        src: &[LoadPacket; 5],
+        src: &[LoadPacket; 6],
         template: &mut Option<FrameAnalysisResult3D>,
-    ) -> Result<[Option<StageResponse>; 5], FemError> {
+    ) -> Result<[Option<StageResponse>; 6], FemError> {
         if self.base.n_shells() > 0 {
             return Err(FemError::InvalidModel(
                 "construction-stage analysis does not support shell elements".into(),
@@ -1101,6 +1147,7 @@ impl StagedModel {
         m.nodal_forces.clear();
         m.fixed_dofs.clear();
         m.member_loads.clear();
+        m.clear_initial_element_forces();
         m.springs.clear();
         m.links.clear();
         let mut map = vec![None; nm];
@@ -1168,7 +1215,7 @@ impl StagedModel {
                 }
             }
         }
-        let mut out: [Option<StageResponse>; 5] = Default::default();
+        let mut out: [Option<StageResponse>; 6] = Default::default();
         for (k, p) in src.iter().enumerate() {
             if p.is_empty() && template.is_some() {
                 continue;
@@ -1188,6 +1235,17 @@ impl StagedModel {
                     mk.member_loads.push(remap_member_load(l, to));
                 }
             }
+            let init: Vec<(usize, [f64; 12])> = p
+                .initial
+                .iter()
+                .filter_map(|(mi, f)| map[*mi].map(|to| (to, *f)))
+                .collect();
+            if init.len() != p.initial.len() {
+                return Err(FemError::InvalidInput(
+                    "initial element force on an inactive member in a stage step".into(),
+                ));
+            }
+            mk.set_initial_element_forces(init);
             let res = mk.solve()?;
             if template.is_none() {
                 let mut t = res.clone();
@@ -1224,8 +1282,8 @@ impl StagedModel {
         &self,
         st: &mut [MemberState],
         taus: &[f64],
-        inc: &[Option<StageResponse>; 5],
-        src: &[LoadPacket; 5],
+        inc: &[Option<StageResponse>; 6],
+        src: &[LoadPacket; 6],
         total: &mut StageResponse,
         by_src: &mut [StageResponse],
     ) {
@@ -1297,6 +1355,7 @@ impl StagedModel {
 fn append(a: &mut LoadPacket, b: &LoadPacket) {
     a.nodal.extend(b.nodal.iter().cloned());
     a.member.extend(b.member.iter().cloned());
+    a.initial.extend(b.initial.iter().cloned());
 }
 
 /// One member of a tendon path: parabolic eccentricity through `e = [i,

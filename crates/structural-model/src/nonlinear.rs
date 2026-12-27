@@ -543,7 +543,7 @@ fn highest_node(model: &EditModel) -> Option<usize> {
 /// Load vector of one case (nodal + equivalent nodal member loads).
 fn case_load_vector(model: &EditModel, case: LoadCaseId) -> Result<Vec<f64>, String> {
     let frame = model
-        .to_frame_model_for_case(case)
+        .to_frame_model_increment_for_case(case)
         .map_err(|e| e.message())?;
     Ok(FrameSolver3D::from_model(&frame)
         .map_err(|e| format!("{e}"))?
@@ -591,7 +591,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
     };
     let pattern_case = resolve_case(s.pattern_case).unwrap_or(first_case);
     let frame = model
-        .to_frame_model_for_case(pattern_case)
+        .to_frame_model_increment_for_case(pattern_case)
         .map_err(|e| e.message())?;
     let gravity = match resolve_case(s.gravity_case) {
         Some(g) => case_load_vector(model, g)?,

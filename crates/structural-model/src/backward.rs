@@ -718,6 +718,7 @@ impl EditModel {
                 })
                 .collect(),
             member: Vec::new(),
+            initial: Vec::new(),
         };
         for site in sm.closure_sites() {
             let (apply_stage, remove_stage) = (site.stage - 1, site.stage);

@@ -1703,6 +1703,32 @@ pub struct AiInitialForceEntry {
     pub n_kn: f64,
 }
 
+/// IFb one element initial-force entry in `set_initial_forces`:
+/// either the full local `f_kn` 12-vector (kN / kN*m) or the
+/// constant-fill `n_kn` / `my_knm` / `mz_knm`; `stage` names the
+/// construction stage (absent = global baseline).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiElementInitialForceEntry {
+    pub member: u32,
+    #[serde(default)]
+    pub f_kn: Option<[f64; 12]>,
+    #[serde(default)]
+    pub n_kn: Option<f64>,
+    #[serde(default)]
+    pub my_knm: Option<f64>,
+    #[serde(default)]
+    pub mz_knm: Option<f64>,
+    #[serde(default)]
+    pub stage: Option<String>,
+}
+
+/// IFb one load-contribution entry in `set_initial_forces`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiLoadContributionEntry {
+    pub case: u32,
+    pub factor: f64,
+}
+
 /// MVa one selected channel in `surface_channels`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct AiSurfaceChannel {
@@ -2992,6 +3018,16 @@ pub enum AiCommand {
         #[serde(default)]
         modal_factor: Option<f64>,
         #[serde(default)]
+        element: Option<Vec<AiElementInitialForceEntry>>,
+        #[serde(default)]
+        balance_force_tol: Option<f64>,
+        #[serde(default)]
+        balance_moment_tol: Option<f64>,
+        #[serde(default)]
+        equilibrium_modal_stiffening: Option<bool>,
+        #[serde(default)]
+        load_contribution: Option<Vec<AiLoadContributionEntry>>,
+        #[serde(default)]
         clear: Option<bool>,
     },
     /// IFa initial-force state query (auto-run, read-only):
@@ -3433,6 +3469,11 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "buckling_factor",
             "modal_stress_stiffening",
             "modal_factor",
+            "element",
+            "balance_force_tol",
+            "balance_moment_tol",
+            "equilibrium_modal_stiffening",
+            "load_contribution",
             "clear",
         ],
         "query_initial_forces" => &["op"],
@@ -4426,6 +4467,11 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
             buckling_factor,
             modal_stress_stiffening,
             modal_factor,
+            element,
+            balance_force_tol,
+            balance_moment_tol,
+            equilibrium_modal_stiffening,
+            load_contribution,
             clear,
         } => {
             if *clear != Some(true)
@@ -4438,6 +4484,11 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 && buckling_factor.is_none()
                 && modal_stress_stiffening.is_none()
                 && modal_factor.is_none()
+                && element.is_none()
+                && balance_force_tol.is_none()
+                && balance_moment_tol.is_none()
+                && equilibrium_modal_stiffening.is_none()
+                && load_contribution.is_none()
             {
                 return Err(tr("set_initial_forces needs a field to set").to_string());
             }
@@ -4468,6 +4519,10 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 || !fin(p_delta_factor)
                 || !fin(buckling_factor)
                 || !fin(modal_factor)
+                || !fin(balance_force_tol)
+                || !fin(balance_moment_tol)
+                || balance_force_tol.is_some_and(|v| v < 0.0)
+                || balance_moment_tol.is_some_and(|v| v < 0.0)
             {
                 return Err(tr("initial-force factors must be finite").to_string());
             }
@@ -4486,6 +4541,49 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                             "单元 {} 的初始力条目重复",
                             e.member
                         ));
+                    }
+                }
+            }
+            if let Some(entries) = element {
+                if entries.len() > 100000 {
+                    return Err(tr("too many initial-force entries").to_string());
+                }
+                let mut seen = std::collections::HashSet::new();
+                for e in entries {
+                    let vals_ok = e.f_kn.is_none_or(|f| f.iter().all(|v| v.is_finite()))
+                        && e.n_kn.is_none_or(|v| v.is_finite())
+                        && e.my_knm.is_none_or(|v| v.is_finite())
+                        && e.mz_knm.is_none_or(|v| v.is_finite());
+                    if !vals_ok {
+                        return Err(tr("initial-force element values must be finite").to_string());
+                    }
+                    if e.f_kn.is_none()
+                        && e.n_kn.is_none()
+                        && e.my_knm.is_none()
+                        && e.mz_knm.is_none()
+                    {
+                        return Err(tr(
+                            "initial-force element entry needs f_kn or n_kn/my_knm/mz_knm",
+                        )
+                        .to_string());
+                    }
+                    if !seen.insert(e.member) {
+                        return Err(trf!(
+                            "duplicate initial-force entry for element {}",
+                            "单元 {} 的初始力条目重复",
+                            e.member
+                        ));
+                    }
+                }
+            }
+            if let Some(entries) = load_contribution {
+                let mut seen = std::collections::HashSet::new();
+                for e in entries {
+                    if !e.factor.is_finite() || !seen.insert(e.case) {
+                        return Err(tr(
+                            "load-contribution entries need finite factors, one per case",
+                        )
+                        .to_string());
                     }
                 }
             }
@@ -8638,11 +8736,17 @@ pub fn apply_batch_with_mesh(
                 buckling_factor,
                 modal_stress_stiffening,
                 modal_factor,
+                element,
+                balance_force_tol,
+                balance_moment_tol,
+                equilibrium_modal_stiffening,
+                load_contribution,
                 clear,
             } => {
                 use structural_model::initial_forces::{
-                    BucklingParticipation, GeometricInitialForce, InitialForceData,
-                    InitialForceMode, PDeltaCoupling,
+                    BucklingParticipation, ElementInitialForce, GeometricInitialForce,
+                    InitialForceData, InitialForceMode, LoadContributionEntry, PDeltaCoupling,
+                    constant_fill,
                 };
                 let mut ifd = if *clear == Some(true) {
                     InitialForceData::default()
@@ -8694,21 +8798,65 @@ pub fn apply_batch_with_mesh(
                 if let Some(v) = modal_factor {
                     ifd.modal_factor = *v;
                 }
+                if let Some(entries) = element {
+                    ifd.element = entries
+                        .iter()
+                        .map(|e| ElementInitialForce {
+                            member: e.member,
+                            f: match e.f_kn {
+                                Some(f) => f.map(|v| v * 1000.0),
+                                None => constant_fill(
+                                    e.n_kn.unwrap_or(0.0) * 1000.0,
+                                    e.my_knm.unwrap_or(0.0) * 1000.0,
+                                    e.mz_knm.unwrap_or(0.0) * 1000.0,
+                                ),
+                            },
+                            stage: e.stage.clone().filter(|t| !t.trim().is_empty()),
+                        })
+                        .collect();
+                }
+                if let Some(v) = balance_force_tol {
+                    ifd.balance_force_tol = *v;
+                }
+                if let Some(v) = balance_moment_tol {
+                    ifd.balance_moment_tol = *v;
+                }
+                if let Some(v) = equilibrium_modal_stiffening {
+                    ifd.equilibrium_modal_stiffening = *v;
+                }
                 let member_ids: Vec<u32> = m.members().iter().map(|x| x.id.0).collect();
-                let cable = &m.loads().cable;
-                let warnings = ifd
-                    .validate_against(
-                        &member_ids,
-                        |id| cable.element(id).is_some(),
-                        |id| {
-                            cable.element(id).is_some_and(|c| c.ernst)
-                                || cable
-                                    .pretensions
-                                    .iter()
-                                    .any(|x| x.member == id && x.force != 0.0)
-                        },
-                    )
+                // Full validation on a candidate (balance /
+                // released ends / stage names / cable rule).
+                let mut candidate = m.clone();
+                candidate
+                    .edit_loads(|l| {
+                        l.initial_forces = ifd.clone();
+                        if let Some(entries) = load_contribution {
+                            l.load_contribution.entries = entries
+                                .iter()
+                                .map(|e| LoadContributionEntry {
+                                    case: e.case,
+                                    factor: e.factor,
+                                })
+                                .collect();
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                let warnings = candidate.validate_initial_forces(false).map_err(step)?;
+                candidate
+                    .loads()
+                    .load_contribution
+                    .validate()
                     .map_err(step)?;
+                for e in &candidate.loads().load_contribution.entries {
+                    if !candidate.load_cases().iter().any(|c| c.id.0 == e.case) {
+                        return Err(step(trf!(
+                            "load-contribution case {} does not exist",
+                            "荷载贡献工况 {} 不存在",
+                            e.case
+                        )));
+                    }
+                }
                 let ctl = m.analysis_control();
                 let paths = ifd.effective_paths(
                     ctl.p_delta.is_some(),
@@ -8716,13 +8864,13 @@ pub fn apply_batch_with_mesh(
                     ctl.eigen.is_some() || !ctl.rs_cases.is_empty(),
                 );
                 let cov = ifd.coverage(member_ids.len());
-                m.edit_loads(|l| l.initial_forces = ifd.clone())
-                    .map_err(|e| step(e.message()))?;
+                m = candidate;
                 lines.push(trf!(
-                    "Set initial forces: mode {}, {} geometric entr(ies) covering {}/{} members, global factor {}; effective in: {}; N0 enters geometric stiffness only and is NOT included in design axial forces/reactions (partial — relay that)",
-                    "设置初始力：模式 {}，{} 条几何条目覆盖 {}/{} 个构件，全局系数 {}；生效于：{}；N0 仅进入几何刚度，未计入设计轴力/反力（partial——请转述）",
+                    "Set initial forces: mode {}, {} geometric / {} element entr(ies) covering {}/{} members, global factor {}; effective in: {}; geometric N0 enters geometric stiffness only and is NOT included in design forces, equilibrium baseline IS included in design forces exactly once (partial — relay that)",
+                    "设置初始力：模式 {}，{} 条几何 / {} 条单元条目覆盖 {}/{} 个构件，全局系数 {}；生效于：{}；几何 N0 仅进入几何刚度、未计入设计内力，平衡基准已计入设计内力且只计一次（partial——请转述）",
                     ifd.mode.label(),
                     ifd.geometric.len(),
+                    ifd.element.len(),
                     cov.listed,
                     cov.total_members,
                     ifd.global_factor,
@@ -11309,10 +11457,12 @@ pub fn model_summary(model: &EditModel) -> String {
                 ctl.eigen.is_some() || !ctl.rs_cases.is_empty(),
             );
             out.push_str(&format!(
-                "initial forces: mode {}, {} geometric / {} element entr(ies), global factor {}, P-Delta {:?} x{}, buckling {:?} x{}, modal stress stiffening {} x{}; effective in: {}; N0 geometric stiffness only, NOT in design axial forces/reactions (partial)\n",
+                "initial forces: mode {}, {} geometric / {} element entr(ies) ({} baseline / {} CS), global factor {}, P-Delta {:?} x{}, buckling {:?} x{}, modal stress stiffening {} x{}, equilibrium modal stiffening {}, balance tolerances {}/{}; effective in: {}; geometric N0 NOT in design forces, equilibrium baseline included exactly once (partial); load contribution {} entr(ies) recorded not applied (partial)\n",
                 ifd.mode.label(),
                 ifd.geometric.len(),
                 ifd.element.len(),
+                ifd.baseline_entries().len(),
+                ifd.stage_entries().len(),
                 ifd.global_factor,
                 ifd.p_delta_coupling,
                 ifd.p_delta_factor,
@@ -11320,11 +11470,19 @@ pub fn model_summary(model: &EditModel) -> String {
                 ifd.buckling_factor,
                 if ifd.modal_stress_stiffening { "on" } else { "off" },
                 ifd.modal_factor,
+                if ifd.equilibrium_modal_stiffening {
+                    "on"
+                } else {
+                    "off"
+                },
+                ifd.balance_force_tol,
+                ifd.balance_moment_tol,
                 if paths.is_empty() {
                     "nothing (no effective path)".to_string()
                 } else {
                     paths.join(", ")
-                }
+                },
+                model.loads().load_contribution.entries.len()
             ));
         }
     }
@@ -12148,11 +12306,13 @@ pub fn run_query_with_moving(
             let cov = ifd.coverage(model.members().len());
             let paths = ifd.effective_paths(has_pd, has_bk, has_md);
             let mut out = trf!(
-                "Initial forces: mode {}, {} geometric entr(ies), {} element entr(ies) (frozen unless equilibrium mode, IFb partial), coverage {}/{} members (unlisted N0 = 0), {} tension / {} compression, max |effective N0| {:.4e} N, global factor {}, P-Delta coupling {:?} x{}, buckling {:?} x{}, modal stress stiffening {} x{}. Effective in: {}. N0 enters geometric stiffness only and is NOT included in design axial forces/reactions (partial).\n",
-                "初始力：模式 {}，几何条目 {}，单元条目 {}（非平衡模式时冻结，IFb partial），覆盖 {}/{} 个构件（未列 N0 = 0），拉 {} / 压 {}，最大 |实际生效 N0| {:.4e} N，全局系数 {}，P-Delta 耦合 {:?} x{}，屈曲 {:?} x{}，模态应力刚化 {} x{}。生效于：{}。N0 仅进入几何刚度，未计入设计轴力/反力（partial）。\n",
+                "Initial forces: mode {}, {} geometric entr(ies), {} element entr(ies) ({} baseline counted once in cases/combinations/design, {} CS in named stages under the Initial source; frozen unless equilibrium mode), coverage {}/{} members (unlisted N0 = 0), {} tension / {} compression, max |effective N0| {:.4e} N, global factor {}, P-Delta coupling {:?} x{}, buckling {:?} x{}, modal stress stiffening {} x{}, equilibrium modal stiffening {}, balance tolerances {}/{}. Effective in: {}. Geometric N0 is NOT included in design forces; equilibrium baseline IS included exactly once (partial). Load contribution: {} entr(ies) recorded, not applied (partial).\n",
+                "初始力：模式 {}，几何条目 {}，单元条目 {}（{} 条基准在工况/组合/设计中只计一次，{} 条 CS 在指定阶段以 Initial 来源施加；非平衡模式时冻结），覆盖 {}/{} 个构件（未列 N0 = 0），拉 {} / 压 {}，最大 |实际生效 N0| {:.4e} N，全局系数 {}，P-Delta 耦合 {:?} x{}，屈曲 {:?} x{}，模态应力刚化 {} x{}，平衡模态刚化 {}，平衡容差 {}/{}。生效于：{}。几何 N0 未计入设计内力；平衡基准已计入且只计一次（partial）。荷载贡献：{} 条已记录、未应用（partial）。\n",
                 ifd.mode.label(),
                 ifd.geometric.len(),
                 ifd.element.len(),
+                ifd.baseline_entries().len(),
+                ifd.stage_entries().len(),
                 cov.listed,
                 cov.total_members,
                 cov.n_tension,
@@ -12169,11 +12329,19 @@ pub fn run_query_with_moving(
                     "off"
                 },
                 ifd.modal_factor,
+                if ifd.equilibrium_modal_stiffening {
+                    "on"
+                } else {
+                    "off"
+                },
+                ifd.balance_force_tol,
+                ifd.balance_moment_tol,
                 if paths.is_empty() {
                     trf!("nothing (no effective path)", "无（无生效路径）")
                 } else {
                     paths.join(", ")
-                }
+                },
+                model.loads().load_contribution.entries.len()
             );
             for g in ifd.geometric.iter().take(50) {
                 out.push_str(&format!(
@@ -12181,6 +12349,14 @@ pub fn run_query_with_moving(
                     g.member,
                     g.n,
                     ifd.effective_n0(g.member, 1.0)
+                ));
+            }
+            for e in ifd.element.iter().take(50) {
+                out.push_str(&format!(
+                    "  element {}: f0 {:?} stage {}\n",
+                    e.member,
+                    ifd.effective_f0(e),
+                    e.stage.as_deref().unwrap_or("-")
                 ));
             }
             for w in ifd.warnings(has_pd, has_bk, has_md) {
@@ -13007,8 +13183,8 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - set_isosurface {{enabled?, level?: SI value, clear_level?: true (legend midpoint), alpha?: 0.1-1}} (solid isosurface display, nodal-averaged partial; project-view state, preview-confirm)\n\
 - named_plane {{name, origin?: [x,y,z], x_axis?: [x,y,z], y_axis?: [x,y,z], delete?: true}} (named plane define/update/delete; arbitrary-plane drawing partial; project-view state, preview-confirm)\n\
 - set_group_damping {{enabled?, kind?: \"strain_energy\"|\"mass_stiffness\", entries?: [{{group: structure-group name, alpha?, beta?, zeta?}}] (replaces entry list), base_zeta?, base_alpha?, base_beta?, clear?: true}} (per-structure-group damping; when enabled it REPLACES uniform zeta/Rayleigh in RS/time-history/harmonic — mutual exclusion, never superposed; partial approximations, preview-confirm)\n\
-- set_initial_forces {{mode?: \"geometric_only\"(default)|\"equilibrium\" (IFb partial — freezes the geometric table), geometric?: [{{member: element id, n_kn: axial N0 kN, tension +}}] (replaces geometric table), global_factor?, p_delta_coupling?: \"add\"(default)|\"fixed\"|\"ignore\", p_delta_factor?, buckling?: \"constant\"(default, not scaled by lambda)|\"variable\"|\"ignore\", buckling_factor?, modal_stress_stiffening?: bool (default false), modal_factor?, clear?: true}} (N0 enters geometric stiffness ONLY — buckling/P-Delta/optional modal-RS; NOT a load, NOT in design axial forces/reactions, partial — always relay whether results include initial forces and the design exclusion; cable entries rejected when pretension stiffening is already counted; preview-confirm)\n\
-- query_initial_forces {{}} (auto-run query: coverage, effective paths, warnings; relay no-effective-path and design-exclusion labelling)\n\
+- set_initial_forces {{mode?: \"geometric_only\"(default)|\"equilibrium\", geometric?: [{{member: element id, n_kn: axial N0 kN, tension +}}] (replaces geometric table), element?: [{{member, f_kn?: [12 local end forces kN/kN*m] OR n_kn?/my_knm?/mz_knm? constant fill, stage?: construction stage name (absent = global baseline)}}] (replaces element table; unbalanced f0 and pin-released-end f0 rejected), global_factor?, p_delta_coupling?, p_delta_factor?, buckling?, buckling_factor?, modal_stress_stiffening?, modal_factor?, balance_force_tol?, balance_moment_tol?, equilibrium_modal_stiffening?: bool (default true), load_contribution?: [{{case, factor}}] (recorded, NOT applied — partial), clear?: true}} (geometric N0 enters geometric stiffness ONLY, NOT in design forces; equilibrium f0 is eigenstress f=k*u+f0 counted exactly once in cases/combinations/design, CS entries apply in their stage under the Initial source; partial — always relay whether results include initial forces and the design inclusion/exclusion; cable entries rejected when pretension stiffening is already counted; preview-confirm)\n\
+- query_initial_forces {{}} (auto-run query: coverage, baseline/CS entries, effective paths, warnings; relay no-effective-path and design inclusion/exclusion labelling)\n\
 - surface_lane {{name?, plates: [plate ids], heading_deg? (default 0 = +X), offset? (m, left +), width? (default 3.5), direction?: \"forward\"|\"backward\"|\"both\", distribution_width? (default 0 = point wheel), delete?: true with name}} (MVa plate-deck surface lane, define/update by name; influence surfaces cover selected channels only — unselected components unavailable, never zero; partial: discrete placement, mesh-dependent peaks; preview-confirm)\n\
 - surface_channels {{channels: [{{kind: \"displacement\"|\"reaction\"|\"member_force\"|\"plate_centroid\", id, component}}] (replaces list; component: displacement/reaction 0-5, member_force 0-11 I then J, plate_centroid 0-7 Nx Ny Nxy Mx My Mxy Qx Qy, Mx>0 top tension), clear?: true}} (selected influence-surface channels, cap in model summary; preview-confirm)\n\
 - user_surface_load {{name?, q_kn_m2, p_kn, wheel_track? (default 1.8 m)}} (user surface load vehicle for surface lanes only; NOT a JTG lane load divided by width; partial; preview-confirm)\n\

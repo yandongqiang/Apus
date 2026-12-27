@@ -2728,6 +2728,12 @@ impl EditModel {
             }
         }
 
+        // IFb equilibrium baseline: every static case carries
+        // the global initial state once (combinations subtract
+        // the baseline, fold increments, add it back once).
+        // Increment-only paths clear it explicitly.
+        self.apply_initial_forces_to_frame(&mut model);
+
         Ok(model)
     }
 

@@ -277,11 +277,13 @@ fn add_moving(
                     "CH-CD (Class I)".into()
                 },
                 kind: VehicleKind::JtgLane { class },
+                wheel_track: 1.8,
             });
             mv.vehicles.push(Vehicle {
                 id: 2,
                 name: "CH-CL (550 kN)".into(),
                 kind: VehicleKind::JtgTruck,
+                wheel_track: 1.8,
             });
             let lane_ids: Vec<u32> = mv.lanes.iter().map(|x| x.id).collect();
             for (id, name, vehicle) in [(1u32, "MV-Lane", 1u32), (2, "MV-Truck", 2)] {
@@ -295,6 +297,7 @@ fn add_moving(
                     scale: 1.0,
                     span: 0.0,
                     lane_factors: true,
+                    surface_lanes: Vec::new(),
                 });
             }
             l.analysis.eigen = Some(crate::dynamics::EigenControl {

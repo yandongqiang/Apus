@@ -2151,7 +2151,13 @@ impl ViewportApp {
                 });
             }
             if let Some(mv) = &a.moving {
+                for w in &mv.warnings {
+                    self.messages.push(AppMessage::warning(w.clone()));
+                }
                 for c in &mv.cases {
+                    for w in &c.warnings {
+                        self.messages.push(AppMessage::warning(w.clone()));
+                    }
                     self.messages.push(AppMessage::info(trf!(
                         "Moving load '{}': L0 = {:.2} m, \u{3bc} = {:.4}{}",
                         "移动荷载 '{}'：L0 = {:.2} m, μ = {:.4}{}",

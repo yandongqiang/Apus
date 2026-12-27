@@ -1961,11 +1961,12 @@ pub(crate) fn result_rows(
         String,
         &'a structural_analysis::FrameAnalysisResult3D,
         Option<(u32, apus::envelope::EnvelopeSide)>,
+        Option<&'a apus::moving::Availability>,
     );
     let mut sets: Vec<Set> = an
         .cases
         .iter()
-        .map(|c| (c.name.clone(), s("ST"), &c.result, None))
+        .map(|c| (c.name.clone(), s("ST"), &c.result, None, None))
         .collect();
     for c in &an.combinations {
         let kind = model.loads().combo_kind(c.combination.0);
@@ -1977,12 +1978,14 @@ pub(crate) fn result_rows(
                     trf!("{} max", "{} 最大", apus::i18n::trs(kind.label())),
                     &c.result,
                     gov(apus::envelope::EnvelopeSide::Max),
+                    c.availability.as_ref(),
                 ));
                 sets.push((
                     c.name.clone(),
                     trf!("{} min", "{} 最小", apus::i18n::trs(kind.label())),
                     mn,
                     gov(apus::envelope::EnvelopeSide::Min),
+                    c.availability.as_ref(),
                 ));
             }
             None => sets.push((
@@ -1990,24 +1993,37 @@ pub(crate) fn result_rows(
                 s(kind.label()),
                 &c.result,
                 gov(apus::envelope::EnvelopeSide::Max),
+                c.availability.as_ref(),
             )),
         }
     }
     // P6: response-spectrum load cases (absolute values).
     for r in &an.dynamics.spectrum {
-        sets.push((r.name.clone(), s("RS"), &r.result, None));
+        sets.push((r.name.clone(), s("RS"), &r.result, None, None));
     }
     // P7: moving-load envelopes (component-wise max / min).
     if let Some(mv) = &an.moving {
         for c in &mv.cases {
-            sets.push((c.name.clone(), s("MV max"), &c.max, None));
-            sets.push((c.name.clone(), s("MV min"), &c.min, None));
+            sets.push((
+                c.name.clone(),
+                s("MV max"),
+                &c.max,
+                None,
+                c.availability.as_ref(),
+            ));
+            sets.push((
+                c.name.clone(),
+                s("MV min"),
+                &c.min,
+                None,
+                c.availability.as_ref(),
+            ));
         }
     }
     // P8: final-stage CS cases and the displayed stage step.
     if let Some(st) = &an.stages {
         for (n, r) in &st.cs_cases {
-            sets.push((n.clone(), s("CS"), r, None));
+            sets.push((n.clone(), s("CS"), r, None, None));
         }
     }
     if let Some((id, r)) = &an.stage_display {
@@ -2016,7 +2032,7 @@ pub(crate) fn result_rows(
             .as_ref()
             .and_then(|st| st.step_label(*id as usize))
             .unwrap_or_default();
-        sets.push((label, s("CS step"), r, None));
+        sets.push((label, s("CS step"), r, None, None));
     }
     // PP2a governing cell for one component of an envelope set.
     let gov_cell = |set_gov: &Option<(u32, apus::envelope::EnvelopeSide)>,
@@ -2141,11 +2157,17 @@ pub(crate) fn result_rows(
                 if model.support(node.id).is_none() {
                     continue;
                 }
-                for (name, ty, r, set_gov) in &sets {
+                for (name, ty, r, set_gov, avail) in &sets {
                     let mut row = vec![node.id.0.to_string(), name.clone(), ty.clone()];
                     let mut raw_row = vec![Some(node.id.0 as f64), None, None];
                     for a in 0..6 {
                         let v = r.reactions.get(6 * ni + a).copied().unwrap_or(0.0);
+                        // MVa: unselected = unavailable, never zero.
+                        if avail.is_some_and(|m| !m.reaction_available(ni, a)) {
+                            row.push(s("—"));
+                            raw_row.push(None);
+                            continue;
+                        }
                         row.push(if a < 3 { f(v) } else { mo(v) });
                         raw_row.push(Some(u.to_display(
                             if a < 3 {
@@ -2196,7 +2218,7 @@ pub(crate) fn result_rows(
             let mut rows = Vec::new();
             let mut raw = Vec::new();
             for (mi, m) in model.members().iter().enumerate() {
-                for (name, ty, r, set_gov) in &sets {
+                for (name, ty, r, set_gov, avail) in &sets {
                     let Some(e) = r.member_end_forces.get(mi) else {
                         continue;
                     };
@@ -2205,6 +2227,11 @@ pub(crate) fn result_rows(
                         let mut raw_row = vec![Some(m.id.0 as f64), None, None, None];
                         for a in 0..6 {
                             let v = e[off + a];
+                            if avail.is_some_and(|m| !m.member_available(mi, off + a)) {
+                                row.push(s("—"));
+                                raw_row.push(None);
+                                continue;
+                            }
                             row.push(if a < 3 { f(v) } else { mo(v) });
                             raw_row.push(Some(u.to_display(
                                 if a < 3 {

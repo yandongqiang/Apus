@@ -347,6 +347,20 @@ fn full_model() -> EditModel {
         subdivisions: 10,
     });
     l.moving
+        .surface_channels
+        .push(crate::moving::SurfaceChannel {
+            kind: crate::moving::ChannelKind::Reaction,
+            id: N,
+            component: 2,
+        });
+    l.moving
+        .surface_channels
+        .push(crate::moving::SurfaceChannel {
+            kind: crate::moving::ChannelKind::MemberForce,
+            id: M,
+            component: 4,
+        });
+    l.moving
         .concurrent_groups
         .push(crate::x2cheap::ConcurrentGroup {
             kind: 0,
@@ -994,9 +1008,10 @@ fn copy_carries_every_registered_class_or_warns() {
             CopyPolicy::NotApplicable => {}
         }
     }
-    // The four warned classes each produced a warning, and nothing
-    // else warned on a plain translation.
-    assert_eq!(warnings.len(), 4, "{warnings:?}");
+    // The five warned classes each produced a warning, and nothing
+    // else warned on a plain translation (MVa added the
+    // influence-surface channel warning).
+    assert_eq!(warnings.len(), 5, "{warnings:?}");
     // Fresh ids / shared references: dynamic load is a new record
     // sharing the time function; general link shares its property.
     let dyn_loads = &m.loads.dynamic.loads;

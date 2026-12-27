@@ -51,6 +51,15 @@ pub enum ResultComponent {
 }
 
 impl ResultComponent {
+    /// MVa: is this component available under `mask` (`None` = all)?
+    pub fn available(self, mask: Option<&crate::moving::Availability>) -> bool {
+        let Some(m) = mask else { return true };
+        match self {
+            ResultComponent::Displacement { node, dof } => m.displacement_available(node, dof),
+            ResultComponent::Reaction { node, dof } => m.reaction_available(node, dof),
+            ResultComponent::MemberEndForce { member, index } => m.member_available(member, index),
+        }
+    }
     /// The component's value in `r` (`None` when out of range).
     pub fn value(self, r: &FrameAnalysisResult3D) -> Option<f64> {
         match self {
@@ -239,6 +248,9 @@ pub fn governing_source(
     }
     for &(id, f) in ext.map(|e| e.sub.as_slice()).unwrap_or(&[]) {
         let c = an.combinations.iter().find(|c| c.combination.0 == id)?;
+        if !component.available(c.availability.as_ref()) {
+            return None;
+        }
         let hi_raw = component.value(&c.result)?;
         match &c.min {
             Some(mn) => {
@@ -309,6 +321,9 @@ pub fn governing_source(
             }
             DynSource::Moving => {
                 let c = an.moving.as_ref()?.case(t.id)?;
+                if !component.available(c.availability.as_ref()) {
+                    return None;
+                }
                 let max_raw = component.value(&c.max)?;
                 let min_raw = component.value(&c.min)?;
                 let (lo, hi, lo_side, hi_side) = if f >= 0.0 {
@@ -449,6 +464,9 @@ pub fn cross_combination_envelope(
         }
     } else {
         for c in &an.combinations {
+            if !component.available(c.availability.as_ref()) {
+                continue;
+            }
             pool.push((
                 GoverningSource::Combination {
                     combination: c.combination,
@@ -567,6 +585,7 @@ mod tests {
             name: name.into(),
             result: result(v, v * 10.0),
             min: min.map(|m| result(m, m * 10.0)),
+            availability: None,
         }
     }
 
@@ -726,6 +745,7 @@ mod tests {
                 id: 0,
                 name: "V".into(),
                 kind: crate::moving::VehicleKind::JtgTruck,
+                wheel_track: 1.8,
             });
             l.moving.cases.push(crate::moving::MovingLoadCase {
                 id: 3,
@@ -737,6 +757,7 @@ mod tests {
                 scale: 1.0,
                 span: 0.0,
                 lane_factors: true,
+                surface_lanes: Vec::new(),
             });
         })
         .unwrap();
@@ -791,6 +812,13 @@ mod tests {
             max_lanes: 1,
             factors: vec![],
             multiplier: 1.0,
+            surface: false,
+            surface_lane_idx: Vec::new(),
+            channels: Vec::new(),
+            availability: None,
+            warnings: Vec::new(),
+            surface_load: None,
+            channel_components: Vec::new(),
         });
         an.moving = Some(mv);
 

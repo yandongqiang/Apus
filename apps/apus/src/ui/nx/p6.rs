@@ -1070,11 +1070,12 @@ pub(crate) fn result_rows(
                 String,
                 &'a structural_analysis::FrameAnalysisResult3D,
                 Option<(u32, apus::envelope::EnvelopeSide)>,
+                Option<&'a apus::moving::Availability>,
             );
             let mut sets: Vec<Set> = an
                 .cases
                 .iter()
-                .map(|c| (c.name.clone(), s("ST"), &c.result, None))
+                .map(|c| (c.name.clone(), s("ST"), &c.result, None, None))
                 .collect();
             for c in &an.combinations {
                 let kind = model.loads().combo_kind(c.combination.0);
@@ -1087,12 +1088,14 @@ pub(crate) fn result_rows(
                             trf!("{k} max", "{k} 最大"),
                             &c.result,
                             gov(apus::envelope::EnvelopeSide::Max),
+                            c.availability.as_ref(),
                         ));
                         sets.push((
                             c.name.clone(),
                             trf!("{k} min", "{k} 最小"),
                             mn,
                             gov(apus::envelope::EnvelopeSide::Min),
+                            c.availability.as_ref(),
                         ));
                     }
                     None => sets.push((
@@ -1100,22 +1103,35 @@ pub(crate) fn result_rows(
                         s(k),
                         &c.result,
                         gov(apus::envelope::EnvelopeSide::Max),
+                        c.availability.as_ref(),
                     )),
                 }
             }
             for r in &dy.spectrum {
-                sets.push((r.name.clone(), s("RS"), &r.result, None));
+                sets.push((r.name.clone(), s("RS"), &r.result, None, None));
             }
             if let Some(mv) = &an.moving {
                 for c in &mv.cases {
-                    sets.push((c.name.clone(), s("MV max"), &c.max, None));
-                    sets.push((c.name.clone(), s("MV min"), &c.min, None));
+                    sets.push((
+                        c.name.clone(),
+                        s("MV max"),
+                        &c.max,
+                        None,
+                        c.availability.as_ref(),
+                    ));
+                    sets.push((
+                        c.name.clone(),
+                        s("MV min"),
+                        &c.min,
+                        None,
+                        c.availability.as_ref(),
+                    ));
                 }
             }
             // P8: final-stage CS cases and the displayed stage step.
             if let Some(st) = &an.stages {
                 for (n, r) in &st.cs_cases {
-                    sets.push((n.clone(), s("CS"), r, None));
+                    sets.push((n.clone(), s("CS"), r, None, None));
                 }
             }
             if let Some((id, r)) = &an.stage_display {
@@ -1124,16 +1140,20 @@ pub(crate) fn result_rows(
                     .as_ref()
                     .and_then(|st| st.step_label(*id as usize))
                     .unwrap_or_default();
-                sets.push((label, s("CS step"), r, None));
+                sets.push((label, s("CS step"), r, None, None));
             }
             for n in ["DX", "DY", "DZ", "RX", "RY", "RZ"] {
                 h.push(format!("Gov {n}"));
             }
             let mut rows = Vec::new();
             for (ni, node) in model.nodes().iter().enumerate() {
-                for (name, ty, r, set_gov) in &sets {
+                for (name, ty, r, set_gov, avail) in &sets {
                     let mut row = vec![node.id.0.to_string(), name.clone(), ty.clone()];
                     for a in 0..6 {
+                        if avail.is_some_and(|m| !m.displacement_available(ni, a)) {
+                            row.push(s("—"));
+                            continue;
+                        }
                         let v = r.displacements.get(6 * ni + a).copied().unwrap_or(0.0);
                         let q = if a < 3 {
                             Quantity::Length
@@ -1162,7 +1182,9 @@ pub(crate) fn result_rows(
             }
             (h, rows)
         }
-        T::InfluenceLine | T::MovingTracer => super::p7::result_rows(app, kind),
+        T::InfluenceLine | T::InfluenceSurface | T::SurfaceEnvelope | T::MovingTracer => {
+            super::p7::result_rows(app, kind)
+        }
         T::TendonLoss | T::CsHistory => super::p8::result_rows(app, kind),
         T::CableForce | T::UlfResult => super::p10::result_rows(app, kind),
         T::BackwardCable | T::BackwardCamber | T::BackwardResidual | T::CableTuning => {

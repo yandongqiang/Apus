@@ -302,6 +302,10 @@ pub struct ComboResult {
     /// Minimum side of a combination with RS / moving-load (interval)
     /// terms (P7); `None` for ordinary combinations.
     pub min: Option<FrameAnalysisResult3D>,
+    /// MVa availability mask when a surface-lane moving term (or a
+    /// sub-combination carrying one) restricts the envelope to
+    /// selected channels; masked components are unavailable, not 0.
+    pub availability: Option<crate::moving::Availability>,
 }
 
 impl AnalysisResult {
@@ -415,7 +419,11 @@ impl AnalysisResult {
         sub: &[(u32, f64)],
         dyn_terms: &[crate::moving::DynTerm],
         kind: crate::loads::ComboKind,
-    ) -> Option<(FrameAnalysisResult3D, FrameAnalysisResult3D)> {
+    ) -> Option<(
+        FrameAnalysisResult3D,
+        FrameAnalysisResult3D,
+        Option<crate::moving::Availability>,
+    )> {
         use crate::moving::{DynSource, Interval};
         let mut items: Vec<Interval> = Vec::new();
         for t in terms {
@@ -427,7 +435,7 @@ impl AnalysisResult {
         for &(id, f) in sub {
             let c = combos.iter().find(|c| c.combination.0 == id)?;
             items.push(match &c.min {
-                Some(mn) => Interval::range(mn, &c.result, f),
+                Some(mn) => Interval::range_avail(mn, &c.result, f, c.availability.clone()),
                 None => Interval::value(&c.result, f),
             });
         }
@@ -439,7 +447,7 @@ impl AnalysisResult {
                 ),
                 DynSource::Moving => {
                     let c = moving?.case(t.id)?;
-                    Interval::range(&c.min, &c.max, t.factor)
+                    Interval::range_avail(&c.min, &c.max, t.factor, c.availability.clone())
                 }
                 DynSource::Cs => Interval::value(&stages?.cs_cases.get(t.id as usize)?.1, t.factor),
             });
@@ -450,7 +458,7 @@ impl AnalysisResult {
         iv.lo.shell_results.clear();
         iv.hi.solid_results.clear();
         iv.lo.solid_results.clear();
-        Some((iv.hi, iv.lo))
+        Some((iv.hi, iv.lo, iv.availability))
     }
 
     /// `(case id, name)` pairs for the result selector, in case order.
@@ -1868,8 +1876,8 @@ pub fn compute_analysis(
                 combo.name
             )
         };
-        let (result, min) = if interval {
-            let (hi, lo) = AnalysisResult::combine_interval(
+        let (result, min, availability) = if interval {
+            let (hi, lo, avail) = AnalysisResult::combine_interval(
                 &cases,
                 &combinations,
                 &dynamics,
@@ -1881,17 +1889,18 @@ pub fn compute_analysis(
                 kind,
             )
             .ok_or_else(err)?;
-            (hi, Some(lo))
+            (hi, Some(lo), avail)
         } else {
             let r = AnalysisResult::combine_kind(&cases, &combinations, &combo.terms, sub, kind)
                 .ok_or_else(err)?;
-            (r, None)
+            (r, None, None)
         };
         combinations.push(ComboResult {
             combination: combo.id,
             name: combo.name.clone(),
             result,
             min,
+            availability,
         });
     }
 

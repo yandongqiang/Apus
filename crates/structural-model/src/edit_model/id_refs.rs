@@ -43,7 +43,7 @@
 //! `base`/`unknowns`, design `combos_*`, …), material ids
 //! (`td_links`, grade overrides, PSC `materials`), section ids
 //! (`optimize.candidate_ids`, PSC `design_sections.1`, `rebar.section`),
-//! plate ids (`plate_temps`, `surface_springs.plates`,
+//! plate ids (`plate_temps`, `surface_springs.plates`, MVa surface-lane plates / plate channels,
 //! `plane_loads.plates`, building plate/wall params — cleaned up by
 //! `remove_plates` when a plate dies), solid ids (face pressures),
 //! result-function ids (`dynamic.concurrent_groups`), lane/vehicle/
@@ -221,6 +221,11 @@ pub const NODE_ID_REF_CLASSES: &[IdRefClass] = &[
         NotApplicable,
     ),
     node_class(
+        "loads.moving.surface_channels.node",
+        Repoint,
+        WarnedNotCarried,
+    ),
+    node_class(
         "loads.analysis_round.th.out_node",
         SentinelRepoint,
         NotApplicable,
@@ -291,6 +296,11 @@ pub const MEMBER_ID_REF_CLASSES: &[IdRefClass] = &[
         "loads.moving.concurrent_groups(kind=1).governing_id/entity_ids",
         RepointDedupList,
         NotApplicable,
+    ),
+    member_class(
+        "loads.moving.surface_channels.member",
+        Repoint,
+        WarnedNotCarried,
     ),
     member_class("loads.storey.member_storey", SurvivorWins, WarnedNotCarried),
     member_class(
@@ -459,6 +469,14 @@ impl EditModel {
         for (n, _) in &mut l.precamber.applied {
             f("loads.precamber.applied", n);
         }
+        for ch in &mut l.moving.surface_channels {
+            if matches!(
+                ch.kind,
+                crate::moving::ChannelKind::Displacement | crate::moving::ChannelKind::Reaction
+            ) {
+                f("loads.moving.surface_channels.node", &mut ch.id);
+            }
+        }
         for g in &mut l.moving.concurrent_groups {
             if g.kind == 0 {
                 f(
@@ -568,6 +586,11 @@ impl EditModel {
         for lane in &mut l.moving.lanes {
             for m in &mut lane.members {
                 f("loads.moving.lanes.members", m);
+            }
+        }
+        for ch in &mut l.moving.surface_channels {
+            if ch.kind == crate::moving::ChannelKind::MemberForce {
+                f("loads.moving.surface_channels.member", &mut ch.id);
             }
         }
         for g in &mut l.moving.concurrent_groups {
@@ -1124,6 +1147,15 @@ impl EditModel {
         }
         for lane in &mut l.moving.lanes {
             dedup_list(&mut lane.members);
+        }
+        // MVa: merging members can make two member-force channels
+        // identical; keep one (channels are a set, duplicates are
+        // rejected by validation).
+        {
+            let mut seen = std::collections::HashSet::new();
+            l.moving
+                .surface_channels
+                .retain(|ch| seen.insert((ch.kind, ch.id, ch.component)));
         }
         for g in &mut l.moving.concurrent_groups {
             if g.kind == 1 {

@@ -131,8 +131,8 @@ pub struct LoadInventoryRow {
 }
 
 /// Counts of every load record class in the model (Misc. Load
-/// Tables).  The Initial Forces Geometric Stiffness sub-table is
-/// the IF cluster and is not included (labelled in the dialog).
+/// Tables).  IFa: initial-force records are counted here and the
+/// geometric sub-table is a real Table window table.
 pub fn load_inventory(model: &EditModel) -> Vec<LoadInventoryRow> {
     let l = model.loads();
     let row = |class, count| LoadInventoryRow { class, count };
@@ -169,13 +169,18 @@ pub fn load_inventory(model: &EditModel) -> Vec<LoadInventoryRow> {
         row("Load groups", l.stage.load_groups.len()),
         row("Construction stages", l.stage.stages.len()),
         row("Tendon profiles", l.stage.tendons.profiles.len()),
+        row(
+            "Initial forces (geometric)",
+            l.initial_forces.geometric.len(),
+        ),
+        row("Initial forces (element)", l.initial_forces.element.len()),
     ]
 }
 
 /// CSV of [`load_inventory`].
 pub fn load_inventory_csv(model: &EditModel) -> String {
     let mut out = String::from(
-        "# Misc. load tables (W1): record counts per load class; initial-force tables are the IF cluster (not included, partial)\nclass,count\n",
+        "# Misc. load tables: record counts per load class; IFa geometric initial-force sub-table is in the Table window (partial: read-only there)\nclass,count\n",
     );
     for r in load_inventory(model) {
         out.push_str(&format!("{},{}\n", r.class, r.count));

@@ -568,6 +568,15 @@ struct BuiltNonlinear {
 
 fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonlinear, String> {
     let mut warnings: Vec<String> = Vec::new();
+    // IFa: material/geometric nonlinear path does not follow the
+    // geometric initial force — warn, never silently ignore.
+    if let Some(w) = model
+        .loads()
+        .initial_forces
+        .not_followed_warning("material nonlinear analysis", "材料非线性分析")
+    {
+        warnings.push(w);
+    }
     let first_case = model
         .load_cases()
         .first()

@@ -2718,6 +2718,13 @@ impl EditModel {
             Some(o) => o,
             None => return Ok(None),
         };
+        if let Some(w) = self
+            .loads()
+            .initial_forces
+            .not_followed_warning("moving load", "移动荷载")
+        {
+            out.warnings.push(w);
+        }
         self.apply_lane_supports(&mut out);
         out.reduction_rows = self.reduction_rows(&out);
         out.reaction_rows = self.reaction_rows(&out);

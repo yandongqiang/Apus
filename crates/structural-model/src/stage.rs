@@ -1181,6 +1181,13 @@ impl EditModel {
                 // X2: external ducts are computed as internal tendons;
                 // warn for every referenced property so the stage
                 // report cannot silently carry external-tendon losses.
+                if let Some(warn) = self
+                    .loads()
+                    .initial_forces
+                    .not_followed_warning("construction stages", "施工阶段")
+                {
+                    w.push(warn);
+                }
                 let td = &self.construction().tendons;
                 for p in &td.properties {
                     if td.profiles.iter().any(|t| t.property == p.name)

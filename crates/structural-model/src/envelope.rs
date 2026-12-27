@@ -758,6 +758,7 @@ mod tests {
                 span: 0.0,
                 lane_factors: true,
                 surface_lanes: Vec::new(),
+                vehicle_class: None,
             });
         })
         .unwrap();
@@ -819,6 +820,10 @@ mod tests {
             warnings: Vec::new(),
             surface_load: None,
             channel_components: Vec::new(),
+            class_name: None,
+            governing_vehicle: None,
+            class_variants: Vec::new(),
+            class_mode: None,
         });
         an.moving = Some(mv);
 

@@ -391,7 +391,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 414] = [
+    pub const ALL: [Command; 420] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -561,6 +561,12 @@ impl Command {
         Command::Moving(super::nx::p7::MovingTool::InfluenceLines),
         Command::Moving(super::nx::p7::MovingTool::InfluenceSurfaces),
         Command::Moving(super::nx::p7::MovingTool::Tracer),
+        Command::Moving(super::nx::p7::MovingTool::VehicleClasses),
+        Command::Moving(super::nx::p7::MovingTool::LaneSupports),
+        Command::Moving(super::nx::p7::MovingTool::OptimizationLine),
+        Command::Moving(super::nx::p7::MovingTool::OptimizationSurface),
+        Command::Moving(super::nx::p7::MovingTool::ReactionByPosition),
+        Command::Moving(super::nx::p7::MovingTool::ReductionMoment),
         Command::Stage(super::nx::p8::StageTool::StructureGroup),
         Command::Stage(super::nx::p8::StageTool::BoundaryGroup),
         Command::Stage(super::nx::p8::StageTool::LoadGroup),
@@ -1985,19 +1991,19 @@ mod tests {
     }
 
     /// GUI round G1: empty query opens with favourites then recent, every
-    /// command exactly once (414 reachable); unknown ids are skipped.
+    /// command exactly once (420 reachable); unknown ids are skipped.
     #[test]
     fn search_ranked_puts_favorites_then_recent_first() {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 414);
+        assert_eq!(out.len(), 420);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 414, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 420, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);

@@ -56,6 +56,7 @@ pub mod model_check;
 pub mod model_compare;
 pub mod modeling;
 pub mod moving;
+pub mod moving_mvb;
 pub mod moving_surface;
 pub mod nonlinear;
 pub mod one_way;

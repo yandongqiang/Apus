@@ -2328,3 +2328,65 @@
 {"en": "Lane", "zh": "车道"}
 {"en": "selected channel only; unselected components unavailable (not zero)", "zh": "仅选定通道；未选分量不可用（不是零）"}
 {"en": "critical placement re-solve (partial)", "zh": "临界布置真求解复算（partial）"}
+{"en": "Lane Supports", "zh": "车道支承"}
+{"en": "Vehicle Classes Table", "zh": "车辆类表格"}
+{"en": "Lane Supports Table", "zh": "车道支承表格"}
+{"en": "Reaction by Position Table (Local)", "zh": "按位置反力表格（局部）"}
+{"en": "Reaction by Position Table (Global)", "zh": "按位置反力表格（全局）"}
+{"en": "Reduction Moment at the Inner Pier Table", "zh": "中间墩折减弯矩表格"}
+{"en": "Add vehicle class", "zh": "添加车辆类"}
+{"en": "Delete vehicle class", "zh": "删除车辆类"}
+{"en": "Combination", "zh": "组合方式"}
+{"en": "Envelope (governing vehicle)", "zh": "包络（控制车辆）"}
+{"en": "Weighted sum (proportions)", "zh": "加权和（比例）"}
+{"en": "Vehicles (factor editable, Reset = 1)", "zh": "车辆（系数可编辑，Reset = 1）"}
+{"en": "factor", "zh": "系数"}
+{"en": "A vehicle class needs at least one vehicle.", "zh": "车辆类至少需要一辆车。"}
+{"en": "Add lane support", "zh": "添加车道支承"}
+{"en": "Delete lane support", "zh": "删除车道支承"}
+{"en": "Support node", "zh": "支承节点"}
+{"en": "must lie on the lane", "zh": "须位于车道上"}
+{"en": "Scope", "zh": "作用域"}
+{"en": "All forces / moments", "zh": "全部内力/弯矩"}
+{"en": "Negative moments at interior piers", "zh": "中间墩负弯矩"}
+{"en": "Reactions at interior piers", "zh": "中间墩反力"}
+{"en": "Support width b (m)", "zh": "支承宽度 b（m）"}
+{"en": "Reference span L (m, 0 = auto)", "zh": "参考跨径 L（m，0 = 自动）"}
+{"en": "Coefficient k (partial)", "zh": "系数 k（partial）"}
+{"en": "Minimum factor", "zh": "最小系数"}
+{"en": "Apply to envelopes", "zh": "应用于包络"}
+{"en": "off = Reduction Moment report only", "zh": "关 = 仅折减弯矩报告"}
+{"en": "Add reaction position", "zh": "添加按位置反力"}
+{"en": "Delete reaction position", "zh": "删除按位置反力"}
+{"en": "Lane (unit load travels)", "zh": "车道（单位荷载行走）"}
+{"en": "Reaction node", "zh": "反力节点"}
+{"en": "Local frame", "zh": "局部坐标系"}
+{"en": "Follow the lane heading", "zh": "跟随车道走向"}
+{"en": "angle (deg from +X)", "zh": "角度（自 +X 起，度）"}
+{"en": "Selected channel", "zh": "选定通道"}
+{"en": "Scan loaded-lane counts", "zh": "扫描加载车道数"}
+{"en": "Loaded lanes", "zh": "加载车道数"}
+{"en": "Critical value", "zh": "临界值"}
+{"en": "Lane factor", "zh": "车道系数"}
+{"en": "Governing", "zh": "控制"}
+{"en": "Arrangement", "zh": "布置"}
+{"en": "Pier / case", "zh": "墩 / 工况"}
+{"en": "Factor", "zh": "系数"}
+{"en": "Moment min before → after", "zh": "弯矩最小 折减前 → 后"}
+{"en": "Moment max before → after", "zh": "弯矩最大 折减前 → 后"}
+{"en": "Reaction Fz before → after", "zh": "反力 Fz 折减前 → 后"}
+{"en": "unavailable (not zero)", "zh": "不可用（非零）"}
+{"en": "Vehicle class", "zh": "车辆类"}
+{"en": "(single vehicle)", "zh": "（单车）"}
+{"en": "vehicle_class name must be 1-128 chars", "zh": "vehicle_class 名称须为 1-128 字符"}
+{"en": "vehicle_class mode must be envelope or weighted_sum", "zh": "vehicle_class mode 须为 envelope 或 weighted_sum"}
+{"en": "vehicle_class needs a non-empty entries list", "zh": "vehicle_class 需要非空 entries 列表"}
+{"en": "lane_support name must be 1-128 chars", "zh": "lane_support 名称须为 1-128 字符"}
+{"en": "lane_support needs lane (name) and node", "zh": "lane_support 需要 lane（名称）与 node"}
+{"en": "lane_support coefficients out of range (partial)", "zh": "lane_support 系数越界（partial）"}
+{"en": "reaction_position name must be 1-128 chars", "zh": "reaction_position 名称须为 1-128 字符"}
+{"en": "reaction_position needs lane (name) and node", "zh": "reaction_position 需要 lane（名称）与 node"}
+{"en": "reaction_position angle_deg must be finite", "zh": "reaction_position angle_deg 须为有限值"}
+{"en": "query_moving_optimization needs a case name", "zh": "query_moving_optimization 需要工况名"}
+{"en": "query_moving_optimization component out of range", "zh": "query_moving_optimization component 越界"}
+{"en": "Query: moving load optimization scan (entry-level, partial)", "zh": "查询：移动荷载优化扫描（入口级，partial）"}

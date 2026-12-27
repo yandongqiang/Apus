@@ -502,6 +502,7 @@ const CLAUSE_BRG: &str = "bearing/joint selection analogue (partial)";
 /// Run the bridge design deepening checks.
 pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<BridgeResults, String> {
     let data = &model.loads().bridge_design;
+    an.validate_design_combos(model.loads(), "bridge")?;
     data.validate()?;
     if data.fatigue.is_empty()
         && data.stiffeners.is_empty()

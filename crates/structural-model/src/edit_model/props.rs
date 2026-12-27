@@ -231,11 +231,21 @@ impl EditModel {
         self.material(id)
             .ok_or_else(|| op(format!("material {} not found", id.0)))?;
         let used = self.members_with_material(id);
-        if !used.is_empty() {
+        // X4a: plates reference materials too — deleting one a
+        // plate uses would leave a dangling plate material link
+        // (export then silently substitutes MAT-AUTO-PLATE).
+        let used_plates = self
+            .plates
+            .plates
+            .iter()
+            .filter(|p| p.material == Some(id.0))
+            .count();
+        if !used.is_empty() || used_plates > 0 {
             return Err(op(format!(
-                "material {} is used by {} element(s); assign another material first",
+                "material {} is used by {} element(s) and {} plate(s); assign another material first",
                 id.0,
-                used.len()
+                used.len(),
+                used_plates
             )));
         }
         self.materials.retain(|m| m.id != id);
@@ -621,6 +631,31 @@ mod tests {
         assert!(m.member(ids[1]).unwrap().section.iy() > v.iy);
         assert!(m.delete_section(sec).is_err());
         assert!(m.delete_material(mat).is_err());
+        // X4a: a material used only by a plate is refused too.
+        let plate_mat = m
+            .add_material(MaterialProp::user(
+                MaterialId(0),
+                "PLATE-MAT",
+                3.0e10,
+                0.2,
+                2500.0,
+            ))
+            .unwrap();
+        let pn: Vec<_> = [(0.0, 1.0), (5.0, 1.0), (5.0, 2.0), (0.0, 2.0)]
+            .iter()
+            .map(|(x, y)| m.add_node(*x, *y, 0.0).unwrap())
+            .collect();
+        let plate = m.add_plate(&pn).unwrap();
+        m.edit_plates(|d| {
+            d.plates
+                .iter_mut()
+                .find(|p| p.id == plate)
+                .unwrap()
+                .material = Some(plate_mat.0);
+        })
+        .unwrap();
+        let err = m.delete_material(plate_mat).unwrap_err().message();
+        assert!(err.contains("1 plate(s)"), "{err}");
         let mut mat2 = m.material(mat).unwrap().clone();
         mat2.e = 3.0e10;
         m.update_material(mat2).unwrap();

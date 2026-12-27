@@ -208,6 +208,16 @@ fn modal_participation_arbitrary_coefficient() {
         1e-3,
         "total = r_free^T M_r r_free = 5m",
     );
+    // X4a excitation caliber: Gamma_exc = phi^T C^T M r_full
+    // = 3000/sqrt(5000) = sqrt(1800) — the ground-motion load
+    // factor RS / modal TH / harmonic must use (table Gamma
+    // above stays sqrt(5000) for effective mass).
+    close(
+        r.excitation_participation[0][0].abs(),
+        (1800.0f64).sqrt(),
+        1e-6,
+        "Gamma_exc = sqrt(1800)",
+    );
     // Mode shape slave = 2 x master.
     let s = &r.shapes[0];
     close(s[6], 2.0 * s[0], 1e-9, "shape slave = 2 master");

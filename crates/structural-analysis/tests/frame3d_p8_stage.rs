@@ -271,6 +271,61 @@ fn shrinkage_shortens_free_beam_without_forces() {
     assert!(fin.f.iter().flatten().all(|v| v.abs() < 1e-6));
 }
 
+/// X4a: with creep switched off, the step modulus must not keep the
+/// φ term — a shrinkage-only run on a restrained beam (where the
+/// step modulus sets the restraint force) matches a φ ≡ 0 law
+/// exactly, and differs from the creep-on run.
+#[test]
+fn creep_off_shrinkage_only_matches_zero_phi_law() {
+    let run = |phi_inf: f64, creep: bool| {
+        let (base, nodes, mems, mut bnd) = ss_beam(4);
+        // Restrain axial shortening at both ends.
+        bnd.push(fix(nodes[4], true, false, false));
+        let law = Dischinger {
+            phi_inf,
+            days: 100.0,
+            sh_inf: 3e-4,
+        };
+        let sm = StagedModel {
+            laws: vec![Arc::new(law)],
+            member_law: vec![Some(0); mems.len()],
+            control: StageControl {
+                creep,
+                shrinkage: true,
+                auto_steps: 10,
+            },
+            packets: vec![],
+            stages: vec![ConstructionStage {
+                name: "CS1".into(),
+                duration: 500.0,
+                activate_members: mems.iter().map(|&m| (m, 7.0)).collect(),
+                activate_boundaries: (0..bnd.len()).collect(),
+                ..Default::default()
+            }],
+            boundaries: bnd,
+            base,
+            ..Default::default()
+        };
+        let r = sm.analyze().unwrap();
+        let fin = &r.steps.last().unwrap().total;
+        (fin.u.clone(), fin.f.clone())
+    };
+    let (u_off, f_off) = run(2.0, false);
+    let (u_zero, f_zero) = run(0.0, false);
+    assert_eq!(u_off, u_zero, "creep off must match the φ ≡ 0 law");
+    assert_eq!(f_off, f_zero, "creep off must match the φ ≡ 0 law");
+    // The restraint force is real (test is modulus-sensitive) and
+    // creep-on relaxes it, so the three runs are distinguishable.
+    let n_off = f_off[0][0].abs();
+    assert!(n_off > 1.0, "restrained shrinkage force {n_off}");
+    let (_, f_on) = run(2.0, true);
+    assert!(
+        f_on[0][0].abs() < 0.9 * n_off,
+        "creep should relax: {} vs {n_off}",
+        f_on[0][0]
+    );
+}
+
 #[test]
 fn temporary_support_release_gives_simple_span_moment() {
     let (base, nodes, mems, mut bnd) = ss_beam(8);

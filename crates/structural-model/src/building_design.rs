@@ -1215,6 +1215,7 @@ fn resolve_src(
 /// Run the building-design checks (SRC + plate/wall RC + punching).
 pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<BuildingResults, String> {
     let data = &model.loads().building;
+    an.validate_design_combos(model.loads(), "building")?;
     data.validate()?;
     let uls = combo_sides(an, &data.combos_uls, true);
     if uls.is_empty() {

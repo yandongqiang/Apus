@@ -1031,7 +1031,7 @@ mod tests {
 
     /// GUI round G1: the workflow display order is a permutation of all
     /// tabs (none removed), grouped 建模→荷载→分析→设计→结果→工具， and every
-    /// one of the 312 palette commands stays reachable (palette lists the
+    /// one of the 429 palette commands stays reachable (palette lists the
     /// whole registry; Ribbon location resolves for the wired majority).
     #[test]
     fn workflow_display_order_keeps_every_tab_and_command() {
@@ -1458,6 +1458,35 @@ mod tests {
         // commands 429 (+4 IFb), tables 119 (+1 equilibrium
         // nodal-force table).
         assert_eq!((d, p, t), (160, 358, 57), "registry status counts");
+    }
+
+    #[test]
+    fn readme_and_partial_list_counts_match_registry() {
+        // X4a anti-drift: README (zh + en) and docs/partial-清单.md
+        // must carry the current registry triple, command count
+        // and table count — derived here, never hard-coded twice.
+        let (d, p, t) = status_counts();
+        let commands = Command::ALL.len();
+        let tables = TableKind::ALL.len();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+        let partial = std::fs::read_to_string(root.join("docs/partial-清单.md")).unwrap();
+        for needle in [
+            format!("{d} 已实现"),
+            format!("{p} 部分实现"),
+            format!("{t} 占位"),
+            format!("命令 {commands} 条"),
+            format!("表格 {tables} 种"),
+            format!("{p} partial and {t} placeholders ({commands} commands, {tables} tables)"),
+        ] {
+            assert!(readme.contains(&needle), "README missing {needle}");
+        }
+        for needle in [
+            format!("{d} 已实现、{p} 部分实现（partial）、{t} 占位"),
+            format!("命令 {commands} 条、表格 {tables} 种"),
+        ] {
+            assert!(partial.contains(&needle), "partial list missing {needle}");
+        }
     }
 
     #[test]

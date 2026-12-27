@@ -1186,6 +1186,56 @@ mod tests {
         assert!((rz - 9810.0).abs() < 1e-6, "rz {rz}");
     }
 
+    /// X4a: an empty body-force node list is the global scope.
+    /// Deleting an unrelated node or merging nodes must keep the
+    /// global record; deleting the last scoped node drops that
+    /// record instead of widening it to global.
+    #[test]
+    fn body_force_global_scope_survives_node_delete_and_merge() {
+        let global = NodalBodyForce {
+            case: 0,
+            nodes: Vec::new(),
+            accel: [0.0, 0.0, -9.81],
+        };
+        // Delete an unrelated node: global record stays.
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(4.0, 0.0, 0.0).unwrap();
+        m.edit_loads(|d| d.body_forces.push(global.clone()))
+            .unwrap();
+        m.delete_node(b).unwrap();
+        assert_eq!(m.loads().body_forces, vec![global.clone()]);
+        // Scoped record [a]: deleting a drops it (no widening).
+        m.edit_loads(|d| {
+            d.body_forces.push(NodalBodyForce {
+                case: 0,
+                nodes: vec![a.0],
+                accel: [1.0, 0.0, 0.0],
+            })
+        })
+        .unwrap();
+        m.delete_node(a).unwrap();
+        assert_eq!(m.loads().body_forces, vec![global.clone()]);
+        // Merge coincident nodes: global record stays, scoped
+        // record re-points and de-duplicates.
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(1e-9, 0.0, 0.0).unwrap();
+        m.edit_loads(|d| {
+            d.body_forces.push(global.clone());
+            d.body_forces.push(NodalBodyForce {
+                case: 0,
+                nodes: vec![a.0, b.0],
+                accel: [1.0, 0.0, 0.0],
+            });
+        })
+        .unwrap();
+        assert_eq!(m.merge_nodes(None, 1e-6).unwrap(), vec![b]);
+        assert_eq!(m.loads().body_forces.len(), 2);
+        assert_eq!(m.loads().body_forces[0], global);
+        assert_eq!(m.loads().body_forces[1].nodes, vec![a.0]);
+    }
+
     #[test]
     fn l2_beam_moment_load_through_model() {
         // Cantilever L=4, point moment Mz=40 kN·m at the tip (local

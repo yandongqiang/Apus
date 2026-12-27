@@ -90,8 +90,9 @@ pub enum MergePolicy {
     /// references.
     CollapseDrop,
     /// `0` is a sentinel ("highest node" / auto), not node 0: only a
-    /// non-zero id is re-pointed.  Renumbering a node *to* 0 therefore
-    /// cannot be represented in these settings (partial, documented).
+    /// non-zero id is re-pointed.  Node renumbering/compacting clamp
+    /// the start to ≥ 1 so no node ever takes id 0 (X4a); turning
+    /// these settings into `Option` is the root fix, still partial.
     SentinelRepoint,
 }
 
@@ -951,7 +952,9 @@ impl EditModel {
                 for bf in &mut l.body_forces {
                     dedup_list(&mut bf.nodes);
                 }
-                l.body_forces.retain(|bf| !bf.nodes.is_empty());
+                // X4a: no empty-list cleanup here — dedup cannot
+                // empty a scoped list, and an originally empty list
+                // is the global scope, which a merge must keep.
                 for g in &mut l.stage.boundary_groups {
                     dedup_list(&mut g.ids);
                 }

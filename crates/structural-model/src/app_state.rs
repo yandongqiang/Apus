@@ -378,6 +378,48 @@ impl AnalysisResult {
             .map(|c| &c.result)
     }
 
+    /// X4a design-entry gate: every combination id selected for
+    /// `design` (registry:
+    /// [`crate::loads::LoadsData::design_combo_selections`],
+    /// primary and secondary roles alike) must be present in the
+    /// analysis results.  A selected id with no result — the
+    /// combination was deleted after selection, or never solved —
+    /// is an error naming the role and id, never a silent skip:
+    /// filtering it out would design for fewer combinations than
+    /// selected, and pruning it from the selection could flip an
+    /// "empty = all combinations" role to every combination.
+    /// Empty selections keep their per-role meaning (all / none)
+    /// and always pass.
+    pub fn validate_design_combos(
+        &self,
+        loads: &crate::loads::LoadsData,
+        design: &str,
+    ) -> Result<(), String> {
+        let mut missing: Vec<String> = Vec::new();
+        for (d, role, ids) in loads.design_combo_selections() {
+            if d != design {
+                continue;
+            }
+            for id in ids {
+                if !self.combinations.iter().any(|c| c.combination.0 == *id) {
+                    let entry = format!("{role} #{id}");
+                    if !missing.contains(&entry) {
+                        missing.push(entry);
+                    }
+                }
+            }
+        }
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(trf!(
+                "{design} design: selected combination(s) not in the analysis results: {} — the combination was deleted or not solved; restore it, re-run the analysis, or clear the selection",
+                "{design} 设计：所选组合不在分析结果中：{} — 该组合已被删除或未求解；请恢复该组合、重新分析，或清除该选择",
+                missing.join(", ")
+            ))
+        }
+    }
+
     /// Result of any selectable kind (case, combination, mode, buckling
     /// mode, RS case).
     pub fn result_of(&self, kind: ActiveResult, id: LoadCaseId) -> Option<&FrameAnalysisResult3D> {
@@ -1624,6 +1666,24 @@ pub fn compute_analysis(
     // forces fail the run up front, never silently absorbed.
     edit.validate_initial_forces(true)?;
     let p_delta = edit.run_p_delta()?;
+    // X4a: an unconverged P-Delta iteration must not silently
+    // supply the axial forces for every static case — refuse
+    // by name (iterations / last relative change) instead of
+    // solving with the last iterate.  (run_dynamics also warns
+    // unconditionally for direct callers.)
+    if let Some(pd) = &p_delta
+        && !pd.converged
+    {
+        return Err(trf!(
+            "P-Delta analysis did not converge within {} iteration(s) (last relative displacement change {}) — refusing to solve with the unconverged axial forces; increase the iteration limit or loosen the tolerance",
+            "P-Delta 分析未在 {} 轮迭代内收敛（最后一轮位移相对变化 {}）——拒绝用未收敛轴力求解；请增加迭代上限或放宽容差",
+            pd.iterations,
+            pd.history
+                .last()
+                .map(|h| format!("{h:.3e}"))
+                .unwrap_or_else(|| "-".into())
+        ));
+    }
     let axial = p_delta.as_ref().map(|p| p.axial.clone());
     // IFb equilibrium baseline (initial forces alone, same
     // operator): cases include it once via the frame model,
@@ -2441,6 +2501,94 @@ mod tests {
         assert!(!p.has_results());
         assert!(!p.results_are_stale());
         assert_eq!(p.analysis_status(), AnalysisStatus::NeverSolved);
+    }
+
+    /// X4a: a design selection naming a combination with no
+    /// analysis result (deleted after selection) refuses at every
+    /// design `run()` entry, naming design, role and id —
+    /// secondary roles (SLS / quasi / deflection / …) included.
+    /// The selection itself is kept, never pruned (empty = all).
+    #[test]
+    fn dangling_design_combo_selection_refuses_every_design() {
+        use crate::loads::LoadsData;
+        let an = AnalysisResult::new(Vec::new(), Vec::new(), 0, SolverBackend::Auto);
+        // (design key, role label, setter for a dangling selection)
+        let cases: Vec<(&str, &str, fn(&mut LoadsData))> = vec![
+            ("steel", "SLS #99", |l| l.steel.combos_sls = vec![99]),
+            ("concrete", "quasi-permanent #99", |l| {
+                l.concrete.combos_quasi = vec![99]
+            }),
+            ("timber", "SLS #99", |l| l.timber.combos_sls = vec![99]),
+            ("connections", "ULS #99", |l| {
+                l.connections.combos_uls = vec![99]
+            }),
+            ("seismic", "seismic #99", |l| l.seismic.combos = vec![99]),
+            ("building", "quasi-permanent #99", |l| {
+                l.building.combos_quasi = vec![99]
+            }),
+            ("steel_intl", "SLS #99", |l| {
+                l.steel_intl.combos_sls = vec![99]
+            }),
+            ("steel_intl", "ULS (EC3) #99", |l| {
+                l.steel_intl.combos_uls_ec3 = vec![99]
+            }),
+            ("psc", "deflection #99", |l| l.psc.deflection = vec![99]),
+            ("composite", "live #99", |l| {
+                l.composite.combos_live = vec![99]
+            }),
+            ("bridge", "fatigue #99", |l| {
+                l.bridge_design.combos_fatigue = vec![99]
+            }),
+        ];
+        for (design, role, set) in cases {
+            let mut m = EditModel::new();
+            m.edit_loads(set).unwrap();
+            assert_eq!(
+                m.loads().design_combo_ref_count(99),
+                1,
+                "{design}: selection kept as invalid marker"
+            );
+            let err = match design {
+                "steel" => crate::steel_design::run(&m, &an).unwrap_err(),
+                "concrete" => crate::concrete_design::run(&m, &an).unwrap_err(),
+                "timber" => crate::timber_design::run(&m, &an).unwrap_err(),
+                "connections" => crate::connection_design::run(&m, &an).unwrap_err(),
+                "seismic" => crate::seismic_design::run(&m, &an).unwrap_err(),
+                "building" => crate::building_design::run(&m, &an).unwrap_err(),
+                "steel_intl" => crate::steel_intl_design::run(&m, &an).unwrap_err(),
+                "psc" => crate::psc_design::run(&m, &an).unwrap_err(),
+                "composite" => crate::composite_design::run(&m, &an).unwrap_err(),
+                "bridge" => crate::bridge_design::run(&m, &an).unwrap_err(),
+                _ => unreachable!(),
+            };
+            assert!(
+                err.contains(design) && err.contains(role),
+                "{design} error should name design/role/id: {err}"
+            );
+        }
+        // Empty selections and selections present in the results
+        // pass the gate (per-role empty semantics unchanged).
+        let mut loads = LoadsData::default();
+        an.validate_design_combos(&loads, "steel").unwrap();
+        loads.steel.combos_uls = vec![7];
+        loads.steel.combos_sls = vec![7];
+        let an = AnalysisResult::new(
+            Vec::new(),
+            vec![ComboResult {
+                combination: LoadCaseId(7),
+                name: "ULS1".into(),
+                result: Default::default(),
+                min: None,
+                availability: None,
+            }],
+            0,
+            SolverBackend::Auto,
+        );
+        an.validate_design_combos(&loads, "steel").unwrap();
+        // Another design's dangling selection does not block steel.
+        loads.timber.combos_uls = vec![99];
+        an.validate_design_combos(&loads, "steel").unwrap();
+        assert!(an.validate_design_combos(&loads, "timber").is_err());
     }
 
     #[test]

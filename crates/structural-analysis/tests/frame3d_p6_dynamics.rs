@@ -4,8 +4,9 @@
 use std::f64::consts::PI;
 use structural_analysis::{
     Dof3D, EigenOptions, FrameModel3D, FrameSection3D, FrameSolver3D, MassInput, ModalCombination,
-    buckling_analysis, combine_modal_values, cqc_coefficient, member_axial_forces, modal_analysis,
-    p_delta_iterate, response_spectrum,
+    ThExcitation, TimeHistoryOptions, buckling_analysis, combine_modal_values, cqc_coefficient,
+    member_axial_forces, modal_analysis, modal_analysis_with, p_delta_iterate, response_spectrum,
+    time_history_modal,
 };
 
 const E: f64 = 2.0e11;
@@ -693,4 +694,119 @@ fn response_spectrum_combines_solid_stresses() {
         + 3.0 * (txy * txy + tyz * tyz + tzx * tzx))
         .sqrt();
     assert!(rel(c.von_mises, vm) < 1e-12);
+}
+
+// ── X4a solver gates ────────────────────────────────────────────────
+
+#[test]
+fn x4a_supercritical_modal_is_refused_not_zero_mode() {
+    // Cantilever with a huge compressive geometric stiffness:
+    // K + K_G(N) indefinite => negative eigenvalues, refused at
+    // the entry gate by name.
+    let mut m = planar_beam(2, L);
+    m.fix_node(0).unwrap();
+    let solver = FrameSolver3D::from_model_with_axial(&m, Some(&[-1.0e9, -1.0e9])).unwrap();
+    let e = modal_analysis_with(&solver, &line_mass(&m, false), 4, EigenOptions::default())
+        .expect_err("supercritical stiffness must error");
+    let msg = e.to_string();
+    assert!(
+        msg.contains("negative eigenvalue") && msg.contains("supercritical"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn x4a_free_free_rigid_modes_pass_and_rs_refuses_them() {
+    // No supports (planar restraints only): rigid-body modes at
+    // omega = 0 are legitimate and counted; lambda is reported.
+    let m = planar_beam(2, L);
+    let r = modal_analysis(&m, &line_mass(&m, false), 6, EigenOptions::default()).unwrap();
+    assert_eq!(r.lambda.len(), r.omega.len());
+    assert!(r.rigid_mode_count >= 3, "rigid {}", r.rigid_mode_count);
+    assert!(r.omega[0] <= 1e-6 * r.omega[r.omega.len() - 1]);
+    // RS on a rigid mode: named error, never inf / silent 0,
+    // for both combination rules.
+    let solver = FrameSolver3D::from_model(&m).unwrap();
+    for rule in [ModalCombination::Srss, ModalCombination::Cqc] {
+        let e = response_spectrum(
+            &solver,
+            &r,
+            &vec![1.0; r.omega.len()],
+            [0.0, 1.0, 0.0],
+            0.05,
+            rule,
+        )
+        .expect_err("RS with rigid mode must error");
+        assert!(e.to_string().contains("mode 1"), "{e}");
+    }
+    // Non-finite Sa is refused by mode number too.
+    let mut m2 = planar_beam(2, L);
+    m2.fix_node(0).unwrap();
+    let r2 = modal_analysis(&m2, &line_mass(&m2, false), 3, EigenOptions::default()).unwrap();
+    let solver2 = FrameSolver3D::from_model(&m2).unwrap();
+    let e = response_spectrum(
+        &solver2,
+        &r2,
+        &[1.0, f64::NAN, 1.0],
+        [0.0, 1.0, 0.0],
+        0.05,
+        ModalCombination::Cqc,
+    )
+    .expect_err("non-finite Sa must error");
+    assert!(e.to_string().contains("mode 2"), "{e}");
+}
+
+#[test]
+fn x4a_cqc_zero_frequency_guard_is_finite() {
+    assert_eq!(cqc_coefficient(0.0, 10.0, 0.05, 0.05), 0.0);
+    assert_eq!(cqc_coefficient(10.0, 0.0, 0.05, 0.05), 0.0);
+    for rule in [ModalCombination::Srss, ModalCombination::Cqc] {
+        let v = combine_modal_values(&[3.0, 4.0], &[0.0, 10.0], 0.05, rule);
+        assert!(v.is_finite() && v >= 4.0, "{rule:?} {v}");
+    }
+}
+
+#[test]
+fn x4a_lumped_unconstrained_excitation_gamma_bit_identical() {
+    // Concentrated (lumped) mass, no constraints: excitation
+    // Gamma copies the table Gamma verbatim, so RS / modal TH /
+    // harmonic results are bit-identical to the pre-X4a path.
+    let mut m = planar_beam(4, L);
+    m.fix_node(0).unwrap();
+    let r = modal_analysis(&m, &line_mass(&m, false), 6, EigenOptions::default()).unwrap();
+    assert_eq!(r.excitation_participation.len(), r.participation.len());
+    for (exc, tab) in r.excitation_participation.iter().zip(&r.participation) {
+        for d in 0..6 {
+            assert_eq!(exc[d].to_bits(), tab[d].to_bits(), "dir {d}");
+        }
+    }
+    assert_eq!(r.rigid_mode_count, 0);
+}
+
+#[test]
+fn x4a_modal_time_history_truncation_warning() {
+    // One mode of a cantilever in Y: cumulative ratio below
+    // 90 % of the mobilised mass warns by direction/percentage;
+    // threshold 0 disables.
+    let mut m = planar_beam(8, L);
+    m.fix_node(0).unwrap();
+    let exc = ThExcitation::ground([0.0, 1.0, 0.0], vec![1.0; 50]);
+    let opts = TimeHistoryOptions {
+        dt: 0.01,
+        ..Default::default()
+    };
+    let r = time_history_modal(&m, &line_mass(&m, false), &exc, 1, &opts).unwrap();
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("cumulative effective mass in Y") && w.contains("mobilised")),
+        "{:?}",
+        r.warnings
+    );
+    let opts_off = TimeHistoryOptions {
+        modal_mass_ratio_warn: 0.0,
+        ..opts
+    };
+    let r = time_history_modal(&m, &line_mass(&m, false), &exc, 1, &opts_off).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
 }

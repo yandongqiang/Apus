@@ -826,14 +826,39 @@ fn subspace_iteration(
 pub struct ModalResult {
     /// Circular frequencies ω (rad/s), ascending.
     pub omega: Vec<f64>,
+    /// Eigenvalues λ = ω² (rad²/s²), raw solver values (X4a):
+    /// a negative λ is instability / supercritical and is refused
+    /// before the solve, so λ < 0 never reaches a result except
+    /// rigid-body round-off at −ε; ω = 0 only from rigid modes.
+    /// Additive for result files (empty in older files).
+    #[serde(default)]
+    pub lambda: Vec<f64>,
+    /// Number of rigid-body modes among the returned modes
+    /// (ω ≈ 0 relative to the highest returned ω; X4a).
+    #[serde(default)]
+    pub rigid_mode_count: usize,
     /// Frequencies f = ω/2π (Hz).
     pub frequency: Vec<f64>,
     /// Periods T = 1/f (s).
     pub period: Vec<f64>,
     /// Mass-normalised mode shapes (global axes, 6 per node).
     pub shapes: Vec<Vec<f64>>,
-    /// Participation factors Γ for `TX, TY, TZ, RX, RY, RZ`.
+    /// Participation factors Γ = φᵀM_r·r_free for
+    /// `TX, TY, TZ, RX, RY, RZ` — the table / effective-mass
+    /// caliber: Γ² sums to the mobilised (free-DOF) total mass.
+    /// Ground excitation uses [`Self::excitation_participation`]
+    /// instead (X4a dual caliber).
     pub participation: Vec<[f64; 6]>,
+    /// Excitation participation Γ_exc = φᵀCᵀM·r_full (X4a): the
+    /// ground-motion load factor, including constraint
+    /// coefficients and consistent-mass coupling to restrained
+    /// DOFs.  Response spectrum, modal time history and harmonic
+    /// response use this; it differs from `participation` under
+    /// constraints / consistent mass.  Additive for result files
+    /// (empty in older files — RS then refuses and asks for a
+    /// re-run instead of silently using the table caliber).
+    #[serde(default)]
+    pub excitation_participation: Vec<[f64; 6]>,
     /// Effective modal masses Γ² (kg / kg·m²).
     pub effective_mass: Vec<[f64; 6]>,
     /// Mobilised (free-DOF) total mass `rᵀMr` per direction.
@@ -1106,6 +1131,19 @@ pub fn modal_analysis_with(
     let model = &solver.model;
     let red = solver.reduced();
     let k = red.matrix(&solver.k_global_full());
+    // X4a: classify indefiniteness before any eigen iteration
+    // (and before Lanczos filtering could drop the offending
+    // modes): a negative pivot of K is a negative eigenvalue
+    // ω² < 0 — instability / supercritical (e.g. initial force
+    // beyond critical under stress stiffening), never a
+    // zero-frequency mode.  Rigid-body modes are zero pivots
+    // (perturbed positive in the count) and pass.
+    let n_negative = negative_pivot_count(&k);
+    if n_negative > 0 {
+        return Err(FemError::InvalidModel(format!(
+            "eigenvalue analysis: stiffness is indefinite — {n_negative} negative eigenvalue(s) (omega^2 < 0): the structure is unstable / supercritical (check initial-force / geometric-stiffness magnitude); refusing to report them as zero-frequency modes"
+        )));
+    }
     let m_full = model.mass_matrix(mass)?;
     let m = red.matrix(&m_full);
     let sel = &solver.solver_selection;
@@ -1125,11 +1163,12 @@ pub fn modal_analysis_with(
     // total_mass = r_freeᵀ M_r r_free, so the effective masses sum
     // to total_mass with all modes (also under linear constraints:
     // r_free generates the constrained field C·r_free).  The
-    // ground-motion load in time history is −Cᵀ M r·a_g, a
-    // different vector when r does not satisfy the constraints or
-    // restrained DOFs carry consistent-mass coupling; it is not
-    // used here (it would break the ΣΓ² = total_mass identity,
-    // e.g. ratios summing past 100 % with consistent mass).
+    // ground-motion load is −Cᵀ M r·a_g, a different vector when
+    // r does not satisfy the constraints or restrained DOFs
+    // carry consistent-mass coupling; X4a keeps both calibers:
+    // this table Γ (ΣΓ² = total_mass identity) and, below, the
+    // excitation Γ_exc = φᵀCᵀM·r_full used by RS / modal time
+    // history / harmonic response.
     let infl_r: Vec<Vec<f64>> = infl
         .iter()
         .map(|v| red.free.iter().map(|&g| v[g]).collect())
@@ -1138,12 +1177,29 @@ pub fn modal_analysis_with(
     for d in 0..6 {
         total[d] = dot(&infl_r[d], &m.matvec(&infl_r[d]));
     }
+    // X4a excitation caliber: CᵀM·r_full per direction (the
+    // ground-motion load vector, restricted through the
+    // constraints).  With no dependent DOFs and a diagonal
+    // (lumped) mass it is mathematically the table caliber, and
+    // the table value is copied verbatim below so lumped,
+    // unconstrained results stay bit-identical.
+    let lumped_unconstrained = red.dependent().is_empty() && {
+        let (rp, cols, vals) = m_full.csr_data();
+        (0..m_full.n).all(|i| (rp[i]..rp[i + 1]).all(|idx| cols[idx] == i || vals[idx] == 0.0))
+    };
+    let exc_r: Vec<Vec<f64>> = infl
+        .iter()
+        .map(|r| red.transpose_apply(&m_full.matvec(r)))
+        .collect();
     let mut res = ModalResult {
         omega: Vec::new(),
+        lambda: Vec::new(),
+        rigid_mode_count: 0,
         frequency: Vec::new(),
         period: Vec::new(),
         shapes: Vec::new(),
         participation: Vec::new(),
+        excitation_participation: Vec::new(),
         effective_mass: Vec::new(),
         total_mass: total,
         iterations: run.iterations,
@@ -1158,14 +1214,21 @@ pub fn modal_analysis_with(
         if res.omega.len() >= n_modes {
             break;
         }
-        // Rigid-body modes (σ < 0) may come out at −ε.
+        // Rigid-body modes (σ < 0) may come out at −ε; a truly
+        // negative λ was refused at the entry gate above.
         let omega = lambda.max(0.0).sqrt();
         let phi = phi.clone();
         let mphi = m.matvec(&phi);
         let mut gam = [0.0; 6];
+        let mut gam_exc = [0.0; 6];
         let mut eff = [0.0; 6];
         for d in 0..6 {
             gam[d] = dot(&mphi, &infl_r[d]);
+            gam_exc[d] = if lumped_unconstrained {
+                gam[d]
+            } else {
+                dot(&phi, &exc_r[d])
+            };
             eff[d] = gam[d] * gam[d];
         }
         let node = red.expand(&phi);
@@ -1181,12 +1244,17 @@ pub fn modal_analysis_with(
         for g in gam.iter_mut() {
             *g *= sgn;
         }
+        for g in gam_exc.iter_mut() {
+            *g *= sgn;
+        }
         let rec = solver.recover(node.clone(), false)?;
         res.omega.push(omega);
+        res.lambda.push(*lambda);
         res.frequency.push(omega / (2.0 * std::f64::consts::PI));
         res.period.push(2.0 * std::f64::consts::PI / omega);
         res.shapes.push(rec.displacements.clone());
         res.participation.push(gam);
+        res.excitation_participation.push(gam_exc);
         res.effective_mass.push(eff);
         res.mode_results.push(rec);
         res.shapes_node.push(node);
@@ -1197,6 +1265,9 @@ pub fn modal_analysis_with(
         ));
     }
     let omega_max = res.omega.iter().cloned().fold(0.0f64, f64::max);
+    // X4a: ω = 0 only from rigid-body modes (negatives refused
+    // above); count them relative to the highest returned ω.
+    res.rigid_mode_count = res.omega.iter().filter(|w| **w <= 1e-6 * omega_max).count();
     let mut st = match run.sturm {
         Some(s) if s.found == res.omega.len() => s,
         _ => sturm_check(&k, &m, omega_max, res.omega.len()),
@@ -1379,7 +1450,7 @@ fn modal_lanczos(
         let lmax = pairs.last().map(|p| p.0).unwrap_or(0.0);
         let st = sturm_check(k, m, lmax.max(0.0).sqrt(), pairs.len());
         run.sturm = Some(st);
-        if st.count <= pairs.len() || out.mu.is_empty() || params.nev >= k.n {
+        if st.passed() || out.mu.is_empty() || params.nev >= k.n {
             break;
         }
         // Missed modes below the highest one: re-run for `count` modes,
@@ -1653,10 +1724,7 @@ fn buckling_lanczos(
         st.shift = big;
         st.count = buckling_sturm(k, b, big, !positive_only);
         st.found = pairs.len();
-        if st.count <= pairs.len()
-            || out.mu.is_empty()
-            || run.retries >= MAX_STURM_ROUNDS
-            || params.nev >= k.n
+        if st.passed() || out.mu.is_empty() || run.retries >= MAX_STURM_ROUNDS || params.nev >= k.n
         {
             break;
         }
@@ -1843,6 +1911,12 @@ pub enum ModalCombination {
 
 /// CQC correlation coefficient ρ_ij (Der Kiureghian, 1981).
 pub fn cqc_coefficient(wi: f64, wj: f64, zi: f64, zj: f64) -> f64 {
+    // X4a: a zero / non-finite frequency has no correlation
+    // (never inf/NaN); response spectrum refuses such modes
+    // outright before combining.
+    if !(wi > 0.0 && wi.is_finite() && wj > 0.0 && wj.is_finite()) {
+        return 0.0;
+    }
     let r = wj / wi;
     let num = 8.0 * (zi * zj).sqrt() * (zi + r * zj) * r.powf(1.5);
     let den = (1.0 - r * r).powi(2)
@@ -1944,11 +2018,42 @@ pub fn response_spectrum_per_mode(
             sa.len()
         )));
     }
+    if modal.excitation_participation.len() < nm {
+        return Err(FemError::InvalidInput(
+            "response spectrum: modal result has no excitation participation (older result file) — rerun the eigenvalue analysis instead of silently using the table caliber".into(),
+        ));
+    }
+    let omega_max = modal.omega.iter().cloned().fold(0.0f64, f64::max);
     let mut per_mode = Vec::with_capacity(nm);
     for i in 0..nm {
-        let g: f64 = (0..3).map(|d| dir[d] * modal.participation[i][d]).sum();
+        // X4a: a rigid-body (ω ≈ 0) mode has no spectral
+        // displacement Γ·Sa/ω² — refuse by mode number instead
+        // of inf (or a silent 0 when Γ = 0).  Sa must be finite.
+        if !(modal.omega[i] > 1e-6 * omega_max) || !modal.omega[i].is_finite() {
+            return Err(FemError::InvalidInput(format!(
+                "response spectrum: mode {} has omega = {} rad/s (rigid-body / zero-frequency mode) — spectral response is undefined; restrain the rigid-body motion or exclude the mode",
+                i + 1,
+                modal.omega[i]
+            )));
+        }
+        if !sa[i].is_finite() {
+            return Err(FemError::InvalidInput(format!(
+                "response spectrum: spectral acceleration of mode {} is not finite ({})",
+                i + 1,
+                sa[i]
+            )));
+        }
+        let g: f64 = (0..3)
+            .map(|d| dir[d] * modal.excitation_participation[i][d])
+            .sum();
         let w2 = modal.omega[i] * modal.omega[i];
         let s = g * sa[i] / w2;
+        if !s.is_finite() {
+            return Err(FemError::InvalidInput(format!(
+                "response spectrum: modal response of mode {} is not finite",
+                i + 1
+            )));
+        }
         let u: Vec<f64> = modal.shapes_node[i].iter().map(|v| v * s).collect();
         per_mode.push(solver.recover(u, false)?);
     }
@@ -2054,6 +2159,18 @@ pub fn response_spectrum_per_mode(
                 &mut buf,
             );
         }
+    }
+    // X4a: the combination must never deliver inf/NaN silently.
+    let finite = out.displacements.iter().all(|v| v.is_finite())
+        && out.reactions.iter().all(|v| v.is_finite())
+        && out
+            .member_end_forces
+            .iter()
+            .all(|f| f.iter().all(|v| v.is_finite()));
+    if !finite {
+        return Err(FemError::InvalidInput(
+            "response spectrum: combined result is not finite".into(),
+        ));
     }
     Ok((out, per_mode))
 }

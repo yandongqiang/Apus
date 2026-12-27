@@ -608,8 +608,21 @@ impl GroupDampingData {
     }
 }
 
+/// X4a default modal-truncation warning threshold (cumulative
+/// effective-mass ratio, denominator = mobilised / free-DOF
+/// mass).  GUI-editable with Reset; 0 disables the warning.
+pub const DEFAULT_MODAL_MASS_RATIO_WARN: f64 = 0.90;
+
+fn default_modal_mass_ratio_warn() -> f64 {
+    DEFAULT_MODAL_MASS_RATIO_WARN
+}
+
+fn modal_mass_ratio_warn_is_default(v: &f64) -> bool {
+    *v == DEFAULT_MODAL_MASS_RATIO_WARN
+}
+
 /// All P6 analysis control data (stored in `LoadsData::analysis`).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnalysisControl {
     #[serde(default)]
     pub structure: StructureType,
@@ -628,6 +641,30 @@ pub struct AnalysisControl {
     /// GD group damping (additive; default = disabled, not written).
     #[serde(default, skip_serializing_if = "GroupDampingData::is_default")]
     pub group_damping: GroupDampingData,
+    /// X4a modal-truncation warning threshold (additive; default
+    /// 0.90, not written).  Applies to response spectrum and
+    /// modal time history; 0 disables.
+    #[serde(
+        default = "default_modal_mass_ratio_warn",
+        skip_serializing_if = "modal_mass_ratio_warn_is_default"
+    )]
+    pub modal_mass_ratio_warn_threshold: f64,
+}
+
+impl Default for AnalysisControl {
+    fn default() -> Self {
+        Self {
+            structure: StructureType::default(),
+            loads_to_masses: Vec::new(),
+            eigen: None,
+            buckling: None,
+            p_delta: None,
+            spectra: Vec::new(),
+            rs_cases: Vec::new(),
+            group_damping: GroupDampingData::default(),
+            modal_mass_ratio_warn_threshold: DEFAULT_MODAL_MASS_RATIO_WARN,
+        }
+    }
 }
 
 impl AnalysisControl {
@@ -660,6 +697,13 @@ impl AnalysisControl {
                 ))
             }
         };
+        if !(0.0..=1.0).contains(&self.modal_mass_ratio_warn_threshold) {
+            return Err(trf!(
+                "modal mass-ratio warning threshold must be in [0, 1] (0 = off), got {}",
+                "模态质量参与率警告阈值必须在 [0, 1] 内（0 = 关），得到 {}",
+                self.modal_mass_ratio_warn_threshold
+            ));
+        }
         for l in &self.loads_to_masses {
             case(l.case)?;
             if !l.factor.is_finite() || l.factor < 0.0 {
@@ -919,6 +963,13 @@ pub struct DynamicResults {
     /// forces.  Additive for result files.
     #[serde(default)]
     pub initial_force_warnings: Vec<String>,
+    /// X4a generic solver-gate warnings (eigen / buckling
+    /// non-convergence or Sturm-missed modes, RS refused on an
+    /// unconverged spectrum, P-Delta non-convergence, modal
+    /// truncation below the mass-ratio threshold); empty on a
+    /// clean run.  Additive for result files.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 /// Per-mode nodal RS response (X2 Nodal Results of RS): signed
@@ -1138,14 +1189,19 @@ impl EditModel {
                     member_ids.len()
                 ));
             }
-            if let Some(pd) = &out.p_delta {
-                if !pd.converged {
-                    out.initial_force_warnings.push(trf!(
-                        "P-Delta iteration did not converge within the iteration limit — the axial forces (including initial forces) are the last iterate, not a converged state",
-                        "P-Delta 迭代未在迭代上限内收敛——轴力（含初始力）为最后一轮迭代值，非收敛状态"
-                    ));
-                }
-            }
+        }
+        // X4a: P-Delta non-convergence warns unconditionally
+        // (previously only inside the initial-force block, so a
+        // plain P-Delta run silently used the last iterate);
+        // compute_analysis refuses it outright.
+        if let Some(pd) = &out.p_delta
+            && !pd.converged
+        {
+            out.warnings.push(trf!(
+                "P-Delta iteration did not converge within the iteration limit ({} iteration(s)) — the axial forces are the last iterate, not a converged state",
+                "P-Delta 迭代未在迭代上限内收敛（{} 轮）——轴力为最后一轮迭代值，非收敛状态",
+                pd.iterations
+            ));
         }
         if ifd.equilibrium_active() {
             out.initial_force_warnings.push(trf!(
@@ -1254,19 +1310,33 @@ impl EditModel {
                 }
             })?;
             out.mode_display = modal.mode_results.iter().map(disp_scale).collect();
-            // Supercritical diagnosis: with stress stiffening a
-            // zero-frequency mode means K + K_G(N0) is indefinite
-            // (initial force beyond critical) — name it instead
-            // of reporting a generic zero mode.  RS ordinates for
-            // such modes are not meaningful.
-            if modal_axial.is_some() {
-                let n_zero = modal.omega.iter().filter(|w| !(**w > 0.0)).count();
-                if n_zero > 0 {
-                    out.initial_force_warnings.push(trf!(
-                        "initial forces: {n_zero} mode(s) have zero frequency under modal stress stiffening — K + K_G(N0) is indefinite, the initial force is beyond critical (supercritical); modal / RS results for these modes are not meaningful",
-                        "初始力：模态应力刚化下有 {n_zero} 个振型频率为零——K + K_G(N0) 不定，初始力已超临界；这些振型的模态/反应谱结果无意义"
-                    ));
-                }
+            // X4a: a supercritical K + K_G(N0) is refused by the
+            // modal entry gate (negative eigenvalues named in the
+            // error above); zero frequency here is rigid-body
+            // only, counted in modal.rigid_mode_count.
+            // X4a convergence gate: an unconverged / Sturm-
+            // incomplete spectrum warns by name and refuses RS
+            // (the modal table is retained).
+            let sturm_missing = modal.sturm.map(|st| st.missing()).unwrap_or(0);
+            let spectrum_bad = !modal.converged || sturm_missing > 0;
+            if spectrum_bad {
+                out.warnings.push(trf!(
+                    "eigenvalue analysis: {} — the modal table may be incomplete; increase iterations / modes or loosen the tolerance",
+                    "特征值分析：{}——模态表可能不完整；请增加迭代/振型数或放宽容差",
+                    if !modal.converged && sturm_missing > 0 {
+                        trf!(
+                            "not converged and Sturm check missed {sturm_missing} mode(s)",
+                            "未收敛且 Sturm 检查遗漏 {sturm_missing} 个振型"
+                        )
+                    } else if !modal.converged {
+                        trf!("not converged", "未收敛")
+                    } else {
+                        trf!(
+                            "Sturm check missed {sturm_missing} mode(s)",
+                            "Sturm 检查遗漏 {sturm_missing} 个振型"
+                        )
+                    }
+                ));
             }
             // GD group damping: per-mode ratios replace the spectrum
             // function's uniform damping in the CQC correlation
@@ -1276,7 +1346,57 @@ impl EditModel {
                 out.modal_damping = gd.zeta.clone();
                 out.group_damping_warnings = gd.warnings.clone();
             }
-            for r in &ctl.rs_cases {
+            // X4a: RS on an unconverged / Sturm-incomplete
+            // spectrum is refused (named warning, no spectrum
+            // results) — the modal table above is retained.
+            let rs_cases: &[RsCase] = if spectrum_bad && !ctl.rs_cases.is_empty() {
+                out.warnings.push(trf!(
+                    "response spectrum: refused — the eigenvalue analysis did not converge / missed modes (see above); no spectrum results were produced",
+                    "反应谱：已拒绝——特征值分析未收敛/遗漏振型（见上）；未产生反应谱结果"
+                ));
+                &[]
+            } else {
+                &ctl.rs_cases
+            };
+            // X4a modal truncation: per excited direction, the
+            // cumulative effective-mass ratio (denominator =
+            // mobilised / free-DOF mass) below the GUI threshold
+            // warns by direction / percentage.
+            if !rs_cases.is_empty() && ctl.modal_mass_ratio_warn_threshold > 0.0 {
+                if !(0.0..=1.0).contains(&ctl.modal_mass_ratio_warn_threshold) {
+                    return Err(trf!(
+                        "modal mass-ratio warning threshold must be in [0, 1] (0 = off), got {}",
+                        "模态质量参与率警告阈值必须在 [0, 1] 内（0 = 关），得到 {}",
+                        ctl.modal_mass_ratio_warn_threshold
+                    ));
+                }
+                let last = modal.omega.len().saturating_sub(1);
+                for d in 0..3 {
+                    if !rs_cases.iter().any(|r| r.dirs[d] != 0.0) {
+                        continue;
+                    }
+                    if modal.total_mass[d] <= 0.0 {
+                        out.warnings.push(trf!(
+                            "response spectrum: no mobilised (free-DOF) mass in {} — the {} excitation produces no response; check the mass definition / directions",
+                            "反应谱：{} 方向无可动员（自由度口径）质量——{} 激励不产生响应；请检查质量定义/方向",
+                            ["X", "Y", "Z"][d],
+                            ["X", "Y", "Z"][d]
+                        ));
+                        continue;
+                    }
+                    let ratio = modal.cumulative_ratio(last, d);
+                    if ratio < ctl.modal_mass_ratio_warn_threshold {
+                        out.warnings.push(trf!(
+                            "response spectrum: cumulative effective mass in {} is {:.1}% of the mobilised (free-DOF) mass, below the {:.0}% threshold — increase the number of modes",
+                            "反应谱：{} 方向累计有效质量为可动员（自由度口径）质量的 {:.1}%，低于 {:.0}% 阈值——请增加振型数",
+                            ["X", "Y", "Z"][d],
+                            ratio * 100.0,
+                            ctl.modal_mass_ratio_warn_threshold * 100.0
+                        ));
+                    }
+                }
+            }
+            for r in rs_cases {
                 let func = ctl
                     .spectrum(r.function)
                     .ok_or("missing spectrum function")?;
@@ -1425,6 +1545,28 @@ impl EditModel {
                     trf!("buckling analysis: {e}", "屈曲分析：{e}")
                 }
             })?;
+            // X4a: buckling non-convergence / Sturm-missed
+            // factors warn by name (factors retained, labelled).
+            let bk_missing = res.sturm.map(|st| st.missing()).unwrap_or(0);
+            if !res.converged || bk_missing > 0 {
+                out.warnings.push(trf!(
+                    "buckling analysis: {} — the critical load factors may be incomplete; increase iterations / modes",
+                    "屈曲分析：{}——临界荷载系数可能不完整；请增加迭代/振型数",
+                    if !res.converged && bk_missing > 0 {
+                        trf!(
+                            "not converged and Sturm check missed {bk_missing} factor(s)",
+                            "未收敛且 Sturm 检查遗漏 {bk_missing} 个系数"
+                        )
+                    } else if !res.converged {
+                        trf!("not converged", "未收敛")
+                    } else {
+                        trf!(
+                            "Sturm check missed {bk_missing} factor(s)",
+                            "Sturm 检查遗漏 {bk_missing} 个系数"
+                        )
+                    }
+                ));
+            }
             out.buckling_display = res.mode_results.iter().map(disp_scale).collect();
             out.buckling = Some(res);
         }
@@ -1802,6 +1944,139 @@ mod demo_frame_tests {
         assert_eq!(rows.iter().filter(|r| r.mode.is_none()).count(), nn);
         p.set_active_dynamic(crate::app_state::ActiveResult::Mode, 0);
         assert!(p.analysis_result().is_some());
+    }
+
+    fn rs_demo(n_modes: u32, eigen: EigenControl) -> EditModel {
+        let (mut m, tops) = p6_demo_frame();
+        m.set_case_self_weight(LoadCaseId(0), true).unwrap();
+        m.edit_loads(|l| {
+            for &n in &tops {
+                l.masses.push(NodalMass {
+                    node: n,
+                    m: [8000.0, 8000.0, 0.0, 0.0, 0.0, 0.0],
+                });
+            }
+            let a = &mut l.analysis;
+            a.eigen = Some(EigenControl { n_modes, ..eigen });
+            a.spectra.push(SpectrumFunction {
+                id: 1,
+                name: "S".into(),
+                points: vec![[0.0, 0.1], [2.0, 0.1]],
+                damping: 0.05,
+                source: SpectrumSource::User,
+            });
+            a.rs_cases.push(RsCase {
+                id: 1,
+                name: "RX".into(),
+                function: 1,
+                dirs: [1.0, 0.0, 0.0],
+                scale: 1.0,
+                method: ModalRule::Cqc,
+                dir_combination: DirCombination::Srss,
+            });
+        })
+        .unwrap();
+        m
+    }
+
+    #[test]
+    fn x4a_rs_refused_on_unconverged_spectrum_modal_retained() {
+        // One subspace iteration at a tight tolerance cannot
+        // converge 12 modes: RS is refused with a named warning,
+        // no spectrum results, modal table retained.
+        let m = rs_demo(
+            12,
+            EigenControl {
+                max_iterations: 1,
+                tolerance: 1e-12,
+                method: EigenSolverKind::Subspace,
+                ..Default::default()
+            },
+        );
+        let out = m
+            .run_dynamics(section_properties::SolverSelection::Auto, None)
+            .unwrap();
+        let modal = out.modal.as_ref().expect("modal table retained");
+        assert!(!modal.converged, "fixture must not converge");
+        assert!(out.spectrum.is_empty(), "RS must be refused");
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.contains("refused") || w.contains("已拒绝")),
+            "{:?}",
+            out.warnings
+        );
+    }
+
+    #[test]
+    fn x4a_rs_truncation_warning_and_threshold_serde() {
+        // Threshold forced to 99 %: one mode cannot reach it.
+        let mut m = rs_demo(1, EigenControl::default());
+        m.edit_loads(|l| l.analysis.modal_mass_ratio_warn_threshold = 0.99)
+            .unwrap();
+        let out = m
+            .run_dynamics(section_properties::SolverSelection::Auto, None)
+            .unwrap();
+        assert_eq!(out.spectrum.len(), 1);
+        assert!(
+            out.warnings.iter().any(|w| {
+                (w.contains("cumulative effective mass in X") || w.contains("累计有效质量"))
+                    && w.contains('%')
+            }),
+            "{:?}",
+            out.warnings
+        );
+        // Additive serde: old files default to 0.90 and the
+        // default is not written.
+        let c: AnalysisControl = serde_json::from_str("{}").unwrap();
+        assert_eq!(c.modal_mass_ratio_warn_threshold, 0.90);
+        let text = serde_json::to_string(&AnalysisControl::default()).unwrap();
+        assert!(!text.contains("modal_mass_ratio"), "{text}");
+        let mut bad = AnalysisControl::default();
+        bad.modal_mass_ratio_warn_threshold = 1.5;
+        assert!(bad.validate(&[0]).is_err());
+    }
+
+    #[test]
+    fn x4a_p_delta_nonconvergence_refused_by_compute_analysis() {
+        let (mut m, tops) = p6_demo_frame();
+        for &n in &tops {
+            m.set_nodal_load(
+                NodeId(n),
+                NodalLoadSpec::new(100.0e3, 0.0, -400.0e3, 0.0, 0.0, 0.0),
+            )
+            .unwrap();
+        }
+        m.edit_loads(|l| {
+            l.analysis.p_delta = Some(PDeltaControl {
+                max_iterations: 1,
+                tolerance: 1e-12,
+                terms: vec![(0, 1.0)],
+            });
+        })
+        .unwrap();
+        let e = match crate::app_state::compute_analysis(
+            &m,
+            crate::app_state::SolverBackend::default(),
+        ) {
+            Ok(_) => panic!("unconverged P-Delta must be refused"),
+            Err(e) => e,
+        };
+        assert!(e.contains("P-Delta"), "{e}");
+        // Direct run_dynamics warns unconditionally (no IF).
+        let pd = m.run_p_delta().unwrap();
+        assert!(!pd.as_ref().unwrap().converged);
+        let out = m
+            .run_dynamics(section_properties::SolverSelection::Auto, pd)
+            .unwrap();
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.contains("P-Delta") && w.contains("did not converge"))
+                || out.warnings.iter().any(|w| w.contains("P-Delta")),
+            "{:?}",
+            out.warnings
+        );
     }
 
     #[test]

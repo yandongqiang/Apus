@@ -22,6 +22,8 @@
 //! `Δε* = Σ_k Δσ_k/E₂₈ · [φ(t_n, τ_k) − φ(t_{n−1}, τ_k)]`, as an imposed
 //! strain on a structure with the *step* modulus `E″ = 1/J(t_n, τ_n)`,
 //! `τ_n = √(t_{n−1} t_n)` (ages).  Instantaneous steps use `E(t)`.
+//! With the creep switch off the φ term leaves the step compliance
+//! too, so a shrinkage-only run matches a φ ≡ 0 law exactly.
 //! Generalised stresses per member are the mean axial force and the mean
 //! bending moments over the member (exact for prismatic members, from the
 //! end forces plus the mean simply-supported moment of the step's member
@@ -875,7 +877,17 @@ impl StagedModel {
                         continue;
                     };
                     let law = &self.laws[l];
-                    let jr = 1.0 / law.modulus_ratio(tau) + law.creep(a1, tau);
+                    // X4a: the creep part of the step compliance is
+                    // gated by the creep switch — with creep off the
+                    // step modulus is the age modulus alone, exactly
+                    // as for a φ ≡ 0 law (shrinkage-only runs were
+                    // silently softened by φ before).
+                    let jr = 1.0 / law.modulus_ratio(tau)
+                        + if self.control.creep {
+                            law.creep(a1, tau)
+                        } else {
+                            0.0
+                        };
                     mods[m] = 1.0 / jr;
                     let sec = &self.base.members[m].section;
                     let (ea, eiy, eiz) = (sec.E * sec.area, sec.E * sec.iy, sec.E * sec.iz);

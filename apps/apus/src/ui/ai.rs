@@ -653,9 +653,11 @@ impl ViewportApp {
             }
             Ok((_dry, outcome)) => {
                 if batch.has_mutations() {
+                    let mut lines = outcome.lines.clone();
+                    lines.extend(self.ai_result_file_preview_lines(&outcome));
                     self.ai.pending = Some(AiPending {
                         batch,
-                        lines: outcome.lines,
+                        lines,
                         base_fingerprint: self.ai_model_fingerprint(),
                         step_index: None,
                     });
@@ -828,6 +830,83 @@ impl ViewportApp {
         }
     }
 
+    /// EXT1 audit #10: preview precheck for a batch's result-file
+    /// operation — project path, result currency, unsaved model,
+    /// overwriting an existing `.aps`, a missing `.aps` to load,
+    /// and the batch-order effect (model edits / `run_analysis`
+    /// before it).  The handler still re-checks everything on
+    /// confirm; these lines keep the preview from promising an
+    /// operation that is already known to refuse.
+    fn ai_result_file_preview_lines(&self, outcome: &ai::ApplyOutcome) -> Vec<String> {
+        let Some(op) = outcome.result_file else {
+            return Vec::new();
+        };
+        let save = op == ai::ResultFileOp::Save;
+        let mut lines = Vec::new();
+        let Some(project_path) = &self.project_path else {
+            lines.push(tr(
+                "Result file: no model file yet — this will be refused; save the model (.apm) first.",
+            )
+            .to_string());
+            return lines;
+        };
+        let aps = apus::result_file::result_path_for(project_path);
+        if save && aps.exists() {
+            lines.push(trf!(
+                "Result file: {} already exists and will be overwritten.",
+                "结果文件：{} 已存在，将被覆盖。",
+                aps.display()
+            ));
+        }
+        if !save && !aps.exists() {
+            lines.push(trf!(
+                "Result file: {} does not exist — loading will be refused.",
+                "结果文件：{} 不存在——加载将被拒绝。",
+                aps.display()
+            ));
+        }
+        if outcome.result_file_after_analysis {
+            lines.push(if save {
+                tr("Result file: ordered after run_analysis — results are saved when the background analysis finishes (the model must also be saved by then, or saving is refused).")
+                    .to_string()
+            } else {
+                tr("Result file: ordered after run_analysis — results are loaded when the background analysis finishes, replacing its results.")
+                    .to_string()
+            });
+        }
+        if outcome.changed {
+            lines.push(if save {
+                tr("Result file: this batch edits the model, so existing results go stale and the model is unsaved — saving results in this batch will be refused; save the model and re-run the analysis first.")
+                    .to_string()
+            } else {
+                tr("Result file: this batch edits the model, so the .aps fingerprint will no longer match — loading in this batch will be refused.")
+                    .to_string()
+            });
+            return lines;
+        }
+        if save {
+            if let Some(model) = &self.project.model
+                && self.saved_fingerprint != Some(model.fingerprint())
+            {
+                lines.push(tr(
+                    "Result file: the model has unsaved changes — saving results will be refused until the model (.apm) is saved.",
+                )
+                .to_string());
+            }
+            let revision = self.project.model.as_ref().map(|m| m.revision());
+            let has_current = self.project.analysis_status()
+                == apus::app_state::AnalysisStatus::Current
+                || !self.analysis_round.current_slots(revision).is_empty();
+            if !has_current && !outcome.result_file_after_analysis {
+                lines.push(tr(
+                    "Result file: no current analysis results — saving will be refused; run the analysis first.",
+                )
+                .to_string());
+            }
+        }
+        lines
+    }
+
     /// Confirm the pending preview: re-validate against the current
     /// model, apply atomically, one undo step, then queries / analysis.
     fn ai_confirm_pending(&mut self) {
@@ -848,8 +927,10 @@ impl ViewportApp {
         if pending.base_fingerprint != self.ai_model_fingerprint() && self.project.model.is_some() {
             match ai::apply_batch_with_mesh(&model, &pending.batch, self.snapview.named.free_mesh) {
                 Ok((_dry, outcome)) => {
+                    let mut lines = outcome.lines.clone();
+                    lines.extend(self.ai_result_file_preview_lines(&outcome));
                     self.ai.pending = Some(AiPending {
-                        lines: outcome.lines,
+                        lines,
                         base_fingerprint: self.ai_model_fingerprint(),
                         batch: pending.batch,
                         step_index: pending.step_index,
@@ -914,6 +995,29 @@ impl ViewportApp {
                     self.ai.log_line(line.clone());
                 }
                 self.ai_apply_view_effects(&outcome.view_effects);
+                // EXT1: result-file operation (preview-confirmed
+                // above; the handler re-checks currency /
+                // fingerprint and reports explicitly either way).
+                // Audit #10: batch order is honoured — ordered
+                // after `run_analysis` it is deferred to the
+                // analysis job's followup instead of running
+                // before the analysis it was meant to follow.
+                let mut deferred_line: Option<String> = None;
+                if let Some(op) = outcome.result_file
+                    && !outcome.result_file_after_analysis
+                {
+                    let ok = match op {
+                        ai::ResultFileOp::Save => self.do_save_results(),
+                        ai::ResultFileOp::Load => self.do_load_results(),
+                    };
+                    let line = if ok {
+                        tr("Result file operation completed (see Messages).").to_string()
+                    } else {
+                        tr("Result file operation refused (see Messages).").to_string()
+                    };
+                    self.ai.log_line(line.clone());
+                    self.ai.push("system", line);
+                }
                 if let Some(settings) = outcome.mesh_settings {
                     // Same storage as the Auto-Mesh dialog (project
                     // views; not in the undo stack — partial).
@@ -930,6 +1034,27 @@ impl ViewportApp {
                     outcome.run_analysis.as_deref(),
                     outcome.run_design.as_deref(),
                 ));
+                if let Some(op) = outcome.result_file
+                    && outcome.result_file_after_analysis
+                {
+                    let line = if self.job.is_some() {
+                        self.job_followup = Some(match op {
+                            ai::ResultFileOp::Save => super::jobs::Followup::SaveResults,
+                            ai::ResultFileOp::Load => super::jobs::Followup::LoadResults,
+                        });
+                        tr("Result file operation will run when the background analysis finishes (see Messages then).")
+                            .to_string()
+                    } else {
+                        tr("Result file operation refused: it was ordered after run_analysis, but the analysis could not be started (see Messages).")
+                            .to_string()
+                    };
+                    self.ai.log_line(line.clone());
+                    self.ai.push("system", line.clone());
+                    deferred_line = Some(line);
+                }
+                if let Some(line) = deferred_line {
+                    step_log.push(line);
+                }
                 if let Some(step) = pending.step_index {
                     if let Some(plan) = &mut self.ai.plan
                         && let Some(s) = plan.steps.get_mut(step)
@@ -1081,9 +1206,11 @@ impl ViewportApp {
                         if let Some(plan) = &mut self.ai.plan {
                             plan.steps[idx].status = AiStepStatus::AwaitingConfirm;
                         }
+                        let mut lines = outcome.lines.clone();
+                        lines.extend(self.ai_result_file_preview_lines(&outcome));
                         self.ai.pending = Some(AiPending {
                             batch,
-                            lines: outcome.lines,
+                            lines,
                             base_fingerprint: self.ai_model_fingerprint(),
                             step_index: Some(idx),
                         });

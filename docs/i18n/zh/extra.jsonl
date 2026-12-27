@@ -1888,7 +1888,7 @@
 {"en": "|u| diff", "zh": "|u| 差异"}
 {"en": "Element end-force diff", "zh": "单元杆端力差异"}
 {"en": "Element end forces (governing)", "zh": "单元杆端力（控制值）"}
-{"en": "Reference .saproject is solved in memory (no results stored) and diffed by entity id; only path, mapping and tolerances are saved.", "zh": "加载参考 .saproject 模型：在内存中求解（项目文件不存结果），按实体编号与当前模型对比。本项目只保存参考路径、映射与容差。"}
+{"en": "Reference .apm is solved in memory (no results stored) and diffed by entity id; only path, mapping and tolerances are saved.", "zh": "加载参考 .apm 模型：在内存中求解（项目文件不存结果），按实体编号与当前模型对比。本项目只保存参考路径、映射与容差。"}
 {"en": "Reference model", "zh": "参考模型"}
 {"en": "Load & solve reference", "zh": "加载并求解参考模型"}
 {"en": "No reference model loaded yet.", "zh": "尚未加载参考模型。"}
@@ -1913,7 +1913,7 @@
 {"en": "Legend defaults to vertical on the right, symmetric ±, magenta out-of-range. Plate / solid fields exist only for cases and Add combinations (envelope fold clears them — shown as no value).", "zh": "图例默认右侧竖排、对称 ±、超限品红。板/实体场仅工况与 Add 组合有（包络折叠会清除——显示为无值）。"}
 {"en": "Export diff CSV…", "zh": "导出差异 CSV…"}
 {"en": "Partial: cases + combinations only (response spectrum / moving / construction stage deferred); design-utilisation diff deferred; no coordinate/topology fallback matching — unmatched ids are listed above.", "zh": "Partial：仅工况+组合（反应谱/移动荷载/施工阶段延期）；设计利用率对比延期；无坐标/拓扑兜底匹配——未匹配编号见上。"}
-{"en": "extra (PP4a): reference .saproject loaded read-only and solved in memory (serial job slot, editing locked), entities matched by (kind, id) with unmatched lists and same-id coordinate warnings, cases/combinations auto-matched by name then id with manual override saved by name, node displacement/reaction + element end-force diff table (absolute + relative % with GUI-editable floors) and CSV, diff cloud via custom-field injection (node/plate/solid nodal fields, member governing segments; vertical legend right, symmetric ±, magenta out-of-range by default); partial: RS/moving/stage and design-utilisation diff deferred, no coordinate fallback matching", "zh": "extra（PP4a）：参考 .saproject 只读加载、内存求解（串行 job 槽、编辑锁定），实体按（类型,编号）匹配、未匹配清单与同号坐标警告，工况/组合按名称再编号自动匹配、手动覆盖按名称保存，节点位移/反力+单元杆端力差异表（绝对+相对%，下限 GUI 可编辑）与 CSV，差值云图经场源注入（节点/板/实体节点场、杆件控制段；图例默认右侧竖排、对称 ±、超限品红）；partial：反应谱/移动/施工阶段与设计利用率对比延期，无坐标兜底匹配"}
+{"en": "extra (PP4a): reference .apm loaded read-only and solved in memory (serial job slot, editing locked), entities matched by (kind, id) with unmatched lists and same-id coordinate warnings, cases/combinations auto-matched by name then id with manual override saved by name, node displacement/reaction + element end-force diff table (absolute + relative % with GUI-editable floors) and CSV, diff cloud via custom-field injection (node/plate/solid nodal fields, member governing segments; vertical legend right, symmetric ±, magenta out-of-range by default); partial: RS/moving/stage and design-utilisation diff deferred, no coordinate fallback matching", "zh": "extra（PP4a）：参考 .apm 只读加载、内存求解（串行 job 槽、编辑锁定），实体按（类型,编号）匹配、未匹配清单与同号坐标警告，工况/组合按名称再编号自动匹配、手动覆盖按名称保存，节点位移/反力+单元杆端力差异表（绝对+相对%，下限 GUI 可编辑）与 CSV，差值云图经场源注入（节点/板/实体节点场、杆件控制段；图例默认右侧竖排、对称 ±、超限品红）；partial：反应谱/移动/施工阶段与设计利用率对比延期，无坐标兜底匹配"}
 {"en": "DX diff", "zh": "DX 差异"}
 {"en": "DY diff", "zh": "DY 差异"}
 {"en": "DZ diff", "zh": "DZ 差异"}
@@ -1980,7 +1980,7 @@
 {"en": "Self weight = factor x direction (default 1.0 x -Z); applies to members, plates and solids. Partial: cable weight uses the -Z component only.", "zh": "自重 = 系数 × 方向（默认 1.0 × -Z）；作用于杆件、板与实体。Partial：索自重仅取 -Z 分量。"}
 {"en": "Autosave", "zh": "自动保存"}
 {"en": "Autosave (crash recovery)", "zh": "自动保存（崩溃恢复）"}
-{"en": "Periodically write a dirty project to <name>.autosave.saproject beside the project file (config folder when untitled). On startup a newer autosave prompts for recovery; it never overwrites the project file by itself.", "zh": "定期将未保存项目写到项目文件旁的 <name>.autosave.saproject（未命名时写配置目录）。启动时若自动保存更新则提示恢复；绝不自行覆盖项目文件。"}
+{"en": "Periodically write a dirty project to <name>.autosave.apm beside the project file (config folder when untitled). On startup a newer autosave prompts for recovery; it never overwrites the project file by itself.", "zh": "定期将未保存项目写到项目文件旁的 <name>.autosave.apm（未命名时写配置目录）。启动时若自动保存更新则提示恢复；绝不自行覆盖项目文件。"}
 {"en": "Autosave interval (min)", "zh": "自动保存间隔（分钟）"}
 {"en": "Recover autosaved project?", "zh": "恢复自动保存的项目？"}
 {"en": "Recover loads the autosave; the project file is not overwritten until you save.", "zh": "恢复将加载自动保存文件；保存前不覆盖项目文件。"}

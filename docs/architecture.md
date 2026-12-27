@@ -19,7 +19,7 @@ This document describes the crate layout after the 2026-12 crate-restructure rou
                └─────┬──────┘
                      ▼
              structural-model  (editable model, wizards, units/UCS,
-                     │          .saproject format, analysis assembly)
+                     │          .apm format, analysis assembly)
                      ▼
                apus  (egui GUI: ribbon, dock, dialogs, viewport,
                               GUI settings file)

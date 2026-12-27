@@ -387,7 +387,7 @@ impl StageSource {
 }
 
 /// Accumulated response (node frames, member local forces).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StageResponse {
     /// Displacements, 6 per node.
     pub u: Vec<f64>,
@@ -422,7 +422,7 @@ impl StageResponse {
 }
 
 /// One analysed step.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StageStep {
     /// Stage index.
     pub stage: usize,
@@ -435,7 +435,7 @@ pub struct StageStep {
 }
 
 /// Cumulative results at the end of a stage, split by source.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StageEnd {
     /// Stage index.
     pub stage: usize,
@@ -448,7 +448,7 @@ pub struct StageEnd {
 }
 
 /// Result of [`StagedModel::analyze`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StagedResult {
     /// Every step, in time order.
     pub steps: Vec<StageStep>,

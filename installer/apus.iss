@@ -1,7 +1,7 @@
 ; 雨燕 Apus — Inno Setup installer script (release D2 round).
 ;
 ; Per-user install: no admin rights, installs to
-; {localappdata}\Programs\Apus, registers the .saproject file
+; {localappdata}\Programs\Apus, registers the .apm file
 ; association under HKCU, Start Menu shortcut, optional desktop
 ; shortcut, standard uninstall entry.
 ;
@@ -75,7 +75,7 @@ WizardSmallImageFile=brand\wizard-small-100.png,brand\wizard-small-150.png,brand
 ; afterwards if Setup closed it (Restart Manager).
 CloseApplications=yes
 RestartApplications=yes
-; .saproject association is written under HKCU (see [Registry]);
+; .apm association is written under HKCU (see [Registry]);
 ; tell Explorer to refresh icons/associations after install.
 ChangesAssociations=yes
 MinVersion=10.0
@@ -86,7 +86,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "fileassoc"; Description: "将 .saproject 文件关联到雨燕 Apus / Associate .saproject files with Apus"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "fileassoc"; Description: "将 .apm 文件关联到 Apus / Associate .apm files with Apus"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
 Source: "..\target\release\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
@@ -102,8 +102,8 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: 
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
-; .saproject association, per-user (HKCU\Software\Classes).
-Root: HKCU; Subkey: "Software\Classes\.saproject"; ValueType: string; ValueName: ""; ValueData: "Apus.Project"; Flags: uninsdeletevalue; Tasks: fileassoc
+; .apm association, per-user (HKCU\Software\Classes).
+Root: HKCU; Subkey: "Software\Classes\.apm"; ValueType: string; ValueName: ""; ValueData: "Apus.Project"; Flags: uninsdeletevalue; Tasks: fileassoc
 Root: HKCU; Subkey: "Software\Classes\Apus.Project"; ValueType: string; ValueName: ""; ValueData: "雨燕 Apus 项目 / Apus Project"; Flags: uninsdeletekey; Tasks: fileassoc
 Root: HKCU; Subkey: "Software\Classes\Apus.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExeName},0"; Tasks: fileassoc
 Root: HKCU; Subkey: "Software\Classes\Apus.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Tasks: fileassoc

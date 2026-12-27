@@ -622,7 +622,7 @@ pub struct TendonData {
 }
 
 /// One row of the tendon loss table.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TendonLossRow {
     pub tendon: String,
     pub x: f64,

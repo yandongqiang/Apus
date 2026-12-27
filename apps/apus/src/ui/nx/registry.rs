@@ -1050,13 +1050,14 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 420 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 420);
+        // All 422 commands reachable through the palette registry
+        // (EXT1 +Save/Load Results).
+        assert_eq!(Command::ALL.len(), 422);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/420");
+        println!("commands with a Ribbon location: {located}/422");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1116,7 +1117,8 @@ mod tests {
     /// MVa: Traffic Surface Lanes + Plate Elements for Influence
     /// Surface share the SurfaceLanes dialog: 67 / 119.
     /// MVb: the three Lane Supports entries share the LaneSupports
-    /// dialog: 68 / 121.
+    /// dialog: 68 / 121 (EXT1 Save/Load Results are single-label
+    /// commands and do not change the census).
     #[test]
     fn deep_link_head_labels_are_all_registered() {
         let multi: Vec<usize> = Command::ALL
@@ -1441,7 +1443,9 @@ mod tests {
         // + Reaction by Position x3 + Reduction Moment todo ->
         // partial (10 entries; the scope estimate 347/66 undercounted
         // by 3) -> 160/350/63 (573), commands 420 (+6 MVb).
-        assert_eq!((d, p, t), (160, 350, 63), "registry status counts");
+        // EXT1: Save/Load Results (.aps) added as partial extras
+        // -> 160/352/63 (575), commands 422 (+2 EXT1).
+        assert_eq!((d, p, t), (160, 352, 63), "registry status counts");
     }
 
     #[test]

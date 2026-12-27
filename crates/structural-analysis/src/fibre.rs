@@ -290,7 +290,7 @@ impl FibreMaterial {
 
 /// Committed history of one fibre.  One struct for both materials;
 /// unused fields stay at their defaults.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MaterialState {
     /// Most compressive strain reached (<= 0; concrete).
     pub eps_min: f64,
@@ -1294,7 +1294,7 @@ impl HysteresisParams {
 }
 
 /// Committed hysteresis history of one hinge.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HysteresisState {
     /// Last committed rotation / moment.
     pub theta: f64,

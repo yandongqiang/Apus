@@ -1370,7 +1370,7 @@ mod tests {
     fn named_views_saved_with_project_and_old_files_load() {
         let dir = std::env::temp_dir().join(format!("sp-snap-named-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("named.saproject");
+        let path = dir.join("named.apm");
         let mut app = app_with(grid_nodes());
         assert!(app.save_to_path(&path));
         assert!(!app.is_dirty());

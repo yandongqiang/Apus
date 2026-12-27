@@ -19,6 +19,9 @@ publish = false
 # pinned to decouple-merged main of yandongqiang/section-properties.
 section-properties = { git = "https://github.com/yandongqiang/section-properties", rev = "58669a3026417088b337f3e06ed0de340590f9f1", version = "0.6" }
 thiserror = "1.0"
+# EXT1: result types derive Serialize/Deserialize for the .aps
+# result file (structural-model::result_file).
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 # JTG D60 lane-load values used by the moving-load integration tests

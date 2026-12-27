@@ -396,7 +396,7 @@ impl LinearCableControl {
 }
 
 /// Tension-only iteration record of one linear load case.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TensionOnlyCase {
     pub case: u32,
     pub name: String,
@@ -407,7 +407,7 @@ pub struct TensionOnlyCase {
 }
 
 /// Linear cable report: compressed cables per result + tension-only log.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LinearCableReport {
     /// `(result name, [(member, N)])` with mean N < 0 (compression, N).
     pub compressed: Vec<(String, Vec<(u32, f64)>)>,
@@ -635,7 +635,7 @@ pub struct UlfOutcome {
 }
 
 /// One nonlinear case result.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NonlinearCase {
     pub case: u32,
     pub name: String,
@@ -650,7 +650,7 @@ pub struct NonlinearCase {
 }
 
 /// P10 results.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CableResults {
     pub nonlinear: Vec<NonlinearCase>,
 }

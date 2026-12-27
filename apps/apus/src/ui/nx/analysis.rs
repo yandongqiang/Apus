@@ -210,6 +210,19 @@ impl AnalysisOutputKind {
         }
     }
 
+    /// Stable `.aps` slot code (EXT1; matches
+    /// `structural_model::result_file::round_kind_code`).
+    pub const fn code(self) -> &'static str {
+        match self {
+            AnalysisOutputKind::TimeHistory => "time_history",
+            AnalysisOutputKind::NonlinearTimeHistory => "nonlinear_time_history",
+            AnalysisOutputKind::Harmonic => "harmonic",
+            AnalysisOutputKind::Pushover => "pushover",
+            AnalysisOutputKind::Nonlinear => "nonlinear",
+            AnalysisOutputKind::Optimize => "optimize",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             AnalysisOutputKind::TimeHistory => "Time History Analysis",
@@ -281,6 +294,41 @@ impl AnalysisState {
             .as_ref()
             .filter(|(rev, _, _)| Some(*rev) == revision)
             .map(|(_, _, o)| o)
+    }
+
+    /// EXT1: every slot whose output is current at `revision`
+    /// (the `.aps` result file stores exactly these).
+    pub fn current_slots(
+        &self,
+        revision: Option<u64>,
+    ) -> Vec<(AnalysisOutputKind, &AnalysisRoundOutput)> {
+        AnalysisOutputKind::ALL
+            .into_iter()
+            .filter_map(|k| self.current_output(k, revision).map(|o| (k, o)))
+            .collect()
+    }
+
+    /// EXT1: kinds holding a stale output at `revision` (excluded
+    /// from `.aps`, named in the save message — never silent).
+    pub fn stale_kinds(&self, revision: Option<u64>) -> Vec<AnalysisOutputKind> {
+        AnalysisOutputKind::ALL
+            .into_iter()
+            .filter(|&k| self.is_stale(k, revision))
+            .collect()
+    }
+
+    /// EXT1: install a slot loaded from a `.aps` file, tagged
+    /// with the current revision so ordinary staleness applies.
+    pub fn store_loaded(&mut self, revision: u64, output: AnalysisRoundOutput) {
+        self.store_output(revision, output);
+    }
+
+    /// EXT1 audit #5: drop every slot (and the spectrum cache)
+    /// before installing a loaded `.aps`, so slots the file does
+    /// not carry cannot survive as a mixed "current" set.
+    pub fn clear_outputs(&mut self) {
+        self.outputs = Default::default();
+        self.spectrum_cache = None;
     }
 
     /// A result exists for `kind` but was run on another revision.
@@ -3175,7 +3223,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                                 h.axis,
                                 h.theta,
                                 h.moment_knm,
-                                tr(h.state)
+                                tr(&h.state)
                             )));
                         }
                         if !out.gaps.is_empty() {

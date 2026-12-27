@@ -1731,7 +1731,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "- Member class: {}\n- {}\n- Environment class: {}\n- γ0 = {}\n- Checks: {} rows, {} NG\n\n",
         "- 构件类别：{}\n- {}\n- 环境类别：{}\n- γ0 = {}\n- 验算：{} 行，{} 项 NG\n\n",
     ),
-    (".saproject files", ".saproject 文件"),
+    (".apm files", ".apm 文件"),
     ("0.5 in C2 = 1 + 0.5Ml/Ms", "C2 = 1 + 0.5Ml/Ms 中的 0.5"),
     ("0.6 in (2 + 0.6P)", "(2 + 0.6P) 中的 0.6"),
     ("0.6 in 0.6ρpv·fpv", "0.6ρpv·fpv 中的 0.6"),
@@ -2394,8 +2394,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "仅中国 JTG D60-2015：qk / Pk(L0) / 1.2·Pk / 550 kN 车辆 / 冲击系数 μ 经二手资料核实；多车道、纵向及公路-II级系数为部分",
     ),
     (
-        "Choose a .saproject file to open (native file dialog)",
-        "选择要打开的 .saproject 文件（系统文件对话框）",
+        "Choose a .apm file to open (native file dialog)",
+        "选择要打开的 .apm 文件（系统文件对话框）",
     ),
     (
         "Choose at least one parameter to change",
@@ -4209,8 +4209,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Merge Nodes", "合并节点"),
     ("Merge data file", "合并数据文件"),
     (
-        "X3b: independent entry merging an Apus project (.saproject) or Civil MGT/MCT/JSON file into the current model (renumbered append, load cases renamed on clash); dry-run preview lists added counts and every uncarried block (stages/tendons, design settings, tapered groups, solids counted, never silent), confirmation tick, one undo step; partial: merge subset as Import merge, no coincident-node stitching of the two models",
-        "X3b：独立入口，将 Apus 项目（.saproject）或 Civil MGT/MCT/JSON 合并进当前模型（重编号追加、工况重名改名）；干运行预览列出新增计数与全部未携带块（施工阶段/预应力筋、设计设置、变截面组、实体计数，绝不静默），勾选确认，一步撤销；partial：合并子集同导入合并，两模型重合节点不自动缝合",
+        "X3b: independent entry merging an Apus project (.apm) or Civil MGT/MCT/JSON file into the current model (renumbered append, load cases renamed on clash); dry-run preview lists added counts and every uncarried block (stages/tendons, design settings, tapered groups, solids counted, never silent), confirmation tick, one undo step; partial: merge subset as Import merge, no coincident-node stitching of the two models",
+        "X3b：独立入口，将 Apus 项目（.apm）或 Civil MGT/MCT/JSON 合并进当前模型（重编号追加、工况重名改名）；干运行预览列出新增计数与全部未携带块（施工阶段/预应力筋、设计设置、变截面组、实体计数，绝不静默），勾选确认，一步撤销；partial：合并子集同导入合并，两模型重合节点不自动缝合",
     ),
     (
         "extra (not a Civil NX command); MODELING M2: copy the mixed selection (nodes / elements / plates / solids) at equal spacing, Ctrl+D, ghost preview + dry-run counts, property / boundary / load carry-over options (X3b: supports, springs, links, dynamic loads, masses, settlements, groups, design parameters carry per the id-reference registry; links need both ends, tendon profiles/lanes/storey assignment warn instead of silently dropping), coincident-node reuse tolerance",
@@ -4235,8 +4235,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "请先勾选确认——并查看预览警告",
     ),
     (
-        "Merge another data file into the current model: an Apus project (.saproject) or a Civil MGT/MCT/JSON file is appended with renumbered ids (load cases renamed on clash). Preview first — the counts and every block the merge cannot carry are listed before anything is applied; the merge is one undo step. Partial: stages/tendons, design settings, tapered groups and solids of the source are not merged and are counted in the warnings.",
-        "将另一个数据文件合并进当前模型：Apus 项目（.saproject）或 Civil MGT/MCT/JSON 文件以重编号方式追加（工况重名时改名）。先预览——应用前列出新增计数与所有无法携带的数据块；合并为一步撤销。partial：源文件的施工阶段/预应力筋、设计设置、变截面组与实体不合并，并在警告中计数。",
+        "Merge another data file into the current model: an Apus project (.apm) or a Civil MGT/MCT/JSON file is appended with renumbered ids (load cases renamed on clash). Preview first — the counts and every block the merge cannot carry are listed before anything is applied; the merge is one undo step. Partial: stages/tendons, design settings, tapered groups and solids of the source are not merged and are counted in the warnings.",
+        "将另一个数据文件合并进当前模型：Apus 项目（.apm）或 Civil MGT/MCT/JSON 文件以重编号方式追加（工况重名时改名）。先预览——应用前列出新增计数与所有无法携带的数据块；合并为一步撤销。partial：源文件的施工阶段/预应力筋、设计设置、变截面组与实体不合并，并在警告中计数。",
     ),
     ("Merged {} element(s)", "已合并 {} 个单元"),
     ("Merged {} node(s)", "已合并 {} 个节点"),
@@ -7559,7 +7559,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "passed ({:?}, {} re-run(s))",
         "通过（{:?}，重新运行 {} 次）",
     ),
-    ("path to a .saproject file", ".saproject 文件路径"),
+    ("path to a .apm file", ".apm 文件路径"),
     (
         "per load case and cable / truss element: linear = initial strain −T/(E_eq·A), nonlinear = unstressed length shortened by T·L/(EA); undoable, saved; no external-type load case",
         "按荷载工况和索 / 桁架单元：线性 = 初应变 −T/(E_eq·A)，非线性 = 无应力长度缩短 T·L/(EA)；可撤销，可保存；无体外类型荷载工况",
@@ -13788,8 +13788,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Element end-force diff", "单元杆端力差异"),
     ("Element end forces (governing)", "单元杆端力（控制值）"),
     (
-        "Reference .saproject is solved in memory (no results stored) and diffed by entity id; only path, mapping and tolerances are saved.",
-        "加载参考 .saproject 模型：在内存中求解（项目文件不存结果），按实体编号与当前模型对比。本项目只保存参考路径、映射与容差。",
+        "Reference .apm is solved in memory (no results stored) and diffed by entity id; only path, mapping and tolerances are saved.",
+        "加载参考 .apm 模型：在内存中求解（项目文件不存结果），按实体编号与当前模型对比。本项目只保存参考路径、映射与容差。",
     ),
     ("Reference model", "参考模型"),
     ("Load & solve reference", "加载并求解参考模型"),
@@ -13837,8 +13837,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "Partial：仅工况+组合（反应谱/移动荷载/施工阶段延期）；设计利用率对比延期；无坐标/拓扑兜底匹配——未匹配编号见上。",
     ),
     (
-        "extra (PP4a): reference .saproject loaded read-only and solved in memory (serial job slot, editing locked), entities matched by (kind, id) with unmatched lists and same-id coordinate warnings, cases/combinations auto-matched by name then id with manual override saved by name, node displacement/reaction + element end-force diff table (absolute + relative % with GUI-editable floors) and CSV, diff cloud via custom-field injection (node/plate/solid nodal fields, member governing segments; vertical legend right, symmetric ±, magenta out-of-range by default); partial: RS/moving/stage and design-utilisation diff deferred, no coordinate fallback matching",
-        "extra（PP4a）：参考 .saproject 只读加载、内存求解（串行 job 槽、编辑锁定），实体按（类型,编号）匹配、未匹配清单与同号坐标警告，工况/组合按名称再编号自动匹配、手动覆盖按名称保存，节点位移/反力+单元杆端力差异表（绝对+相对%，下限 GUI 可编辑）与 CSV，差值云图经场源注入（节点/板/实体节点场、杆件控制段；图例默认右侧竖排、对称 ±、超限品红）；partial：反应谱/移动/施工阶段与设计利用率对比延期，无坐标兜底匹配",
+        "extra (PP4a): reference .apm loaded read-only and solved in memory (serial job slot, editing locked), entities matched by (kind, id) with unmatched lists and same-id coordinate warnings, cases/combinations auto-matched by name then id with manual override saved by name, node displacement/reaction + element end-force diff table (absolute + relative % with GUI-editable floors) and CSV, diff cloud via custom-field injection (node/plate/solid nodal fields, member governing segments; vertical legend right, symmetric ±, magenta out-of-range by default); partial: RS/moving/stage and design-utilisation diff deferred, no coordinate fallback matching",
+        "extra（PP4a）：参考 .apm 只读加载、内存求解（串行 job 槽、编辑锁定），实体按（类型,编号）匹配、未匹配清单与同号坐标警告，工况/组合按名称再编号自动匹配、手动覆盖按名称保存，节点位移/反力+单元杆端力差异表（绝对+相对%，下限 GUI 可编辑）与 CSV，差值云图经场源注入（节点/板/实体节点场、杆件控制段；图例默认右侧竖排、对称 ±、超限品红）；partial：反应谱/移动/施工阶段与设计利用率对比延期，无坐标兜底匹配",
     ),
     ("DX diff", "DX 差异"),
     ("DY diff", "DY 差异"),
@@ -13949,8 +13949,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Autosave", "自动保存"),
     ("Autosave (crash recovery)", "自动保存（崩溃恢复）"),
     (
-        "Periodically write a dirty project to <name>.autosave.saproject beside the project file (config folder when untitled). On startup a newer autosave prompts for recovery; it never overwrites the project file by itself.",
-        "定期将未保存项目写到项目文件旁的 <name>.autosave.saproject（未命名时写配置目录）。启动时若自动保存更新则提示恢复；绝不自行覆盖项目文件。",
+        "Periodically write a dirty project to <name>.autosave.apm beside the project file (config folder when untitled). On startup a newer autosave prompts for recovery; it never overwrites the project file by itself.",
+        "定期将未保存项目写到项目文件旁的 <name>.autosave.apm（未命名时写配置目录）。启动时若自动保存更新则提示恢复；绝不自行覆盖项目文件。",
     ),
     ("Autosave interval (min)", "自动保存间隔（分钟）"),
     ("Recover autosaved project?", "恢复自动保存的项目？"),
@@ -15174,6 +15174,104 @@ pub(super) static ZH: &[(&str, &str)] = &[
     (
         "Query: moving load optimization scan (entry-level, partial)",
         "查询：移动荷载优化扫描（入口级，partial）",
+    ),
+    // EXT1 .apm / .aps result file.
+    ("Save Results (.aps)", "保存结果（.aps）"),
+    ("Load Results (.aps)", "加载结果（.aps）"),
+    (
+        "EXT1 extra (not a Civil NX command): current analysis results (cases/combinations, dynamics, moving, stages, cable, spring/link/rigid reports) plus current analysis-round slots (time history / harmonic / pushover / nonlinear / optimisation) written to the same-stem .aps beside the .apm model, with a SHA-256 model fingerprint; stale results are refused and excluded stale slots are named, never silently dropped; partial: moving-load surface re-solve base and design-check results are not stored (recorded in the file, design checks recompute from the loaded analysis)",
+        "EXT1 额外命令（非 Civil NX 命令）：将当前分析结果（工况/组合、动力、移动荷载、施工阶段、索、弹簧/连接/刚性约束报告）及当前分析槽位（时程/谐响应/推覆/非线性/优化）写入 .apm 模型旁的同名 .aps，并记录 SHA-256 模型指纹；过期结果被拒绝、被排除的过期槽位会具名提示，绝不静默丢弃；partial：移动荷载面重求解基模型与设计验算结果不存入（在文件中记录，设计验算由加载的分析结果重算）",
+    ),
+    (
+        "EXT1 extra (not a Civil NX command): results loaded from the same-stem .aps only when its model fingerprint matches the current model — mismatch is an explicit refusal, never a silent apply; loaded results join the ordinary staleness rules (any later edit marks them stale) and the recorded solver backend is adopted with a message; partial: as Save Results (.aps)",
+        "EXT1 额外命令（非 Civil NX 命令）：仅当同名 .aps 的模型指纹与当前模型匹配时才加载结果——不匹配时显式拒绝，绝不静默套用；加载的结果遵循通常的过期规则（之后任何修改都会使其过期），文件中记录的求解器后端会被采用并提示；partial：同保存结果（.aps）",
+    ),
+    (
+        "Save the model first (.apm) — results are written beside it as the same-stem .aps file.",
+        "请先保存模型（.apm）——结果将写入其旁的同名 .aps 文件。",
+    ),
+    (
+        "No current analysis results to save. Run the analysis first (stale results are not saved).",
+        "没有可保存的当前分析结果。请先运行分析（过期结果不会保存）。",
+    ),
+    ("main analysis (not current)", "主分析（非当前结果）"),
+    (
+        "moving-load surface re-solve base (re-run the analysis to use it)",
+        "移动荷载面重求解基模型（重新运行分析后可用）",
+    ),
+    (
+        "Open or save the model first (.apm) — results are loaded from the same-stem .aps beside it.",
+        "请先打开或保存模型（.apm）——结果从其旁的同名 .aps 加载。",
+    ),
+    (
+        "only one result-file operation (save_results / load_results) per batch",
+        "每批只能有一个结果文件操作（save_results / load_results）",
+    ),
+    (
+        "Save current results to the same-stem .aps result file beside the model file (stale results are refused; the model fingerprint is recorded).",
+        "将当前结果保存到模型文件旁的同名 .aps 结果文件（过期结果被拒绝；记录模型指纹）。",
+    ),
+    (
+        "Load results from the same-stem .aps result file beside the model file (refused unless its model fingerprint matches the current model).",
+        "从模型文件旁的同名 .aps 结果文件加载结果（模型指纹与当前模型不匹配时拒绝）。",
+    ),
+    (
+        "Result file operation completed (see Messages).",
+        "结果文件操作已完成（见消息）。",
+    ),
+    (
+        "Result file operation refused (see Messages).",
+        "结果文件操作被拒绝（见消息）。",
+    ),
+    // EXT1 audit fixes (#4/#5/#7/#9/#10).
+    (
+        "The model has unsaved changes — save the model (.apm) first, then save the results. Saving results now would write a .aps whose model fingerprint does not match the .apm on disk, and it could never be loaded.",
+        "模型有未保存的修改——请先保存模型（.apm），再保存结果。现在保存结果会写出与磁盘上 .apm 指纹不匹配的 .aps，之后将无法加载。",
+    ),
+    (
+        "design-check results (recomputed from the loaded analysis)",
+        "设计验算结果（由加载的分析结果重算）",
+    ),
+    ("main analysis", "主分析"),
+    (
+        "The deferred result-file operation was not run because the analysis failed.",
+        "延迟的结果文件操作因分析失败而未执行。",
+    ),
+    (
+        "Result file: no model file yet — this will be refused; save the model (.apm) first.",
+        "结果文件：尚无模型文件——此操作将被拒绝；请先保存模型（.apm）。",
+    ),
+    (
+        "Result file: ordered after run_analysis — results are saved when the background analysis finishes (the model must also be saved by then, or saving is refused).",
+        "结果文件：排在 run_analysis 之后——后台分析完成时保存结果（届时模型也必须已保存，否则保存被拒绝）。",
+    ),
+    (
+        "Result file: ordered after run_analysis — results are loaded when the background analysis finishes, replacing its results.",
+        "结果文件：排在 run_analysis 之后——后台分析完成时加载结果，替换其结果。",
+    ),
+    (
+        "Result file: this batch edits the model, so existing results go stale and the model is unsaved — saving results in this batch will be refused; save the model and re-run the analysis first.",
+        "结果文件：本批修改了模型，既有结果将过期且模型未保存——在本批保存结果将被拒绝；请先保存模型并重新运行分析。",
+    ),
+    (
+        "Result file: this batch edits the model, so the .aps fingerprint will no longer match — loading in this batch will be refused.",
+        "结果文件：本批修改了模型，.aps 指纹将不再匹配——在本批加载将被拒绝。",
+    ),
+    (
+        "Result file: the model has unsaved changes — saving results will be refused until the model (.apm) is saved.",
+        "结果文件：模型有未保存的修改——保存模型（.apm）之前，保存结果将被拒绝。",
+    ),
+    (
+        "Result file: no current analysis results — saving will be refused; run the analysis first.",
+        "结果文件：没有当前分析结果——保存将被拒绝；请先运行分析。",
+    ),
+    (
+        "Result file operation will run when the background analysis finishes (see Messages then).",
+        "结果文件操作将在后台分析完成时执行（届时见消息）。",
+    ),
+    (
+        "Result file operation refused: it was ordered after run_analysis, but the analysis could not be started (see Messages).",
+        "结果文件操作被拒绝：它排在 run_analysis 之后，但分析未能启动（见消息）。",
     ),
     (
         "MVb entry-level partial: loaded-lane-count scan of the critical placement for a selected influence-surface channel only (unselected components unavailable, not zero); Civil native optimization semantics unverified",

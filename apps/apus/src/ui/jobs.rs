@@ -409,6 +409,17 @@ impl ViewportApp {
         match payload {
             Err(e) if e == progress::CANCELLED => {}
             Err(e) => {
+                // EXT1 audit #10: a deferred result-file operation
+                // does not run after a failed analysis — say so
+                // instead of dropping it silently.
+                if matches!(
+                    self.job_followup,
+                    Some(Followup::SaveResults | Followup::LoadResults)
+                ) {
+                    self.messages.push(AppMessage::warning(apus::i18n::tr(
+                        "The deferred result-file operation was not run because the analysis failed.",
+                    )));
+                }
                 self.job_followup = None;
                 if job.kind == JobKind::Analysis {
                     self.project.mark_solve_failed(e.clone());
@@ -602,6 +613,15 @@ impl ViewportApp {
                     d.pending_ulf = Some((combo, apply));
                 }
             }
+            // EXT1 audit #10: AI batch ordered run_analysis
+            // before save/load_results — run it now that the
+            // analysis job has finished and installed its result.
+            Followup::SaveResults => {
+                self.do_save_results();
+            }
+            Followup::LoadResults => {
+                self.do_load_results();
+            }
         }
     }
 }
@@ -624,6 +644,12 @@ pub enum Followup {
     OpenTuning(usize),
     /// Re-run the ULF dialog action (with its combination / apply flags).
     Ulf { combo: bool, apply: bool },
+    /// EXT1: save results to the same-stem `.aps` after the
+    /// analysis job finishes (AI batch order, audit #10).
+    SaveResults,
+    /// EXT1: load results from the same-stem `.aps` after the
+    /// analysis job finishes (AI batch order, audit #10).
+    LoadResults,
 }
 
 /// Status-line widget: progress bar, phase, elapsed time and Cancel.

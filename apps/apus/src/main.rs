@@ -8,9 +8,9 @@
 //!
 //! Run with: `cargo run -p apus` (binary name: `apus`).
 //!
-//! Command line (release D1 round): `apus [project.saproject]` opens
+//! Command line (release D1 round): `apus [project.apm]` opens
 //! that project at startup (also how drag-onto-exe and, from D2, the
-//! `.saproject` file association launch it); `--version` / `--help`
+//! `.apm` file association launch it); `--version` / `--help`
 //! print and exit; unknown flags are ignored.
 //!
 //! This file defines the [`ViewportApp`] state, its `eframe::App`
@@ -915,9 +915,10 @@ struct Cli {
 
 /// Parse arguments (excluding argv[0]).  Unknown flags are ignored so
 /// a stray option never blocks startup; the first positional argument
-/// wins and later ones are ignored.  A path is accepted as-is even
-/// without the `.saproject` extension — `open_from_path` reports a
-/// load failure in the Messages dock instead of failing to start.
+/// wins and later ones are ignored.  A path is accepted as-is
+/// here; `open_from_path` then refuses anything that is not a
+/// `.apm` model file (EXT1) in the Messages dock instead of
+/// failing to start.
 fn parse_cli<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Cli {
     let mut cli = Cli::default();
     for arg in args {
@@ -948,7 +949,7 @@ fn version_line() -> String {
 /// Usage text for `--help`.
 fn usage_text() -> String {
     format!(
-        "{}\n\nUsage: apus [OPTIONS] [PROJECT.saproject]\n\nOptions:\n  -h, --help     Print this help and exit\n  -V, --version  Print the version and exit\n\nWith a project file argument the project is opened at startup.\nUnknown options are ignored.  On Windows, NX_CONSOLE=1 restores\na console window for live output.",
+        "{}\n\nUsage: apus [OPTIONS] [PROJECT.apm]\n\nOptions:\n  -h, --help     Print this help and exit\n  -V, --version  Print the version and exit\n\nWith a project file argument the project is opened at startup.\nUnknown options are ignored.  On Windows, NX_CONSOLE=1 restores\na console window for live output.",
         version_line()
     )
 }
@@ -1762,10 +1763,10 @@ mod cli_tests {
 
     #[test]
     fn cli_project_path() {
-        let cli = parse(&["model.saproject"]);
+        let cli = parse(&["model.apm"]);
         assert_eq!(
             cli.project.as_deref(),
-            Some(std::path::Path::new("model.saproject"))
+            Some(std::path::Path::new("model.apm"))
         );
         assert!(!cli.version && !cli.help);
     }
@@ -1780,17 +1781,14 @@ mod cli_tests {
 
     #[test]
     fn cli_unknown_flags_ignored_first_positional_wins() {
-        let cli = parse(&["--frobnicate", "-x", "a.saproject", "b.saproject"]);
-        assert_eq!(
-            cli.project.as_deref(),
-            Some(std::path::Path::new("a.saproject"))
-        );
+        let cli = parse(&["--frobnicate", "-x", "a.apm", "b.apm"]);
+        assert_eq!(cli.project.as_deref(), Some(std::path::Path::new("a.apm")));
         assert!(!cli.version && !cli.help);
     }
 
     #[test]
     fn cli_flag_with_project() {
-        let cli = parse(&["--version", "a.saproject"]);
+        let cli = parse(&["--version", "a.apm"]);
         assert!(cli.version);
         assert!(cli.project.is_some());
     }

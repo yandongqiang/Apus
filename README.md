@@ -44,7 +44,7 @@ MIDAS Civil NX 的使用习惯（独立复刻，非 MIDAS 官方产品，与 MID
 
 - **安装包** `Apus-vX.Y.Z-setup.exe`（推荐）：当前用户安装、无需管理员权限，
   装到 `%LOCALAPPDATA%\Programs\Apus`，带开始菜单快捷方式、可选桌面快捷方式，
-  并可把 `.saproject` 文件关联到雨燕 Apus（双击打开）；可在「设置 → 应用」
+  并可把 `.apm` 文件关联到Apus（双击打开）；可在「设置 → 应用」
   中卸载。
 - **便携 zip** `Apus-vX.Y.Z-windows-x64.zip`：解压后运行 `apus.exe`，
   不写注册表，适合 U 盘/临时使用。
@@ -53,7 +53,7 @@ MIDAS Civil NX 的使用习惯（独立复刻，非 MIDAS 官方产品，与 MID
 
 ```
 apus.exe                  打开空白工程
-apus.exe 模型.saproject    启动即打开该项目（把文件拖到 exe 上同理）
+apus.exe 模型.apm    启动即打开该项目（把文件拖到 exe 上同理）
 apus.exe --version        打印版本
 apus.exe --help           打印用法
 ```
@@ -62,7 +62,9 @@ apus.exe --help           打印用法
 横幅并链接到下载页（不自动下载/安装）；可在 About 对话框关闭自动检查
 或手动检查。仅此一次 API 请求，无遥测。
 
-项目文件扩展名 `.saproject`。设置与日志保存在
+项目文件扩展名 `.apm`（唯一识别的模型扩展名，旧文件改名即可打开，
+格式不变）；分析结果可存为模型旁同名 `.aps` 结果文件（带模型指纹
+校验，指纹不匹配拒绝加载）。设置与日志保存在
 `%APPDATA%\section-properties\`（沿用开发期目录名，与旧版本兼容）；
 Windows 上设环境变量 `NX_CONSOLE=1` 可恢复控制台窗口看实时输出。
 
@@ -115,8 +117,11 @@ Download the portable zip from
 [Releases](https://github.com/yandongqiang/apus/releases)
 and run `apus.exe` (Windows 10/11 x64), or build from source with
 `cargo build --release -p apus` (Rust 1.85+, edition 2024).
-Project files use the `.saproject` extension; `apus <file.saproject>`
-opens a project at startup. The app checks GitHub once a day for a newer
+Project files use the `.apm` extension (the only recognised model
+extension; rename older files to `.apm` — the format is unchanged);
+`apus <file.apm>` opens a project at startup. Analysis results can be
+saved to a same-stem `.aps` result file beside the model, guarded by a
+model fingerprint (mismatch is refused, never silently applied). The app checks GitHub once a day for a newer
 release and shows a banner linking to the download page (prompt only,
 never auto-downloads; toggle in the About dialog; no telemetry).
 MIT licensed; bundled font licences in

@@ -22,7 +22,7 @@
 use super::*;
 
 /// One lane station: a load point on a member.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LaneStation {
     /// Member index.
     pub member: usize,
@@ -50,7 +50,7 @@ pub struct LaneGeometry {
 /// Response component index layout of [`InfluenceTable::values`]:
 /// `6·n_nodes` displacements, `6·n_nodes` reactions, `12·n_members`
 /// member end forces (local).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ResponseComponent {
     /// Node displacement (global), dof 0..6.
     Displacement { node: usize, dof: usize },
@@ -104,7 +104,7 @@ impl ResponseComponent {
 }
 
 /// Influence ordinates of all response components for one lane.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct InfluenceTable {
     /// Lane stations, ascending `s`.
     pub stations: Vec<LaneStation>,
@@ -527,7 +527,7 @@ fn add_segment_uniform(s: &[f64], k: usize, a: f64, b: f64, q: f64, w: &mut [f64
 }
 
 /// Critical lane-load arrangement for one lane.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LanePattern {
     /// Loaded intervals `[a, b]` of the uniform load.
     pub intervals: Vec<(f64, f64)>,
@@ -624,14 +624,14 @@ impl LanePattern {
 }
 
 /// An axle train: `(offset from the front axle (m), load)`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AxleTrain {
     /// Axles, offsets ascending from 0 (front).
     pub axles: Vec<(f64, f64)>,
 }
 
 /// Travel directions considered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum TravelDirection {
     /// Along increasing `s` only.
     Forward,
@@ -643,7 +643,7 @@ pub enum TravelDirection {
 }
 
 /// Critical vehicle position.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VehiclePattern {
     /// Front-axle position `s`.
     pub front: f64,
@@ -737,7 +737,7 @@ impl AxleTrain {
 }
 
 /// A moving-load model applied per lane.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MovingLoadModel {
     /// Lane load: uniform `q` + concentrated `p` (`p_shear` for shear
     /// components).
@@ -750,7 +750,7 @@ pub enum MovingLoadModel {
 }
 
 /// Critical arrangement on one lane.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum LaneArrangement {
     /// Lane load.
     Lane(LanePattern),
@@ -778,7 +778,7 @@ pub struct MovingCase<'a> {
 }
 
 /// Critical arrangement of a component extreme.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CriticalArrangement {
     /// Loaded lanes `(lane index, arrangement)`.
     pub lanes: Vec<(usize, LaneArrangement)>,
@@ -971,7 +971,7 @@ use std::collections::HashMap;
 
 /// A selected response component of an influence surface (MVa channel).
 /// Indices are solver-model indices (node / member / shell order).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SurfaceComponent {
     /// Node displacement (global), dof 0..6.
     Displacement { node: usize, dof: usize },

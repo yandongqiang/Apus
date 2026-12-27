@@ -1,4 +1,4 @@
-//! Versioned project persistence — save/load `.saproject` files.
+//! Versioned project persistence — save/load `.apm` files.
 //!
 //! The file format is JSON with an explicit `format_version` field.
 //! Versions 1–5 are loadable; version 5 is written.
@@ -43,6 +43,24 @@ pub const CURRENT_FORMAT_VERSION: u32 = 5;
 
 /// Last format version written with the old Y-up global system.
 pub const LAST_Y_UP_FORMAT_VERSION: u32 = 4;
+
+/// Model file extension (no leading dot), EXT1: the one and only
+/// extension the GUI opens / saves / associates.  The JSON format
+/// itself is unchanged, so a model file written under any other
+/// name opens after renaming it to `.apm` — but no other extension
+/// is recognised (no backward-compatible alias).
+pub const MODEL_EXTENSION: &str = "apm";
+
+/// Whether `path` names an Apus model file (`.apm`, ASCII
+/// case-insensitive so `MODEL.APM` from a Windows dialog opens).
+/// The GUI entry points (Open / Save / CLI argument / merge /
+/// reference-model compare) refuse anything else explicitly; the
+/// core load/save functions stay path-agnostic for internal uses
+/// (autosave / recovery already carry `.apm`).
+pub fn is_model_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(MODEL_EXTENSION))
+}
 
 // ── DTO types ────────────────────────────────────────────────────────
 
@@ -1804,12 +1822,12 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), PersistenceError>
     Ok(())
 }
 
-/// Save an EditModel to a `.saproject` file (no section state).
+/// Save an EditModel to a `.apm` file (no section state).
 pub fn save_project(path: &Path, model: &EditModel) -> Result<(), PersistenceError> {
     save_project_with_section(path, model, None)
 }
 
-/// Save an EditModel plus optional Section-module state to a `.saproject` file.
+/// Save an EditModel plus optional Section-module state to a `.apm` file.
 ///
 /// Writes to a temporary file first, then renames atomically.
 pub fn save_project_with_section(
@@ -1843,12 +1861,12 @@ pub fn save_project_full_info(
     write_atomic(path, &json)
 }
 
-/// Load an EditModel from a `.saproject` file (dropping any section state).
+/// Load an EditModel from a `.apm` file (dropping any section state).
 pub fn load_project(path: &Path) -> Result<EditModel, PersistenceError> {
     Ok(load_project_with_section(path)?.model)
 }
 
-/// Load a [`LoadedProject`] (model + section state) from a `.saproject` file.
+/// Load a [`LoadedProject`] (model + section state) from a `.apm` file.
 ///
 /// Reads and validates the file fully before returning.  Does not modify any
 /// existing model — the caller is responsible for transactional replacement.
@@ -2080,7 +2098,7 @@ mod tests {
     #[test]
     fn filesystem_round_trip() {
         let dir = std::env::temp_dir();
-        let path = dir.join("test_saproject_phase150.saproject");
+        let path = dir.join("test_apm_phase150.apm");
 
         let m = sample_model();
         save_project(&path, &m).unwrap();
@@ -2097,8 +2115,8 @@ mod tests {
     #[test]
     fn failed_load_preserves_existing_file() {
         let dir = std::env::temp_dir();
-        let path_good = dir.join("test_good_phase150.saproject");
-        let path_bad = dir.join("test_bad_phase150.saproject");
+        let path_good = dir.join("test_good_phase150.apm");
+        let path_bad = dir.join("test_bad_phase150.apm");
 
         let m = sample_model();
         save_project(&path_good, &m).unwrap();
@@ -2118,17 +2136,17 @@ mod tests {
 
     #[test]
     fn choose_project_path_prefers_the_typed_path() {
-        let known = PathBuf::from("remembered.saproject");
+        let known = PathBuf::from("remembered.apm");
         assert_eq!(
-            choose_project_path("  typed.saproject  ", Some(&known)),
-            Some(PathBuf::from("typed.saproject")),
+            choose_project_path("  typed.apm  ", Some(&known)),
+            Some(PathBuf::from("typed.apm")),
             "a typed path wins, trimmed, over the known path"
         );
     }
 
     #[test]
     fn choose_project_path_falls_back_to_the_known_path() {
-        let known = PathBuf::from("remembered.saproject");
+        let known = PathBuf::from("remembered.apm");
         assert_eq!(choose_project_path("", Some(&known)), Some(known.clone()));
         assert_eq!(
             choose_project_path("   ", Some(&known)),
@@ -2368,7 +2386,7 @@ mod tests {
 
     #[test]
     fn section_def_filesystem_round_trip() {
-        let path = std::env::temp_dir().join("test_section_state_round_trip.saproject");
+        let path = std::env::temp_dir().join("test_section_state_round_trip.apm");
         let model = sample_model();
         let section = sample_section();
         save_project_with_section(&path, &model, Some(&section)).unwrap();

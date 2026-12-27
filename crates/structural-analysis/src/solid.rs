@@ -82,7 +82,7 @@ pub const ROTATIONAL_PENALTY_FACTOR: f64 = 1.0e-6;
 pub const DEFAULT_HOURGLASS_FACTOR: f64 = 0.125;
 
 /// Solid element shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SolidKind {
     /// 8-node trilinear hexahedron (bottom quad CCW, then top quad).
     Hex8,
@@ -180,7 +180,7 @@ pub enum SolidLoad {
 }
 
 /// Stress/strain results at one point of a solid (global axes).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SolidPointResult {
     /// `[σxx, σyy, σzz, τxy, τyz, τzx]`, tension positive.
     pub stress: [f64; 6],
@@ -275,7 +275,7 @@ impl SolidComponent {
 }
 
 /// Results of one solid element.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SolidResult {
     /// Element node indices.
     pub nodes: Vec<usize>,

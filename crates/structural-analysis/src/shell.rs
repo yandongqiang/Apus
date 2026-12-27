@@ -193,7 +193,7 @@ pub struct ShellGeometry {
 }
 
 /// Stress resultants per unit length at a point (element local axes).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ShellStressResultants {
     /// Membrane force `Nx`.
     pub nx: f64,
@@ -214,7 +214,7 @@ pub struct ShellStressResultants {
 }
 
 /// In-plane fibre stresses at a face.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ShellFibreStress {
     /// `σx`.
     pub sx: f64,
@@ -227,7 +227,7 @@ pub struct ShellFibreStress {
 }
 
 /// Results at one point (centroid or node) of a shell.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ShellPointResult {
     /// Stress resultants.
     pub resultants: ShellStressResultants,
@@ -399,7 +399,7 @@ pub fn combine_shell_results(items: &[(&[ShellResult], f64)]) -> Vec<ShellResult
 }
 
 /// Results of one shell element.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ShellResult {
     /// Element node indices (3 or 4).
     pub nodes: Vec<usize>,

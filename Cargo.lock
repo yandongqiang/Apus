@@ -3475,6 +3475,7 @@ version = "0.14.0"
 dependencies = [
  "design-codes",
  "section-properties",
+ "serde",
  "thiserror 1.0.69",
 ]
 

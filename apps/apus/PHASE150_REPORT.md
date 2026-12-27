@@ -7,7 +7,7 @@
 ## Mission
 
 Implement versioned project persistence for the egui GUI MVP: save/load
-`.saproject` JSON files with stable IDs, full validation, and transaction
+`.apm` JSON files with stable IDs, full validation, and transaction
 safety.  The user can create a model, save it, close the application,
 reopen it, load the file, and solve — obtaining identical results.
 
@@ -36,7 +36,7 @@ and allows future format migration.
 ### File format
 
 - JSON, pretty-printed, with explicit `format_version: 1`.
-- Extension: `.saproject`.
+- Extension: `.apm`.
 - Only version 1 is supported; other versions are rejected with
   `PersistenceError::UnsupportedVersion`.
 
@@ -137,7 +137,7 @@ so new entities created after loading do not collide with existing IDs.
 |---|---|
 | `src/persistence.rs` | Persistence module: DTOs, serialization, validation, file I/O, 15 unit tests |
 | `tests/persistence_integration.rs` | 31 integration tests: preset round-trips, numerical round-trips, transaction safety, golden file, dirty-state, additional validation |
-| `tests/golden_v1.saproject` | Hand-written V1 golden fixture: 2-node cantilever with fixed support and tip load |
+| `tests/golden_v1.apm` | Hand-written V1 golden fixture: 2-node cantilever with fixed support and tip load |
 
 ## Test summary
 
@@ -199,6 +199,6 @@ verification requires a desktop environment with a display server.
 
 - `apps/viewport-poc/src/persistence.rs` — persistence module + 15 unit tests
 - `apps/viewport-poc/tests/persistence_integration.rs` — 31 integration tests
-- `apps/viewport-poc/tests/golden_v1.saproject` — golden fixture
+- `apps/viewport-poc/tests/golden_v1.apm` — golden fixture
 - `apps/viewport-poc/PHASE150_REPORT.md` — this report
 - Git commit (not pushed)

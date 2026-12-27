@@ -510,7 +510,7 @@ fn filesystem_v2_round_trip() {
     m.set_member_uniform_load(mid, MemberUniformLoad3D::new(500.0, -300.0, 200.0))
         .unwrap();
     let dir = std::env::temp_dir();
-    let path = dir.join("test_phase153_v2.saproject");
+    let path = dir.join("test_phase153_v2.apm");
     persistence::save_project(&path, &m).unwrap();
     let m2 = persistence::load_project(&path).unwrap();
     let load = m2.member_uniform_load(mid).unwrap();
@@ -524,7 +524,7 @@ fn filesystem_v2_round_trip() {
 fn golden_v1_file_unchanged() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
-        .join("golden_v1.saproject");
+        .join("golden_v1.apm");
     let m = persistence::load_project(&path).expect("golden V1 file should load");
     assert_eq!(m.member_uniform_loads().len(), 0);
     assert!(m.n_nodes() > 0);

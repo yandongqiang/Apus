@@ -9,6 +9,52 @@ the feature surface is still growing; anything labelled **partial** must be
 independently checked before use in real design work. Partial coefficients
 are labelled in the UI/reports and are all GUI-editable.
 
+## [Unreleased]
+
+### EXT1 模型扩展名 .apm 与结果文件 .aps（partial）
+
+- **模型文件扩展名统一为 `.apm`，不兼容旧扩展名**：打开/保存
+  对话框与过滤器、命令行项目参数、自动保存
+  （`<名>.autosave.apm` / `untitled.autosave.apm`）与崩溃恢复、
+  开始页最近文件、Merge data file、双模型对比参考模型、AI、
+  中英文界面、文档/手册、测试与安装包文件关联全部改 `.apm`；
+  其他扩展名在各入口显式拒绝（不再按内容嗅探打开），保存时
+  无扩展名自动补 `.apm`、其他扩展名拒绝写入。文件格式本身
+  不变，旧文件改名为 `.apm` 即可打开。设置中旧扩展名的最近
+  文件/上次项目记录会被清理，不再提供打开入口。
+- **结果文件 `.aps`**（File ▸ 保存结果（.aps）/ 加载结果
+  （.aps），命令面板与 AI `save_results`/`load_results` 预览
+  确认同步）：当前分析结果（逐工况/组合、动力、移动荷载、
+  施工阶段、索、弹簧/连接/刚性约束报告）与当前分析槽位
+  （时程/非线性时程/谐响应/推覆/非线性/截面优化）写入模型旁
+  同名 `.aps`，带 SHA-256 模型指纹（模型工程内容，显示设置
+  不计）与求解器后端记录；加载仅在指纹匹配时套用，不匹配
+  显式拒绝、绝不静默套用，加载后遵循通常过期规则（改模型
+  即过期隐藏）。过期结果不保存，被排除的过期槽位在消息中
+  具名并记录在文件 `not_stored`；非有限数值拒绝写入。
+  partial：移动荷载面重求解基模型与设计验算结果不存入
+  （文件中记录；设计验算由加载的分析结果重算，面并发重求解
+  需重跑分析）。注册表 160/350/63→160/352/63（575），
+  命令 420→422。
+- **EXT1 落地前审计修复**（同轮）：模型有未保存修改时拒绝
+  保存结果并提示先存 `.apm`（不再写出与磁盘模型指纹不匹配、
+  永远加载不了的孤儿 `.aps`；指纹拒绝文案同步说明含名称/
+  设计输入等非结果因素）；加载 `.aps` 先清除主分析、全部
+  分析槽位与设计验算结果再装入，文件中未包含的既有当前
+  结果具名提示，不再拼凑混合当前结果；当前设计验算结果在
+  保存时具名记入 `not_stored`（`design_results`）；启动发现
+  旧版崩溃恢复文件（`.autosave.saproject`）时给出改名提示
+  （不自动打开）；`Option<f64>` 结果字段的非有限值保存前
+  拒绝（不再静默变 `null`）；指纹剔除 `next_*` id 计数器
+  （加删实体不再使 `.aps` 失效；指纹值随之变化，EXT1 未
+  发布前保存的 `.aps` 需重存）；加载时校验结果向量节点/
+  单元数与模型一致；保存结果入口加任务锁拒绝；合并源旧
+  扩展名拒绝文案补改名提示；AI 批次内 `save/load_results`
+  顺序被遵守（排在 `run_analysis` 后时延迟到后台分析完成
+  执行，分析失败则明示未执行），预览预检模型路径/结果
+  当前性/未保存模型/覆盖已有 `.aps`/`.aps` 缺失/本批改
+  模型的影响。
+
 ## [0.14.0] - 2026-12-27
 
 ### MVa 面车道影响面（partial）
@@ -99,7 +145,7 @@ are labelled in the UI/reports and are all GUI-editable.
   `landscape` 字段随项目存）。Print Meta Files 标注
   不做（无样本、语义未核实）。
 - **Save Current Stage As**（占位转 partial）：所选
-  施工阶段（阶段末）另存独立 `.saproject`——未激活
+  施工阶段（阶段末）另存独立 `.apm`——未激活
   单元与未激活边界组支座/点/通用弹簧经删除级联
   裁剪、阶段表清空、当前模型不动，预览计数；
   partial：荷载工况/组合整体保留（不按阶段裁剪）、
@@ -354,7 +400,7 @@ are labelled in the UI/reports and are all GUI-editable.
   节点时不覆盖并警告。警告进 GUI 结果消息与 AI 阵列/镜像
   预览行；复制选项关掉的类别不携带也不警告（复选框明示）。
 - **Merge data file 独立入口**：File 菜单 + 命令面板新命令，
-  将 Apus 项目（.saproject）或 Civil MGT/MCT/JSON 合并进
+  将 Apus 项目（.apm）或 Civil MGT/MCT/JSON 合并进
   当前模型。干运行预览列出新增计数与全部未携带块警告
   （阶段/预应力/设计设置/变截面组/实体计数，导入合并的
   未携带警告此前被 GUI 丢弃，现一并显示），勾选确认后
@@ -1423,7 +1469,7 @@ are labelled in the UI/reports and are all GUI-editable.
   √(1−(axis·n)²)（照壳 ProjectedGlobalZ 先例）；弯矩荷载
   移 L2，load-case type 不做。
 - **自动保存+崩溃恢复**：默认开、间隔默认 5 分钟（均 GUI
-  可编辑可重置），脏模型写项目旁 `.autosave.saproject`
+  可编辑可重置），脏模型写项目旁 `.autosave.apm`
   （未命名写配置目录）；启动发现更新的自动保存提示
   恢复/丢弃/稍后，绝不自动覆盖。
 - **deferred 注记**：水化热簇（13 条）、轨道簇（3 条）、
@@ -1467,7 +1513,7 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ### 后处理对比校核 PP4a（双模型对比）Post-processing dual-model comparison PP4a
 
-- **双模型对比**（partial）：参考 `.saproject` 只读加载、
+- **双模型对比**（partial）：参考 `.apm` 只读加载、
   内存现算（串行复用 job 槽、运行期锁编辑；项目文件
   不存结果，故只持久化参考路径 + 工况映射 + 容差）。
   实体按（类型，编号）匹配，各自建编号→下标映射，
@@ -1868,7 +1914,7 @@ are labelled in the UI/reports and are all GUI-editable.
   一次 GitHub API 请求，无遥测。
 
 - Windows 安装包（Inno Setup，当前用户安装、无需管理员权限）：开始菜单/
-  可选桌面快捷方式、`.saproject` 文件关联、标准卸载；Release 同时提供
+  可选桌面快捷方式、`.apm` 文件关联、标准卸载；Release 同时提供
   安装包与便携 zip，均附 SHA256。
 
 ## [0.5.0] - 2026-12-15
@@ -1886,13 +1932,13 @@ for now.
   About 对话框显示产品名、版本、git 提交与构建日期。
 - 可执行文件改名 `apus.exe`，窗口标题「雨燕 Apus」，嵌入程序化绘制的
   雨燕图标（多尺寸 .ico + 窗口图标）。
-- 命令行：`apus [项目.saproject]` 启动即打开项目（拖到 exe 上同理），
+- 命令行：`apus [项目.apm]` 启动即打开项目（拖到 exe 上同理），
   `--version` / `--help` 打印后退出，未知参数忽略。
 - Windows 构建静态链接 VC++ 运行时（crt-static），便携包在干净机器上
   无需安装运行时。
 - 新增 README、MIT LICENSE、本更新日志；tag `vX.Y.Z` 触发发布流水线，
   产出便携 zip + SHA256 并创建 GitHub Release。
-- 项目文件扩展名保持 `.saproject`（与旧文件兼容）；文件关联注册随
+- 项目文件扩展名保持 `.apm`（与旧文件兼容）；文件关联注册随
   安装包（D2）提供。
 
 ### 功能概览 Feature overview（截至 0.5.0 累计）

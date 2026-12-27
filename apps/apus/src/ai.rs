@@ -2268,6 +2268,15 @@ pub enum AiCommand {
     /// export.  Summary only — never the file text, never a file
     /// write (saving stays a GUI action).
     ExportMgt {},
+    /// Save current results to the same-stem `.aps` beside the
+    /// model file (EXT1, preview-confirm; no path is accepted —
+    /// the file is always the model's own result file, stale
+    /// results are refused by the GUI handler).
+    SaveResults {},
+    /// Load results from the same-stem `.aps` (EXT1,
+    /// preview-confirm; the model-fingerprint check refuses a
+    /// file that does not belong to the current model).
+    LoadResults {},
     /// Create a structure group (round 3; construction stages
     /// activate groups by name).  Elements by id or batch `ref`.
     CreateStructureGroup {
@@ -3006,6 +3015,8 @@ impl AiCommand {
             AiCommand::ImportTable { .. } => "import_table",
             AiCommand::ImportMgt { .. } => "import_mgt",
             AiCommand::ExportMgt {} => "export_mgt",
+            AiCommand::SaveResults {} => "save_results",
+            AiCommand::LoadResults {} => "load_results",
             AiCommand::CreateStructureGroup { .. } => "create_structure_group",
             AiCommand::CreateBoundaryGroup { .. } => "create_boundary_group",
             AiCommand::CreateLoadGroup { .. } => "create_load_group",
@@ -3220,6 +3231,8 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         "import_table" => &["op", "template", "text", "unit_scale", "on_error"],
         "import_mgt" => &["op", "text", "mode"],
         "export_mgt" => &["op"],
+        "save_results" => &["op"],
+        "load_results" => &["op"],
         "create_structure_group" => &["op", "name", "elements"],
         "create_boundary_group" => &["op", "name", "nodes"],
         "create_load_group" => &["op", "name", "case_ids"],
@@ -4632,7 +4645,7 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 )),
             }
         }
-        AiCommand::ExportMgt {} => Ok(()),
+        AiCommand::ExportMgt {} | AiCommand::SaveResults {} | AiCommand::LoadResults {} => Ok(()),
         AiCommand::CreateStructureGroup { name, elements } => {
             check_group_name(name)?;
             check_id_list(elements.len())
@@ -5835,6 +5848,13 @@ pub enum ViewEffect {
     },
 }
 
+/// EXT1 `.aps` result-file operation requested by a batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultFileOp {
+    Save,
+    Load,
+}
+
 /// Outcome of applying a batch to a (cloned) model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApplyOutcome {
@@ -5852,6 +5872,14 @@ pub struct ApplyOutcome {
     pub view_effects: Vec<ViewEffect>,
     /// Query commands to execute after application (auto-run path).
     pub queries: Vec<AiCommand>,
+    /// EXT1 result-file operation to execute on confirm (the GUI
+    /// owns the project path and the live results; the dry-run
+    /// only records the request and its preview line).
+    pub result_file: Option<ResultFileOp>,
+    /// EXT1 audit #10: the result-file operation appears after
+    /// `run_analysis` in the batch, so it must run after the
+    /// (background) analysis finishes, not before it starts.
+    pub result_file_after_analysis: bool,
     /// Whether the model actually changed.
     pub changed: bool,
 }
@@ -5892,6 +5920,9 @@ pub fn apply_batch_with_mesh(
     let mut run_design: Option<String> = None;
     let mut mesh_settings: Option<structural_model::free_mesh::FreeMeshSettings> = None;
     let mut view_effects: Vec<ViewEffect> = Vec::new();
+    let mut result_file: Option<ResultFileOp> = None;
+    let mut result_file_index: Option<usize> = None;
+    let mut run_analysis_index: Option<usize> = None;
     let mut queries = Vec::new();
 
     let resolve_node =
@@ -7424,6 +7455,26 @@ pub fn apply_batch_with_mesh(
                 queries.push(cmd.clone());
                 lines.push(tr("Query: MGT export summary").to_string());
             }
+            AiCommand::SaveResults {} | AiCommand::LoadResults {} => {
+                if result_file.is_some() {
+                    return Err(step(tr(
+                        "only one result-file operation (save_results / load_results) per batch",
+                    )
+                    .to_string()));
+                }
+                let save = matches!(cmd, AiCommand::SaveResults {});
+                result_file_index = Some(i);
+                result_file = Some(if save {
+                    ResultFileOp::Save
+                } else {
+                    ResultFileOp::Load
+                });
+                lines.push(if save {
+                    tr("Save current results to the same-stem .aps result file beside the model file (stale results are refused; the model fingerprint is recorded).").to_string()
+                } else {
+                    tr("Load results from the same-stem .aps result file beside the model file (refused unless its model fingerprint matches the current model).").to_string()
+                });
+            }
             AiCommand::CreateStructureGroup { name, elements } => {
                 let ids: Vec<u32> = elements
                     .iter()
@@ -7644,6 +7695,7 @@ pub fn apply_batch_with_mesh(
             }
             AiCommand::RunAnalysis { kind } => {
                 let kind = kind.as_deref().unwrap_or("static");
+                run_analysis_index = Some(i);
                 run_analysis = Some(kind.to_string());
                 lines.push(if kind == "time_history" {
                     trf!(
@@ -9061,6 +9113,11 @@ pub fn apply_batch_with_mesh(
             mesh_settings,
             view_effects,
             queries,
+            result_file,
+            result_file_after_analysis: matches!(
+                (result_file_index, run_analysis_index),
+                (Some(rf), Some(ra)) if rf > ra
+            ),
             changed,
         },
     ))
@@ -12553,6 +12610,8 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - import_table {{template: \"nodes\"|\"elements\", text: CSV/TSV table text, unit_scale? (default 1, 0.001 = mm), on_error?: \"abort\" (default) | \"skip\"}} (nodes columns id?,x,y,z; elements columns id?,i,j,section?,material?,type? beam|column|truss; ids are model numbers, section/material by existing library name; DXF/IFC file import is GUI-only)\n\
 - import_mgt {{text: MGT/MCT text, mode?: \"merge\" (default, renumbered append incl. boundary data) | \"replace\" (explicit only, discards current model)}} (text only, no file path; preview shows counts + coverage/warnings; *APUS-* extension sections and FRAME-RLS spring values are partial-labelled — relay that)\n\
 - export_mgt {{}} (auto-run query: MGT export section/record counts, byte size and not-carried warnings only; never returns file text or writes a file)\n\
+- save_results {{}} (preview-confirm: save current analysis results to the same-stem .aps result file beside the .apm model file; no path accepted, stale results refused, model fingerprint recorded; surface re-solve base and design-check results are not stored — relay that partial)\n\
+- load_results {{}} (preview-confirm: load results from the same-stem .aps; refused unless its model fingerprint matches the current model, never silently applied)\n\
 - time_function {{name, unit?: \"dimensionless\" (default, load scale) | \"g\" | \"mps2\" (ground acceleration), outside?: \"zero\" (default) | \"hold\", points: [[t, value], ...] strictly increasing t, delete?: true}} (define/update by name; delete rejected while referenced; preview-confirm)\n\
 - dynamic_nodal_load {{node, function: time-function name, factor?, fx?, fy?, fz? (kN), mx?, my?, mz? (kN·m, global axes), enabled?, arrival?: seconds ≥0 (exactly zero before, time history only), phase_deg?: harmonic phase degrees (ground reference 0, positive leads), id?: existing load id to update, delete?: true with id}} (amplitude × factor × dimensionless function; several loads on different functions superpose with ground excitation; preview-confirm)\n\
 - time_varying_static_load {{case_id? or case?: load-case name, function: time-function name, factor?, enabled?, arrival?: seconds ≥0 (exactly zero before), id?: existing load id to update, delete?: true with id}} (whole static case x factor x dimensionless function; function = total load history from zero initial state, not an increment on a balanced state; superposes with ground/dynamic loads; preview-confirm)\n\
@@ -14027,6 +14086,60 @@ mod tests {
         assert!(!answer.contains("*NODE"), "{answer}");
         let prompt = system_prompt();
         assert!(prompt.contains("import_mgt") && prompt.contains("export_mgt"));
+    }
+
+    #[test]
+    fn save_load_results_commands() {
+        // EXT1: preview-confirm (mutating), no path accepted, one
+        // result-file operation per batch; the dry-run only records
+        // the request for the GUI handler.
+        let model = fixture_model();
+        for (json, op) in [
+            (
+                r#"{"commands":[{"op":"save_results"}]}"#,
+                ResultFileOp::Save,
+            ),
+            (
+                r#"{"commands":[{"op":"load_results"}]}"#,
+                ResultFileOp::Load,
+            ),
+        ] {
+            let batch = parse_batch_json(json).unwrap();
+            assert!(batch.has_mutations(), "preview-confirm: {json}");
+            let (m, out) = apply_batch(&model, &batch).unwrap();
+            assert_eq!(m.fingerprint(), model.fingerprint(), "model untouched");
+            assert_eq!(out.result_file, Some(op));
+            assert!(
+                out.lines.iter().any(|l| l.contains(".aps")),
+                "{:?}",
+                out.lines
+            );
+        }
+        for bad in [
+            r#"{"commands":[{"op":"save_results","path":"a.aps"}]}"#,
+            r#"{"commands":[{"op":"load_results","path":"a.aps"}]}"#,
+        ] {
+            assert!(parse_batch_json(bad).is_err(), "{bad}");
+        }
+        let batch =
+            parse_batch_json(r#"{"commands":[{"op":"save_results"},{"op":"load_results"}]}"#)
+                .unwrap();
+        assert!(apply_batch(&model, &batch).is_err(), "one per batch");
+        let prompt = system_prompt();
+        assert!(prompt.contains("save_results") && prompt.contains("load_results"));
+        // Audit #10: batch order vs run_analysis is recorded so
+        // the GUI defers the result-file operation behind the
+        // background analysis instead of running it first.
+        let batch =
+            parse_batch_json(r#"{"commands":[{"op":"run_analysis"},{"op":"save_results"}]}"#)
+                .unwrap();
+        let (_, out) = apply_batch(&model, &batch).unwrap();
+        assert!(out.result_file_after_analysis);
+        let batch =
+            parse_batch_json(r#"{"commands":[{"op":"save_results"},{"op":"run_analysis"}]}"#)
+                .unwrap();
+        let (_, out) = apply_batch(&model, &batch).unwrap();
+        assert!(!out.result_file_after_analysis);
     }
 
     #[test]

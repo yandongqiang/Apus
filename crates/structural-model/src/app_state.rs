@@ -86,7 +86,7 @@ pub enum AnalysisStatus {
 /// [`structural_analysis::FrameSolver3D::set_solver`].  The default is
 /// [`SolverBackend::Auto`], which reproduces the historical behaviour
 /// (`FrameModel3D::solve` uses `SolverSelection::Auto`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum SolverBackend {
     /// Registry-based automatic selection.
     #[default]
@@ -239,7 +239,7 @@ impl ActiveResult {
 /// identical, only the load vector differs), and every **combination** is
 /// assembled from them by linear superposition — exact for a linear-static
 /// analysis and far cheaper than re-solving.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct AnalysisResult {
     /// Per-case results, in model case order.
     pub cases: Vec<CaseResult>,
@@ -279,7 +279,7 @@ pub struct AnalysisResult {
 }
 
 /// One load case's solved result.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct CaseResult {
     /// The load case ID this result belongs to.
     pub case: LoadCaseId,
@@ -290,7 +290,7 @@ pub struct CaseResult {
 }
 
 /// One load combination's superposed result.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ComboResult {
     /// The combination ID this result belongs to.
     pub combination: LoadCaseId,
@@ -342,6 +342,18 @@ impl AnalysisResult {
     /// Solver backend that produced this result.
     pub fn solved_backend(&self) -> SolverBackend {
         self.solved_backend
+    }
+
+    /// EXT1: re-tag a result loaded from a `.aps` file with the
+    /// current model revision (the fingerprint check has already
+    /// proven the model identical), so the ordinary staleness
+    /// rules apply from here: any later edit marks it stale.
+    /// `backend` is the backend recorded in the file, when present.
+    pub fn retag(&mut self, revision: u64, backend: Option<SolverBackend>) {
+        self.solved_revision = revision;
+        if let Some(b) = backend {
+            self.solved_backend = b;
+        }
     }
 
     /// A load case's result, if that case was solved.
@@ -1121,6 +1133,34 @@ impl Project {
                 .map(|c| c.case)
                 .unwrap_or(LoadCaseId(0));
         }
+    }
+
+    /// EXT1: install results loaded from a `.aps` file (already
+    /// fingerprint-checked and re-tagged by
+    /// [`crate::result_file::deserialize_results`]).  The selected
+    /// solver backend follows the file's recorded backend so the
+    /// loaded results read as Current — the GUI reports the switch
+    /// explicitly instead of presenting them as stale for a
+    /// backend the user did not choose for this result.
+    pub fn install_loaded_analysis(
+        &mut self,
+        result: AnalysisResult,
+        backend: Option<SolverBackend>,
+    ) {
+        if let Some(b) = backend {
+            self.solver_backend = b;
+        }
+        self.install_analysis(result);
+    }
+
+    /// EXT1 audit #5: drop the main analysis result (used before
+    /// installing a loaded `.aps` so results the file does not
+    /// carry cannot survive as a mixed "current" set).
+    pub fn clear_analysis(&mut self) {
+        self.analysis = None;
+        self.last_solve_failed = false;
+        self.last_solve_error = None;
+        self.touch_result();
     }
 
     /// Replace the current model, preserving the project name.

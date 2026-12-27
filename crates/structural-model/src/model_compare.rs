@@ -1,6 +1,6 @@
 //! PP4a: dual-model comparison (GUI-free).
 //!
-//! A second (reference) `.saproject` model is loaded read-only and
+//! A second (reference) `.apm` model is loaded read-only and
 //! solved in memory — project files store no results, so both models'
 //! results live only in memory and the comparison session is never
 //! saved (only the reference path + case mapping + tolerances persist,
@@ -57,7 +57,7 @@ pub struct CaseMapEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompareSettings {
-    /// Reference `.saproject` path (reloaded + re-solved on demand;
+    /// Reference `.apm` path (reloaded + re-solved on demand;
     /// results and diffs are never stored).
     pub reference_path: String,
     /// Same-id node coordinate tolerance (m): beyond it the pair is
@@ -992,7 +992,7 @@ mod tests {
     #[test]
     fn settings_serde_round_trip_and_sanitise() {
         let s = CompareSettings {
-            reference_path: "ref.saproject".into(),
+            reference_path: "ref.apm".into(),
             coord_tol: 0.005,
             ..Default::default()
         };

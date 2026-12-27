@@ -258,7 +258,7 @@ pub fn settings_ui(app: &mut ViewportApp, ui: &mut egui::Ui) -> bool {
         let before_a = a;
         ui.checkbox(&mut a.enabled, tr("Autosave (crash recovery)"))
             .on_hover_text(tr(
-                "Periodically write a dirty project to <name>.autosave.saproject beside the project file (config folder when untitled). On startup a newer autosave prompts for recovery; it never overwrites the project file by itself.",
+                "Periodically write a dirty project to <name>.autosave.apm beside the project file (config folder when untitled). On startup a newer autosave prompts for recovery; it never overwrites the project file by itself.",
             ));
         ui.horizontal(|ui| {
             ui.add_enabled_ui(a.enabled, |ui| {

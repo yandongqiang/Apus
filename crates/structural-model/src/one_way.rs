@@ -44,7 +44,7 @@ use crate::edit_model::{EditError, EditModel, NodeId};
 use crate::soil_spring::GeneratedSoilSpring;
 
 /// Where a one-way entry comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum OneWaySource {
     PointSpring,
     GeneralSpring,
@@ -332,7 +332,7 @@ pub fn reconcile(
 }
 
 /// One released component in a case report.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ReleasedComponent {
     pub source: OneWaySource,
     pub id: u32,
@@ -373,7 +373,7 @@ impl ReleasedComponent {
 }
 
 /// Per-case generic one-way outcome.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OneWayCaseReport {
     pub case: u32,
     pub name: String,
@@ -385,7 +385,7 @@ pub struct OneWayCaseReport {
 }
 
 /// Generic one-way report of a whole analysis.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OneWayReport {
     pub cases: Vec<OneWayCaseReport>,
     /// The iteration ran (switch on + one-way entries exist).

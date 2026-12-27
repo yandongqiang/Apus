@@ -398,7 +398,7 @@ impl NonlinearSettings {
 }
 
 /// Per-hinge result row (model ids, GUI units).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonlinearHingeRow {
     pub member_id: u32,
     pub end: usize,
@@ -406,13 +406,14 @@ pub struct NonlinearHingeRow {
     pub theta: f64,
     pub moment_knm: f64,
     /// "elastic" / "yielded" / "ultimate" / "residual".
-    pub state: &'static str,
+    /// (Owned since EXT1 so the row round-trips through `.aps`.)
+    pub state: String,
     /// Dissipated hysteresis energy (J; F2).
     pub dissipated_j: f64,
 }
 
 /// Per-fibre-element result row (model ids, GUI units; F2).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonlinearFibreRow {
     pub member_id: u32,
     pub max_curvature: f64,
@@ -423,7 +424,7 @@ pub struct NonlinearFibreRow {
 }
 
 /// Per-gap result row (model ids, GUI units).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonlinearGapRow {
     pub node_i: u32,
     pub node_j: u32,
@@ -437,7 +438,7 @@ pub struct NonlinearGapRow {
 
 /// Per-device-link result row (F4; two rows per seismic device,
 /// global X and Y).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonlinearDeviceRow {
     pub device_id: u32,
     /// 0 = global X, 1 = global Y.
@@ -450,7 +451,7 @@ pub struct NonlinearDeviceRow {
 }
 
 /// One construction stage's headline numbers (stage mode).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonlinearStageRow {
     pub case_name: String,
     pub final_lambda: f64,
@@ -460,7 +461,7 @@ pub struct NonlinearStageRow {
 }
 
 /// Output bundle of one nonlinear run (job payload / GUI state).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonlinearOutput {
     /// Settings the run used (report export).
     pub settings: NonlinearSettings,
@@ -1003,7 +1004,8 @@ pub fn run_nonlinear_settings(
                 HingeState::Yielded => "yielded",
                 HingeState::Ultimate => "ultimate",
                 HingeState::Residual => "residual",
-            },
+            }
+            .to_string(),
             dissipated_j: h.dissipated,
         })
         .collect();
@@ -1078,23 +1080,24 @@ pub fn run_nonlinear_settings(
 /// One selectable hysteresis loop (PP2b): a hinge, a device link
 /// or a fibre member-end section, with display scaling from the
 /// SI series stored in the result.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HysteresisEntry {
     pub label: String,
-    /// "hinge" / "device" / "fibre".
-    pub kind: &'static str,
+    /// "hinge" / "device" / "fibre".  (Owned since EXT1 so
+    /// the entry round-trips through `.aps`.)
+    pub kind: String,
     /// Index into the matching history vec of the result
     /// (fibre: member index; `axis` picks My-ky / Mz-kz).
     pub index: usize,
     pub axis: usize,
-    pub deform_unit: &'static str,
-    pub force_unit: &'static str,
+    pub deform_unit: String,
+    pub force_unit: String,
     pub deform_scale: f64,
     pub force_scale: f64,
 }
 
 /// Nonlinear time-history output bundle (F4).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NonlinearThOutput {
     pub result: NonlinearThResult,
     pub devices: Vec<NonlinearDeviceRow>,
@@ -1109,7 +1112,7 @@ pub struct NonlinearThOutput {
 impl NonlinearThOutput {
     /// The recorded series of one entry (SI units).
     pub fn series(&self, e: &HysteresisEntry) -> Option<&structural_analysis::HysteresisSeries> {
-        match e.kind {
+        match e.kind.as_str() {
             "hinge" => self.result.hinge_history.get(e.index),
             "device" => self.result.device_history.get(e.index),
             "fibre" => self
@@ -1324,11 +1327,11 @@ pub fn run_nonlinear_th(
                     h.end,
                     h.axis
                 ),
-                kind: "hinge",
+                kind: "hinge".to_string(),
                 index: i,
                 axis: 0,
-                deform_unit: "rad",
-                force_unit: "kN·m",
+                deform_unit: "rad".to_string(),
+                force_unit: "kN·m".to_string(),
                 deform_scale: 1.0,
                 force_scale: 0.001,
             });
@@ -1342,11 +1345,11 @@ pub fn run_nonlinear_th(
         {
             hysteresis.push(HysteresisEntry {
                 label: format!("device {} {}", device_id, if *dir == 0 { "X" } else { "Y" }),
-                kind: "device",
+                kind: "device".to_string(),
                 index: i,
                 axis: 0,
-                deform_unit: "mm",
-                force_unit: "kN",
+                deform_unit: "mm".to_string(),
+                force_unit: "kN".to_string(),
                 deform_scale: 1000.0,
                 force_scale: 0.001,
             });
@@ -1361,11 +1364,11 @@ pub fn run_nonlinear_th(
                         built.fibre_ids.get(i).copied().unwrap_or(0),
                         if axis == 0 { "My-ky" } else { "Mz-kz" }
                     ),
-                    kind: "fibre",
+                    kind: "fibre".to_string(),
                     index: i,
                     axis,
-                    deform_unit: "1/m",
-                    force_unit: "kN·m",
+                    deform_unit: "1/m".to_string(),
+                    force_unit: "kN·m".to_string(),
                     deform_scale: 1.0,
                     force_scale: 0.001,
                 });

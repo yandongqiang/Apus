@@ -44,7 +44,7 @@ MODE_PHASE = {
 MAP = {
     # File
     ("File", "New Project"): ("done", "C::New", 0, ""),
-    ("File", "Open Project"): ("done", "C::Open", 0, ".saproject files"),
+    ("File", "Open Project"): ("done", "C::Open", 0, ".apm files"),
     ("File", "Close Project"): ("part", "C::ClearProject", 2, "clears the model; no multi-document"),
     ("File", "Save"): ("done", "C::Save", 0, ""),
     ("File", "Save As"): ("done", "C::SaveAs", 0, ""),

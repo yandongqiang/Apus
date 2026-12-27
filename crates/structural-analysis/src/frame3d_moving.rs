@@ -941,3 +941,390 @@ impl MovingCase<'_> {
         out
     }
 }
+
+// ---------------------------------------------------------------------------
+// MVa: influence surfaces by the adjoint (reciprocity) method
+// ---------------------------------------------------------------------------
+//
+// A surface lane has one load point per deck node, so the line-lane
+// full-component table (stations × every component) would grow by one
+// to two orders of magnitude.  Instead only user-selected response
+// components ("channels") are computed: for a response `r = gᵀu`
+// (+ a direct load term for reactions) one adjoint solve
+// `Kᵀλ = g` per channel gives the ordinate at every load point as
+// `λᵀf(x) + direct(x)`, where `f(x)` is the unit nodal load there.
+// `K` is the elastic stiffness (symmetric), so the same factorisation
+// serves the adjoint solves; the direct-method benchmarks in the test
+// suite pin the ordinates against per-point unit-load solves,
+// including end releases, rigid offsets (eccentricity) and rigid-link
+// constraint transposes, which all enter through `g`.
+//
+// `g` is built from the recovery operators themselves, never from a
+// re-derived formula: member end forces and plate centroid resultants
+// are linear in the element nodal displacements, so probing the
+// recovery with unit basis displacements yields its exact rows
+// (releases / offsets / plate edge releases included).  Reactions use
+// the closed form `R = Rot·Cᵀ(K·C·u − f)` of `recover_inner`.
+
+use section_properties::fea::solver::LinearSolver;
+use std::collections::HashMap;
+
+/// A selected response component of an influence surface (MVa channel).
+/// Indices are solver-model indices (node / member / shell order).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SurfaceComponent {
+    /// Node displacement (global), dof 0..6.
+    Displacement { node: usize, dof: usize },
+    /// Node reaction (global), dof 0..6.
+    Reaction { node: usize, dof: usize },
+    /// Member end force (local), index 0..12.
+    MemberForce { member: usize, index: usize },
+    /// Plate (shell) centroid stress resultant, component 0..8 in
+    /// `Nx, Ny, Nxy, Mx, My, Mxy, Qx, Qy` order (element local axes;
+    /// centroid value, never a nodal average — MVa decision 4).
+    PlateCentroid { shell: usize, component: usize },
+}
+
+/// Plate centroid resultant component names, in channel order.
+pub const PLATE_COMPONENT_NAMES: [&str; 8] = ["Nx", "Ny", "Nxy", "Mx", "My", "Mxy", "Qx", "Qy"];
+
+/// Influence ordinates of the selected components at the load points:
+/// `ordinates[c][p]` is component `c` for a unit load along the load
+/// direction at node `load_nodes[p]`.
+#[derive(Debug, Clone)]
+pub struct InfluenceSurface {
+    pub components: Vec<SurfaceComponent>,
+    pub load_nodes: Vec<usize>,
+    pub ordinates: Vec<Vec<f64>>,
+}
+
+impl InfluenceSurface {
+    /// Stored size estimate of the ordinate table (bytes).
+    pub fn bytes(&self) -> usize {
+        self.ordinates.iter().map(|r| r.len() * 8).sum()
+    }
+}
+
+/// Value of `comp` in a solved result (`None` when out of range or the
+/// result carries no such component — never a silent zero).
+pub fn surface_component_value(
+    result: &FrameAnalysisResult3D,
+    comp: SurfaceComponent,
+) -> Option<f64> {
+    match comp {
+        SurfaceComponent::Displacement { node, dof } => {
+            result.displacements.get(node * 6 + dof).copied()
+        }
+        SurfaceComponent::Reaction { node, dof } => result.reactions.get(node * 6 + dof).copied(),
+        SurfaceComponent::MemberForce { member, index } => result
+            .member_end_forces
+            .get(member)
+            .and_then(|f| f.get(index).copied()),
+        SurfaceComponent::PlateCentroid { shell, component } => {
+            let r = result.shell_results.get(shell)?.at_centroid.resultants;
+            [r.nx, r.ny, r.nxy, r.mx, r.my, r.mxy, r.qx, r.qy]
+                .get(component)
+                .copied()
+        }
+    }
+}
+
+impl FrameSolver3D {
+    /// Free-DOF partition and the reduced free stiffness `K_ff`
+    /// (submatrix of the constraint-reduced `k_global`), factored.
+    fn factor_free(&self) -> Result<(Box<dyn LinearSolver>, Vec<usize>), FemError> {
+        let n_dof = self.n_dof;
+        let mut free_to_global = Vec::new();
+        let mut global_to_free = vec![None; n_dof];
+        for i in 0..n_dof {
+            let dep = self.dependent.get(i).is_some_and(|d| d.is_some());
+            if !self.fixed_dofs[i] && !dep {
+                global_to_free[i] = Some(free_to_global.len());
+                free_to_global.push(i);
+            }
+        }
+        if free_to_global.is_empty() {
+            return Err(FemError::InvalidModel("all DOFs are constrained".into()));
+        }
+        let mut kc = self.k_global.clone();
+        kc.compress();
+        let (rp, cols, vals) = (kc.row_ptr(), kc.csr_cols(), kc.csr_vals());
+        let mut k_ff = SparseMatrix::new(free_to_global.len());
+        for (fi, &g) in free_to_global.iter().enumerate() {
+            for idx in rp[g]..rp[g + 1] {
+                if let Some(fj) = global_to_free[cols[idx]] {
+                    k_ff.add(fi, fj, vals[idx]);
+                }
+            }
+        }
+        k_ff.compress();
+        let registry = SolverRegistry::default();
+        let mut solver = registry
+            .create_selected(&k_ff, &self.solver_selection)
+            .map_err(FemError::from)?;
+        solver.factor(&k_ff)?;
+        Ok((solver, free_to_global))
+    }
+
+    /// `C·v`: expand independent-DOF values to slave DOFs
+    /// (`u_slave = Σ c·u_master`); independent entries pass through.
+    fn expand_c(&self, v: &[f64]) -> Vec<f64> {
+        let mut out = v.to_vec();
+        for (g, dep) in self.dependent.iter().enumerate() {
+            if let Some(terms) = dep {
+                out[g] = terms.iter().map(|&(a, c)| c * v[a]).sum();
+            }
+        }
+        out
+    }
+
+    /// `Cᵀ·v`: merge slave entries into their masters, zeroing slaves
+    /// (the load / reaction reduction of `recover_inner`).
+    fn merge_ct(&self, v: &[f64]) -> Vec<f64> {
+        let mut out = v.to_vec();
+        if !self.dependent.is_empty() {
+            for (g, dep) in self.dependent.iter().enumerate() {
+                if let Some(terms) = dep {
+                    for &(a, c) in terms {
+                        out[a] += c * v[g];
+                    }
+                    out[g] = 0.0;
+                }
+            }
+        }
+        out
+    }
+
+    /// Adjoint load vector `g` over independent DOFs for one channel
+    /// (see the module note above).  `member_rows` / `plate_rows`
+    /// cache the probed recovery rows per element.
+    fn adjoint_g(
+        &self,
+        comp: SurfaceComponent,
+        member_rows: &mut HashMap<usize, [[f64; 12]; 12]>,
+        plate_rows: &mut HashMap<usize, Vec<[f64; 8]>>,
+    ) -> Result<Vec<f64>, FemError> {
+        let model = &self.model;
+        let n_dof = self.n_dof;
+        let bad = |what: &str| FemError::InvalidInput(format!("influence surface: {what}"));
+        match comp {
+            SurfaceComponent::Reaction { node, dof } => {
+                if node >= model.nodes.len() || dof >= 6 {
+                    return Err(bad("reaction node / dof out of range"));
+                }
+                // g_ind = Cᵀ·Kᵀ·C·Rotᵀ·e  (K elastic, symmetric).
+                let mut a = vec![0.0; n_dof];
+                a[node * 6 + dof] = 1.0;
+                // Rotᵀ: global -> node frames.
+                let nodes: Vec<usize> = (0..model.nodes.len()).collect();
+                model.rotate_nodes_vec(&nodes, &mut a);
+                let b = self.expand_c(&a);
+                let c = self.k_original.matvec(&b);
+                Ok(self.merge_ct(&c))
+            }
+            _ => {
+                // g over global DOFs, then Rotᵀ and Cᵀ.
+                let mut g = vec![0.0; n_dof];
+                match comp {
+                    SurfaceComponent::Displacement { node, dof } => {
+                        if node >= model.nodes.len() || dof >= 6 {
+                            return Err(bad("displacement node / dof out of range"));
+                        }
+                        g[node * 6 + dof] = 1.0;
+                    }
+                    SurfaceComponent::MemberForce { member, index } => {
+                        if member >= model.members.len() || index >= 12 {
+                            return Err(bad("member / index out of range"));
+                        }
+                        if !member_rows.contains_key(&member) {
+                            // Probe the exact recovery operator
+                            // (releases, offsets, masking) with unit
+                            // basis displacements at the member nodes.
+                            let mut rows = [[0.0; 12]; 12];
+                            for k in 0..12 {
+                                let m = &model.members[member];
+                                let node = if k < 6 { m.node_i } else { m.node_j };
+                                let mut u = vec![0.0; n_dof];
+                                u[node * 6 + k % 6] = 1.0;
+                                let f = self.member_end_force(member, &u, &[0.0; 12])?;
+                                for (r, row) in rows.iter_mut().enumerate() {
+                                    row[k] = f[r];
+                                }
+                            }
+                            member_rows.insert(member, rows);
+                        }
+                        let m = &model.members[member];
+                        for k in 0..12 {
+                            let node = if k < 6 { m.node_i } else { m.node_j };
+                            g[node * 6 + k % 6] += member_rows[&member][index][k];
+                        }
+                    }
+                    SurfaceComponent::PlateCentroid { shell, component } => {
+                        if shell >= model.shells.len() || component >= 8 {
+                            return Err(bad("plate / component out of range"));
+                        }
+                        if !plate_rows.contains_key(&shell) {
+                            // Probe centroid recovery (edge releases
+                            // included, zero initial strain) with unit
+                            // basis displacements at the plate nodes.
+                            let s = &model.shells[shell];
+                            let coords = model.shell_coords(s);
+                            let nn = s.nodes().len();
+                            let mut rows = vec![[0.0; 8]; 6 * nn];
+                            for k in 0..6 * nn {
+                                let mut ue = vec![0.0; 6 * nn];
+                                ue[k] = 1.0;
+                                let r = s.recover(&coords, &ue)?.at_centroid.resultants;
+                                rows[k] = [r.nx, r.ny, r.nxy, r.mx, r.my, r.mxy, r.qx, r.qy];
+                            }
+                            plate_rows.insert(shell, rows);
+                        }
+                        let s = &model.shells[shell];
+                        for (bi, &node) in s.nodes().iter().enumerate() {
+                            for d in 0..6 {
+                                g[node * 6 + d] += plate_rows[&shell][6 * bi + d][component];
+                            }
+                        }
+                    }
+                    SurfaceComponent::Reaction { .. } => unreachable!(),
+                }
+                let nodes: Vec<usize> = (0..model.nodes.len()).collect();
+                model.rotate_nodes_vec(&nodes, &mut g);
+                Ok(self.merge_ct(&g))
+            }
+        }
+    }
+
+    /// Influence surface of the selected `components` at `load_nodes`:
+    /// one adjoint solve per component, ordinates for a unit force
+    /// along `load_dir` (global, normalised internally) at each load
+    /// node.  Prescribed displacements count as zero and the model's
+    /// own loads are ignored, as in [`influence_table`](Self::influence_table).
+    ///
+    /// # Errors
+    ///
+    /// Solver errors (singular `K`), out-of-range component / node or
+    /// an invalid direction.
+    pub fn influence_surface(
+        &self,
+        components: &[SurfaceComponent],
+        load_nodes: &[usize],
+        load_dir: [f64; 3],
+    ) -> Result<InfluenceSurface, FemError> {
+        let dn = norm3(load_dir);
+        if dn.is_nan() || dn <= 0.0 || !dn.is_finite() {
+            return Err(FemError::InvalidInput(
+                "invalid moving-load direction".into(),
+            ));
+        }
+        let dir = [load_dir[0] / dn, load_dir[1] / dn, load_dir[2] / dn];
+        for &n in load_nodes {
+            if n >= self.model.nodes.len() {
+                return Err(FemError::InvalidInput(
+                    "influence surface: load node out of range".into(),
+                ));
+            }
+        }
+        let (solver, free_to_global) = self.factor_free()?;
+        // Reduced unit-load vector (free part) and reaction direct
+        // term per load point, shared by all channels.
+        let mut point_rhs: Vec<Vec<f64>> = Vec::with_capacity(load_nodes.len());
+        let mut point_direct: Vec<Vec<f64>> = Vec::with_capacity(load_nodes.len());
+        for &n in load_nodes {
+            let mut f = vec![0.0; self.n_dof];
+            f[n * 6] = dir[0];
+            f[n * 6 + 1] = dir[1];
+            f[n * 6 + 2] = dir[2];
+            self.model.rotate_nodes_vec(&[n], &mut f[n * 6..n * 6 + 6]);
+            let red = self.merge_ct(&f);
+            point_rhs.push(free_to_global.iter().map(|&g| red[g]).collect());
+            // Direct term of a reaction channel: −eᵀ·Rot·Cᵀ·f.
+            let mut d = red;
+            self.model.node_frame_to_global(&mut d);
+            point_direct.push(d);
+        }
+        let mut member_rows = HashMap::new();
+        let mut plate_rows = HashMap::new();
+        let mut ordinates = Vec::with_capacity(components.len());
+        for &comp in components {
+            let g = self.adjoint_g(comp, &mut member_rows, &mut plate_rows)?;
+            let rhs: Vec<f64> = free_to_global.iter().map(|&i| g[i]).collect();
+            let lambda = solver.solve(&rhs)?;
+            let row = point_rhs
+                .iter()
+                .enumerate()
+                .map(|(p, f)| {
+                    let mut v: f64 = lambda.iter().zip(f).map(|(a, b)| a * b).sum();
+                    if let SurfaceComponent::Reaction { node, dof } = comp {
+                        v -= point_direct[p][node * 6 + dof];
+                    }
+                    v
+                })
+                .collect();
+            ordinates.push(row);
+        }
+        Ok(InfluenceSurface {
+            components: components.to_vec(),
+            load_nodes: load_nodes.to_vec(),
+            ordinates,
+        })
+    }
+
+    /// True re-solve under explicit nodal loads `(node, [Fx Fy Fz Mx
+    /// My Mz])` in global axes (MVa critical-placement concurrent
+    /// result: full components from one solve, never envelope
+    /// splicing).  The model's own loads and prescribed displacements
+    /// are ignored (zero), member equivalent loads are zero (nodal
+    /// loads only), and plate results are recovered with zero initial
+    /// strain so no base-case thermal load leaks in.
+    ///
+    /// # Errors
+    ///
+    /// Solver errors or an out-of-range / non-finite load.
+    pub fn solve_nodal_loads(
+        &self,
+        loads: &[(usize, [f64; 6])],
+    ) -> Result<FrameAnalysisResult3D, FemError> {
+        let mut f_full = vec![0.0; self.n_dof];
+        for &(node, v) in loads {
+            if node >= self.model.nodes.len() || v.iter().any(|x| !x.is_finite()) {
+                return Err(FemError::InvalidInput(
+                    "nodal load node out of range or non-finite".into(),
+                ));
+            }
+            let mut block = v;
+            self.model.rotate_nodes_vec(&[node], &mut block);
+            for d in 0..6 {
+                f_full[node * 6 + d] += block[d];
+            }
+        }
+        let (solver, free_to_global) = self.factor_free()?;
+        let red = self.merge_ct(&f_full);
+        let rhs: Vec<f64> = free_to_global.iter().map(|&g| red[g]).collect();
+        let u_free = solver.solve(&rhs)?;
+        let mut u = vec![0.0; self.n_dof];
+        for (fi, &g) in free_to_global.iter().enumerate() {
+            u[g] = u_free[fi];
+        }
+        let u = self.expand_c(&u);
+        let mut out = self.recover_inner(u, Some(&f_full), EquivSource::None, None)?;
+        // Plate recovery with zero initial strain (recover_inner used
+        // this model's shell temperature loads, which belong to the
+        // base load case, not to the moving placement).
+        let disp = out.displacements.clone();
+        out.shell_results = self
+            .model
+            .shells
+            .iter()
+            .map(|s| {
+                let ue: Vec<f64> = s
+                    .nodes()
+                    .iter()
+                    .flat_map(|&n| disp[n * 6..n * 6 + 6].iter().copied())
+                    .collect();
+                s.recover(&self.model.shell_coords(s), &ue)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(out)
+    }
+}

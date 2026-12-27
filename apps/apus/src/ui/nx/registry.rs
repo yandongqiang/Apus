@@ -1050,13 +1050,13 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 412 commands reachable through the palette registry.
-        assert_eq!(Command::ALL.len(), 412);
+        // All 414 commands reachable through the palette registry.
+        assert_eq!(Command::ALL.len(), 414);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/412");
+        println!("commands with a Ribbon location: {located}/414");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1113,6 +1113,8 @@ mod tests {
     /// ResultFunctions dialog: 65 / 116.
     /// TH2b: Force Diagram joins it too: 65 / 117.
     /// V2b: Named Plane joins DefineUcs: 66 / 118.
+    /// MVa: Traffic Surface Lanes + Plate Elements for Influence
+    /// Surface share the SurfaceLanes dialog: 67 / 119.
     #[test]
     fn deep_link_head_labels_are_all_registered() {
         let multi: Vec<usize> = Command::ALL
@@ -1120,10 +1122,10 @@ mod tests {
             .map(|&c| command_label_count(c))
             .filter(|&n| n >= 2)
             .collect();
-        assert_eq!(multi.len(), 66, "multi-label commands");
+        assert_eq!(multi.len(), 67, "multi-label commands");
         assert_eq!(
             multi.iter().map(|n| n - 1).sum::<usize>(),
-            118,
+            119,
             "redundant labels"
         );
         let dialog_src = [
@@ -1429,7 +1431,11 @@ mod tests {
         // GD group damping: 3 todo -> partial (mass/stiffness,
         // strain-energy, modal ratio table);
         // -> 160/337/76 (573), commands 412 (+3 GD).
-        assert_eq!((d, p, t), (160, 337, 76), "registry status counts");
+        // MVa surface lanes: 3 todo -> partial (Traffic Surface
+        // Lanes, Plate Elements for Influence Surface, Influ.
+        // Surfaces; selected-channel adjoint influence surfaces);
+        // -> 160/340/73 (573), commands 414 (+2 MVa).
+        assert_eq!((d, p, t), (160, 340, 73), "registry status counts");
     }
 
     #[test]

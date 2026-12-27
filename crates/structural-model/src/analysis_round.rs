@@ -2674,6 +2674,7 @@ pub fn add_vehicle_preset(model: &mut EditModel, preset: &VehiclePreset) -> Resu
         id,
         name: name.clone(),
         kind: preset.kind.clone(),
+        wheel_track: 1.8,
     };
     model
         .edit_loads(|d| d.moving.vehicles.push(vehicle))

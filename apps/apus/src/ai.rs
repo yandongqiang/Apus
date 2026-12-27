@@ -1695,6 +1695,15 @@ pub struct AiGroupDampingEntry {
     pub zeta: Option<f64>,
 }
 
+/// MVa one selected channel in `surface_channels`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiSurfaceChannel {
+    /// `displacement` / `reaction` / `member_force` / `plate_centroid`.
+    pub kind: String,
+    pub id: u32,
+    pub component: u8,
+}
+
 /// One typed AI command (schema v1, extended in rounds 2–3).
 /// Unknown fields are rejected by
 /// [`parse_batch_value`] before deserialisation, so a hallucinated
@@ -2817,6 +2826,43 @@ pub enum AiCommand {
         #[serde(default)]
         clear: Option<bool>,
     },
+    /// MVa surface lane definition (preview-confirm).
+    SurfaceLane {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        plates: Option<Vec<u32>>,
+        #[serde(default)]
+        heading_deg: Option<f64>,
+        #[serde(default)]
+        offset: Option<f64>,
+        #[serde(default)]
+        width: Option<f64>,
+        /// `forward` / `backward` / `both`.
+        #[serde(default)]
+        direction: Option<String>,
+        #[serde(default)]
+        distribution_width: Option<f64>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
+    /// MVa selected influence-surface channels, replaces the list
+    /// (preview-confirm).  `clear: true` empties it.
+    SurfaceChannels {
+        #[serde(default)]
+        channels: Option<Vec<AiSurfaceChannel>>,
+        #[serde(default)]
+        clear: Option<bool>,
+    },
+    /// MVa user surface load vehicle (preview-confirm).
+    UserSurfaceLoad {
+        #[serde(default)]
+        name: Option<String>,
+        q_kn_m2: f64,
+        p_kn: f64,
+        #[serde(default)]
+        wheel_track: Option<f64>,
+    },
     /// Result sanity summary (PP4b, auto-run, read-only): equilibrium
     /// balance + magnitude outliers + adjacency jumps of the current
     /// result.  No paths / external data are accepted.
@@ -2907,6 +2953,9 @@ impl AiCommand {
             AiCommand::SetIsosurface { .. } => "set_isosurface",
             AiCommand::NamedPlane { .. } => "named_plane",
             AiCommand::SetGroupDamping { .. } => "set_group_damping",
+            AiCommand::SurfaceLane { .. } => "surface_lane",
+            AiCommand::SurfaceChannels { .. } => "surface_channels",
+            AiCommand::UserSurfaceLoad { .. } => "user_surface_load",
         }
     }
 }
@@ -3179,6 +3228,19 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "base_beta",
             "clear",
         ],
+        "surface_lane" => &[
+            "op",
+            "name",
+            "plates",
+            "heading_deg",
+            "offset",
+            "width",
+            "direction",
+            "distribution_width",
+            "delete",
+        ],
+        "surface_channels" => &["op", "channels", "clear"],
+        "user_surface_load" => &["op", "name", "q_kn_m2", "p_kn", "wheel_track"],
         "model_summary" => &["op"],
         "query_sanity" => &["op", "top_n"],
         "create_section" => &[
@@ -4009,7 +4071,7 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
         AiCommand::QueryResults { kind, ids, top_n } => {
             match kind.as_str() {
                 "displacements" | "reactions" | "forces" | "design_ratios" | "digest"
-                | "spring_forces" | "link_forces" | "rigid_forces" => {}
+                | "spring_forces" | "link_forces" | "rigid_forces" | "influence_surface" => {}
                 other => {
                     return Err(trf!(
                         "unknown query kind \"{other}\"",
@@ -4156,6 +4218,99 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                         return Err(tr("group damping entry values out of range").to_string());
                     }
                 }
+            }
+            Ok(())
+        }
+        AiCommand::SurfaceLane {
+            name,
+            plates,
+            heading_deg,
+            offset,
+            width,
+            direction,
+            distribution_width,
+            delete,
+        } => {
+            if name
+                .as_ref()
+                .is_some_and(|n| n.trim().is_empty() || n.len() > 128)
+            {
+                return Err(tr("surface_lane name must be 1-128 chars").to_string());
+            }
+            if *delete == Some(true) && name.is_none() {
+                return Err(tr("surface_lane delete needs a name").to_string());
+            }
+            if *delete != Some(true)
+                && plates
+                    .as_ref()
+                    .is_none_or(|v| v.is_empty() || v.len() > 100000)
+            {
+                return Err(tr("surface_lane needs a non-empty plates list").to_string());
+            }
+            let fin = |v: &Option<f64>| v.is_none_or(|x| x.is_finite());
+            if !fin(heading_deg) || !fin(offset) || !fin(width) || !fin(distribution_width) {
+                return Err(tr("surface_lane values must be finite").to_string());
+            }
+            if width.is_some_and(|w| w <= 0.0 || w > 30.0)
+                || distribution_width.is_some_and(|w| !(0.0..=5.0).contains(&w))
+            {
+                return Err(tr("surface_lane width / distribution_width out of range").to_string());
+            }
+            if let Some(d) = direction
+                && !matches!(d.as_str(), "forward" | "backward" | "both")
+            {
+                return Err(
+                    tr("surface_lane direction must be forward, backward or both").to_string(),
+                );
+            }
+            Ok(())
+        }
+        AiCommand::SurfaceChannels { channels, clear } => {
+            if *clear != Some(true) && channels.is_none() {
+                return Err(tr("surface_channels needs channels (or clear: true)").to_string());
+            }
+            if let Some(channels) = channels {
+                if channels.len() > 10000 {
+                    return Err(tr("too many surface channels").to_string());
+                }
+                for c in channels {
+                    let max = match c.kind.as_str() {
+                        "displacement" | "reaction" => 6,
+                        "member_force" => 12,
+                        "plate_centroid" => 8,
+                        _ => {
+                            return Err(tr(
+                                "channel kind must be displacement, reaction, member_force or plate_centroid",
+                            )
+                            .to_string());
+                        }
+                    };
+                    if c.component >= max {
+                        return Err(tr("channel component out of range for its kind").to_string());
+                    }
+                }
+            }
+            Ok(())
+        }
+        AiCommand::UserSurfaceLoad {
+            name,
+            q_kn_m2,
+            p_kn,
+            wheel_track,
+        } => {
+            if name
+                .as_ref()
+                .is_some_and(|n| n.trim().is_empty() || n.len() > 128)
+            {
+                return Err(tr("user_surface_load name must be 1-128 chars").to_string());
+            }
+            if !q_kn_m2.is_finite() || *q_kn_m2 < 0.0 || !p_kn.is_finite() || *p_kn < 0.0 {
+                return Err(
+                    tr("user_surface_load q_kn_m2 / p_kn must be finite and >= 0").to_string(),
+                );
+            }
+            if wheel_track.is_some_and(|w| !w.is_finite() || w <= 0.0 || w > 5.0) {
+                return Err(tr("wheel_track must be within (0, 5] m").to_string());
             }
             Ok(())
         }
@@ -8029,6 +8184,185 @@ pub fn apply_batch_with_mesh(
                     ),
                 });
             }
+            AiCommand::SurfaceLane {
+                name,
+                plates,
+                heading_deg,
+                offset,
+                width,
+                direction,
+                distribution_width,
+                delete,
+            } => {
+                use structural_model::moving::{LaneDirection, MovingLoadData, SurfaceLane};
+                let lane_name = name.clone().unwrap_or_else(|| {
+                    format!(
+                        "Surface lane {}",
+                        MovingLoadData::next_id(m.moving().surface_lanes.iter().map(|l| l.id))
+                    )
+                });
+                if *delete == Some(true) {
+                    let Some(pos) = m
+                        .moving()
+                        .surface_lanes
+                        .iter()
+                        .position(|l| l.name == lane_name)
+                    else {
+                        return Err(step(trf!(
+                            "surface lane \"{lane_name}\" does not exist",
+                            "面车道“{lane_name}”不存在"
+                        )));
+                    };
+                    let id = m.moving().surface_lanes[pos].id;
+                    m.edit_loads(|l| {
+                        l.moving.surface_lanes.remove(pos);
+                        for c in &mut l.moving.cases {
+                            c.surface_lanes.retain(|x| *x != id);
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "Delete surface lane \"{}\" (removed from moving cases)",
+                        "删除面车道“{}” （已从移动工况移除）",
+                        lane_name
+                    ));
+                } else {
+                    let plates = plates.clone().unwrap_or_default();
+                    for pid in &plates {
+                        if !m.plates().plates.iter().any(|x| x.id == *pid) {
+                            return Err(step(trf!(
+                                "plate {pid} does not exist",
+                                "板单元 {pid} 不存在"
+                            )));
+                        }
+                    }
+                    let dir = match direction.as_deref() {
+                        Some("forward") => LaneDirection::Forward,
+                        Some("backward") => LaneDirection::Backward,
+                        _ => LaneDirection::Both,
+                    };
+                    let existing = m
+                        .moving()
+                        .surface_lanes
+                        .iter()
+                        .find(|l| l.name == lane_name)
+                        .map(|l| l.id);
+                    let id = existing.unwrap_or_else(|| {
+                        MovingLoadData::next_id(m.moving().surface_lanes.iter().map(|l| l.id))
+                    });
+                    let lane = SurfaceLane {
+                        id,
+                        name: lane_name.clone(),
+                        plates,
+                        heading_deg: heading_deg.unwrap_or(0.0),
+                        offset: offset.unwrap_or(0.0),
+                        width: width.unwrap_or(3.5),
+                        direction: dir,
+                        distribution_width: distribution_width.unwrap_or(0.0),
+                    };
+                    let n_plates = lane.plates.len();
+                    m.edit_loads(|l| {
+                        if let Some(pos) = l.moving.surface_lanes.iter().position(|x| x.id == id) {
+                            l.moving.surface_lanes[pos] = lane;
+                        } else {
+                            l.moving.surface_lanes.push(lane);
+                        }
+                    })
+                    .map_err(|e| step(e.message()))?;
+                    lines.push(trf!(
+                        "{} surface lane \"{}\" ({} plates; influence surfaces are partial: selected channels only, mesh-dependent peaks)",
+                        "{}面车道“{}” （{} 块板；影响面为 partial：仅选定通道，峰值与网格相关）",
+                        if existing.is_some() {
+                            tr("Update")
+                        } else {
+                            tr("Create")
+                        },
+                        lane_name,
+                        n_plates
+                    ));
+                }
+            }
+            AiCommand::SurfaceChannels { channels, clear } => {
+                use structural_model::moving::{ChannelKind, SurfaceChannel};
+                let resolved: Vec<SurfaceChannel> = if *clear == Some(true) {
+                    Vec::new()
+                } else {
+                    channels
+                        .clone()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|c| SurfaceChannel {
+                            kind: match c.kind.as_str() {
+                                "displacement" => ChannelKind::Displacement,
+                                "reaction" => ChannelKind::Reaction,
+                                "member_force" => ChannelKind::MemberForce,
+                                _ => ChannelKind::PlateCentroid,
+                            },
+                            id: c.id,
+                            component: c.component,
+                        })
+                        .collect()
+                };
+                let n = resolved.len();
+                let cap = m.moving().control.max_channels;
+                m.edit_loads(|l| l.moving.surface_channels = resolved)
+                    .map_err(|e| step(e.message()))?;
+                lines.push(trf!(
+                    "Set {} selected influence-surface channel(s) (cap {}; unselected components are unavailable, never zero)",
+                    "设置 {} 个已选影响面通道（上限 {}；未选分量不可用，绝非零）",
+                    n,
+                    cap
+                ));
+            }
+            AiCommand::UserSurfaceLoad {
+                name,
+                q_kn_m2,
+                p_kn,
+                wheel_track,
+            } => {
+                use structural_model::moving::{MovingLoadData, Vehicle, VehicleKind};
+                let vname = name
+                    .clone()
+                    .unwrap_or_else(|| "User surface load".to_string());
+                let existing = m
+                    .moving()
+                    .vehicles
+                    .iter()
+                    .find(|v| v.name == vname)
+                    .map(|v| v.id);
+                let id = existing.unwrap_or_else(|| {
+                    MovingLoadData::next_id(m.moving().vehicles.iter().map(|v| v.id))
+                });
+                let vehicle = Vehicle {
+                    id,
+                    name: vname.clone(),
+                    kind: VehicleKind::UserSurface {
+                        q: q_kn_m2 * 1e3,
+                        p: p_kn * 1e3,
+                    },
+                    wheel_track: wheel_track.unwrap_or(1.8),
+                };
+                m.edit_loads(|l| {
+                    if let Some(pos) = l.moving.vehicles.iter().position(|x| x.id == id) {
+                        l.moving.vehicles[pos] = vehicle;
+                    } else {
+                        l.moving.vehicles.push(vehicle);
+                    }
+                })
+                .map_err(|e| step(e.message()))?;
+                lines.push(trf!(
+                    "{} user surface load \"{}\" q = {} kN/m², P = {} kN (surface lanes only; not a JTG lane-load width conversion, partial)",
+                    "{}用户面荷载“{}” q = {} kN/m²，P = {} kN（仅面车道；不是 JTG 车道荷载宽度换算，partial）",
+                    if existing.is_some() {
+                        tr("Update")
+                    } else {
+                        tr("Create")
+                    },
+                    vname,
+                    q_kn_m2,
+                    p_kn
+                ));
+            }
             AiCommand::SetGroupAlpha {
                 group,
                 alpha,
@@ -8163,6 +8497,7 @@ pub fn apply_batch_with_mesh(
                             "spring_forces" => "spring forces",
                             "link_forces" => "link forces",
                             "rigid_forces" => "rigid constraint forces",
+                            "influence_surface" => "influence surface",
                             _ => "design ratios",
                         })
                     ),
@@ -9677,7 +10012,7 @@ fn validate_query_ids(m: &EditModel, cmd: &AiCommand) -> Result<(), String> {
                 // W1 force-table row ids are boundary-object numbers,
                 // not member ids — no existence check here; an
                 // unmatched id simply returns no rows.
-                "spring_forces" | "link_forces" | "rigid_forces" => true,
+                "spring_forces" | "link_forces" | "rigid_forces" | "influence_surface" => true,
                 _ => m.member(MemberId(*id)).is_some(),
             };
             if !exists {
@@ -9794,6 +10129,28 @@ pub fn model_summary(model: &EditModel) -> String {
                     format!("{:?}", b.nodes)
                 }
             ));
+        }
+    }
+    {
+        let mv = model.moving();
+        if !mv.surface_lanes.is_empty() || !mv.surface_channels.is_empty() {
+            out.push_str(&format!(
+                "surface lanes (MVa partial, selected channels only): {} lane(s), {} selected channel(s) (cap {}), {} moving case(s); unselected components are unavailable, never zero\n",
+                mv.surface_lanes.len(),
+                mv.surface_channels.len(),
+                mv.control.max_channels,
+                mv.cases.len()
+            ));
+            for l in mv.surface_lanes.iter().take(20) {
+                out.push_str(&format!(
+                    "  surface lane {}: {} plates={} heading={} offset={} width={} distribution_width={}\n",
+                    l.id, l.name, l.plates.len(), l.heading_deg, l.offset, l.width,
+                    l.distribution_width
+                ));
+            }
+            for c in mv.surface_channels.iter().take(50) {
+                out.push_str(&format!("  channel: {}\n", c.label()));
+            }
         }
     }
     if model.surface_springs().is_empty() {
@@ -10760,6 +11117,20 @@ pub fn run_query_with_forces(
     rigid: Option<&structural_model::rigid_force::RigidForceReport>,
     cmd: &AiCommand,
 ) -> String {
+    run_query_with_moving(model, result, ratios, spring_link, rigid, None, cmd)
+}
+
+/// [`run_query_with_forces`] plus the current moving-load results
+/// (MVa `influence_surface` query kind, auto-run read-only).
+pub fn run_query_with_moving(
+    model: &EditModel,
+    result: Option<&FrameAnalysisResult3D>,
+    ratios: &[DesignRatioRow],
+    spring_link: Option<&structural_model::spring_link_force::SpringLinkForceReport>,
+    rigid: Option<&structural_model::rigid_force::RigidForceReport>,
+    moving: Option<&structural_model::moving::MovingResults>,
+    cmd: &AiCommand,
+) -> String {
     match cmd {
         AiCommand::ModelSummary {} => model_summary(model),
         AiCommand::QueryResults { kind, ids, top_n } => {
@@ -10774,6 +11145,7 @@ pub fn run_query_with_forces(
                     top,
                 ),
                 "rigid_forces" => query_rigid_forces(rigid, ids.as_deref(), top),
+                "influence_surface" => query_influence_surface(model, moving, top),
                 _ => {
                     let Some(result) = result else {
                         return tr(
@@ -10818,6 +11190,81 @@ pub fn run_query_with_forces(
         AiCommand::ExportMgt {} => export_mgt_summary(model),
         _ => tr("Not a query command.").to_string(),
     }
+}
+
+/// MVa influence-surface query: selected-channel ordinate ranges,
+/// surface-case envelopes, warnings and unavailable counts.
+/// Unselected components are reported unavailable, never as zero.
+fn query_influence_surface(
+    model: &EditModel,
+    moving: Option<&structural_model::moving::MovingResults>,
+    top: usize,
+) -> String {
+    let mv_def = model.moving();
+    let mut out = trf!(
+        "Influence surfaces (partial: selected channels only, discrete placement, mesh-dependent peaks): {} surface lane(s) defined, {} selected channel(s) (cap {}). Unselected components are unavailable — do not report them as zero.\n",
+        "影响面（partial：仅选定通道，离散布载，峰值与网格相关）：已定义 {} 条面车道，{} 个已选通道（上限 {}）。未选分量不可用——不得报为零。\n",
+        mv_def.surface_lanes.len(),
+        mv_def.surface_channels.len(),
+        mv_def.control.max_channels
+    );
+    let Some(mv) = moving else {
+        out.push_str(
+            &tr("No current moving-load result. Run the analysis first (stale results are not queried).")
+                .to_string(),
+        );
+        return out;
+    };
+    for w in &mv.warnings {
+        out.push_str(&format!("warning: {w}\n"));
+    }
+    for l in &mv.surface_lanes {
+        out.push_str(&format!(
+            "surface lane {} ({} load points, spacing max {:.2} m):\n",
+            l.name,
+            l.points.len(),
+            l.spacing_max
+        ));
+        for (ci, ch) in l.channels.iter().take(top).enumerate() {
+            let eta = &l.ordinates[ci];
+            let lo = eta.iter().fold(f64::INFINITY, |a, x| a.min(*x));
+            let hi = eta.iter().fold(f64::NEG_INFINITY, |a, x| a.max(*x));
+            out.push_str(&format!(
+                "  {} ordinates min {lo:.4e} max {hi:.4e} (per unit downward load)\n",
+                ch.label()
+            ));
+        }
+        for w in &l.warnings {
+            out.push_str(&format!("  warning: {w}\n"));
+        }
+    }
+    for c in mv.cases.iter().filter(|c| c.surface) {
+        let counts = c
+            .availability
+            .as_ref()
+            .map(|a| {
+                format!(
+                    "{} of {} components available, {} unavailable",
+                    a.available_count(),
+                    a.total_count(),
+                    a.total_count() - a.available_count()
+                )
+            })
+            .unwrap_or_default();
+        out.push_str(&format!("surface case {} ({counts}):\n", c.name));
+        for ch in c.channels.iter().take(top) {
+            out.push_str(&format!(
+                "  {} min {:.4e} max {:.4e}\n",
+                ch.channel.label(),
+                ch.min,
+                ch.max
+            ));
+        }
+        for w in &c.warnings {
+            out.push_str(&format!("  warning: {w}\n"));
+        }
+    }
+    out
 }
 
 /// `export_mgt` query answer (X1b): counts + warnings only, never
@@ -11425,11 +11872,14 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - result_function {{name, channel?: \"disp\" (default)|\"vel\"|\"accel_rel\"|\"accel_abs\"|\"base_shear\"|\"member_force\"|\"reaction\"|\"general_link_force\", node? (not for base_shear/member_force/general_link_force), member? (element id for member_force, general-link id for general_link_force), end?: \"i\"(default)|\"j\", dir?: \"dx\" (default)|\"dy\"|\"dz\"|\"rx\"|\"ry\"|\"rz\" or member_force \"n\"|\"vy\"|\"vz\"|\"t\"|\"my\"|\"mz\", delete?: true}} (named channel of the last time-history run; force channels are recorded at run time only for channels defined before the run — define them, then run; partial; define/update by name, delete rejected while a concurrent group references it; preview-confirm)\n\
 - concurrent_result_group {{name, governing: result-function name, members: [result-function names incl. governing], delete?: true}} (members read at the governing peak instant, never spliced peaks; distinct from moving-load concurrent groups; preview-confirm)\n\
 - run_analysis {{kind?: \"static\" (default full analysis incl. modal/buckling/p_delta/stages when configured) | \"nonlinear\" | \"pushover\" (runs the saved Pushover settings in the background, uniform steps; read the capacity curve in Pushover Text) | \"time_history\" (runs the saved Time History settings: ground + dynamic nodal + time varying static loads; not in combinations or construction stages)}}\n\
-- query_results {{kind: \"displacements\"|\"reactions\"|\"forces\"|\"design_ratios\"|\"digest\"|\"spring_forces\"|\"link_forces\"|\"rigid_forces\", ids?, top_n?}} (digest = structured summary with NG list, partial markers per row; force tables are the V2a/V2b reports, partial conventions — relay them)\n\
+- query_results {{kind: \"displacements\"|\"reactions\"|\"forces\"|\"design_ratios\"|\"digest\"|\"spring_forces\"|\"link_forces\"|\"rigid_forces\"|\"influence_surface\", ids?, top_n?}} (digest = structured summary with NG list, partial markers per row; force tables are the V2a/V2b reports, partial conventions — relay them; influence_surface = MVa selected-channel ordinate ranges + surface envelopes + unavailable counts, partial — relay them, never report unselected components as zero)\n\
 - set_group_alpha {{group: structure-group name, alpha?: 0.1-1, clear?: true}} (per-group member transparency, members only partial; view state, preview-confirm)\n\
 - set_isosurface {{enabled?, level?: SI value, clear_level?: true (legend midpoint), alpha?: 0.1-1}} (solid isosurface display, nodal-averaged partial; project-view state, preview-confirm)\n\
 - named_plane {{name, origin?: [x,y,z], x_axis?: [x,y,z], y_axis?: [x,y,z], delete?: true}} (named plane define/update/delete; arbitrary-plane drawing partial; project-view state, preview-confirm)\n\
 - set_group_damping {{enabled?, kind?: \"strain_energy\"|\"mass_stiffness\", entries?: [{{group: structure-group name, alpha?, beta?, zeta?}}] (replaces entry list), base_zeta?, base_alpha?, base_beta?, clear?: true}} (per-structure-group damping; when enabled it REPLACES uniform zeta/Rayleigh in RS/time-history/harmonic — mutual exclusion, never superposed; partial approximations, preview-confirm)\n\
+- surface_lane {{name?, plates: [plate ids], heading_deg? (default 0 = +X), offset? (m, left +), width? (default 3.5), direction?: \"forward\"|\"backward\"|\"both\", distribution_width? (default 0 = point wheel), delete?: true with name}} (MVa plate-deck surface lane, define/update by name; influence surfaces cover selected channels only — unselected components unavailable, never zero; partial: discrete placement, mesh-dependent peaks; preview-confirm)\n\
+- surface_channels {{channels: [{{kind: \"displacement\"|\"reaction\"|\"member_force\"|\"plate_centroid\", id, component}}] (replaces list; component: displacement/reaction 0-5, member_force 0-11 I then J, plate_centroid 0-7 Nx Ny Nxy Mx My Mxy Qx Qy, Mx>0 top tension), clear?: true}} (selected influence-surface channels, cap in model summary; preview-confirm)\n\
+- user_surface_load {{name?, q_kn_m2, p_kn, wheel_track? (default 1.8 m)}} (user surface load vehicle for surface lanes only; NOT a JTG lane load divided by width; partial; preview-confirm)\n\
 - create_structure_group {{name, elements: [ids/refs]}}, create_boundary_group {{name, nodes: [ids/refs]}}, create_load_group {{name, case_ids: [ids]}}\n\
 - change_group {{kind: \"boundary\"|\"load\", target: existing group name, nodes?: [ids/refs] (boundary), case_ids?: [ids] (load), add_only?: true}} (batch-reassign into the target group; default exclusive move out of every other same-kind group, add_only keeps memberships; preview lists construction stages referencing affected groups + post-move counts; Shrink/Transparency/Select Volume are view operations with no AI command)\n\
 - create_stage {{name, duration_days, elements_on?: [{{group, age_days? (default 7)}}], elements_off?: [group names], boundaries_on?/boundaries_off?: [group names], loads_on?/loads_off?: [group names], extra_steps_days?: [days within duration]}} (groups must exist; create them first in the same batch)\n\
@@ -12504,6 +12954,71 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn mva_surface_lane_channels_and_query() {
+        let model = structural_model::moving::mv_demo_deck();
+        let batch = parse_batch_json(
+            r#"{"commands":[
+                {"op":"surface_lane","name":"AI lane","plates":[1,2,3],"offset":1.75},
+                {"op":"surface_channels","channels":[
+                    {"kind":"plate_centroid","id":13,"component":3},
+                    {"kind":"reaction","id":1,"component":2}]},
+                {"op":"user_surface_load","name":"AI qP","q_kn_m2":5,"p_kn":200},
+                {"op":"query_results","kind":"influence_surface"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(batch.has_mutations(), "preview-confirm path");
+        let (m, outcome) = apply_batch(&model, &batch).unwrap();
+        assert_eq!(m.moving().surface_lanes.len(), 3);
+        assert_eq!(m.moving().surface_channels.len(), 2);
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|l| l.contains("partial") || l.contains("unavailable"))
+        );
+        assert!(model_summary(&m).contains("surface lanes (MVa partial"));
+        // Query without results says so; with results it reports
+        // envelopes + unavailable counts, never zero-filled.
+        let q =
+            parse_batch_json(r#"{"commands":[{"op":"query_results","kind":"influence_surface"}]}"#)
+                .unwrap();
+        assert!(!q.has_mutations(), "auto query");
+        let text = run_query_with_moving(&m, None, &[], None, None, None, &q.commands[0]);
+        assert!(text.contains("No current moving-load result"), "{text}");
+        let mut p = structural_model::app_state::Project::empty();
+        p.load_model("deck".into(), structural_model::moving::mv_demo_deck());
+        p.solve().unwrap();
+        let mv = p.analysis.as_ref().unwrap().moving.as_ref().unwrap();
+        let text = run_query_with_moving(
+            p.model.as_ref().unwrap(),
+            None,
+            &[],
+            None,
+            None,
+            Some(mv),
+            &q.commands[0],
+        );
+        assert!(text.contains("unavailable"), "{text}");
+        assert!(text.contains("surface case MV-Surface"), "{text}");
+        // Bad kind / component / plate rejected.
+        assert!(parse_batch_json(
+            r#"{"commands":[{"op":"surface_channels","channels":[{"kind":"stress","id":1,"component":0}]}]}"#
+        )
+        .is_err());
+        assert!(parse_batch_json(
+            r#"{"commands":[{"op":"surface_channels","channels":[{"kind":"plate_centroid","id":1,"component":8}]}]}"#
+        )
+        .is_err());
+        let bad =
+            parse_batch_json(r#"{"commands":[{"op":"surface_lane","name":"x","plates":[9999]}]}"#)
+                .unwrap();
+        assert!(apply_batch(&model, &bad).is_err());
+        assert!(system_prompt().contains("surface_lane"));
+        assert!(system_prompt().contains("influence_surface"));
     }
 
     #[test]

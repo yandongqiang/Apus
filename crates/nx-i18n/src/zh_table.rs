@@ -14863,4 +14863,212 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "Solids are opaque (solid alpha 1.0), so the isosurface inside them is hidden — lower the solid alpha in Inspector Display (it is not changed automatically).",
         "实体不透明（实体 alpha 1.0），内部等值面不可见——请在检查器显示组调低实体 alpha（不会自动修改）。",
     ),
+    // MVa surface lanes.
+    ("(none defined)", "（未定义）"),
+    ("Add channel", "添加通道"),
+    ("Add surface lane", "添加面车道"),
+    ("Create", "新建"),
+    ("Delete surface lane", "删除面车道"),
+    (
+        "Eccentricity is horizontal, positive to the left of the first element's direction (+Z for a lane along +X). The lane adds the torque e·P about the element axis. For plate decks use Traffic Surface Lanes (influence surfaces, partial).",
+        "偏心为水平向，沿首单元方向左侧为正（车道沿 +X 时为 +Z 侧）。车道对单元轴施加扭矩 e·P。板桥面请使用面车道（影响面，partial）。",
+    ),
+    ("Heading (deg, plan)", "走向角（度，平面）"),
+    (
+        "Influence surfaces / memory (partial)",
+        "影响面 / 内存（partial）",
+    ),
+    (
+        "Lane loads use only adverse influence areas + Pk at the peak; vehicles are moved exactly over every station (both directions per lane setting). Envelopes are component-wise; the tracer gives concurrent forces. Line and surface lanes cannot mix in one case; surface cases take user surface loads / vehicles only and cover the selected channels (partial).",
+        "车道荷载仅布不利影响区 + 峰值处 Pk；车辆逐站精确移动（按车道方向设置）。包络逐分量取极值；追踪器给出并发内力。线车道与面车道不得同工况混布；面工况仅接受用户面荷载/车辆，且仅覆盖选定通道（partial）。",
+    ),
+    (
+        "Line-lane table memory warning (MiB)",
+        "线车道影响表内存警告（MiB）",
+    ),
+    ("Max selected channels", "已选通道上限"),
+    (
+        "No current moving-load result. Run the analysis first (stale results are not queried).",
+        "无当前移动荷载结果。请先运行分析（过期结果不查询）。",
+    ),
+    (
+        "No selected channel — define channels in Traffic Surface Lanes.",
+        "未选通道——请在面车道中定义通道。",
+    ),
+    (
+        "Not a selected channel — unavailable (not zero).",
+        "非选定通道——不可用（不是零）。",
+    ),
+    ("Offset (m, left +)", "偏移（m，左正）"),
+    (
+        "Plate decks: Traffic Surface Lanes + Influ. Surfaces (partial, selected channels only).",
+        "板桥面：面车道 + 影响面（partial，仅选定通道）。",
+    ),
+    ("Surface lane", "面车道"),
+    ("Surface lanes", "面车道"),
+    (
+        "Surface load-point spacing warning (m)",
+        "面荷载点间距警告（m）",
+    ),
+    ("That channel is already selected.", "该通道已选定。"),
+    (
+        "Total 550 kN, length 15 m. On surface lanes each axle is two wheels at the wheel track above (partial: discrete placement scan).",
+        "总重 550 kN，长 15 m。在面车道上每轴为按上方轮距布置的两个轮载（partial：离散布载扫描）。",
+    ),
+    ("Update", "更新"),
+    ("User surface load", "用户面荷载"),
+    ("Wheel distribution width (m)", "轮载分布宽度（m）"),
+    ("Wheel track (m, surface lanes)", "轮距（m，面车道）"),
+    (
+        "channel component out of range for its kind",
+        "通道分量超出该类型的范围",
+    ),
+    (
+        "channel kind must be displacement, reaction, member_force or plate_centroid",
+        "通道类型须为 displacement、reaction、member_force 或 plate_centroid",
+    ),
+    (
+        "surface_channels needs channels (or clear: true)",
+        "surface_channels 需要 channels（或 clear: true）",
+    ),
+    (
+        "surface_lane delete needs a name",
+        "surface_lane 删除需要名称",
+    ),
+    (
+        "surface_lane direction must be forward, backward or both",
+        "surface_lane direction 须为 forward、backward 或 both",
+    ),
+    (
+        "surface_lane name must be 1-128 chars",
+        "surface_lane 名称须为 1–128 字符",
+    ),
+    (
+        "surface_lane needs a non-empty plates list",
+        "surface_lane 需要非空 plates 列表",
+    ),
+    (
+        "surface_lane values must be finite",
+        "surface_lane 数值须为有限值",
+    ),
+    (
+        "surface_lane width / distribution_width out of range",
+        "surface_lane width / distribution_width 超出范围",
+    ),
+    ("too many surface channels", "面通道过多"),
+    (
+        "user_surface_load name must be 1-128 chars",
+        "user_surface_load 名称须为 1–128 字符",
+    ),
+    (
+        "user_surface_load q_kn_m2 / p_kn must be finite and >= 0",
+        "user_surface_load q_kn_m2 / p_kn 须为有限且 ≥ 0",
+    ),
+    (
+        "wheel_track must be within (0, 5] m",
+        "wheel_track 须在 (0, 5] m 内",
+    ),
+    ("Traffic Surface Lanes Table", "面车道表格"),
+    ("Influence Surface Result Table", "影响面结果表格"),
+    ("Surface Envelope Result Table", "面车道包络结果表格"),
+    ("Plate centroid", "板形心"),
+    ("Plate centroid force", "板形心内力"),
+    ("User surface load (q + P)", "用户面荷载（q + P）"),
+    (
+        "Reset to the default (0 deg, +X)",
+        "重置为默认值（0 度，+X）",
+    ),
+    ("Reset to the default (0)", "重置为默认值（0）"),
+    ("Reset to the default (3.5 m)", "重置为默认值（3.5 m）"),
+    (
+        "Reset to the default (0 = point wheel)",
+        "重置为默认值（0 = 点轮载）",
+    ),
+    ("Reset to the default (1.8 m)", "重置为默认值（1.8 m）"),
+    ("Reset to the default (200)", "重置为默认值（200）"),
+    ("Reset to the default (64 MiB)", "重置为默认值（64 MiB）"),
+    ("Reset to the default (2 m)", "重置为默认值（2 m）"),
+    (
+        "Moving tracer: this component is not a selected influence-surface channel — unavailable (not zero). Select it in Traffic Surface Lanes and re-run.",
+        "移动荷载追踪器：该分量不是已选影响面通道——不可用（不是零）。请在面车道中选定后重跑。",
+    ),
+    (
+        "Partial: influence surfaces by the adjoint method for the selected channels only — unselected components are unavailable (never zero) in envelopes, combinations, tables and AI queries. Plate values are centroid resultants Nx Ny Nxy Mx My Mxy Qx Qy (Mx > 0 = top face in tension, so sagging is negative). Load points are the lane plate nodes: peak ordinates are mesh-dependent; distribution width 0 = point wheel (singular peak), > 0 spreads by a (1-(d/r)^2) convention (partial, not a pavement model). Civil NX native surface-lane fields are unverified.",
+        "Partial：影响面用伴随法，仅计算选定通道——未选分量在包络、组合、表格与 AI 查询中均不可用（绝非零）。板值为形心内力 Nx Ny Nxy Mx My Mxy Qx Qy（Mx > 0 为顶面受拉，故跨中下挠为负）。荷载点为车道板节点：峰值纵标与网格相关；分布宽度 0 = 点轮载（奇异峰值），> 0 按 (1-(d/r)^2) 约定扩散（partial，非铺装模型）。Civil NX 面车道原生字段未核实。",
+    ),
+    (
+        "User surface load for surface lanes only: q on the adverse ordinate region (tributary areas), P at the peak load point. This is not a JTG lane load divided by width — JTG lane loads stay on line lanes.",
+        "用户面荷载仅用于面车道：q 布于不利纵标区（按节点辖区面积），P 置于峰值荷载点。这不是 JTG 车道荷载除以宽度——JTG 车道荷载仍走线车道。",
+    ),
+    (
+        "Exceeding the channel cap refuses the run before solving (one adjoint solve per channel). The memory threshold only warns. Coarse load-point spacing underestimates peak ordinates (mesh-dependent, partial).",
+        "超过通道上限将在求解前拒绝运行（每通道一次伴随求解）。内存阈值仅警告。荷载点间距过粗会低估峰值纵标（与网格相关，partial）。",
+    ),
+    (
+        "This surface lane is not used by any moving load case (no influence surface computed).",
+        "该面车道未被任何移动荷载工况使用（未计算影响面）。",
+    ),
+    (
+        "Partial: ordinates per unit downward load at the lane plate nodes (adjoint method), selected channels only; unselected components are unavailable, not zero. Plate centroid Mx > 0 = top face in tension (sagging negative). Peak ordinates are mesh-dependent. Tables: Influence Surface / Surface Envelope (CSV export there).",
+        "Partial：纵标为车道板节点单位向下荷载的响应（伴随法），仅选定通道；未选分量不可用，不是零。板形心 Mx > 0 为顶面受拉（下挠为负）。峰值纵标与网格相关。表格：影响面 / 面车道包络（可导出 CSV）。",
+    ),
+    (
+        "Surface case: only selected channels can be traced; the concurrent result is a true re-solve of the critical placement (partial: discrete placement scan).",
+        "面工况：仅选定通道可追踪；并发结果为临界布置的真求解复算（partial：离散布载扫描）。",
+    ),
+    ("influence surface", "影响面"),
+    ("Axial I", "轴力 I"),
+    ("Shear-y I", "剪力-y I"),
+    ("Shear-z I", "剪力-z I"),
+    ("Torsion I", "扭矩 I"),
+    ("Moment-y I", "弯矩-y I"),
+    ("Moment-z I", "弯矩-z I"),
+    ("Axial J", "轴力 J"),
+    ("Shear-y J", "剪力-y J"),
+    ("Shear-z J", "剪力-z J"),
+    ("Torsion J", "扭矩 J"),
+    ("Moment-y J", "弯矩-y J"),
+    ("Moment-z J", "弯矩-z J"),
+    (
+        "JTG lane load 公路-I/II级 + 550 kN vehicle, user lane load (q, P, P-shear), user axle train and MVa user surface load (q N/m2 + P, surface lanes only); wheel track GUI-editable (default 1.8 m); HL-93 / EN LM1 / AS 5100 presets via Vehicle Library (partial, secondary values); no variable spacing / fatigue vehicles",
+        "JTG 车道荷载公路-I/II级 + 550 kN 车辆荷载、用户车道荷载（q、P、剪力 P）、用户轴列与 MVa 用户面荷载（q N/m² + P，仅面车道）；轮距 GUI 可编辑（默认 1.8 m）；HL-93 / EN LM1 / AS 5100 预设经车辆库（partial，二手值）；无变轴距/疲劳车辆",
+    ),
+    (
+        "MVa: adjoint influence surfaces for selected channels only (displacement / reaction / beam end force / plate centroid Nx Ny Nxy Mx My Mxy Qx Qy), viewport contour + vertical legend, ordinate/envelope tables + CSV; unselected components explicitly unavailable (never zero-filled into combinations); envelope = selected channels, concurrent result by true re-solve of the critical placement; partial: no truss/stress channels, discrete placement, Civil native fields unverified",
+        "MVa：伴随法影响面仅选定通道（位移/反力/梁端内力/板形心 Nx Ny Nxy Mx My Mxy Qx Qy），视口云图 + 竖排图例，纵标/包络表 + CSV；未选分量明确不可用（绝不填零进入组合）；包络仅选定通道，并发结果由临界布置真求解复算；partial：无桁架/应力通道，离散布载，Civil 原生字段未核实",
+    ),
+    (
+        "MVa: lane plates are the influence-surface domain; load points are plate nodes in the strip, wheel loads distributed by plate shape functions (distribution width GUI-editable, default 0 = point wheel); partial: peak ordinates mesh-dependent, spacing warning threshold GUI-editable",
+        "MVa：车道板为影响面域；荷载点为条带内板节点，轮载经板形函数分配（分布宽度 GUI 可编辑，默认 0 = 点轮载）；partial：峰值纵标与网格相关，间距警告阈值 GUI 可编辑",
+    ),
+    (
+        "MVa: plate-set surface lanes (heading/offset/width/direction/distribution width, GUI-editable + Reset) + selected response channels (cap 200 default, GUI-editable, refused before solving); user surface load q+P and vehicles only (no JTG lane-load width conversion); line/surface mixing and transverse overlap rejected; partial: discrete placement scan, mesh-dependent peaks, Civil native fields unverified",
+        "MVa：板集面车道（走向/偏移/宽度/方向/分布宽度，GUI 可编辑 + Reset）+ 选定响应通道（上限默认 200，GUI 可编辑，超限求解前拒绝）；仅用户面荷载 q+P 与车辆（无 JTG 车道荷载宽度换算）；线/面混布与横向重叠拒绝；partial：离散布载扫描，峰值与网格相关，Civil 原生字段未核实",
+    ),
+    (
+        "critical lane-load / vehicle arrangement of a reaction, displacement or beam end force drawn in the viewport, concurrent result selectable; MVa surface cases: selected channels incl. plate centroid, critical placement truly re-solved (full concurrent components); no links / stresses / MVLTRC conversion",
+        "反力、位移或梁端内力的临界车道荷载/车辆布置在视口绘制，并发结果可选；MVa 面工况：选定通道含板形心，临界布置真求解复算（全分量并发）；无连接/应力/MVLTRC 转换",
+    ),
+    (
+        "ordered element chain, eccentricity (adds e·P torque), width, direction, stations per element; no span start / skew / lane supports; lateral distribution via Traffic Surface Lanes (MVa partial)",
+        "有序单元链、偏心（施加 e·P 扭矩）、宽度、方向、每单元站数；无跨径起点/斜交/车道支承；横向分布经面车道（MVa partial）",
+    ),
+    ("Heading (deg)", "走向角（度）"),
+    ("Distribution width (m)", "分布宽度（m）"),
+    ("Selected channels", "已选通道"),
+    ("In strip", "条带内"),
+    ("Tributary area (m²)", "辖区面积（m²）"),
+    ("Ordinate (per unit downward load)", "纵标（单位向下荷载）"),
+    ("Available / total components", "可用/总分量"),
+    ("Warning", "警告"),
+    ("Wheel track (m)", "轮距（m）"),
+    ("Nodal load", "节点荷载"),
+    (
+        "selected channel only; unselected components unavailable (not zero)",
+        "仅选定通道；未选分量不可用（不是零）",
+    ),
+    (
+        "critical placement re-solve (partial)",
+        "临界布置真求解复算（partial）",
+    ),
 ];

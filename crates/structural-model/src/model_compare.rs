@@ -979,6 +979,7 @@ mod tests {
                 name: "ENV".into(),
                 result: result(vec![2.0], vec![], vec![]),
                 min: Some(result(vec![-2.0], vec![], vec![])),
+                availability: None,
             }],
             0,
             Default::default(),

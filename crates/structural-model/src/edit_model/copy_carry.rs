@@ -1079,6 +1079,39 @@ impl EditModel {
                     ),
                 );
             }
+            if l.moving.surface_channels.iter().any(|ch| {
+                (matches!(
+                    ch.kind,
+                    crate::moving::ChannelKind::Displacement | crate::moving::ChannelKind::Reaction
+                ) && dst_fresh_node(ch.id).is_some())
+                    || (ch.kind == crate::moving::ChannelKind::MemberForce
+                        && dst_member(ch.id).is_some())
+            }) {
+                carry.warn_once(
+                    "loads.moving.surface_channels.node",
+                    trf!(
+                        "Copy: influence-surface channels not carried — select channels for the copies manually",
+                        "复制：影响面通道未携带——请手动为复制实体选定通道"
+                    ),
+                );
+            }
+            if !l.moving.surface_lanes.is_empty()
+                && self.plates.plates.iter().any(|pl| {
+                    l.moving
+                        .surface_lanes
+                        .iter()
+                        .any(|lane| lane.plates.contains(&pl.id))
+                        && pl.nodes.iter().any(|n| dst_fresh_node(*n).is_some())
+                })
+            {
+                carry.warn_once(
+                    "loads.moving.surface_lanes.plates",
+                    trf!(
+                        "Copy: surface-lane plate membership not carried — add the copied plates to a surface lane manually",
+                        "复制：面车道板归属未携带——请手动将复制板加入面车道"
+                    ),
+                );
+            }
             if l.storey
                 .node_storey
                 .iter()

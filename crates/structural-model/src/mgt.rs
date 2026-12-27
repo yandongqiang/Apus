@@ -473,6 +473,13 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
     // block warning fires), but the pushover increment function is a
     // top-level LoadsData field no block covers — without this it
     // would leave silently. Name all three with counts.
+    if !l.moving.surface_lanes.is_empty() || !l.moving.surface_channels.is_empty() {
+        warnings.push(format!(
+            "{} surface lane(s) and {} influence-surface channel(s) not {verb} (subset has no record for them)",
+            l.moving.surface_lanes.len(),
+            l.moving.surface_channels.len()
+        ));
+    }
     if !l.moving.concurrent_groups.is_empty() {
         warnings.push(format!(
             "{} concurrent reaction/joint-force group(s) not {verb} (subset has no record for them)",
@@ -5995,11 +6002,13 @@ mod tests {
                 scale: 1.0,
                 span: 0.0,
                 lane_factors: true,
+                surface_lanes: Vec::new(),
             });
             d.moving.vehicles.push(crate::moving::Vehicle {
                 id: 1,
                 name: "V".into(),
                 kind: crate::moving::VehicleKind::JtgTruck,
+                wheel_track: 1.8,
             });
             d.moving
                 .concurrent_groups

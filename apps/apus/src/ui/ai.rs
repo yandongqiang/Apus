@@ -767,7 +767,18 @@ impl ViewportApp {
             } else {
                 (None, None)
             };
-            let text = ai::run_query_with_forces(&model, result, &ratios, spring_link, rigid, q);
+            let moving = if run_analysis.is_none()
+                && self.project.analysis_status() == apus::app_state::AnalysisStatus::Current
+            {
+                self.project
+                    .analysis
+                    .as_ref()
+                    .and_then(|a| a.moving.as_ref())
+            } else {
+                None
+            };
+            let text =
+                ai::run_query_with_moving(&model, result, &ratios, spring_link, rigid, moving, q);
             self.ai.log_line(text.clone());
             produced.push(text.clone());
             self.ai.push("system", text);

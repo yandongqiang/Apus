@@ -715,11 +715,11 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Moving Load Analysis Data",
                         &[
-                            part("Traffic Line Lanes", C::Moving(Mv::Lanes), 9, "ordered element chain, eccentricity (adds e·P torque), width, direction, stations per element; no span start / skew / lane supports; lateral distribution placeholder"),
+                            part("Traffic Line Lanes", C::Moving(Mv::Lanes), 9, "ordered element chain, eccentricity (adds e·P torque), width, direction, stations per element; no span start / skew / lane supports; lateral distribution via Traffic Surface Lanes (MVa partial)"),
                             todo("Moving Load Optimization (Line Lanes)", 8),
-                            todo("Traffic Surface Lanes", 8),
+                            part("Traffic Surface Lanes", C::Moving(Mv::SurfaceLanes), 8, "MVa: plate-set surface lanes (heading/offset/width/direction/distribution width, GUI-editable + Reset) + selected response channels (cap 200 default, GUI-editable, refused before solving); user surface load q+P and vehicles only (no JTG lane-load width conversion); line/surface mixing and transverse overlap rejected; partial: discrete placement scan, mesh-dependent peaks, Civil native fields unverified"),
                             todo("Moving Load Optimization (Surface Lanes)", 8),
-                            part("Vehicles", C::Moving(Mv::Vehicles), 9, "JTG lane load 公路-I/II级 + 550 kN vehicle, user lane load (q, P, P-shear) and user axle train; HL-93 / EN LM1 / AS 5100 presets via Vehicle Library (partial, secondary values); no variable spacing / fatigue vehicles"),
+                            part("Vehicles", C::Moving(Mv::Vehicles), 9, "JTG lane load 公路-I/II级 + 550 kN vehicle, user lane load (q, P, P-shear), user axle train and MVa user surface load (q N/m2 + P, surface lanes only); wheel track GUI-editable (default 1.8 m); HL-93 / EN LM1 / AS 5100 presets via Vehicle Library (partial, secondary values); no variable spacing / fatigue vehicles"),
                             part("Moving Load Cases", C::Moving(Mv::Cases), 9, "one vehicle on a set of lanes, scale factor, min / max loaded lanes with JTG multi-lane factors, span L0 (auto = longest supported span); no vehicle-class combinations"),
                         ],
                     ),
@@ -729,7 +729,7 @@ pub const TABS: &[NxTab] = &[
                             todo("Lane Supports All Forces/Moments", 8),
                             todo("Lane Supports (Negative Moments at Interior Piers)", 8),
                             todo("Lane Supports (Reactions at Interior Piers)", 8),
-                            todo("Plate Elements for Influence Surface", 8),
+                            part("Plate Elements for Influence Surface", C::Moving(Mv::SurfaceLanes), 8, "MVa: lane plates are the influence-surface domain; load points are plate nodes in the strip, wheel loads distributed by plate shape functions (distribution width GUI-editable, default 0 = point wheel); partial: peak ordinates mesh-dependent, spacing warning threshold GUI-editable"),
                             part("Concurrent Reaction Group", C::X2(X2::ConcurrentReaction), 8, "X2: moving-load cases only; critical arrangement re-traced, every row read from that one result (never splices envelope extremes); no combination / construction-stage concurrency (partial)"),
                             part("Concurrent Joint Force Group", C::X2(X2::ConcurrentJointForce), 8, "X2: moving-load cases only; critical arrangement re-traced, no envelope splicing; no combination / construction-stage concurrency (partial)"),
                             todo("Vehicle Classes", 8),
@@ -974,8 +974,8 @@ pub const TABS: &[NxTab] = &[
                         "Moving Load",
                         &[
                             part("Influ. Lines", C::Moving(Mv::InfluenceLines), 9, "unit-load influence lines of reactions, displacements and beam end forces per lane (viewport + table); no truss / plate / stress lines").sub(&["Reactions", "Displacements", "Truss Forces", "Beam Forces/Moments", "Plate Forces/Moments", "Beam Stresses", "Solid Stresses"]),
-                            todo("Influ. Surfaces", 5).sub(&["Reactions", "Displacements", "Truss Forces", "Beam Forces/Moments", "Plate Forces/Moments", "Beam Stresses", "Solid Stresses"]),
-                            part("Moving Tracer", C::Moving(Mv::Tracer), 9, "critical lane-load / vehicle arrangement of a reaction, displacement or beam end force drawn in the viewport, concurrent result selectable; no links / plates / stresses / MVLTRC conversion").sub(&["Reactions", "Displacements", "Truss Forces", "Beam Forces/Moments", "Elastic Link Forces/Moments", "General Link Forces/Moments", "Plate Forces/Moments", "Beam Stresses", "Batch Conversion from MVLTRC to Static Load"]),
+                            part("Influ. Surfaces", C::Moving(Mv::InfluenceSurfaces), 5, "MVa: adjoint influence surfaces for selected channels only (displacement / reaction / beam end force / plate centroid Nx Ny Nxy Mx My Mxy Qx Qy), viewport contour + vertical legend, ordinate/envelope tables + CSV; unselected components explicitly unavailable (never zero-filled into combinations); envelope = selected channels, concurrent result by true re-solve of the critical placement; partial: no truss/stress channels, discrete placement, Civil native fields unverified").sub(&["Reactions", "Displacements", "Truss Forces", "Beam Forces/Moments", "Plate Forces/Moments", "Beam Stresses", "Solid Stresses"]),
+                            part("Moving Tracer", C::Moving(Mv::Tracer), 9, "critical lane-load / vehicle arrangement of a reaction, displacement or beam end force drawn in the viewport, concurrent result selectable; MVa surface cases: selected channels incl. plate centroid, critical placement truly re-solved (full concurrent components); no links / stresses / MVLTRC conversion").sub(&["Reactions", "Displacements", "Truss Forces", "Beam Forces/Moments", "Elastic Link Forces/Moments", "General Link Forces/Moments", "Plate Forces/Moments", "Beam Stresses", "Batch Conversion from MVLTRC to Static Load"]),
                         ],
                     ),
                     panel(

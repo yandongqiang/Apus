@@ -15,8 +15,9 @@ use egui;
 use apus::app_state::{ActiveResult, AnalysisStatus, AppMessage};
 use apus::edit_model::{EditModel, MemberId};
 use apus::moving::{
-    ImpactMode, JtgClass, JtgD60Settings, LaneDirection, MovingLoadCase, MovingLoadData,
-    TracerLoad, TrafficLane, Vehicle, VehicleKind, lane_point,
+    ChannelKind, ImpactMode, JtgClass, JtgD60Settings, LaneDirection, MovingLoadCase,
+    MovingLoadData, SurfaceChannel, SurfaceLane, TracerLoad, TrafficLane, Vehicle, VehicleKind,
+    lane_point,
 };
 use structural_analysis::moving::ResponseComponent;
 
@@ -32,22 +33,26 @@ use apus::trf;
 pub enum MovingTool {
     Code,
     Lanes,
+    SurfaceLanes,
     Vehicles,
     Cases,
     Control,
     InfluenceLines,
+    InfluenceSurfaces,
     Tracer,
 }
 
 impl MovingTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [MovingTool; 7] = [
+    pub const ALL: [MovingTool; 9] = [
         MovingTool::Code,
         MovingTool::Lanes,
+        MovingTool::SurfaceLanes,
         MovingTool::Vehicles,
         MovingTool::Cases,
         MovingTool::Control,
         MovingTool::InfluenceLines,
+        MovingTool::InfluenceSurfaces,
         MovingTool::Tracer,
     ];
 
@@ -55,23 +60,29 @@ impl MovingTool {
         match self {
             MovingTool::Code => "Moving Load Code",
             MovingTool::Lanes => "Traffic Line Lanes",
+            MovingTool::SurfaceLanes => "Traffic Surface Lanes",
             MovingTool::Vehicles => "Vehicles",
             MovingTool::Cases => "Moving Load Cases",
             MovingTool::Control => "Moving Load Analysis Control",
             MovingTool::InfluenceLines => "Influence Lines",
+            MovingTool::InfluenceSurfaces => "Influ. Surfaces",
             MovingTool::Tracer => "Moving Tracer",
         }
     }
 
     const fn is_result(self) -> bool {
-        matches!(self, MovingTool::InfluenceLines | MovingTool::Tracer)
+        matches!(
+            self,
+            MovingTool::InfluenceLines | MovingTool::InfluenceSurfaces | MovingTool::Tracer
+        )
     }
 }
 
 /// A response component picked in the IL / tracer dialogs (model ids).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompSel {
-    /// 0 = reaction, 1 = displacement, 2 = beam force.
+    /// 0 = reaction, 1 = displacement, 2 = beam force,
+    /// 3 = plate centroid resultant (MVa channels / tracer).
     pub kind: u8,
     /// Node id (reaction / displacement) or element id (beam force).
     pub id: u32,
@@ -92,7 +103,8 @@ impl Default for CompSel {
     }
 }
 
-const KIND_LABELS: [&str; 3] = ["Reaction", "Displacement", "Beam force"];
+const KIND_LABELS: [&str; 4] = ["Reaction", "Displacement", "Beam force", "Plate centroid"];
+pub(crate) const PLATE_LABELS: [&str; 8] = ["Nx", "Ny", "Nxy", "Mx", "My", "Mxy", "Qx", "Qy"];
 const FORCE_LABELS: [&str; 6] = ["Fx", "Fy", "Fz", "Mx", "My", "Mz"];
 const DISP_LABELS: [&str; 6] = ["Dx", "Dy", "Dz", "Rx", "Ry", "Rz"];
 const BEAM_LABELS: [&str; 6] = [
@@ -110,10 +122,12 @@ impl CompSel {
                 node: model.nodes().iter().position(|n| n.id.0 == self.id)?,
                 dof: self.dof,
             },
-            _ => ResponseComponent::MemberForce {
+            2 => ResponseComponent::MemberForce {
                 member: model.member_index(MemberId(self.id))?,
                 index: self.dof + if self.end_j { 6 } else { 0 },
             },
+            // Plate centroid has no line-lane ResponseComponent.
+            _ => return None,
         })
     }
 
@@ -131,12 +145,18 @@ impl CompSel {
                 self.id,
                 DISP_LABELS[self.dof]
             ),
-            _ => trf!(
+            2 => trf!(
                 "Beam E{} {} ({})",
                 "梁单元 E{} {}（{}）",
                 self.id,
                 BEAM_LABELS[self.dof],
                 if self.end_j { "J" } else { "I" }
+            ),
+            _ => trf!(
+                "Plate P{} {} (centroid)",
+                "板单元 P{} {}（形心）",
+                self.id,
+                PLATE_LABELS[self.dof.min(7)]
             ),
         }
     }
@@ -149,6 +169,14 @@ pub struct IlView {
     pub comp: CompSel,
 }
 
+/// Influence surface shown in the viewport (MVa).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfView {
+    pub lane: u32,
+    /// Index into the selected channels.
+    pub channel: usize,
+}
+
 /// Dialog draft.
 #[derive(Debug, Clone)]
 pub struct MvDraft {
@@ -156,7 +184,13 @@ pub struct MvDraft {
     pub data: MovingLoadData,
     pub sel: usize,
     pub members_text: String,
+    pub plates_text: String,
     pub axles_text: String,
+    /// Influence-surface dialog selection.
+    pub surf_lane: u32,
+    pub surf_channel: usize,
+    /// New-channel editor (surface-lane dialog).
+    pub new_channel: SurfaceChannel,
     pub error: Option<String>,
     pub il_lane: u32,
     pub comp: CompSel,
@@ -169,6 +203,7 @@ pub struct P7State {
     /// Pin the dialog to the top-right corner (screenshot scenarios).
     pub pin_right: bool,
     pub il: Option<IlView>,
+    pub surf: Option<SurfView>,
     pub show_lanes: bool,
 }
 
@@ -178,6 +213,7 @@ impl Default for P7State {
             draft: None,
             pin_right: false,
             il: None,
+            surf: None,
             show_lanes: true,
         }
     }
@@ -284,6 +320,18 @@ impl ViewportApp {
             ..Default::default()
         });
         let tr_case = data.cases.first().map_or(0, |c| c.id);
+        let plates_text = data
+            .surface_lanes
+            .first()
+            .map(|l| ids_to_text(&l.plates))
+            .unwrap_or_default();
+        let surf_lane = self
+            .p7
+            .surf
+            .map(|v| v.lane)
+            .or(data.surface_lanes.first().map(|l| l.id))
+            .unwrap_or(0);
+        let surf_channel = self.p7.surf.map(|v| v.channel).unwrap_or(0);
         if tool.is_result() && self.project.analysis_status() != AnalysisStatus::Current {
             self.messages.push(AppMessage::info(tr(
                 "Run the analysis to see moving-load results.",
@@ -294,7 +342,15 @@ impl ViewportApp {
             data,
             sel: 0,
             members_text,
+            plates_text,
             axles_text,
+            surf_lane,
+            surf_channel,
+            new_channel: SurfaceChannel {
+                kind: ChannelKind::PlateCentroid,
+                id: model.plates().plates.first().map_or(1, |p| p.id),
+                component: 3,
+            },
             error: None,
             il_lane,
             comp,
@@ -308,6 +364,62 @@ impl ViewportApp {
         let Some(model) = self.project.model.as_ref() else {
             return;
         };
+        // MVa surface case: only selected channels can be traced;
+        // the concurrent result is a true re-solve of the critical
+        // placement (never envelope splicing).
+        let surface_channel = self
+            .project
+            .analysis
+            .as_ref()
+            .and_then(|a| a.moving.as_ref())
+            .and_then(|mv| mv.case(case))
+            .filter(|c| c.surface)
+            .map(|c| {
+                let want = SurfaceChannel {
+                    kind: match comp.kind {
+                        0 => ChannelKind::Reaction,
+                        1 => ChannelKind::Displacement,
+                        3 => ChannelKind::PlateCentroid,
+                        _ => ChannelKind::MemberForce,
+                    },
+                    id: comp.id,
+                    component: if comp.kind == 2 {
+                        (comp.dof + if comp.end_j { 6 } else { 0 }) as u8
+                    } else {
+                        comp.dof as u8
+                    },
+                };
+                c.channels.iter().position(|ch| ch.channel == want)
+            });
+        if let Some(channel) = surface_channel {
+            let Some(channel) = channel else {
+                self.messages.push(AppMessage::error(tr(
+                    "Moving tracer: this component is not a selected influence-surface channel — unavailable (not zero). Select it in Traffic Surface Lanes and re-run.",
+                )));
+                return;
+            };
+            let Some(mv) = self.project.analysis_mut().and_then(|a| a.moving.as_mut()) else {
+                return;
+            };
+            match mv.trace_surface(case, channel, maximize) {
+                Ok(t) => {
+                    self.messages.push(AppMessage::info(trf!(
+                        "Moving tracer: {} {} = {:.4e}",
+                        "移动荷载追踪器：{} {} = {:.4e}",
+                        apus::i18n::trs(comp.label()),
+                        if maximize { "max" } else { "min" },
+                        t.value
+                    )));
+                    mv.tracer = Some(t);
+                    self.project.set_active_dynamic(ActiveResult::Tracer, case);
+                }
+                Err(e) => self.messages.push(AppMessage::error(trf!(
+                    "Moving tracer: {e}",
+                    "移动荷载追踪器：{e}"
+                ))),
+            }
+            return;
+        }
         let Some(rc) = comp.resolve(model) else {
             self.messages.push(AppMessage::error(tr(
                 "Moving tracer: the node / element does not exist",
@@ -350,21 +462,39 @@ impl ViewportApp {
 }
 
 pub(crate) fn comp_editor(ui: &mut egui::Ui, salt: &str, c: &mut CompSel) {
+    comp_editor_plate(ui, salt, c, false);
+}
+
+/// Component editor; `allow_plate` adds the plate-centroid kind
+/// (MVa tracer).  Line-lane contexts keep the three classic kinds.
+pub(crate) fn comp_editor_plate(ui: &mut egui::Ui, salt: &str, c: &mut CompSel, allow_plate: bool) {
+    let kinds = if allow_plate { 4 } else { 3 };
+    if c.kind as usize >= kinds {
+        c.kind = 2;
+    }
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_id_salt((salt, "kind"))
             .selected_text(trs(KIND_LABELS[c.kind as usize]))
             .show_ui(ui, |ui| {
-                for (k, l) in KIND_LABELS.iter().enumerate() {
+                for (k, l) in KIND_LABELS.iter().take(kinds).enumerate() {
                     ui.selectable_value(&mut c.kind, k as u8, trs(*l));
                 }
             });
-        ui.label(trs(if c.kind == 2 { "Element" } else { "Node" }));
+        ui.label(trs(match c.kind {
+            2 => "Element",
+            3 => "Plate",
+            _ => "Node",
+        }));
         ui.add(egui::DragValue::new(&mut c.id).range(0..=u32::MAX));
-        let labels = match c.kind {
-            0 => FORCE_LABELS,
-            1 => DISP_LABELS,
-            _ => BEAM_LABELS,
+        let labels: &[&str] = match c.kind {
+            0 => &FORCE_LABELS,
+            1 => &DISP_LABELS,
+            3 => &PLATE_LABELS,
+            _ => &BEAM_LABELS,
         };
+        if c.dof >= labels.len() {
+            c.dof = 0;
+        }
         egui::ComboBox::from_id_salt((salt, "dof"))
             .selected_text(trs(labels[c.dof]))
             .show_ui(ui, |ui| {
@@ -705,9 +835,11 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     let mut open = true;
     let (mut apply, mut close) = (false, false);
     let mut show_il: Option<IlView> = None;
+    let mut show_surf: Option<SurfView> = None;
     let mut trace: Option<(u32, CompSel, bool)> = None;
     let mut select: Option<(ActiveResult, u32)> = None;
     let selected_members: Vec<u32> = app.selected.members().iter().map(|m| m.0).collect();
+    let selected_plates: Vec<u32> = app.selected.plates().iter().map(|p| p.0).collect();
     let current = app.project.analysis_status() == AnalysisStatus::Current;
     let moving_res = app
         .project
@@ -724,7 +856,10 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     if app.p7.pin_right {
         win = win.anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 140.0));
     }
-    let read_only = matches!(d.tool, MovingTool::InfluenceLines | MovingTool::Tracer);
+    let read_only = matches!(
+        d.tool,
+        MovingTool::InfluenceLines | MovingTool::InfluenceSurfaces | MovingTool::Tracer
+    );
     let is_result = d.tool.is_result();
     win.dockable(ctx, egui::Id::unique(("nx_p7_moving_r", d.tool.label())), trs(d.tool.label())).open(&mut open)
         .show_scrolled_footer(ctx, read_only, |ui| {
@@ -838,8 +973,191 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     }
                     ui.checkbox(&mut show_lanes, tr("Show lanes in the viewport"));
                     ui.label(theme::small(
-                        tr("Eccentricity is horizontal, positive to the left of the first element's direction (+Z for a lane along +X). The lane adds the torque e·P about the element axis. Lateral distribution (influence surfaces) is a placeholder."),
+                        tr("Eccentricity is horizontal, positive to the left of the first element's direction (+Z for a lane along +X). The lane adds the torque e·P about the element axis. For plate decks use Traffic Surface Lanes (influence surfaces, partial)."),
                     ));
+                }
+                MovingTool::SurfaceLanes => {
+                    let mut new_sel = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, l) in data.surface_lanes.iter().enumerate() {
+                            if ui.selectable_label(d.sel == i, trs(&l.name)).clicked() {
+                                new_sel = Some(i);
+                            }
+                        }
+                    });
+                    if let Some(i) = new_sel {
+                        d.sel = i;
+                        d.plates_text = ids_to_text(&data.surface_lanes[i].plates);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(tr("Add surface lane")).clicked() {
+                            let id = MovingLoadData::next_id(data.surface_lanes.iter().map(|l| l.id));
+                            let plates = if selected_plates.is_empty() {
+                                model.plates().plates.iter().map(|p| p.id).collect()
+                            } else {
+                                selected_plates.clone()
+                            };
+                            d.plates_text = ids_to_text(&plates);
+                            data.surface_lanes.push(SurfaceLane {
+                                id,
+                                name: trf!("Surface lane {id}", "面车道 {id}"),
+                                plates,
+                                heading_deg: 0.0,
+                                offset: 0.0,
+                                width: 3.5,
+                                direction: LaneDirection::Both,
+                                distribution_width: 0.0,
+                            });
+                            d.sel = data.surface_lanes.len() - 1;
+                        }
+                        if ui
+                            .add_enabled(d.sel < data.surface_lanes.len(), egui::Button::new(tr("Delete surface lane")))
+                            .clicked()
+                        {
+                            let id = data.surface_lanes[d.sel].id;
+                            data.surface_lanes.remove(d.sel);
+                            for c in &mut data.cases {
+                                c.surface_lanes.retain(|l| *l != id);
+                            }
+                            d.sel = 0;
+                            d.plates_text = data
+                                .surface_lanes
+                                .first()
+                                .map(|l| ids_to_text(&l.plates))
+                                .unwrap_or_default();
+                        }
+                    });
+                    if let Some(l) = data.surface_lanes.get_mut(d.sel) {
+                        let lw = theme::form_label_width(ui);
+                        theme::form_row(ui, lw, tr("Name"), |ui| {
+                            ui.add(egui::TextEdit::singleline(&mut l.name).desired_width(f32::INFINITY));
+                        });
+                        theme::form_row(ui, lw, tr("Plates"), |ui| {
+                            let btn = egui::Button::new(tr("From selection"));
+                            let btn_w = ui
+                                .painter()
+                                .layout_no_wrap(tr("From selection").to_string(), egui::TextStyle::Button.resolve(ui.style()), egui::Color32::WHITE)
+                                .size()
+                                .x
+                                + 2.0 * ui.spacing().button_padding.x;
+                            let field_w = (ui.available_width() - btn_w - ui.spacing().item_spacing.x - 4.0).max(80.0);
+                            if ui.add(egui::TextEdit::singleline(&mut d.plates_text).desired_width(field_w)).changed() {
+                                match parse_ids(&d.plates_text) {
+                                    Ok(v) => {
+                                        l.plates = v;
+                                        d.error = None;
+                                    }
+                                    Err(e) => d.error = Some(e),
+                                }
+                            }
+                            if ui.add_enabled(!selected_plates.is_empty(), btn).clicked() {
+                                l.plates = selected_plates.clone();
+                                d.plates_text = ids_to_text(&l.plates);
+                            }
+                        });
+                        theme::form_row(ui, lw, tr("Heading (deg, plan)"), |ui| {
+                            ui.add(egui::DragValue::new(&mut l.heading_deg).speed(1.0).range(-180.0..=180.0));
+                            if theme::reset_button_hover(ui, l.heading_deg != 0.0, "Reset to the default (0 deg, +X)") {
+                                l.heading_deg = 0.0;
+                            }
+                        });
+                        theme::form_row(ui, lw, tr("Offset (m, left +)"), |ui| {
+                            ui.add(egui::DragValue::new(&mut l.offset).speed(0.05));
+                            if theme::reset_button_hover(ui, l.offset != 0.0, "Reset to the default (0)") {
+                                l.offset = 0.0;
+                            }
+                        });
+                        theme::form_row(ui, lw, tr("Lane width (m)"), |ui| {
+                            ui.add(egui::DragValue::new(&mut l.width).speed(0.05).range(0.1..=30.0));
+                            if theme::reset_button_hover(ui, l.width != 3.5, "Reset to the default (3.5 m)") {
+                                l.width = 3.5;
+                            }
+                        });
+                        theme::form_row(ui, lw, tr("Direction"), |ui| {
+                            egui::ComboBox::from_id_salt("p7_sdir").selected_text(trs(l.direction.label())).show_ui(ui, |ui| {
+                                for k in LaneDirection::ALL {
+                                    ui.selectable_value(&mut l.direction, k, trs(k.label()));
+                                }
+                            });
+                        });
+                        theme::form_row(ui, lw, tr("Wheel distribution width (m)"), |ui| {
+                            ui.add(egui::DragValue::new(&mut l.distribution_width).speed(0.05).range(0.0..=5.0));
+                            if theme::reset_button_hover(ui, l.distribution_width != 0.0, "Reset to the default (0 = point wheel)") {
+                                l.distribution_width = 0.0;
+                            }
+                        });
+                    }
+                    ui.separator();
+                    ui.strong(trf!(
+                        "Selected response channels ({}/{})",
+                        "已选响应通道（{}/{}）",
+                        data.surface_channels.len(),
+                        data.control.max_channels
+                    ));
+                    let mut del_ch = None;
+                    for (i, ch) in data.surface_channels.iter().enumerate() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(trs(ch.label()));
+                            if ui.small_button(tr("Del")).clicked() {
+                                del_ch = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = del_ch {
+                        data.surface_channels.remove(i);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        let nc = &mut d.new_channel;
+                        egui::ComboBox::from_id_salt("p7_ch_kind")
+                            .selected_text(trs(nc.kind.label()))
+                            .show_ui(ui, |ui| {
+                                for k in [
+                                    ChannelKind::Displacement,
+                                    ChannelKind::Reaction,
+                                    ChannelKind::MemberForce,
+                                    ChannelKind::PlateCentroid,
+                                ] {
+                                    ui.selectable_value(&mut nc.kind, k, trs(k.label()));
+                                }
+                            });
+                        ui.label(trs(match nc.kind {
+                            ChannelKind::MemberForce => "Element",
+                            ChannelKind::PlateCentroid => "Plate",
+                            _ => "Node",
+                        }));
+                        ui.add(egui::DragValue::new(&mut nc.id).range(0..=u32::MAX));
+                        let labels: &[&str] = match nc.kind {
+                            ChannelKind::Displacement => &DISP_LABELS,
+                            ChannelKind::Reaction => &FORCE_LABELS,
+                            ChannelKind::PlateCentroid => &PLATE_LABELS,
+                            ChannelKind::MemberForce => &[
+                                "Axial I", "Shear-y I", "Shear-z I", "Torsion I", "Moment-y I", "Moment-z I",
+                                "Axial J", "Shear-y J", "Shear-z J", "Torsion J", "Moment-y J", "Moment-z J",
+                            ],
+                        };
+                        if nc.component as usize >= labels.len() {
+                            nc.component = 0;
+                        }
+                        egui::ComboBox::from_id_salt("p7_ch_comp")
+                            .selected_text(trs(labels[nc.component as usize]))
+                            .show_ui(ui, |ui| {
+                                for (k, l) in labels.iter().enumerate() {
+                                    ui.selectable_value(&mut nc.component, k as u8, trs(*l));
+                                }
+                            });
+                        if ui.button(tr("Add channel")).clicked() {
+                            if data.surface_channels.contains(&d.new_channel) {
+                                d.error = Some(tr("That channel is already selected.").to_string());
+                            } else {
+                                data.surface_channels.push(d.new_channel);
+                                d.error = None;
+                            }
+                        }
+                    });
+                    ui.checkbox(&mut show_lanes, tr("Show lanes in the viewport"));
+                    ui.label(theme::small(tr(
+                        "Partial: influence surfaces by the adjoint method for the selected channels only — unselected components are unavailable (never zero) in envelopes, combinations, tables and AI queries. Plate values are centroid resultants Nx Ny Nxy Mx My Mxy Qx Qy (Mx > 0 = top face in tension, so sagging is negative). Load points are the lane plate nodes: peak ordinates are mesh-dependent; distribution width 0 = point wheel (singular peak), > 0 spreads by a (1-(d/r)^2) convention (partial, not a pavement model). Civil NX native surface-lane fields are unverified.",
+                    )));
                 }
                 MovingTool::Vehicles => {
                     let mut new_sel = None;
@@ -860,7 +1178,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         ui.label(tr("Add:"));
                         let add = |name: &str, kind: VehicleKind, data: &mut MovingLoadData| {
                             let id = MovingLoadData::next_id(data.vehicles.iter().map(|v| v.id));
-                            data.vehicles.push(Vehicle { id, name: name.into(), kind });
+                            data.vehicles.push(Vehicle { id, name: name.into(), kind, wheel_track: 1.8 });
                             data.vehicles.len() - 1
                         };
                         if ui.button(tr("JTG lane I")).clicked() {
@@ -874,6 +1192,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         }
                         if ui.button(tr("User lane")).clicked() {
                             d.sel = add("User lane", VehicleKind::UserLane { q: 10.0e3, p: 300.0e3, p_shear: 360.0e3 }, data);
+                        }
+                        if ui.button(tr("User surface load")).clicked() {
+                            d.sel = add("User surface load", VehicleKind::UserSurface { q: 5.0e3, p: 200.0e3 }, data);
                         }
                         if ui.button(tr("User vehicle")).clicked() {
                             let axles = vec![[0.0, 100.0e3], [4.0, 200.0e3]];
@@ -892,6 +1213,13 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             ui.text_edit_singleline(&mut v.name);
                         });
                         ui.label(theme::small(v.kind.label()));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(tr("Wheel track (m, surface lanes)"));
+                            ui.add(egui::DragValue::new(&mut v.wheel_track).speed(0.05).range(0.1..=5.0));
+                            if theme::reset_button_hover(ui, v.wheel_track != 1.8, "Reset to the default (1.8 m)") {
+                                v.wheel_track = 1.8;
+                            }
+                        });
                         match &mut v.kind {
                             VehicleKind::JtgLane { class } => {
                                 ui.horizontal_wrapped(|ui| {
@@ -932,7 +1260,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                                         ui.end_row();
                                     }
                                 });
-                                ui.label(theme::small(tr("Total 550 kN, length 15 m, wheel track 1.8 m (lateral position: placeholder).")));
+                                ui.label(theme::small(tr("Total 550 kN, length 15 m. On surface lanes each axle is two wheels at the wheel track above (partial: discrete placement scan).")));
                             }
                             VehicleKind::UserLane { q, p, p_shear } => {
                                 egui::Grid::new("p7_ul").num_columns(2).show(ui, |ui| {
@@ -945,6 +1273,21 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                                         ui.end_row();
                                     }
                                 });
+                            }
+                            VehicleKind::UserSurface { q, p } => {
+                                egui::Grid::new("p7_us").num_columns(2).show(ui, |ui| {
+                                    for (lbl, v) in [("Uniform q (kN/m²)", q), ("Concentrated P (kN)", p)] {
+                                        ui.label(trs(lbl));
+                                        let mut kv = *v / 1e3;
+                                        if ui.add(egui::DragValue::new(&mut kv).speed(0.5).range(0.0..=1e6)).changed() {
+                                            *v = kv * 1e3;
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                                ui.label(theme::small(tr(
+                                    "User surface load for surface lanes only: q on the adverse ordinate region (tributary areas), P at the peak load point. This is not a JTG lane load divided by width — JTG lane loads stay on line lanes.",
+                                )));
                             }
                             VehicleKind::UserTruck { axles } => {
                                 ui.label(tr("Axles: spacing from previous axle (m), load (kN) — one per line"));
@@ -978,16 +1321,28 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     }
                     ui.horizontal_wrapped(|ui| {
                         if ui
-                            .add_enabled(!data.vehicles.is_empty() && !data.lanes.is_empty(), egui::Button::new(tr("Add case")))
+                            .add_enabled(
+                                !data.vehicles.is_empty() && (!data.lanes.is_empty() || !data.surface_lanes.is_empty()),
+                                egui::Button::new(tr("Add case")),
+                            )
                             .clicked()
                         {
                             let id = MovingLoadData::next_id(data.cases.iter().map(|c| c.id));
-                            let n = data.lanes.len() as u32;
+                            let n = (data.lanes.len() + data.surface_lanes.len()) as u32;
                             data.cases.push(MovingLoadCase {
                                 id,
                                 name: format!("MV{id}"),
                                 vehicle: data.vehicles[0].id,
-                                lanes: data.lanes.iter().map(|l| l.id).collect(),
+                                lanes: if data.lanes.is_empty() {
+                                    Vec::new()
+                                } else {
+                                    data.lanes.iter().map(|l| l.id).collect()
+                                },
+                                surface_lanes: if data.lanes.is_empty() {
+                                    data.surface_lanes.iter().map(|l| l.id).collect()
+                                } else {
+                                    Vec::new()
+                                },
                                 min_lanes: 1,
                                 max_lanes: n.max(1),
                                 scale: 1.0,
@@ -1003,6 +1358,8 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     });
                     let vehicles: Vec<(u32, String)> = data.vehicles.iter().map(|v| (v.id, v.name.clone())).collect();
                     let lanes: Vec<(u32, String)> = data.lanes.iter().map(|l| (l.id, l.name.clone())).collect();
+                    let surface_lanes: Vec<(u32, String)> =
+                        data.surface_lanes.iter().map(|l| (l.id, l.name.clone())).collect();
                     if let Some(c) = data.cases.get_mut(d.sel) {
                         egui::Grid::new("p7_case").num_columns(2).show(ui, |ui| {
                             ui.label(tr("Name"));
@@ -1025,6 +1382,23 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                                             c.lanes.push(*id);
                                         } else {
                                             c.lanes.retain(|x| x != id);
+                                        }
+                                    }
+                                }
+                            });
+                            ui.end_row();
+                            ui.label(tr("Surface lanes"));
+                            ui.horizontal_wrapped(|ui| {
+                                if surface_lanes.is_empty() {
+                                    ui.label(theme::small(tr("(none defined)")));
+                                }
+                                for (id, n) in &surface_lanes {
+                                    let mut on = c.surface_lanes.contains(id);
+                                    if ui.checkbox(&mut on, trs(n)).changed() {
+                                        if on {
+                                            c.surface_lanes.push(*id);
+                                        } else {
+                                            c.surface_lanes.retain(|x| x != id);
                                         }
                                     }
                                 }
@@ -1068,7 +1442,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         });
                     }
                     ui.label(theme::small(
-                        tr("Lane loads use only adverse influence areas + Pk at the peak; vehicles are moved exactly over every station (both directions per lane setting). Envelopes are component-wise; the tracer gives concurrent forces."),
+                        tr("Lane loads use only adverse influence areas + Pk at the peak; vehicles are moved exactly over every station (both directions per lane setting). Envelopes are component-wise; the tracer gives concurrent forces. Line and surface lanes cannot mix in one case; surface cases take user surface loads / vehicles only and cover the selected channels (partial)."),
                     ));
                 }
                 MovingTool::Control => {
@@ -1121,7 +1495,130 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     ui.separator();
                     ui.checkbox(&mut ctl.pk_shear_reactions, trf!("Apply {}\u{b7}Pk to support reactions (always applied to member shear)", "支座反力采用 {}·Pk（构件剪力始终采用）", fmt_num(data.settings.pk_shear_factor)));
                     ui.checkbox(&mut ctl.longitudinal, tr("Longitudinal reduction (table in Moving Load Code)"));
+                    ui.separator();
+                    ui.strong(tr("Influence surfaces / memory (partial)"));
+                    egui::Grid::new("p7_ctl_mv").num_columns(3).show(ui, |ui| {
+                        ui.label(tr("Max selected channels"));
+                        ui.add(egui::DragValue::new(&mut ctl.max_channels).range(1..=10000));
+                        if theme::reset_button_hover(ui, ctl.max_channels != 200, "Reset to the default (200)") {
+                            ctl.max_channels = 200;
+                        }
+                        ui.end_row();
+                        ui.label(tr("Line-lane table memory warning (MiB)"));
+                        ui.add(egui::DragValue::new(&mut ctl.line_table_warn_mib).speed(1.0).range(0.1..=100000.0));
+                        if theme::reset_button_hover(ui, ctl.line_table_warn_mib != 64.0, "Reset to the default (64 MiB)") {
+                            ctl.line_table_warn_mib = 64.0;
+                        }
+                        ui.end_row();
+                        ui.label(tr("Surface load-point spacing warning (m)"));
+                        ui.add(egui::DragValue::new(&mut ctl.surface_spacing_warn).speed(0.1).range(0.01..=100.0));
+                        if theme::reset_button_hover(ui, ctl.surface_spacing_warn != 2.0, "Reset to the default (2 m)") {
+                            ctl.surface_spacing_warn = 2.0;
+                        }
+                        ui.end_row();
+                    });
+                    ui.label(theme::small(tr(
+                        "Exceeding the channel cap refuses the run before solving (one adjoint solve per channel). The memory threshold only warns. Coarse load-point spacing underestimates peak ordinates (mesh-dependent, partial).",
+                    )));
                     ui.label(theme::small(tr("Results: max / min of reactions, displacements and beam end forces, selectable in the result list; RS and moving cases can be added to load combinations (Load \u{2192} Combination type).")));
+                }
+                MovingTool::InfluenceSurfaces => {
+                    let lanes: Vec<(u32, String)> =
+                        model.moving().surface_lanes.iter().map(|l| (l.id, l.name.clone())).collect();
+                    let channels: Vec<String> =
+                        model.moving().surface_channels.iter().map(|c| c.label()).collect();
+                    ui.horizontal_wrapped(|ui| {
+                        let ln = lanes
+                            .iter()
+                            .find(|l| l.0 == d.surf_lane)
+                            .map(|l| l.1.clone())
+                            .unwrap_or_else(|| "(none)".into());
+                        egui::ComboBox::from_label(tr("Surface lane"))
+                            .selected_text(trs(ln))
+                            .show_ui(ui, |ui| {
+                                for (id, n) in &lanes {
+                                    ui.selectable_value(&mut d.surf_lane, *id, trs(n));
+                                }
+                            });
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if d.surf_channel >= channels.len() {
+                            d.surf_channel = 0;
+                        }
+                        let cn = channels.get(d.surf_channel).cloned().unwrap_or_else(|| "(none)".into());
+                        egui::ComboBox::from_label(tr("Channel"))
+                            .selected_text(trs(cn))
+                            .show_ui(ui, |ui| {
+                                for (i, n) in channels.iter().enumerate() {
+                                    ui.selectable_value(&mut d.surf_channel, i, trs(n));
+                                }
+                            });
+                    });
+                    match moving_res {
+                        Some(mv) => {
+                            if let Some(l) = mv.surface_lanes.iter().find(|l| l.id == d.surf_lane) {
+                                for w in &l.warnings {
+                                    ui.label(theme::small(w.as_str()).color(ui.visuals().warn_fg_color));
+                                }
+                                if let Some(eta) = l.ordinates.get(d.surf_channel) {
+                                    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                                    for e in eta {
+                                        lo = lo.min(*e);
+                                        hi = hi.max(*e);
+                                    }
+                                    let in_strip = l.points.iter().filter(|p| p.in_strip).count();
+                                    ui.label(theme::mono(trf!(
+                                        "Ordinates: {} load points ({} in strip), min {:.4e}, max {:.4e}",
+                                        "纵标：{} 个荷载点（条带内 {}），最小 {:.4e}，最大 {:.4e}",
+                                        l.points.len(),
+                                        in_strip,
+                                        lo,
+                                        hi
+                                    )));
+                                    ui.label(theme::mono(trf!(
+                                        "Load-point spacing max {:.2} m, fingerprint {:016x}",
+                                        "荷载点最大间距 {:.2} m，指纹 {:016x}",
+                                        l.spacing_max,
+                                        l.fingerprint
+                                    )));
+                                    if ui.button(tr("Show in viewport")).clicked() {
+                                        show_surf = Some(SurfView {
+                                            lane: d.surf_lane,
+                                            channel: d.surf_channel,
+                                        });
+                                    }
+                                } else {
+                                    ui.label(theme::small(tr("No selected channel — define channels in Traffic Surface Lanes.")));
+                                }
+                            } else {
+                                ui.label(theme::small(tr(
+                                    "This surface lane is not used by any moving load case (no influence surface computed).",
+                                )));
+                            }
+                            ui.separator();
+                            ui.horizontal_wrapped(|ui| {
+                                for c in &mv.cases {
+                                    if ui.small_button(trf!("{} max", "{} 最大", c.name)).clicked() {
+                                        select = Some((ActiveResult::MovingMax, c.id));
+                                    }
+                                    if ui.small_button(trf!("{} min", "{} 最小", c.name)).clicked() {
+                                        select = Some((ActiveResult::MovingMin, c.id));
+                                    }
+                                }
+                            });
+                            for c in &mv.cases {
+                                for w in &c.warnings {
+                                    ui.label(theme::small(w.as_str()).color(ui.visuals().warn_fg_color));
+                                }
+                            }
+                        }
+                        None => {
+                            ui.label(theme::small(tr("No current moving-load result: define moving load cases and run the analysis.")));
+                        }
+                    }
+                    ui.label(theme::small(tr(
+                        "Partial: ordinates per unit downward load at the lane plate nodes (adjoint method), selected channels only; unselected components are unavailable, not zero. Plate centroid Mx > 0 = top face in tension (sagging negative). Peak ordinates are mesh-dependent. Tables: Influence Surface / Surface Envelope (CSV export there).",
+                    )));
                 }
                 MovingTool::InfluenceLines | MovingTool::Tracer => {
                     let lanes: Vec<(u32, String)> = model.moving().lanes.iter().map(|l| (l.id, l.name.clone())).collect();
@@ -1145,12 +1642,71 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             ui.radio_value(&mut d.tr_max, false, tr("Min"));
                         });
                     }
-                    comp_editor(ui, "p7_comp", &mut d.comp);
+                    let tracer_surface = d.tool == MovingTool::Tracer
+                        && moving_res
+                            .and_then(|mv| mv.case(d.tr_case))
+                            .is_some_and(|c| c.surface);
+                    comp_editor_plate(ui, "p7_comp", &mut d.comp, tracer_surface);
                     let rc = d.comp.resolve(model);
-                    if rc.is_none() {
+                    if rc.is_none() && !tracer_surface {
                         ui.label(theme::small(tr("The node / element does not exist.")).color(ui.visuals().warn_fg_color));
                     }
+                    if tracer_surface {
+                        ui.label(theme::small(tr(
+                            "Surface case: only selected channels can be traced; the concurrent result is a true re-solve of the critical placement (partial: discrete placement scan).",
+                        )));
+                    }
                     match (moving_res, rc) {
+                        (Some(mv), _) if tracer_surface => {
+                            if let Some(c) = mv.case(d.tr_case) {
+                                let want = SurfaceChannel {
+                                    kind: match d.comp.kind {
+                                        0 => ChannelKind::Reaction,
+                                        1 => ChannelKind::Displacement,
+                                        3 => ChannelKind::PlateCentroid,
+                                        _ => ChannelKind::MemberForce,
+                                    },
+                                    id: d.comp.id,
+                                    component: if d.comp.kind == 2 {
+                                        (d.comp.dof + if d.comp.end_j { 6 } else { 0 }) as u8
+                                    } else {
+                                        d.comp.dof as u8
+                                    },
+                                };
+                                match c.channels.iter().find(|ch| ch.channel == want) {
+                                    Some(ch) => {
+                                        ui.label(theme::mono(trf!(
+                                            "Envelope {}: {:.4e}",
+                                            "包络 {}：{:.4e}",
+                                            if d.tr_max { "max" } else { "min" },
+                                            if d.tr_max { ch.max } else { ch.min }
+                                        )));
+                                    }
+                                    None => {
+                                        ui.label(
+                                            theme::small(tr("Not a selected channel — unavailable (not zero)."))
+                                                .color(ui.visuals().warn_fg_color),
+                                        );
+                                    }
+                                }
+                            }
+                            if ui.button(tr("Trace")).clicked() {
+                                trace = Some((d.tr_case, d.comp, d.tr_max));
+                            }
+                            if let Some(t) = &mv.tracer {
+                                if let Some(sa) = &t.surface_arrangement {
+                                    ui.label(theme::small(trf!(
+                                        "Last trace: value {:.4e}, {}",
+                                        "上次追踪：数值 {:.4e}，{}",
+                                        t.value,
+                                        sa.description
+                                    )));
+                                }
+                                if ui.button(tr("Show concurrent result")).clicked() {
+                                    select = Some((ActiveResult::Tracer, t.case));
+                                }
+                            }
+                        }
                         (Some(mv), Some(rc)) => {
                             if d.tool == MovingTool::InfluenceLines {
                                 if let Some(l) = mv.lanes.iter().find(|l| l.id == d.il_lane) {
@@ -1225,7 +1781,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         }
                         _ => {}
                     }
-                    ui.label(theme::small(tr("Influence surfaces (plate decks) are not implemented.")));
+                    ui.label(theme::small(tr("Plate decks: Traffic Surface Lanes + Influ. Surfaces (partial, selected channels only).")));
                 }
             }
             if let Some(e) = &d.error {
@@ -1239,6 +1795,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     app.p7.show_lanes = show_lanes;
     if let Some(v) = show_il {
         app.p7.il = Some(v);
+    }
+    if let Some(v) = show_surf {
+        app.p7.surf = Some(v);
     }
     if let Some((c, comp, mx)) = trace {
         app.run_tracer(c, comp, mx);
@@ -1432,6 +1991,90 @@ pub fn draw_overlays(app: &ViewportApp, rect: egui::Rect, painter: &egui::Painte
                 }
             }
         }
+        // MVa surface lanes: plate set + strip rectangle + heading.
+        for lane in &model.moving().surface_lanes {
+            let mut nodes: Vec<[f64; 3]> = Vec::new();
+            for pid in &lane.plates {
+                if let Some(pl) = model.plates().plates.iter().find(|x| x.id == *pid) {
+                    let pts: Vec<[f64; 3]> = pl
+                        .nodes
+                        .iter()
+                        .filter_map(|nid| {
+                            model
+                                .node(apus::edit_model::NodeId(*nid))
+                                .map(|n| [n.x, n.y, n.z])
+                        })
+                        .collect();
+                    let screen: Vec<egui::Pos2> = pts.iter().filter_map(|q| proj(*q)).collect();
+                    if screen.len() == pts.len() && screen.len() >= 3 {
+                        painter.add(egui::Shape::convex_polygon(
+                            screen,
+                            lane_fill,
+                            egui::Stroke::new(0.5_f32, lane_col.gamma_multiply(0.5)),
+                        ));
+                    }
+                    for q in pts {
+                        if !nodes.iter().any(|x| x == &q) {
+                            nodes.push(q);
+                        }
+                    }
+                }
+            }
+            if nodes.len() < 2 {
+                continue;
+            }
+            let cen = [
+                nodes.iter().map(|q| q[0]).sum::<f64>() / nodes.len() as f64,
+                nodes.iter().map(|q| q[1]).sum::<f64>() / nodes.len() as f64,
+                nodes.iter().map(|q| q[2]).sum::<f64>() / nodes.len() as f64,
+            ];
+            let th = lane.heading_deg.to_radians();
+            let (hd, td) = ([th.cos(), th.sin()], [-th.sin(), th.cos()]);
+            let (mut s0, mut s1) = (f64::INFINITY, f64::NEG_INFINITY);
+            for q in &nodes {
+                let sv = (q[0] - cen[0]) * hd[0] + (q[1] - cen[1]) * hd[1];
+                s0 = s0.min(sv);
+                s1 = s1.max(sv);
+            }
+            let corner = |sv: f64, tv: f64| {
+                [
+                    cen[0] + sv * hd[0] + tv * td[0],
+                    cen[1] + sv * hd[1] + tv * td[1],
+                    cen[2],
+                ]
+            };
+            let (t0, t1) = (
+                lane.offset - lane.width / 2.0,
+                lane.offset + lane.width / 2.0,
+            );
+            let quad = [
+                corner(s0, t0),
+                corner(s1, t0),
+                corner(s1, t1),
+                corner(s0, t1),
+            ];
+            let screen: Vec<egui::Pos2> = quad.iter().filter_map(|q| proj(*q)).collect();
+            if screen.len() == 4 {
+                for k in 0..4 {
+                    painter.line_segment(
+                        [screen[k], screen[(k + 1) % 4]],
+                        egui::Stroke::new(1.5_f32, lane_col),
+                    );
+                }
+                let mid = corner(s0, lane.offset);
+                if let Some(m) = proj(mid) {
+                    crate::ui::labels::text(
+                        painter,
+                        m + egui::vec2(-6.0, -6.0),
+                        egui::Align2::RIGHT_BOTTOM,
+                        lane.name.clone(),
+                        font.clone(),
+                        lane_col,
+                        crate::ui::labels::PRIO_LANE,
+                    );
+                }
+            }
+        }
     }
     let current = app.project.analysis_status() == AnalysisStatus::Current;
     let Some(mv) = app
@@ -1444,6 +2087,99 @@ pub fn draw_overlays(app: &ViewportApp, rect: egui::Rect, painter: &egui::Painte
         return;
     };
     let ext = model_extent(model);
+    // MVa influence surface: plate fill by mean nodal ordinate +
+    // vertical colour legend (standing rule).
+    if let Some(v) = app.p7.surf
+        && let Some(l) = mv.surface_lanes.iter().find(|l| l.id == v.lane)
+        && let Some(eta) = l.ordinates.get(v.channel)
+    {
+        let emax = eta.iter().fold(0.0f64, |a, x| a.max(x.abs()));
+        if emax > 0.0 {
+            let colour = |e: f64| {
+                let t = (e / emax).clamp(-1.0, 1.0);
+                let (r, g, b) = if t >= 0.0 {
+                    (235.0, 235.0 - 165.0 * t, 235.0 - 165.0 * t)
+                } else {
+                    (235.0 + 175.0 * t, 235.0 + 95.0 * t, 255.0)
+                };
+                egui::Color32::from_rgba_unmultiplied(r as u8, g as u8, b as u8, 170)
+            };
+            for poly in &l.plate_polys {
+                let vals: Vec<f64> = poly
+                    .iter()
+                    .filter_map(|(node, _)| l.ordinate_at_node(v.channel, *node))
+                    .collect();
+                if vals.is_empty() {
+                    continue;
+                }
+                let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+                let screen: Vec<egui::Pos2> = poly.iter().filter_map(|(_, q)| proj(*q)).collect();
+                if screen.len() == poly.len() && screen.len() >= 3 {
+                    painter.add(egui::Shape::convex_polygon(
+                        screen,
+                        colour(mean),
+                        egui::Stroke::NONE,
+                    ));
+                }
+            }
+            // Load points in the strip.
+            for pt in l.points.iter().filter(|q| q.in_strip) {
+                if let Some(sp) = proj(pt.point) {
+                    painter.circle_filled(sp, 2.0, egui::Color32::from_rgb(30, 30, 30));
+                }
+            }
+            // Vertical legend at the right edge.
+            let (lx, ly0, ly1, lw) = (
+                rect.max.x - 86.0,
+                rect.min.y + 64.0,
+                rect.min.y + 264.0,
+                14.0,
+            );
+            let segs = 24;
+            for k in 0..segs {
+                let t = 1.0 - 2.0 * (k as f64 + 0.5) / segs as f64;
+                let y0 = ly0 + (ly1 - ly0) * k as f32 / segs as f32;
+                let y1 = ly0 + (ly1 - ly0) * (k + 1) as f32 / segs as f32;
+                painter.rect_filled(
+                    egui::Rect::from_min_max(egui::pos2(lx, y0), egui::pos2(lx + lw, y1)),
+                    0.0,
+                    colour(t * emax),
+                );
+            }
+            painter.rect_stroke(
+                egui::Rect::from_min_max(egui::pos2(lx, ly0), egui::pos2(lx + lw, ly1)),
+                0.0,
+                egui::Stroke::new(1.0_f32, egui::Color32::from_gray(120)),
+                egui::StrokeKind::Outside,
+            );
+            for (y, val) in [(ly0, emax), ((ly0 + ly1) / 2.0, 0.0), (ly1, -emax)] {
+                painter.text(
+                    egui::pos2(lx + lw + 4.0, y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{val:.3e}"),
+                    font.clone(),
+                    egui::Color32::from_gray(200),
+                );
+            }
+            let ch_label = l
+                .channels
+                .get(v.channel)
+                .map(|c| c.label())
+                .unwrap_or_default();
+            painter.text(
+                rect.min + egui::vec2(10.0, 30.0),
+                egui::Align2::LEFT_TOP,
+                trf!(
+                    "Influence surface (partial): {} on {}",
+                    "影响面（partial）：{}，位于 {}",
+                    apus::i18n::trs(ch_label),
+                    l.name
+                ),
+                egui::FontId::proportional(13.0),
+                egui::Color32::from_rgb(235, 70, 70),
+            );
+        }
+    }
     // Influence line: ordinates drawn along +Z (up) over the lane centre.
     if let Some(v) = app.p7.il
         && let (Some(l), Some(rc)) = (
@@ -1529,6 +2265,13 @@ pub fn draw_overlays(app: &ViewportApp, rect: egui::Rect, painter: &egui::Painte
                 Ok((_, y, _)) if y[1].abs() < 0.5 => 4,
                 _ => 5,
             };
+            // MVa: unselected member components are unavailable —
+            // never draw the placeholder zeros as an envelope.
+            if let Some(av) = &c.availability
+                && !(av.member_forces[mi][k] && av.member_forces[mi][k + 6])
+            {
+                continue;
+            }
             let (fmx, fmn) = (&c.max.member_end_forces[mi], &c.min.member_end_forces[mi]);
             // Internal moment: −M at i, +M at j.
             let hi = [-fmn[k], fmx[k + 6]];
@@ -1601,6 +2344,21 @@ pub fn draw_overlays(app: &ViewportApp, rect: egui::Rect, painter: &egui::Painte
             .fold(0.0f64, f64::max)
             .max(1e-9);
         let len = 0.08 * ext;
+        // MVa critical placement: nodal loads from the re-solve.
+        let spmax = t
+            .surface_loads
+            .iter()
+            .flat_map(|(_, v)| v.iter().map(|(_, p)| p.abs()))
+            .fold(0.0f64, f64::max)
+            .max(1e-9);
+        for (_, loads) in &t.surface_loads {
+            for (pt, p) in loads {
+                let top = [pt[0], pt[1], pt[2] + len * (p.abs() / spmax).max(0.2)];
+                if let (Some(pb), Some(pt2)) = (proj(*pt), proj(top)) {
+                    painter.arrow(pt2, pb - pt2, egui::Stroke::new(2.0_f32, col));
+                }
+            }
+        }
         for (li, loads) in &t.loads {
             let l = &mv.lanes[*li];
             for x in loads {
@@ -1669,8 +2427,12 @@ pub fn draw_overlays(app: &ViewportApp, rect: egui::Rect, painter: &egui::Painte
                 cname,
                 if t.maximize { "max" } else { "min" },
                 t.value,
-                t.arrangement.lanes.len(),
-                t.arrangement.lane_factor
+                t.surface_arrangement
+                    .as_ref()
+                    .map_or(t.arrangement.lanes.len(), |a| a.lanes.len()),
+                t.surface_arrangement
+                    .as_ref()
+                    .map_or(t.arrangement.lane_factor, |a| a.lane_factor)
             ),
             egui::FontId::proportional(13.0),
             col,
@@ -1772,8 +2534,47 @@ pub(crate) fn model_rows(
                 })
                 .collect(),
         ),
+        T::SurfaceLane => (
+            vec![
+                s("ID"),
+                s("Surface lane"),
+                s("Plates"),
+                s("Heading (deg)"),
+                s("Offset (m)"),
+                s("Width (m)"),
+                s("Direction"),
+                s("Distribution width (m)"),
+                s("Selected channels"),
+            ],
+            d.surface_lanes
+                .iter()
+                .map(|l| {
+                    vec![
+                        l.id.to_string(),
+                        l.name.clone(),
+                        ids_to_text(&l.plates),
+                        fmt_num(l.heading_deg),
+                        fmt_num(l.offset),
+                        fmt_num(l.width),
+                        s(l.direction.label()),
+                        fmt_num(l.distribution_width),
+                        d.surface_channels
+                            .iter()
+                            .map(|c| c.label())
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                    ]
+                })
+                .collect(),
+        ),
         T::Vehicle => (
-            vec![s("ID"), s("Vehicle"), s("Type"), s("Definition")],
+            vec![
+                s("ID"),
+                s("Vehicle"),
+                s("Type"),
+                s("Definition"),
+                s("Wheel track (m)"),
+            ],
             d.vehicles
                 .iter()
                 .map(|v| {
@@ -1800,13 +2601,25 @@ pub(crate) fn model_rows(
                             fmt_num(p / 1e3),
                             fmt_num(p_shear / 1e3)
                         ),
+                        VehicleKind::UserSurface { q, p } => trf!(
+                            "q = {} kN/m², P = {} kN (surface lanes only, partial)",
+                            "q = {} kN/m²，P = {} kN（仅面车道，partial）",
+                            fmt_num(q / 1e3),
+                            fmt_num(p / 1e3)
+                        ),
                         VehicleKind::UserTruck { axles } => axles
                             .iter()
                             .map(|a| format!("{}@{}", fmt_num(a[1] / 1e3), fmt_num(a[0])))
                             .collect::<Vec<_>>()
                             .join(" "),
                     };
-                    vec![v.id.to_string(), v.name.clone(), v.kind.label(), def]
+                    vec![
+                        v.id.to_string(),
+                        v.name.clone(),
+                        v.kind.label(),
+                        def,
+                        fmt_num(v.wheel_track),
+                    ]
                 })
                 .collect(),
         ),
@@ -1816,6 +2629,7 @@ pub(crate) fn model_rows(
                 s("Case"),
                 s("Vehicle"),
                 s("Lanes"),
+                s("Surface lanes"),
                 s("Loaded min/max"),
                 s("Scale"),
                 s("L0 (m)"),
@@ -1834,6 +2648,17 @@ pub(crate) fn model_rows(
                             .iter()
                             .map(|l| {
                                 d.lane(*l)
+                                    .map(|x| x.name.clone())
+                                    .unwrap_or(format!("#{l}"))
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        c.surface_lanes
+                            .iter()
+                            .map(|l| {
+                                d.surface_lanes
+                                    .iter()
+                                    .find(|x| x.id == *l)
                                     .map(|x| x.name.clone())
                                     .unwrap_or(format!("#{l}"))
                             })
@@ -1926,6 +2751,110 @@ pub(crate) fn result_rows(
                 .collect();
             (h, rows)
         }
+        T::InfluenceSurface => {
+            let h = vec![
+                s("Surface lane"),
+                s("Channel"),
+                s("Node"),
+                s("s (m)"),
+                s("t (m)"),
+                s("In strip"),
+                s("Tributary area (m²)"),
+                s("Ordinate (per unit downward load)"),
+            ];
+            let mut rows = Vec::new();
+            for l in &mv.surface_lanes {
+                for (ci, ch) in l.channels.iter().enumerate() {
+                    for (pi, pt) in l.points.iter().enumerate() {
+                        rows.push(vec![
+                            l.name.clone(),
+                            ch.label(),
+                            pt.node_id.to_string(),
+                            format!("{:.3}", pt.s),
+                            format!("{:.3}", pt.t),
+                            s(if pt.in_strip { "yes" } else { "no" }),
+                            format!("{:.3}", pt.trib_area),
+                            format!("{:.5e}", l.ordinates[ci][pi]),
+                        ]);
+                    }
+                }
+            }
+            if rows.is_empty() {
+                rows.push(vec![
+                    s("(no influence surface — define surface lanes + channels, run the analysis)"),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ]);
+            }
+            (h, rows)
+        }
+        T::SurfaceEnvelope => {
+            let h = vec![
+                s("Case"),
+                s("Channel"),
+                s("Min"),
+                s("Max"),
+                s("Available / total components"),
+                s("Note"),
+            ];
+            let mut rows = Vec::new();
+            for w in &mv.warnings {
+                rows.push(vec![
+                    s("Warning"),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    w.clone(),
+                ]);
+            }
+            for c in &mv.cases {
+                if !c.surface {
+                    continue;
+                }
+                let counts = c
+                    .availability
+                    .as_ref()
+                    .map(|a| format!("{} / {}", a.available_count(), a.total_count()))
+                    .unwrap_or_default();
+                for ch in &c.channels {
+                    rows.push(vec![
+                        c.name.clone(),
+                        ch.channel.label(),
+                        format!("{:.5e}", ch.min),
+                        format!("{:.5e}", ch.max),
+                        counts.clone(),
+                        s("selected channel only; unselected components unavailable (not zero)"),
+                    ]);
+                }
+                for w in &c.warnings {
+                    rows.push(vec![
+                        c.name.clone(),
+                        s("Warning"),
+                        String::new(),
+                        String::new(),
+                        counts.clone(),
+                        w.clone(),
+                    ]);
+                }
+            }
+            if rows.is_empty() {
+                rows.push(vec![
+                    s("(no surface case — Load → Moving Load Cases)"),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ]);
+            }
+            (h, rows)
+        }
         T::MovingTracer => {
             let Some(t) = &mv.tracer else {
                 return (
@@ -1941,6 +2870,22 @@ pub(crate) fn result_rows(
                 s("Note"),
             ];
             let mut rows = Vec::new();
+            for (li, loads) in &t.surface_loads {
+                let ln = mv
+                    .surface_lanes
+                    .get(*li)
+                    .map(|l| l.name.clone())
+                    .unwrap_or_default();
+                for (pt, p) in loads {
+                    rows.push(vec![
+                        ln.clone(),
+                        s("Nodal load"),
+                        format!("{:.3}, {:.3}, {:.3}", pt[0], pt[1], pt[2]),
+                        format!("{:.3} kN", p / 1e3),
+                        s("critical placement re-solve (partial)"),
+                    ]);
+                }
+            }
             for (li, loads) in &t.loads {
                 let ln = mv.lanes[*li].name.clone();
                 for x in loads {
@@ -1967,11 +2912,16 @@ pub(crate) fn result_rows(
                 s(if t.maximize { "max" } else { "min" }),
                 String::new(),
                 format!("{:.5e}", t.value),
-                trf!(
-                    "lane factor {:.2} (incl. scale × (1+\u{3bc}) × long.)",
-                    "车道系数 {:.2}（含 比例 × (1+μ) × 纵向折减）",
-                    t.arrangement.lane_factor
-                ),
+                t.surface_arrangement
+                    .as_ref()
+                    .map(|a| a.description.clone())
+                    .unwrap_or_else(|| {
+                        trf!(
+                            "lane factor {:.2} (incl. scale × (1+\u{3bc}) × long.)",
+                            "车道系数 {:.2}（含 比例 × (1+μ) × 纵向折减）",
+                            t.arrangement.lane_factor
+                        )
+                    }),
             ]);
             (h, rows)
         }
@@ -1982,7 +2932,7 @@ pub(crate) fn result_rows(
 // ── Debug-only screenshot scenarios ─────────────────────────────────────
 
 /// `NX_P7_DEMO=<scenario>` (debug builds only): `lanes`, `vehicles`,
-/// `influence`, `envelope`, `tracer`.
+/// `influence`, `envelope`, `tracer`, `surface`, `surface_lanes`.
 #[cfg(debug_assertions)]
 pub(crate) fn apply_demo(app: &mut ViewportApp) {
     use crate::ui::nx::panes::TableKind;
@@ -1990,8 +2940,13 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
     let Ok(scenario) = std::env::var("NX_P7_DEMO") else {
         return;
     };
-    app.project
-        .load_model("P7 demo bridge".into(), apus::moving::p7_demo_bridge());
+    if scenario.starts_with("surface") {
+        app.project
+            .load_model("MV demo deck".into(), apus::moving::mv_demo_deck());
+    } else {
+        app.project
+            .load_model("P7 demo bridge".into(), apus::moving::p7_demo_bridge());
+    }
     app.history.clear();
     app.rebuild_scene();
     app.bottom_dock_collapsed = false;
@@ -2030,6 +2985,19 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
             _ => comp,
         }
     };
+    if scenario == "surface_lanes" {
+        app.module = crate::ui::module::WorkModule::Load;
+        if let Some(t) =
+            crate::ui::nx::registry::tab_for_module(crate::ui::module::WorkModule::Load)
+        {
+            app.nx_tab = t;
+        }
+        app.table_kind = TableKind::SurfaceLane;
+        app.camera.set_view(apus::camera::StandardView::Iso);
+        app.camera.zoom(0.55);
+        app.open_moving_tool(MovingTool::SurfaceLanes);
+        return;
+    }
     if scenario == "lanes" || scenario == "vehicles" {
         app.module = crate::ui::module::WorkModule::Load;
         if let Some(t) =
@@ -2089,6 +3057,20 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
                 d.tr_case = 2;
                 d.tr_max = false;
             }
+            app.display.mode = apus::display::ResultViewMode::Model;
+        }
+        "surface" => {
+            app.dock = crate::ui::dock::DockUi::default();
+            app.bottom_dock_collapsed = true;
+            app.bottom_tab = BottomTab::Problems;
+            app.camera.set_view(apus::camera::StandardView::Iso);
+            app.camera.zoom(0.55);
+            app.p7.surf = Some(SurfView {
+                lane: 1,
+                channel: 0,
+            });
+            app.table_kind = TableKind::SurfaceEnvelope;
+            app.open_moving_tool(MovingTool::InfluenceSurfaces);
             app.display.mode = apus::display::ResultViewMode::Model;
         }
         _ => {}

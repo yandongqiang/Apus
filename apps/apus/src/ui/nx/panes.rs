@@ -237,9 +237,12 @@ pub enum TableKind {
     SpectrumFunction,
     /// P7 moving-load tables.
     TrafficLane,
+    SurfaceLane,
     Vehicle,
     MovingCase,
     InfluenceLine,
+    InfluenceSurface,
+    SurfaceEnvelope,
     MovingTracer,
     /// P8 construction-stage tables.
     CsGroup,
@@ -322,7 +325,7 @@ pub enum TableKind {
 }
 
 impl TableKind {
-    pub const ALL: [TableKind; 109] = [
+    pub const ALL: [TableKind; 112] = [
         TableKind::Node,
         TableKind::Element,
         TableKind::Section,
@@ -371,9 +374,12 @@ impl TableKind {
         TableKind::BucklingFactor,
         TableKind::SpectrumFunction,
         TableKind::TrafficLane,
+        TableKind::SurfaceLane,
         TableKind::Vehicle,
         TableKind::MovingCase,
         TableKind::InfluenceLine,
+        TableKind::InfluenceSurface,
+        TableKind::SurfaceEnvelope,
         TableKind::MovingTracer,
         TableKind::CsGroup,
         TableKind::CsStage,
@@ -445,6 +451,8 @@ impl TableKind {
                 | TableKind::Participation
                 | TableKind::BucklingFactor
                 | TableKind::InfluenceLine
+                | TableKind::InfluenceSurface
+                | TableKind::SurfaceEnvelope
                 | TableKind::MovingTracer
                 | TableKind::TendonLoss
                 | TableKind::CsHistory
@@ -532,9 +540,12 @@ impl TableKind {
             TableKind::BucklingFactor => "Buckling Analysis Result Table",
             TableKind::SpectrumFunction => "Response Spectrum Function Table",
             TableKind::TrafficLane => "Traffic Line Lanes Table",
+            TableKind::SurfaceLane => "Traffic Surface Lanes Table",
             TableKind::Vehicle => "Vehicles Table",
             TableKind::MovingCase => "Moving Load Cases Table",
             TableKind::InfluenceLine => "Influence Line Result Table",
+            TableKind::InfluenceSurface => "Influence Surface Result Table",
+            TableKind::SurfaceEnvelope => "Surface Envelope Result Table",
             TableKind::MovingTracer => "Moving Tracer Result Table",
             TableKind::CsGroup => "Group Table",
             TableKind::CsStage => "Construction Stage Table",
@@ -647,9 +658,12 @@ impl TableKind {
             TableKind::BucklingFactor => "buckling_factor",
             TableKind::SpectrumFunction => "spectrum_function",
             TableKind::TrafficLane => "traffic_lane",
+            TableKind::SurfaceLane => "surface_lane",
             TableKind::Vehicle => "vehicle",
             TableKind::MovingCase => "moving_case",
             TableKind::InfluenceLine => "influence_line",
+            TableKind::InfluenceSurface => "influence_surface",
+            TableKind::SurfaceEnvelope => "surface_envelope",
             TableKind::MovingTracer => "moving_tracer",
             TableKind::CsGroup => "cs_group",
             TableKind::CsStage => "cs_stage",
@@ -1214,6 +1228,8 @@ pub(crate) fn table_rows(model: &EditModel, kind: TableKind) -> (Vec<String>, Ve
         | TableKind::Participation
         | TableKind::BucklingFactor
         | TableKind::InfluenceLine
+        | TableKind::InfluenceSurface
+        | TableKind::SurfaceEnvelope
         | TableKind::MovingTracer
         | TableKind::TendonLoss
         | TableKind::CsHistory
@@ -1458,9 +1474,10 @@ pub(crate) fn table_rows(model: &EditModel, kind: TableKind) -> (Vec<String>, Ve
                 })
                 .collect(),
         ),
-        TableKind::TrafficLane | TableKind::Vehicle | TableKind::MovingCase => {
-            super::p7::model_rows(model, kind)
-        }
+        TableKind::TrafficLane
+        | TableKind::SurfaceLane
+        | TableKind::Vehicle
+        | TableKind::MovingCase => super::p7::model_rows(model, kind),
         TableKind::MaterialLib | TableKind::SectionLib => {
             let (header, rows) = super::p3::property_rows(model, kind == TableKind::MaterialLib);
             (

@@ -721,6 +721,7 @@ impl LoadsData {
             }
         }
         self.dynamic.remove_node(n);
+        self.moving.remove_node(n);
         self.precamber.rows.retain(|r| r.node != n);
         self.precamber.applied.retain(|(x, _)| *x != n);
         // X3a: classes the delete cascade used to strand.
@@ -764,6 +765,7 @@ impl LoadsData {
         }
         self.building.plates.retain(|p| !gone.contains(&p.plate));
         self.building.walls.retain(|p| !gone.contains(&p.plate));
+        self.moving.remove_plates(gone);
     }
 
     /// Drop combination terms whose RS / moving case no longer exists.
@@ -838,6 +840,7 @@ impl LoadsData {
         cases: &[u32],
         combos: &[u32],
         general_links: &[u32],
+        plates: &[u32],
     ) -> Result<(), String> {
         let case = |c: u32| {
             if cases.contains(&c) {
@@ -1037,7 +1040,7 @@ impl LoadsData {
         self.dynamic
             .validate(nodes, cases, members, general_links)?;
         self.analysis.validate(cases)?;
-        self.moving.validate(members)?;
+        self.moving.validate(members, nodes, plates)?;
         self.pushover_increment.validate()?;
         for g in &self.moving.concurrent_groups {
             g.validate()?;
@@ -1139,18 +1142,25 @@ mod tests {
             kind: ComboKind::EnvelopeMax,
             sub: vec![(4, 1.0)],
         });
-        assert!(d.validate(&[1, 2], &[1], &[0, 1], &[4, 5], &[]).is_ok());
         assert!(
-            d.validate(&[1, 2], &[1], &[0, 1], &[5, 4], &[]).is_err(),
+            d.validate(&[1, 2], &[1], &[0, 1], &[4, 5], &[], &[])
+                .is_ok()
+        );
+        assert!(
+            d.validate(&[1, 2], &[1], &[0, 1], &[5, 4], &[], &[])
+                .is_err(),
             "forward reference"
         );
         assert!(
-            d.validate(&[1, 2], &[1], &[0], &[4, 5], &[]).is_err(),
+            d.validate(&[1, 2], &[1], &[0], &[4, 5], &[], &[]).is_err(),
             "missing case"
         );
         let mut bad = d.clone();
         bad.trapezoids[0].xi2 = 0.1;
-        assert!(bad.validate(&[1, 2], &[1], &[0, 1], &[4, 5], &[]).is_err());
+        assert!(
+            bad.validate(&[1, 2], &[1], &[0, 1], &[4, 5], &[], &[])
+                .is_err()
+        );
         assert_eq!(d.n_in_case(0), 1);
         d.remove_case(0);
         d.remove_node(2);

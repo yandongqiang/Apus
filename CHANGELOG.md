@@ -9,7 +9,37 @@ the feature surface is still growing; anything labelled **partial** must be
 independently checked before use in real design work. Partial coefficients
 are labelled in the UI/reports and are all GUI-editable.
 
-## [0.13.0] - 2026-12-27
+## [Unreleased]
+
+### MVa 面车道影响面（partial）
+
+- **面车道与选定通道**（Traffic Surface Lanes / Plate Elements
+  for Influence Surface / Influ. Surfaces 占位转 partial）：
+  板集面车道（走向/偏移/宽度/方向/轮载分布宽度，GUI 可
+  编辑 + Reset）+ 选定响应通道（位移/反力/梁端内力/板形心
+  Nx Ny Nxy Mx My Mxy Qx Qy，上限默认 200 GUI 可编辑、超限
+  求解前拒绝），伴随法逐通道求影响面（释放/偏心/刚性连接
+  转置经真实恢复算子探测，直接法逐点基准锁定）。包络仅
+  选定通道，未选分量以可用性掩码贯穿组合/表格/CSV/AI，
+  明确不可用、绝不填零；并发结果由临界布置真求解复算。
+- **面工况荷载**：用户面荷载 q（N/m²）+ P 与车辆（轮距默认
+  1.8 m GUI 可编辑，轮载经板形函数分配）；JTG 车道荷载仍
+  走线车道（无宽度换算），线/面混布与面车道横向重叠拒绝。
+  视口影响面云图 + 竖排图例、临界布置节点荷载；新表 3 张
+  （面车道/影响面纵标/面车道包络，表格 109→112），命令
+  412→414，注册表 160/337/76→160/340/73。
+- **线车道影响表内存警告**：阈值默认 64 MiB（GUI 可编辑），
+  超限计数警告、只警告不拒绝；荷载点间距警告阈值默认 2 m。
+- **AI/MGT**：`surface_lane`/`surface_channels`/
+  `user_surface_load` 预览确认，`query_results`
+  `influence_surface` 自动查询（纵标范围/包络/不可用计数）；
+  MGT 未携带面车道与通道并具名计数警告。
+- partial：离散布载扫描、峰值纵标网格相关、分布宽度扩散
+  约定、板形心符号（Mx>0 顶面受拉）、组合板形心不进板
+  组合结果、面工况动画未做、Civil 原生字段未核实；MVb
+  （车辆等级/车道支承/移动荷载优化等）未做。
+
+## [0.13.0] - 2026-12-26
 
 ### W1 廉价入口与结果面
 

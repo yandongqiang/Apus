@@ -86,13 +86,13 @@ impl EditModel {
         let cases: Vec<u32> = self.load_cases.iter().map(|c| c.id.0).collect();
         let combos: Vec<u32> = self.combinations.iter().map(|c| c.id.0).collect();
         let general_links: Vec<u32> = self.boundary.general_links.iter().map(|l| l.id).collect();
-        data.validate(&nodes, &members, &cases, &combos, &general_links)
+        let plates: Vec<u32> = self.plates.plates.iter().map(|p| p.id).collect();
+        data.validate(&nodes, &members, &cases, &combos, &general_links, &plates)
             .map_err(op)?;
         data.cable.validate(&nodes, &members, &cases).map_err(op)?;
         for s in &data.settlements {
             self.check_settlement_restrained(NodeId(s.node), &s.disp)?;
         }
-        let plates: Vec<u32> = self.plates.plates.iter().map(|p| p.id).collect();
         for t in &data.plate_temps {
             if !plates.contains(&t.plate) {
                 return Err(op(format!(

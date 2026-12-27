@@ -1521,6 +1521,13 @@ pub fn run_time_history(
                 }
             }
         }
+        if let Some(w) = model
+            .loads()
+            .initial_forces
+            .not_followed_warning("time history", "时程分析")
+        {
+            output.warnings.push(w);
+        }
         output.warnings.insert(0, assembled.summary);
         for w in assembled.warnings {
             if !output.warnings.contains(&w) {
@@ -1568,6 +1575,13 @@ pub fn run_time_history(
     .map_err(|e| format!("{e}"))?;
     result.summary = assembled.summary;
     result.warnings.extend(assembled.warnings);
+    if let Some(w) = model
+        .loads()
+        .initial_forces
+        .not_followed_warning("time history", "时程分析")
+    {
+        result.warnings.push(w);
+    }
     if s.method == 0
         && let Some(w) = rayleigh_warning
     {
@@ -1705,6 +1719,16 @@ pub fn run_harmonic(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
     }
     // TH1b: time varying static loads have no harmonic amplitude
     // entry — never ignore them silently.
+    // IFa: harmonic sweep uses linear stiffness; stress
+    // stiffening is not followed — label it.
+    if let Some(w) = model
+        .loads()
+        .initial_forces
+        .not_followed_warning("harmonic analysis", "谐响应分析")
+    {
+        result.summary.push_str("; ");
+        result.summary.push_str(&w);
+    }
     let n_tv = model.loads().dynamic.enabled_time_varying().count();
     if n_tv > 0 {
         result.summary.push_str(&trf!(

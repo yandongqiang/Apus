@@ -47,6 +47,7 @@ pub mod free_mesh;
 pub mod group_damping;
 pub mod ifc;
 pub mod ifc_import;
+pub mod initial_forces;
 pub mod isolation;
 pub mod loads;
 pub mod mesh_gen;
@@ -115,6 +116,11 @@ pub use app_state::{AppMessage, MessageLevel, Project};
 /// value, so a span modelled as several collinear elements
 /// underestimates the full-span deflection — a known bias; the
 /// full-span curvature redo is deferred.
+/// IF initial-force design note printed with the design reports:
+/// geometric initial force N0 enters geometric stiffness only and
+/// is not part of the design axial forces / reactions (partial,
+/// potentially unconservative if N0 is a real preload).
+pub const INITIAL_FORCE_DESIGN_NOTE: &str = "> **Initial forces / 初始力**: geometric initial force N0 (if defined) enters geometric stiffness only and is **not included in design axial forces / reactions** （未计入设计轴力/反力，partial) — if N0 is a real preload, check design forces separately.\n\n";
 pub const DEFLECTION_CHORD_NOTE: &str = "> **Deflection caliber / 挠度口径**: deflection is the element-chord relative value （单元弦线相对值）. A span modelled as several collinear elements therefore **underestimates** the full-span deflection （分段建模会低估整跨挠度） — a known bias. The full-span curvature redo is deferred （整跨曲率重做后置）.\n\n";
 pub use edit_history::EditHistory;
 pub use edit_model::{

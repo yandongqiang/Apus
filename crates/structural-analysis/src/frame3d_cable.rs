@@ -362,7 +362,7 @@ pub struct CableElement3D {
 }
 
 /// Newton–Raphson control.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CableNlOptions {
     pub load_steps: usize,
     pub max_iterations: usize,
@@ -378,6 +378,14 @@ pub struct CableNlOptions {
     /// from Y-up to Z-up gives the same cable state (to round-off of the
     /// global solve, whose DOF order differs).
     pub vertical_axis: usize,
+    /// Constant initial-force axial offset per beam member
+    /// (IF geometric initial forces, tension +): the beam
+    /// geometric stiffness uses `offset + N(u)` in the outer
+    /// iteration, or exactly `offset` when
+    /// `beam_axial_fixed` is set.  Length must match the beam
+    /// model member count.
+    pub beam_axial_offset: Option<Vec<f64>>,
+    pub beam_axial_fixed: bool,
 }
 
 impl Default for CableNlOptions {
@@ -388,6 +396,8 @@ impl Default for CableNlOptions {
             tolerance: 1e-8,
             beam_geometric: true,
             vertical_axis: 1,
+            beam_axial_offset: None,
+            beam_axial_fixed: false,
         }
     }
 }
@@ -608,7 +618,14 @@ pub fn solve_cable_nonlinear(
         }
     }
     let n_mem = model.members.len();
-    let mut axial: Option<Vec<f64>> = None;
+    if let Some(off) = &opts.beam_axial_offset {
+        if off.len() != n_mem {
+            return Err(FemError::InvalidInput(
+                "cable nonlinear beam axial offset length does not match the member count".into(),
+            ));
+        }
+    }
+    let mut axial: Option<Vec<f64>> = opts.beam_axial_offset.clone();
     let mut u: Vec<f64> = vec![0.0; model.n_dof()];
     let mut states: Vec<Option<(f64, f64)>> = vec![None; cables.len()];
     let outer = if opts.beam_geometric && n_mem > 0 {
@@ -799,7 +816,20 @@ pub fn solve_cable_nonlinear(
                 res.reactions[i] -= f_cw[i];
             }
         }
-        let new_axial = member_axial_forces(&res);
+        // Total beam axial for the next outer pass: initial-force
+        // offset + solved axial (or the offset alone when fixed).
+        let new_axial = if opts.beam_axial_fixed {
+            opts.beam_axial_offset.clone().unwrap_or_default()
+        } else {
+            match &opts.beam_axial_offset {
+                Some(off) => member_axial_forces(&res)
+                    .iter()
+                    .zip(off)
+                    .map(|(a, o)| a + o)
+                    .collect(),
+                None => member_axial_forces(&res),
+            }
+        };
         let out = CableNlResult {
             result: res,
             cables: evals.iter().map(|e| e.force).collect(),
@@ -809,6 +839,7 @@ pub fn solve_cable_nonlinear(
         };
         let done = match &axial {
             None => !opts.beam_geometric || n_mem == 0,
+            Some(_) if opts.beam_axial_fixed => true,
             Some(a) => {
                 let num: f64 = a
                     .iter()

@@ -629,6 +629,13 @@ pub struct LoadsData {
         skip_serializing_if = "crate::dynamic_loads::DynamicLoadData::is_default"
     )]
     pub dynamic: crate::dynamic_loads::DynamicLoadData,
+    /// IF initial forces (geometric-stiffness form + control
+    /// data; equilibrium table reserved for IFb, partial).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::initial_forces::InitialForceData::is_default"
+    )]
+    pub initial_forces: crate::initial_forces::InitialForceData,
 }
 
 impl LoadsData {
@@ -829,6 +836,8 @@ impl LoadsData {
         self.nonlinear.fibre.member_ids.retain(|x| *x != m);
         // TH2a member-force result functions follow the element.
         self.dynamic.remove_member(m);
+        // IF initial-force entries follow the element.
+        self.initial_forces.remove_member(m);
     }
 
     /// Validate values and references.  `combos` are the combination ids
@@ -1040,6 +1049,20 @@ impl LoadsData {
         self.dynamic
             .validate(nodes, cases, members, general_links)?;
         self.analysis.validate(cases)?;
+        // IF initial forces: member existence + cable rule
+        // (pretension stiffening already counted = reject).
+        self.initial_forces.validate_against(
+            members,
+            |m| self.cable.element(m).is_some(),
+            |m| {
+                self.cable.element(m).is_some_and(|c| c.ernst)
+                    || self
+                        .cable
+                        .pretensions
+                        .iter()
+                        .any(|p| p.member == m && p.force != 0.0)
+            },
+        )?;
         self.moving.validate(members, nodes, plates)?;
         self.pushover_increment.validate()?;
         for g in &self.moving.concurrent_groups {

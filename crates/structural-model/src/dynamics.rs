@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use structural_analysis::{
     BucklingResult, EigenOptions, FrameAnalysisResult3D, FrameSolver3D, MassInput,
     ModalCombination, ModalResult, PDeltaOutcome, buckling_analysis, member_axial_forces,
-    modal_analysis_with, p_delta_iterate, response_spectrum, response_spectrum_per_mode,
+    modal_analysis_with, p_delta_iterate_with_offset, response_spectrum,
+    response_spectrum_per_mode,
 };
 
 use crate::edit_model::{EditModel, LoadCaseId};
@@ -912,6 +913,12 @@ pub struct DynamicResults {
     /// GD computation warnings (multi-group members, clamped
     /// shares); empty when disabled.
     pub group_damping_warnings: Vec<String>,
+    /// IF initial-force annotations / warnings (effective paths,
+    /// buckling caliber, stress stiffening, supercritical
+    /// diagnosis, design-force exclusion); empty without initial
+    /// forces.  Additive for result files.
+    #[serde(default)]
+    pub initial_force_warnings: Vec<String>,
 }
 
 /// Per-mode nodal RS response (X2 Nodal Results of RS): signed
@@ -1047,9 +1054,33 @@ impl EditModel {
             .collect::<Result<_, _>>()?;
         let refs: Vec<(&structural_analysis::FrameModel3D, f64)> =
             models.iter().map(|(m, f)| (m, *f)).collect();
-        p_delta_iterate(&refs, p.max_iterations as usize, p.tolerance)
-            .map(Some)
-            .map_err(|e| trf!("P-Delta analysis: {e}", "P-Delta分析：{e}"))
+        // IF geometric initial forces: constant axial offset
+        // N0 (additive or fixed coupling; Ignore = no offset).
+        let ifd = &self.loads().initial_forces;
+        let member_ids: Vec<u32> = self.members().iter().map(|m| m.id.0).collect();
+        let offset = match ifd.p_delta_coupling {
+            crate::initial_forces::PDeltaCoupling::Ignore => None,
+            _ => ifd.axial_vector(&member_ids, ifd.p_delta_factor),
+        };
+        let fixed = ifd.p_delta_coupling == crate::initial_forces::PDeltaCoupling::Fixed;
+        p_delta_iterate_with_offset(
+            &refs,
+            p.max_iterations as usize,
+            p.tolerance,
+            offset.as_deref(),
+            fixed,
+        )
+        .map(Some)
+        .map_err(|e| {
+            if offset.is_some() {
+                trf!(
+                    "P-Delta analysis: {e} — with initial forces active the operator K + K_G(N0 + N) may be supercritical; check the initial-force magnitude",
+                    "P-Delta分析：{e}——初始力生效时算子 K + K_G(N0 + N) 可能已超临界；请核对初始力量级"
+                )
+            } else {
+                trf!("P-Delta analysis: {e}", "P-Delta分析：{e}")
+            }
+        })
     }
 
     /// Run modal, buckling and RS analyses as configured.  `axial` are the
@@ -1066,6 +1097,32 @@ impl EditModel {
         };
         let need_modal = ctl.eigen.is_some() || !ctl.rs_cases.is_empty();
         let need_buckling = ctl.buckling.is_some();
+        // IF initial-force annotations surface even when no
+        // dynamics run (defined-but-no-path must never be silent).
+        let ifd = self.loads().initial_forces.clone();
+        let member_ids: Vec<u32> = self.members().iter().map(|m| m.id.0).collect();
+        out.initial_force_warnings = ifd.warnings(ctl.p_delta.is_some(), need_buckling, need_modal);
+        if ifd.geometric_active() {
+            let paths = ifd.effective_paths(ctl.p_delta.is_some(), need_buckling, need_modal);
+            if !paths.is_empty() {
+                out.initial_force_warnings.push(trf!(
+                    "initial forces: geometric N0 active in {} (effective N0 = table x global {} x analysis factor; unlisted members take N0 = 0, coverage {}/{})",
+                    "初始力：几何 N0 生效于 {}（实际生效 N0 = 表值 × 全局系数 {} × 分析参与系数；未列构件按 N0 = 0，覆盖 {}/{}）",
+                    paths.join(", "),
+                    ifd.global_factor,
+                    ifd.geometric.len(),
+                    member_ids.len()
+                ));
+            }
+            if let Some(pd) = &out.p_delta {
+                if !pd.converged {
+                    out.initial_force_warnings.push(trf!(
+                        "P-Delta iteration did not converge within the iteration limit — the axial forces (including initial forces) are the last iterate, not a converged state",
+                        "P-Delta 迭代未在迭代上限内收敛——轴力（含初始力）为最后一轮迭代值，非收敛状态"
+                    ));
+                }
+            }
+        }
         if !need_modal && !need_buckling {
             return Ok(out);
         }
@@ -1077,7 +1134,17 @@ impl EditModel {
         let base = self
             .to_frame_model_for_case(first_case)
             .map_err(|e| e.message())?;
-        let mut solver = FrameSolver3D::from_model(&base).map_err(|e| format!("{e}"))?;
+        // IF modal / RS stress stiffening: K + K_G(N0) when the
+        // control switch is on (default off = linear K, existing
+        // results bit-identical).  RS recovery uses the same
+        // stiffened solver.
+        let modal_axial = if ifd.modal_stress_stiffening {
+            ifd.axial_vector(&member_ids, ifd.modal_factor)
+        } else {
+            None
+        };
+        let mut solver = FrameSolver3D::from_model_with_axial(&base, modal_axial.as_deref())
+            .map_err(|e| format!("{e}"))?;
         solver.set_solver(selection.clone());
         let ext = self.model_extent();
         let disp_scale = |r: &FrameAnalysisResult3D| -> FrameAnalysisResult3D {
@@ -1129,8 +1196,31 @@ impl EditModel {
                     shift: e.shift,
                 },
             )
-            .map_err(|e| trf!("eigenvalue analysis: {e}", "特征值分析：{e}"))?;
+            .map_err(|e| {
+                if modal_axial.is_some() {
+                    trf!(
+                        "eigenvalue analysis: {e} — with modal stress stiffening active, K + K_G(N0) may be supercritical (initial force beyond critical); check the initial-force magnitude",
+                        "特征值分析：{e}——模态应力刚化生效时 K + K_G(N0) 可能已超临界（初始力超过临界值）；请核对初始力量级"
+                    )
+                } else {
+                    trf!("eigenvalue analysis: {e}", "特征值分析：{e}")
+                }
+            })?;
             out.mode_display = modal.mode_results.iter().map(disp_scale).collect();
+            // Supercritical diagnosis: with stress stiffening a
+            // zero-frequency mode means K + K_G(N0) is indefinite
+            // (initial force beyond critical) — name it instead
+            // of reporting a generic zero mode.  RS ordinates for
+            // such modes are not meaningful.
+            if modal_axial.is_some() {
+                let n_zero = modal.omega.iter().filter(|w| !(**w > 0.0)).count();
+                if n_zero > 0 {
+                    out.initial_force_warnings.push(trf!(
+                        "initial forces: {n_zero} mode(s) have zero frequency under modal stress stiffening — K + K_G(N0) is indefinite, the initial force is beyond critical (supercritical); modal / RS results for these modes are not meaningful",
+                        "初始力：模态应力刚化下有 {n_zero} 个振型频率为零——K + K_G(N0) 不定，初始力已超临界；这些振型的模态/反应谱结果无意义"
+                    ));
+                }
+            }
             // GD group damping: per-mode ratios replace the spectrum
             // function's uniform damping in the CQC correlation
             // (mutual exclusion; ordinates unchanged, partial).
@@ -1221,6 +1311,38 @@ impl EditModel {
                     *a += t.factor * v;
                 }
             }
+            // IF initial-force participation in buckling:
+            // constant term by default (not scaled by lambda),
+            // variable term or ignore per control data.
+            let mut var = var;
+            let mut cst = cst;
+            let mut any_const = any_const;
+            if let Some(n0) = ifd.axial_vector(&member_ids, ifd.buckling_factor) {
+                match ifd.buckling {
+                    crate::initial_forces::BucklingParticipation::Constant => {
+                        any_const = true;
+                        for (a, v) in cst.iter_mut().zip(&n0) {
+                            *a += v;
+                        }
+                        out.initial_force_warnings.push(trf!(
+                            "initial forces: N0 enters buckling as a constant term (not scaled by lambda)",
+                            "初始力：N0 以常数项进入屈曲（不随 λ 缩放）"
+                        ));
+                    }
+                    crate::initial_forces::BucklingParticipation::Variable => {
+                        for (a, v) in var.iter_mut().zip(&n0) {
+                            *a += v;
+                        }
+                        out.initial_force_warnings.push(trf!(
+                            "initial forces: N0 enters buckling as a variable term (scaled by lambda with the reference loads)",
+                            "初始力：N0 以变量项进入屈曲（随 λ 与参考荷载一同缩放）"
+                        ));
+                    }
+                    crate::initial_forces::BucklingParticipation::Ignore => {}
+                }
+            }
+            let if_const_active = ifd.geometric_active()
+                && ifd.buckling == crate::initial_forces::BucklingParticipation::Constant;
             let res = buckling_analysis(
                 &base,
                 &var,
@@ -1229,7 +1351,16 @@ impl EditModel {
                 b.positive_only,
                 EigenOptions::default(),
             )
-            .map_err(|e| trf!("buckling analysis: {e}", "屈曲分析：{e}"))?;
+            .map_err(|e| {
+                if if_const_active {
+                    trf!(
+                        "buckling analysis: {e} — with the initial-force constant term active, K + K_G(N0) may already be supercritical; check the initial-force magnitude",
+                        "屈曲分析：{e}——初始力常数项生效时 K + K_G(N0) 可能已超临界；请核对初始力量级"
+                    )
+                } else {
+                    trf!("buckling analysis: {e}", "屈曲分析：{e}")
+                }
+            })?;
             out.buckling_display = res.mode_results.iter().map(disp_scale).collect();
             out.buckling = Some(res);
         }

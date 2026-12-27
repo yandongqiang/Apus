@@ -297,6 +297,20 @@ fn full_model() -> EditModel {
             member: 999,
             end: 0,
         });
+    // IF initial forces (geometric on M, element on another
+    // member: the two tables are mutually exclusive per member).
+    l.initial_forces
+        .geometric
+        .push(crate::initial_forces::GeometricInitialForce {
+            member: M,
+            n: -1.0e6,
+        });
+    l.initial_forces
+        .element
+        .push(crate::initial_forces::ElementInitialForce {
+            member: 2,
+            ..Default::default()
+        });
     l.stage.structure_groups.push(crate::stage::NamedGroup {
         name: "SG".into(),
         ids: vec![M],

@@ -1703,22 +1703,73 @@ pub fn p_delta_iterate(
     max_iterations: usize,
     tolerance: f64,
 ) -> Result<PDeltaOutcome, FemError> {
+    p_delta_iterate_with_offset(cases, max_iterations, tolerance, None, false)
+}
+
+/// P-Δ iteration with a constant initial-force axial offset `N0`
+/// (IF geometric initial forces, tension +).
+///
+/// - `fixed = false` (additive coupling): the geometric stiffness
+///   uses `N_total = N0 + N_combination(u)`, iterated to the same
+///   displacement tolerance; the returned `axial` is `N_total`.
+/// - `fixed = true`: `K_G` stays at `N0` — one solve per case
+///   with `axial = N0`, returned `axial` is `N0`, converged.
+///
+/// `offset = None` is exactly [`p_delta_iterate`].
+pub fn p_delta_iterate_with_offset(
+    cases: &[(&FrameModel3D, f64)],
+    max_iterations: usize,
+    tolerance: f64,
+    offset: Option<&[f64]>,
+    fixed: bool,
+) -> Result<PDeltaOutcome, FemError> {
     let Some((first, _)) = cases.first() else {
         return Err(FemError::InvalidInput(
             "P-Δ combination has no load case".into(),
         ));
     };
     let n_mem = first.members.len();
+    if let Some(off) = offset {
+        if off.len() != n_mem {
+            return Err(FemError::InvalidInput(
+                "P-Δ initial-force offset length does not match the member count".into(),
+            ));
+        }
+        if fixed {
+            // K_G fixed at N0: a single solve per case; still
+            // surface a non-positive-definite operator as an error.
+            for (model, _) in cases {
+                if model.members.len() != n_mem {
+                    return Err(FemError::InvalidInput(
+                        "P-Δ load cases do not share the model topology".into(),
+                    ));
+                }
+                FrameSolver3D::from_model_with_axial(model, Some(off))?.solve()?;
+            }
+            return Ok(PDeltaOutcome {
+                axial: off.to_vec(),
+                iterations: 1,
+                converged: true,
+                history: Vec::new(),
+            });
+        }
+    }
     let mut axial = vec![0.0; n_mem];
     let mut prev_u: Option<Vec<f64>> = None;
     let mut history = Vec::new();
     let mut converged = false;
     let mut iterations = 0;
     for it in 0..max_iterations.max(1) + 1 {
-        let ax = if it == 0 {
+        // Additive offset: K_G(N0 + N(u)); the first pass already
+        // carries N0 (it is a constant, not an iterate).
+        let total: Vec<f64> = match offset {
+            Some(off) => axial.iter().zip(off).map(|(a, o)| a + o).collect(),
+            None => axial.clone(),
+        };
+        let ax = if it == 0 && offset.is_none() {
             None
         } else {
-            Some(axial.as_slice())
+            Some(total.as_slice())
         };
         let mut u: Vec<f64> = Vec::new();
         let mut n_new = vec![0.0; n_mem];
@@ -1762,6 +1813,12 @@ pub fn p_delta_iterate(
             break;
         }
     }
+    // Returned axial is the total the static solve must use:
+    // N0 + N_combination for the additive coupling.
+    let axial = match offset {
+        Some(off) => axial.iter().zip(off).map(|(a, o)| a + o).collect(),
+        None => axial,
+    };
     Ok(PDeltaOutcome {
         axial,
         iterations,

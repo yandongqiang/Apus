@@ -945,12 +945,30 @@ impl EditModel {
             let fm = beams
                 .to_frame_model_for_case(cid)
                 .map_err(|e| e.message())?;
+            // IF geometric initial forces on beam members: constant
+            // axial offset in the beam geometric-stiffness outer
+            // iteration (cable members themselves are rejected /
+            // warned at the data layer).
+            let ifd = &self.loads().initial_forces;
+            let beam_ids: Vec<u32> = self
+                .members()
+                .iter()
+                .filter(|m| !ids.contains(&m.id.0))
+                .map(|m| m.id.0)
+                .collect();
+            let beam_axial_offset = match ifd.p_delta_coupling {
+                crate::initial_forces::PDeltaCoupling::Ignore => None,
+                _ => ifd.axial_vector(&beam_ids, ifd.p_delta_factor),
+            };
             let opts = CableNlOptions {
                 load_steps: ctl.load_steps,
                 max_iterations: ctl.max_iterations,
                 tolerance: ctl.tolerance,
-                beam_geometric: ctl.beam_geometric,
+                beam_geometric: ctl.beam_geometric || beam_axial_offset.is_some(),
                 vertical_axis: crate::edit_model::VERTICAL_AXIS,
+                beam_axial_fixed: ifd.p_delta_coupling
+                    == crate::initial_forces::PDeltaCoupling::Fixed,
+                beam_axial_offset,
             };
             let r = solve_cable_nonlinear(&fm, &cables, &opts)
                 .map_err(|e| trf!("nonlinear case '{name}': {e}", "非线性工况“{name}”：{e}"))?;

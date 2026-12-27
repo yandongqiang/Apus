@@ -1388,6 +1388,11 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Loads", "荷载"),
     ("Import MGT/MCT File", "导入 MGT/MCT 文件"),
     ("Export MGT File", "导出 MGT 文件"),
+    ("Export MIDAS JSON File", "导出 MIDAS JSON 文件"),
+    (
+        "MIDAS Civil JSON (DBG) export: the same 14 keys the JSON importer reads (UNIT/NODE/ELEM/MATL/SECT/THIK/CONS/FRLS/STLD/BODF/CNLD/BMLD/PRES/LCOM-GEN) plus PJCF/STYP basics, KN/M units, field shapes per the Civil NX 9.6.5 sample and the official MIDAS API manual. Sections are VALUE stiffness records and materials isotropic values; boundary springs/links, dynamic loads, stages/tendons and design settings are not carried and are counted in the export warnings. Partial: verified by Apus re-import only — opening in Civil NX is unverified.",
+        "MIDAS Civil JSON（DBG）导出：与 JSON 导入器相同的 14 个键（UNIT/NODE/ELEM/MATL/SECT/THIK/CONS/FRLS/STLD/BODF/CNLD/BMLD/PRES/LCOM-GEN）加 PJCF/STYP 基本项，KN/M 单位，字段形状按 Civil NX 9.6.5 样例与 MIDAS 官方 API 手册。截面为 VALUE 刚度记录、材料为各向同性数值；边界弹簧/连接、动力荷载、施工阶段/钢束与设计设置不带出，并在导出警告中计数。部分实现：仅经 Apus 重新导入验证，Civil NX 能否打开未验证。",
+    ),
     ("Import DXF File", "导入 DXF 文件"),
     ("Export DXF File", "导出 DXF 文件"),
     ("Export IFC File", "导出 IFC 文件"),
@@ -1424,6 +1429,10 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("replace current model", "替换当前模型"),
     ("merge into current model", "合并到当前模型"),
     ("Query: MGT export summary", "查询：MGT 导出摘要"),
+    (
+        "Query: MIDAS JSON export summary",
+        "查询：MIDAS JSON 导出摘要",
+    ),
     (
         "\nNo not-carried data: everything in the model travels in the export (boundary data in *APUS-* extension sections; semi-rigid springs as FRAME-RLS values, partial).",
         "\n无未携带数据：模型全部内容随导出携带（边界数据在 *APUS-* 扩展段；半刚性弹簧为 FRAME-RLS 值，partial）。",
@@ -1492,8 +1501,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "MGT/MCT 文本命令子集（单位/节点/材料/VALUE 截面/单元/约束/荷载/组合）与线框 DXF；替换或合并需确认，一步撤销。部分实现：MGT 方言尚未用真实 Civil NX 导出文件校准；不支持 MXT 等其他 Civil 导入格式",
     ),
     (
-        "Gen MGT (calibrated core subset + *APUS-* boundary extension sections X1a/X1b + FRAME-RLS semi-rigid spring values partial; uncarried classes counted in export warnings, never silently dropped), whole-model wireframe DXF with optional deformed layer, IFC4 STEP (rectangular profiles, no property sets, no external validator). MXT and Frame Section for Solid/Plate not supported",
-        "生成 MGT（校准核心子集 + *APUS-* 边界扩展段 X1a/X1b + FRAME-RLS 半刚性弹簧值 partial；未携带类计数警告，绝不静默丢弃）、整模型线框 DXF（可选变形图层）、IFC4 STEP（矩形截面，无属性集，未经外部校验）。不支持 MXT 与实体/板框架截面",
+        "Gen MGT (calibrated core subset + *APUS-* boundary extension sections X1a/X1b + FRAME-RLS semi-rigid spring values partial; uncarried classes counted in export warnings, never silently dropped), MIDAS JSON (DBG) export EXT2 (the importer 14 keys + PJCF/STYP basics, KN/M, VALUE sections + isotropic materials, uncarried classes counted; partial: verified by Apus re-import only, Civil NX opening unverified), whole-model wireframe DXF with optional deformed layer, IFC4 STEP (rectangular profiles, no property sets, no external validator). MXT and Frame Section for Solid/Plate not supported",
+        "生成 MGT（校准核心子集 + *APUS-* 边界扩展段 X1a/X1b + FRAME-RLS 半刚性弹簧值，部分实现；带不走的数据类在导出警告中计数，绝不静默丢弃），MIDAS JSON（DBG）导出 EXT2（导入器的 14 个键 + PJCF/STYP 基本项，KN/M，VALUE 截面 + 各向同性材料，带不走的数据类计数；部分实现：仅经 Apus 重新导入验证，Civil NX 打开未验证），整模型线框 DXF（可选变形层），IFC4 STEP（矩形截面、无属性集、未经外部校验器）。不支持 MXT 与实体/板框架截面",
     ),
     (
         "CSV/TSV Excel report (displacements/reactions/beam forces/stress estimate/combination envelope/design results, UTF-8 BOM option); no xlsx, no print pipeline",
@@ -3425,6 +3434,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "GPU 视口渲染器已就绪（深度测试三维视图）。",
     ),
     ("Gen MGT File", "生成MGT文件"),
+    ("MIDAS JSON File", "MIDAS JSON 文件"),
     ("General", "一般"),
     ("General Camber", "一般预拱度"),
     ("General Camber Control", "一般预拱度控制"),

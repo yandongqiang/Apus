@@ -55,6 +55,54 @@ are labelled in the UI/reports and are all GUI-editable.
   当前性/未保存模型/覆盖已有 `.aps`/`.aps` 缺失/本批改
   模型的影响。
 
+### EXT2 MIDAS JSON 导出（partial）
+
+- **MIDAS Civil JSON（DBG）导出**（File ▸ Export ▸ MIDAS JSON
+  File，命令面板与 AI `export_midas_json` 自动摘要查询同步）：
+  与 JSON 导入器相同的 14 个键（UNIT/NODE/ELEM/MATL/SECT/THIK/
+  CONS/FRLS/STLD/BODF/CNLD/BMLD/PRES/LCOM-GEN）加 PJCF/STYP
+  基本项，KN/M 单位（力/力矩/压力/弹性模量按 kN 换算，DEN 为
+  重度 kN/m³、MASS 为质量密度 t/m³），字段形状按 Civil NX
+  9.6.5 样例记录与 MIDAS 官方 API 手册（SECT VALUE 刚度记录
+  STIFF、MATL 各向同性 P_TYPE 2、BMLD 的 D/P 数组等）。截面
+  几何/偏心/翘曲、材料标准/牌号/强度/非导出剪切模量、边界
+  弹簧/连接/线性约束/端偏心/节点局部轴/隔震装置/板边释放/
+  指定支座位移、动力荷载、实体单元与既有未携带数据类
+  （阶段/钢束/设计设置等）逐类计数警告，绝不静默丢失；
+  半刚性端弹簧走 FRLS bVALUE 值（语义未校准，partial）。
+  导入器同步学会读 SECT VALUE 与 MATL 的 MASS 质量密度
+  （轻质材料密度精确往返）。**partial：仅经 Apus 重新导入
+  往返验证（合成模型与合成 DBG 样例二次往返核心数据逐项
+  一致），Civil NX 能否打开未验证**，对话框/AI 回答/文档
+  均有标注。注册表 160/352/63 不变（Export 下拉项），
+  命令 422→423。
+- **EXT2 落地前审计修复**（同轮，MGT 导出同源问题一并修）：
+  板单元编号改在成员编号之后续编（成员 id+1、板续编），
+  JSON `ELEM`/`PRES` 与 MGT `*ELEMENT`/`*PRESSURE`/
+  `*APUS-SURFACE-SPRING`/`*APUS-PLATE-RELEASE` 引用同步，
+  成员与板 id 相同不再互相覆盖静默消失；截面 ASY/ASZ 按
+  求解口径导出（剪切模式 Off→0、User→用户值、Auto→计算/
+  估计值，全局剪切变形关→0），JSON `USE_SHEAR_DEFORM`
+  按截面/模型实际值写（不再恒 true）；无可用材料链接的板
+  合成 `MAT-AUTO-PLATE` 用求解默认值（E=200 GPa、ν=0.25、
+  ρ=7850）并计数提示，不再静默借用材料库首项，成员材料/
+  截面悬空链接同理合成并计数；名称清洗后重名（工况/组合/
+  材料/截面，如 `DL,1` 与 `DL;1`）自动加后缀去重并计数，
+  组合引用不存在工况（`#id`）计数警告；材料/截面未携带
+  计数只算被引用项，实体面压力荷载单独计数；导入时
+  MASS 缺失且 DEN 为小值（轻质材料重度可能被误读约
+  100 倍）给出覆盖提示（partial）。Civil NX 实开仍未
+  验证，partial 标注不变。
+- **EXT2 交叉复核补强**（同轮）：MIDAS JSON 与 MGT 导出前
+  扫描非有限数值，NaN/∞ 拒绝导出并具名报错（JSON 不再
+  静默写 `null`，MGT 不再写非法数字；与 `.aps` 拒绝口径
+  一致）；组合/时变静力引用不存在工况的项导出时剔除并
+  计数警告，不再写 `#id` 坏引用进文件；手册 08 页拆分
+  MGT/MCT/JSON 导入（9.6.5 样例校准）与 JSON 导出
+  （Civil 实开未验证、partial）状态，写明 g=9.80665 与
+  MASS 缺失时 DEN 小值阈值，补 AI `export_midas_json`
+  不写文件说明。
+
 ## [0.14.0] - 2026-12-27
 
 ### MVa 面车道影响面（partial）

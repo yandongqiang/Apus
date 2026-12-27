@@ -1,6 +1,15 @@
 //! MIDAS Civil **MGT / MCT text command** interchange and Civil NX
-//! **JSON (DBG)** import, shared by *File › Import / Export* and the
-//! *MCT Command Shell*.
+//! **JSON (DBG)** import/export, shared by *File › Import / Export*
+//! and the *MCT Command Shell*.
+//!
+//! EXT2 (2026-12-27): [`export_midas_json`] writes the DBG JSON
+//! dialect for the same 14 keys the importer reads (plus `PJCF` /
+//! `STYP` basics), field shapes per the 9.6.5 sample records and
+//! the official MIDAS API Online Manual, units `KN`/`M`.  Sections
+//! are `VALUE` stiffness records and materials isotropic
+//! `P_TYPE: 2`; uncarried classes are counted in the export
+//! warnings.  **Partial:** verified by Apus re-import round trips
+//! only — Civil NX opening the file is unverified.
 //!
 //! # Calibration status (PP4b, 2026-12-21)
 //!
@@ -131,14 +140,20 @@
 //! values...`, partial — see above); pin-only members keep the
 //! subset mask record.
 //!
-//! Node / element numbers are exported as `id + 1` (Civil numbers from
-//! 1; our internal IDs may start at 0).  Import keeps the file numbers.
+//! Node numbers are exported as `id + 1` and member element numbers
+//! likewise (Civil numbers from 1; our internal IDs may start at 0);
+//! plate element numbers continue after the largest member number so
+//! members and plates never share an element number (plate ids start
+//! at 1, member ids at 0 — `id + 1` for both collided, EXT2 audit
+//! #1).  Import keeps the file numbers.
 //! Units: the force/length tokens scale every quantity to SI on import
 //! (`KN`, `TONF`, `KGF`, `MM`, `CM` understood).
 
 use std::collections::HashMap;
 
 use structural_analysis::FrameSection3D;
+
+use nx_i18n::trf;
 
 use crate::boundary::{
     BoundaryData, DOF_NAMES, ElasticLink, EndOffset, GeneralLink, GeneralLinkKind,
@@ -151,9 +166,10 @@ use crate::dynamic_loads::{
     ResultFunction, TimeFunction, TimeFunctionUnit, TimeVaryingStaticLoad,
 };
 use crate::edit_model::{
-    ComboTerm, EditLoadCase, EditLoadCombination, EditMember, EditModel, EditNode, EndFixity,
-    LoadCaseId, MemberId, MemberPointLoad3D, MemberUniformLoad3D, NodalLoadSpec, NodeId,
-    SupportSpec, civil_nx_beta, civil_nx_ref_vec,
+    ComboTerm, DEFAULT_DENSITY, DEFAULT_PLATE_E, DEFAULT_PLATE_NU, EditLoadCase,
+    EditLoadCombination, EditMember, EditModel, EditNode, EndFixity, LoadCaseId, MemberId,
+    MemberPointLoad3D, MemberUniformLoad3D, NodalLoadSpec, NodeId, SupportSpec, civil_nx_beta,
+    civil_nx_ref_vec,
 };
 use crate::plate::{EditPlate, PlateData, PlateKind, PlatePressure, PressureDir};
 use crate::properties::{
@@ -314,6 +330,11 @@ fn coverage_partial(coverage: &mut Vec<SectionCoverage>, section: &str, note: &s
 
 /// Format a float with enough digits for an exact-enough round trip.
 fn num(v: f64) -> String {
+    if !v.is_finite() {
+        // Token the export-final scan rejects by name; formatting
+        // NaN/inf with {:.12e} has no 'e' and would panic below.
+        return format!("{v}");
+    }
     if v == 0.0 {
         return "0".into();
     }
@@ -322,6 +343,74 @@ fn num(v: f64) -> String {
     let (m, e) = s.split_once('e').unwrap();
     let m = m.trim_end_matches('0').trim_end_matches('.');
     format!("{m}e{e}")
+}
+
+/// Refuse an export whose JSON tree contains `null`: the exporter
+/// never writes a legitimate null, so every null is a non-finite
+/// f64 (NaN / \u{221e}) that `serde_json` would silently write as
+/// `null` — the same refusal style as the `.aps` result file.
+/// Paths name the offending fields.
+fn reject_non_finite_json(root: &serde_json::Value) -> Result<(), String> {
+    fn walk(v: &serde_json::Value, path: &str, bad: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Null => bad.push(path.to_string()),
+            serde_json::Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    walk(item, &format!("{path}[{i}]"), bad);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (k, item) in map {
+                    walk(item, &format!("{path}.{k}"), bad);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut bad = Vec::new();
+    walk(root, "DBG", &mut bad);
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let shown = bad.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+    Err(trf!(
+        "Export refused: the model contains non-finite numbers (NaN / infinity) at {shown} ({} field(s)); fix those values first — writing them would produce null / invalid numbers.",
+        "导出已拒绝：模型含有非有限数值（NaN / 无穷大），位于 {shown}（共 {} 处）；请先修正这些数值——写出会变成 null / 非法数字。",
+        bad.len()
+    ))
+}
+
+/// MGT twin of [`reject_non_finite_json`]: scan the finished text
+/// for standalone NaN / inf tokens (every numeric field goes
+/// through `num` or a plain `{}` format, both of which spell
+/// non-finite values that way) and refuse, naming the lines.
+fn reject_non_finite_mgt(text: &str) -> Result<(), String> {
+    let mut bad: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with(';') {
+            continue;
+        }
+        let hit = line
+            .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+            .any(|t| {
+                matches!(
+                    t,
+                    "NaN" | "inf" | "-inf" | "+inf" | "infinity" | "-infinity"
+                )
+            });
+        if hit {
+            bad.push(line.trim().to_string());
+        }
+    }
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let shown = bad.iter().take(3).cloned().collect::<Vec<_>>().join(" | ");
+    Err(trf!(
+        "Export refused: the model contains non-finite numbers (NaN / infinity) in {} record line(s): {shown}; fix those values first — writing them would produce invalid numbers.",
+        "导出已拒绝：模型含有非有限数值（NaN / 无穷大），出现在 {} 条记录行中：{shown}；请先修正这些数值——写出会变成非法数字。",
+        bad.len()
+    ))
 }
 
 /// Names must not break the comma/semicolon record layout.
@@ -527,37 +616,93 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
     warnings
 }
 
-/// Export the model as MGT text (subset documented above).
-///
-/// Returns the text plus warnings for data the subset cannot carry
-/// (stages, tendons, design data, …).  Plate pressure loads are
-/// written as real `*PRESSURE` records (X2; the importer has read
-/// them since PP4b) under their load case's `*USE-STLD`.
-pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
-    let mut warnings = Vec::new();
-    let mut out = String::new();
-    out.push_str("; MGT text command file (SectionProperties export)\n");
-    out.push_str(
-        "; Subset: UNIT NODE MATERIAL SECTION THICKNESS ELEMENT CONSTRAINT FRAME-RLS\n\
-         ; STLDCASE USE-STLD SELFWEIGHT CONLOAD BEAMLOAD PRESSURE LOADCOMB\n\
-         ; (export subset;\n\
-         ; the importer also reads the real Civil NX 9.6.5 dialect).\n\
-         ; *APUS-* sections are Apus extensions (not Civil NX dialect): boundary\n\
-         ; data with no calibrated real-format record; other software should\n\
-         ; skip them. Semi-rigid springs use FRAME-RLS values (partial).\n",
-    );
-    out.push_str("*VERSION\n   1.0\n");
-    out.push_str("*UNIT    ; Force, Length, Heat, Temperature\n   N, M, KJ, C\n");
+/// Export names for one namespace (load cases, combinations,
+/// materials, sections): `clean_name` each, then suffix `-2`,
+/// `-3`, … on collisions (case-insensitive, matching the
+/// importer's case lookup) so e.g. `DL,1` and `DL;1` — both
+/// cleaning to `DL_1` — stay distinct instead of silently
+/// merging on re-import (EXT2 audit #11).  Returns the names in
+/// input order plus `(original, exported)` for every rename.
+fn dedupe_export_names(names: &[(&str, &str)]) -> (Vec<String>, Vec<(String, String)>) {
+    let mut taken: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    let mut renamed = Vec::new();
+    for (name, fallback) in names {
+        let base = clean_name(name, fallback);
+        let mut candidate = base.clone();
+        let mut k = 2u32;
+        while taken.iter().any(|t| t.eq_ignore_ascii_case(&candidate)) {
+            candidate = format!("{base}-{k}");
+            k += 1;
+        }
+        if candidate != *name {
+            renamed.push((name.to_string(), candidate.clone()));
+        }
+        taken.push(candidate.clone());
+        out.push(candidate);
+    }
+    (out, renamed)
+}
 
-    // ── Materials: library entries + synthesised ones for unlinked members.
+/// Library materials/sections plus synthesised entries for unlinked
+/// members/plates, shared by the MGT and MIDAS JSON exporters so
+/// both assign identical material/section/thickness/element
+/// numbers and share the counted export notes (`warnings`).
+struct PreparedExport {
+    materials: Vec<MaterialProp>,
+    member_mat: HashMap<MemberId, MaterialId>,
+    plate_mats: HashMap<u32, u32>,
+    /// `(id, exported name, values, use_shear_deform)`; values
+    /// carry the solver shear caliber (see `prepare_export`).
+    sections: Vec<(SectionId, String, ValueSection, bool)>,
+    member_sec: HashMap<MemberId, SectionId>,
+    thicknesses: Vec<(u32, f64)>,
+    plate_thk: HashMap<u32, u32>,
+    /// Plate id → exported element number.  Members export as
+    /// `id + 1`; plates continue after the largest member number
+    /// in storage order, so a member and a plate can never share
+    /// an element number (EXT2 audit #1: plate ids start at 1,
+    /// member ids at 0, and `id + 1` for both collided).
+    plate_elem: HashMap<u32, u32>,
+    /// Load-case id → exported (cleaned, deduped) name.
+    case_names: HashMap<LoadCaseId, String>,
+    /// Combination id → exported (cleaned, deduped) name.
+    combo_names: HashMap<LoadCaseId, String>,
+    /// Counted notes shared by both exporters (synthetic plate
+    /// material, shear caliber, name renames, dangling links).
+    warnings: Vec<String>,
+}
+
+impl PreparedExport {
+    fn case_name(&self, model: &EditModel, id: LoadCaseId) -> String {
+        self.case_names.get(&id).cloned().unwrap_or_else(|| {
+            model
+                .load_case(id)
+                .map(|c| clean_name(&c.name, "CASE"))
+                .unwrap_or_else(|| format!("#{id}", id = id.0))
+        })
+    }
+}
+
+fn prepare_export(model: &EditModel) -> PreparedExport {
+    let mut warnings: Vec<String> = Vec::new();
+    let shear_on = model.loads().analysis.structure.shear_deformation;
+    // ── Materials: library entries + synthesised ones for unlinked
+    // members.  A link to a material that is not in the library is
+    // treated as unlinked (the solver falls back the same way)
+    // instead of exporting a dangling material number.
     let mut materials: Vec<MaterialProp> = model.materials().to_vec();
     let mut next_mat = materials.iter().map(|m| m.id.0).max().unwrap_or(0) + 1;
     let mut auto_mat: HashMap<(u64, u64, u64), MaterialId> = HashMap::new();
     let mut member_mat: HashMap<MemberId, MaterialId> = HashMap::new();
+    let mut dangling_member_mats = 0usize;
     for m in model.members() {
         if let Some(id) = m.material {
-            member_mat.insert(m.id, id);
-            continue;
+            if materials.iter().any(|x| x.id == id) {
+                member_mat.insert(m.id, id);
+                continue;
+            }
+            dangling_member_mats += 1;
         }
         let key = (
             m.section.E().to_bits(),
@@ -580,57 +725,66 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
         });
         member_mat.insert(m.id, id);
     }
-    // Plates without a material link get the first material (or a default).
-    let plate_mat = |p: &EditPlate, materials: &mut Vec<MaterialProp>, next: &mut u32| -> u32 {
-        if let Some(id) = p.material {
-            return id;
-        }
-        if let Some(m) = materials.first() {
-            return m.id.0;
-        }
-        let id = *next;
-        *next += 1;
-        materials.push(MaterialProp::user(
-            MaterialId(id),
-            "MAT-AUTO-PLATE",
-            206.0e9,
-            0.3,
-            7850.0,
+    if dangling_member_mats > 0 {
+        warnings.push(format!(
+            "{dangling_member_mats} member(s) link to a material that is not in the library; exported with a synthesised MAT-AUTO material from the member values"
         ));
-        id
-    };
+    }
+    // Plates without a usable material link get one synthesised
+    // MAT-AUTO-PLATE carrying the solver defaults
+    // (`plate_material`: E = 200 GPa, nu = 0.25, rho = 7850) —
+    // never the first library material, whose stiffness/self
+    // weight would silently replace the solver caliber (EXT2
+    // audit #3; MGT shares this logic).
     let mut plate_mats: HashMap<u32, u32> = HashMap::new();
+    let mut auto_plate_mat: Option<u32> = None;
+    let mut unlinked_plates = 0usize;
     for p in &model.plates().plates {
-        let id = plate_mat(p, &mut materials, &mut next_mat);
+        let id = match p.material {
+            Some(id) if materials.iter().any(|x| x.id.0 == id) => id,
+            _ => {
+                unlinked_plates += 1;
+                *auto_plate_mat.get_or_insert_with(|| {
+                    let id = next_mat;
+                    next_mat += 1;
+                    materials.push(MaterialProp::user(
+                        MaterialId(id),
+                        "MAT-AUTO-PLATE",
+                        DEFAULT_PLATE_E,
+                        DEFAULT_PLATE_NU,
+                        DEFAULT_DENSITY,
+                    ));
+                    id
+                })
+            }
+        };
         plate_mats.insert(p.id, id);
     }
-
-    out.push_str("*MATERIAL    ; id, type, name, E, nu, alpha, density, G, strength\n");
-    for m in &materials {
-        let ty = match m.kind {
-            MaterialType::Steel => "STEEL",
-            MaterialType::Concrete => "CONC",
-            MaterialType::User => "USER",
-        };
-        out.push_str(&format!(
-            "   {}, {}, {}, {}, {}, {}, {}, {}, {}\n",
-            m.id.0,
-            ty,
-            clean_name(&m.name, "MAT"),
-            num(m.e),
-            num(m.nu),
-            num(m.alpha),
-            num(m.density),
-            num(m.g),
-            num(m.strength)
+    if unlinked_plates > 0 {
+        warnings.push(format!(
+            "{unlinked_plates} plate(s) without a usable linked material exported with synthesised MAT-AUTO-PLATE (solver defaults E=200 GPa, nu=0.25, density=7850 kg/m3)"
         ));
     }
 
-    // ── Sections: library entries (as VALUE) + synthesised for unlinked.
-    let mut sections: Vec<(SectionId, String, ValueSection)> = model
+    // ── Sections: library entries (as VALUE) + synthesised for
+    // unlinked.  ASY/ASZ follow the solver caliber
+    // (`SectionProp::shear_areas`: Off -> [0, 0], User -> user
+    // values, Auto -> computed/estimated values) and the global
+    // shear-deformation switch (off -> [0, 0], EXT2 audit #2);
+    // `use_shear` is the matching USE_SHEAR_DEFORM flag.
+    let effective_shear = |asy: f64, asz: f64| -> (f64, f64, bool) {
+        if shear_on {
+            (asy, asz, asy > 0.0 || asz > 0.0)
+        } else {
+            (0.0, 0.0, false)
+        }
+    };
+    let mut sections: Vec<(SectionId, String, ValueSection, bool)> = model
         .sections()
         .iter()
         .map(|s| {
+            let [asy, asz] = s.shear_areas();
+            let (asy, asz, use_shear) = effective_shear(asy, asz);
             (
                 s.id,
                 s.name.clone(),
@@ -641,22 +795,28 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
                     j: s.values.j,
                     depth: s.values.depth,
                     width: s.values.width,
-                    asy: s.values.asy,
-                    asz: s.values.asz,
+                    asy,
+                    asz,
                 },
+                use_shear,
             )
         })
         .collect();
     let mut next_sec = sections.iter().map(|s| s.0.0).max().unwrap_or(0) + 1;
     let mut auto_sec: HashMap<[u64; 6], SectionId> = HashMap::new();
     let mut member_sec: HashMap<MemberId, SectionId> = HashMap::new();
+    let mut dangling_member_secs = 0usize;
     for m in model.members() {
         if let Some(id) = m.section_id {
-            member_sec.insert(m.id, id);
-            continue;
+            if sections.iter().any(|x| x.0 == id) {
+                member_sec.insert(m.id, id);
+                continue;
+            }
+            dangling_member_secs += 1;
         }
         let s = m.section;
         let [asy, asz] = s.shear_areas();
+        let (asy, asz, use_shear) = effective_shear(asy, asz);
         let key = [
             s.area().to_bits(),
             s.iy().to_bits(),
@@ -681,13 +841,233 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
                     asy,
                     asz,
                 },
+                use_shear,
             ));
             id
         });
         member_sec.insert(m.id, id);
     }
+    if dangling_member_secs > 0 {
+        warnings.push(format!(
+            "{dangling_member_secs} member(s) link to a section that is not in the library; exported with a synthesised SEC-AUTO section from the member values"
+        ));
+    }
+    // Shear notes, referenced library sections only (EXT2 audit
+    // #12: unreferenced library items do not inflate the counts).
+    let referenced_secs: std::collections::HashSet<SectionId> =
+        member_sec.values().copied().collect();
+    let shear_mode_secs = model
+        .sections()
+        .iter()
+        .filter(|s| referenced_secs.contains(&s.id) && !s.shear.is_auto())
+        .count();
+    if shear_mode_secs > 0 {
+        warnings.push(format!(
+            "{shear_mode_secs} referenced section shear-area mode(s) (off/user) exported as effective ASY/ASZ values only; the mode itself is not carried"
+        ));
+    }
+    if !shear_on {
+        let zeroed = model
+            .sections()
+            .iter()
+            .filter(|s| referenced_secs.contains(&s.id) && s.shear_areas().iter().any(|v| *v > 0.0))
+            .count();
+        if zeroed > 0 {
+            warnings.push(format!(
+                "global shear deformation is off: ASY/ASZ of {zeroed} referenced section(s) exported as 0 (USE_SHEAR_DEFORM=false), matching the solver caliber"
+            ));
+        }
+    }
+    // ── Plate thicknesses (one entry per distinct thickness).
+    let mut thicknesses: Vec<(u32, f64)> = Vec::new();
+    let mut plate_thk: HashMap<u32, u32> = HashMap::new();
+    for p in &model.plates().plates {
+        let id = match thicknesses.iter().find(|(_, t)| *t == p.thickness) {
+            Some((id, _)) => *id,
+            None => {
+                let id = thicknesses.len() as u32 + 1;
+                thicknesses.push((id, p.thickness));
+                id
+            }
+        };
+        plate_thk.insert(p.id, id);
+    }
+    // ── Plate element numbers continue after the members (#1).
+    let member_max = model
+        .members()
+        .iter()
+        .map(|m| m.id.0 + 1)
+        .max()
+        .unwrap_or(0);
+    let mut plate_elem: HashMap<u32, u32> = HashMap::new();
+    for (i, p) in model.plates().plates.iter().enumerate() {
+        plate_elem.insert(p.id, member_max + 1 + i as u32);
+    }
+    // ── Export names: cleaned + deduped per namespace (#11).
+    let mut renamed_all: Vec<(String, String)> = Vec::new();
+    let (mat_names, renamed) = dedupe_export_names(
+        &materials
+            .iter()
+            .map(|m| (m.name.as_str(), "MAT"))
+            .collect::<Vec<_>>(),
+    );
+    renamed_all.extend(renamed);
+    for (m, name) in materials.iter_mut().zip(mat_names) {
+        m.name = name;
+    }
+    let (sec_names, renamed) = dedupe_export_names(
+        &sections
+            .iter()
+            .map(|(_, name, _, _)| (name.as_str(), "SEC"))
+            .collect::<Vec<_>>(),
+    );
+    renamed_all.extend(renamed);
+    for ((_, name, _, _), exported) in sections.iter_mut().zip(sec_names) {
+        *name = exported;
+    }
+    let (case_name_list, renamed) = dedupe_export_names(
+        &model
+            .load_cases()
+            .iter()
+            .map(|c| (c.name.as_str(), "CASE"))
+            .collect::<Vec<_>>(),
+    );
+    renamed_all.extend(renamed);
+    let case_names: HashMap<LoadCaseId, String> = model
+        .load_cases()
+        .iter()
+        .map(|c| c.id)
+        .zip(case_name_list)
+        .collect();
+    let (combo_name_list, renamed) = dedupe_export_names(
+        &model
+            .combinations()
+            .iter()
+            .map(|c| (c.name.as_str(), "COMB"))
+            .collect::<Vec<_>>(),
+    );
+    renamed_all.extend(renamed);
+    let combo_names: HashMap<LoadCaseId, String> = model
+        .combinations()
+        .iter()
+        .map(|c| c.id)
+        .zip(combo_name_list)
+        .collect();
+    if !renamed_all.is_empty() {
+        let shown: Vec<String> = renamed_all
+            .iter()
+            .take(6)
+            .map(|(from, to)| format!("'{from}' -> '{to}'"))
+            .collect();
+        warnings.push(format!(
+            "{} name(s) cleaned/renamed on export to stay unique (names must not contain ',' or ';'): {}{}",
+            renamed_all.len(),
+            shown.join(", "),
+            if renamed_all.len() > shown.len() {
+                ", ..."
+            } else {
+                ""
+            }
+        ));
+    }
+    // Combination terms pointing at a nonexistent case are
+    // dropped by both exporters (never written as a "#<id>"
+    // reference nothing can resolve) and counted here.
+    let dangling_terms = model
+        .combinations()
+        .iter()
+        .flat_map(|c| c.terms.iter())
+        .filter(|t| model.load_case(t.case).is_none())
+        .count();
+    if dangling_terms > 0 {
+        warnings.push(format!(
+            "{dangling_terms} combination term(s) reference a nonexistent load case and were dropped on export (not written)"
+        ));
+    }
+    let dangling_tv = model
+        .loads()
+        .dynamic
+        .time_varying
+        .iter()
+        .filter(|l| model.load_case(LoadCaseId(l.case)).is_none())
+        .count();
+    if dangling_tv > 0 {
+        warnings.push(format!(
+            "{dangling_tv} time-varying static load(s) reference a nonexistent load case and were dropped on export (not written)"
+        ));
+    }
+    PreparedExport {
+        materials,
+        member_mat,
+        plate_mats,
+        sections,
+        member_sec,
+        thicknesses,
+        plate_thk,
+        plate_elem,
+        case_names,
+        combo_names,
+        warnings,
+    }
+}
+
+/// Export the model as MGT text (subset documented above).
+///
+/// Returns the text plus warnings for data the subset cannot carry
+/// (stages, tendons, design data, …).  Plate pressure loads are
+/// written as real `*PRESSURE` records (X2; the importer has read
+/// them since PP4b) under their load case's `*USE-STLD`.
+pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
+    let mut warnings = Vec::new();
+    let mut out = String::new();
+    out.push_str("; MGT text command file (SectionProperties export)\n");
+    out.push_str(
+        "; Subset: UNIT NODE MATERIAL SECTION THICKNESS ELEMENT CONSTRAINT FRAME-RLS\n\
+         ; STLDCASE USE-STLD SELFWEIGHT CONLOAD BEAMLOAD PRESSURE LOADCOMB\n\
+         ; (export subset;\n\
+         ; the importer also reads the real Civil NX 9.6.5 dialect).\n\
+         ; *APUS-* sections are Apus extensions (not Civil NX dialect): boundary\n\
+         ; data with no calibrated real-format record; other software should\n\
+         ; skip them. Semi-rigid springs use FRAME-RLS values (partial).\n",
+    );
+    out.push_str("*VERSION\n   1.0\n");
+    out.push_str("*UNIT    ; Force, Length, Heat, Temperature\n   N, M, KJ, C\n");
+    let prep = prepare_export(model);
+    warnings.extend(prep.warnings.iter().cloned());
+    let (materials, member_mat, plate_mats, sections, member_sec, thicknesses, plate_thk) = (
+        &prep.materials,
+        &prep.member_mat,
+        &prep.plate_mats,
+        &prep.sections,
+        &prep.member_sec,
+        &prep.thicknesses,
+        &prep.plate_thk,
+    );
+    let plate_elem = &prep.plate_elem;
+
+    out.push_str("*MATERIAL    ; id, type, name, E, nu, alpha, density, G, strength\n");
+    for m in materials {
+        let ty = match m.kind {
+            MaterialType::Steel => "STEEL",
+            MaterialType::Concrete => "CONC",
+            MaterialType::User => "USER",
+        };
+        out.push_str(&format!(
+            "   {}, {}, {}, {}, {}, {}, {}, {}, {}\n",
+            m.id.0,
+            ty,
+            clean_name(&m.name, "MAT"),
+            num(m.e),
+            num(m.nu),
+            num(m.alpha),
+            num(m.density),
+            num(m.g),
+            num(m.strength)
+        ));
+    }
+
     out.push_str("*SECTION    ; id, VALUE, name / area, asy, asz, j, iy, iz, depth, width\n");
-    for (id, name, v) in &sections {
+    for (id, name, v, _use_shear) in sections {
         out.push_str(&format!(
             "   {}, VALUE, {}\n   {}, {}, {}, {}, {}, {}, {}, {}\n",
             id.0,
@@ -703,23 +1083,9 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
         ));
     }
 
-    // ── Plate thicknesses (one entry per distinct thickness).
-    let mut thicknesses: Vec<(u32, f64)> = Vec::new();
-    let mut plate_thk: HashMap<u32, u32> = HashMap::new();
-    for p in &model.plates().plates {
-        let id = match thicknesses.iter().find(|(_, t)| *t == p.thickness) {
-            Some((id, _)) => *id,
-            None => {
-                let id = thicknesses.len() as u32 + 1;
-                thicknesses.push((id, p.thickness));
-                id
-            }
-        };
-        plate_thk.insert(p.id, id);
-    }
     if !thicknesses.is_empty() {
         out.push_str("*THICKNESS    ; id, VALUE, name, thickness\n");
-        for (id, t) in &thicknesses {
+        for (id, t) in thicknesses {
             out.push_str(&format!("   {id}, VALUE, THK-{id}, {}\n", num(*t)));
         }
     }
@@ -772,7 +1138,7 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
             .collect();
         out.push_str(&format!(
             "   {}, PLATE, {}, {}, {}\n",
-            p.id + 1,
+            plate_elem[&p.id],
             plate_mats[&p.id],
             plate_thk[&p.id],
             ns.join(", ")
@@ -782,6 +1148,12 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
         warnings.push(format!(
             "{} solid element(s) not exported (subset has no solid record; MGT calibration pending)",
             model.solids().solids.len()
+        ));
+    }
+    if !model.solids().pressures.is_empty() {
+        warnings.push(format!(
+            "{} solid face pressure load(s) not exported (subset has no solid record)",
+            model.solids().pressures.len()
         ));
     }
     // X1b: plate edge releases + plate kind travel in
@@ -879,10 +1251,10 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
         } else {
             "USER"
         };
-        out.push_str(&format!("   {}, {ty}, \n", clean_name(&c.name, "CASE")));
+        out.push_str(&format!("   {}, {ty}, \n", prep.case_names[&c.id]));
     }
     for c in model.load_cases() {
-        out.push_str(&format!("*USE-STLD, {}\n", clean_name(&c.name, "CASE")));
+        out.push_str(&format!("*USE-STLD, {}\n", prep.case_names[&c.id]));
         if c.self_weight {
             let v = c.self_weight_vector();
             out.push_str(&format!(
@@ -967,7 +1339,7 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
                 };
                 out.push_str(&format!(
                     "   {}, PRES, PLATE, FACE, {dir}, 0, 0, 0, NO, {}, 0, 0, 0, 0, ,0\n",
-                    pr.plate + 1,
+                    plate_elem[&pr.plate],
                     num(pr.p)
                 ));
             }
@@ -996,19 +1368,17 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
         for c in model.combinations() {
             out.push_str(&format!(
                 "   {}, GEN, ACTIVE, 0, \n",
-                clean_name(&c.name, "COMB")
+                prep.combo_names[&c.id]
             ));
-            for t in &c.terms {
-                let name = model
-                    .load_case(t.case)
-                    .map(|lc| clean_name(&lc.name, "CASE"))
-                    .unwrap_or_else(|| format!("#{}", t.case.0));
+            for t in c.terms.iter().filter(|t| model.load_case(t.case).is_some()) {
+                let name = prep.case_name(model, t.case);
                 out.push_str(&format!("   ST, {name}, {}\n", num(t.factor)));
             }
         }
     }
     // ── Boundary springs/links: Apus extension sections (X1a).
-    // Node/member/plate references follow the +1 export numbering;
+    // Node/member references follow the +1 export numbering, plate
+    // references the after-members element numbering (#1);
     // definition ids are already Civil-style (from 1) and go raw.
     let b = model.boundary();
     if !b.point_springs.is_empty() {
@@ -1045,7 +1415,22 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
                 SurfaceSpringDirection::GlobalZ => "GLOBAL-Z",
                 SurfaceSpringDirection::PlateNormal => "PLATE-NORMAL",
             };
-            let plates: Vec<String> = d.plates.iter().map(|p| (p + 1).to_string()).collect();
+            // Plate references use the exported element numbers
+            // (after the members, #1); a reference to a deleted
+            // plate is dropped and counted, never renumbered onto
+            // a live element.
+            let plates: Vec<String> = d
+                .plates
+                .iter()
+                .filter_map(|p| plate_elem.get(p).map(|e| e.to_string()))
+                .collect();
+            if plates.len() != d.plates.len() {
+                warnings.push(format!(
+                    "surface spring '{}': {} plate reference(s) not exported (plate no longer exists)",
+                    d.name,
+                    d.plates.len() - plates.len()
+                ));
+            }
             out.push_str(&format!(
                 "   {}, {}, {}, {dir}, {}, {}, {}\n",
                 d.id,
@@ -1224,7 +1609,7 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
                 PlateKind::Thin => "THIN",
                 PlateKind::Thick => "THICK",
             };
-            out.push_str(&format!("   {}, {mask}, {kind}\n", p.id + 1));
+            out.push_str(&format!("   {}, {mask}, {kind}\n", plate_elem[&p.id]));
         }
     }
     let prescribed: Vec<_> = model
@@ -1374,11 +1759,12 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
         out.push_str(
             "*APUS-TIME-VARYING-STATIC    ; id, case_name, function_id, factor, enabled, arrival_s\n",
         );
-        for l in &dyn_data.time_varying {
-            let case_name = model
-                .load_case(LoadCaseId(l.case))
-                .map(|c| clean_name(&c.name, "CASE"))
-                .unwrap_or_else(|| format!("CASE-{}", l.case));
+        for l in dyn_data
+            .time_varying
+            .iter()
+            .filter(|l| model.load_case(LoadCaseId(l.case)).is_some())
+        {
+            let case_name = prep.case_name(model, LoadCaseId(l.case));
             out.push_str(&format!(
                 "   {}, {}, {}, {}, {}, {}\n",
                 l.id,
@@ -1464,7 +1850,656 @@ pub fn export_mgt(model: &EditModel) -> (String, Vec<String>) {
     if !model.tapered_groups().is_empty() {
         warnings.push("tapered section groups exported as plain VALUE sections".into());
     }
-    (out, warnings)
+    reject_non_finite_mgt(&out)?;
+    Ok((out, warnings))
+}
+
+/// Export the model as MIDAS Civil **JSON (DBG)** text (EXT2,
+/// partial).
+///
+/// Coverage is aligned with [`import_civil_json`]: the same 14 keys
+/// (`UNIT NODE ELEM MATL SECT THIK CONS FRLS STLD BODF CNLD BMLD
+/// PRES LCOM-GEN`) plus sample-shaped `PJCF` / `STYP` basics, under
+/// a `{"DBG": {...}}` wrapper.  Field shapes follow the real Civil
+/// NX 9.6.5 sample records and the official MIDAS API Online Manual
+/// (DB endpoint schemas; e.g. SECT `VALUE` carries
+/// `SECT_BEFORE.SECT_I.STIFF`, MATL `P_TYPE: 2` carries
+/// `ELAST/POISN/THERMAL/DEN/MASS`, BMLD items carry `D`/`P` arrays).
+///
+/// Units are `KN` / `M` (the sample's unit system), so every value
+/// is scaled from internal SI: forces and moments /1000, pressures
+/// and elastic moduli /1000 (kN/m²), `DEN` is weight density
+/// (kN/m³ = density·g/1000) and `MASS` mass density (t/m³).
+/// Node / member element numbers are `id + 1` and plate element
+/// numbers continue after the members (no member/plate collision),
+/// as in the MGT export; material / section / thickness numbers
+/// are the library numbers.  Section `ASY`/`ASZ` and
+/// `USE_SHEAR_DEFORM` follow the solver shear caliber (section
+/// mode + global switch), and plates without a usable material
+/// link get a synthesised `MAT-AUTO-PLATE` with the solver
+/// defaults — both counted in the warnings.
+///
+/// Sections go out as `VALUE` stiffness records (`AREA/ASY/ASZ/
+/// RXX/RYY/RZZ` = A/Asy/Asz/J/Iy/Iz, `vSIZE` = [depth, width, 0…]):
+/// profile geometry is not carried (counted in the warnings).
+/// Materials go out as isotropic `P_TYPE: 2` records so E/ν/α/
+/// density survive exactly; grade/standard, strength and a
+/// non-derived G are not carried (counted).  Boundary data beyond
+/// `CONS`/`FRLS` (springs, links, linear constraints, end offsets,
+/// node axes, seismic devices, plate kind/edge releases,
+/// prescribed support values), dynamic-load data and everything
+/// [`uncarried_warnings`] names are counted per class — no silent
+/// loss.
+///
+/// **Partial:** verified only by re-importing through
+/// [`import_civil_json`] (round-trip tests); whether Civil NX
+/// itself opens the file is unverified, and the dialog / docs say
+/// so.  Semi-rigid end springs use `FRLS` `bVALUE` values, whose
+/// semantics are uncalibrated (same partial as FRAME-RLS).
+pub fn export_midas_json(model: &EditModel) -> Result<(String, Vec<String>), String> {
+    use serde_json::{Map, Value, json};
+    // kN per newton; lengths stay in metres.
+    const KF: f64 = 0.001;
+    let prep = prepare_export(model);
+    let mut warnings: Vec<String> = Vec::new();
+    warnings.push(
+        "MIDAS JSON export is partial: verified by Apus re-import only; \
+         opening in Civil NX is unverified"
+            .into(),
+    );
+    warnings.extend(prep.warnings.iter().cloned());
+    let mut dbg = Map::new();
+    let table = |rows: Vec<(u32, Value)>| -> Value {
+        let mut m = Map::new();
+        for (id, v) in rows {
+            m.insert(id.to_string(), v);
+        }
+        Value::Object(m)
+    };
+
+    // PJCF / STYP basics, sample-shaped (project info / structure
+    // type carry no model data here; gravity matches the sample).
+    dbg.insert(
+        "PJCF".into(),
+        table(vec![(1, json!({"USER": "Apus", "ADDRESS": ""}))]),
+    );
+    dbg.insert(
+        "UNIT".into(),
+        table(vec![(
+            1,
+            json!({"FORCE": "KN", "DIST": "M", "HEAT": "KJ", "TEMPER": "C"}),
+        )]),
+    );
+    dbg.insert(
+        "STYP".into(),
+        table(vec![(
+            1,
+            json!({
+                "STYP": 0, "MASS": 1, "GRAV": 9.806, "TEMP": 0.0,
+                "bALIGNBEAM": false, "bALIGNSLAB": false,
+                "bMASSOFFSET": false, "bROTRIGID": false,
+                "bSELFWEIGHT": false
+            }),
+        )]),
+    );
+
+    // NODE
+    dbg.insert(
+        "NODE".into(),
+        table(
+            model
+                .nodes()
+                .iter()
+                .map(|n| (n.id.0 + 1, json!({"X": n.x, "Y": n.y, "Z": n.z})))
+                .collect(),
+        ),
+    );
+
+    // MATL: isotropic P_TYPE 2 for exact E/nu/alpha/density.
+    // Loss counts cover referenced materials only (#12);
+    // unreferenced library entries are still written.
+    let referenced_mats: std::collections::HashSet<u32> = prep
+        .member_mat
+        .values()
+        .map(|id| id.0)
+        .chain(prep.plate_mats.values().copied())
+        .collect();
+    let mut grade_mats = 0usize;
+    let mut strength_mats = 0usize;
+    let mut g_mats = 0usize;
+    dbg.insert(
+        "MATL".into(),
+        table(
+            prep.materials
+                .iter()
+                .map(|m| {
+                    if referenced_mats.contains(&m.id.0) {
+                        if !m.grade.is_empty() {
+                            grade_mats += 1;
+                        }
+                        if m.strength != 0.0 {
+                            strength_mats += 1;
+                        }
+                        let g_derived = m.e / (2.0 * (1.0 + m.nu));
+                        if (m.g - g_derived).abs() > 1e-9 * g_derived.abs().max(1.0) {
+                            g_mats += 1;
+                        }
+                    }
+                    let ty = match m.kind {
+                        MaterialType::Steel => "STEEL",
+                        MaterialType::Concrete => "CONC",
+                        MaterialType::User => "USER",
+                    };
+                    let damp = match m.kind {
+                        MaterialType::Steel => 0.02,
+                        MaterialType::Concrete => 0.05,
+                        MaterialType::User => 0.0,
+                    };
+                    (
+                        m.id.0,
+                        json!({
+                            "TYPE": ty,
+                            "NAME": clean_name(&m.name, "MAT"),
+                            "HE_SPEC": 0.0, "HE_COND": 0.0, "PLMT": 0,
+                            "P_NAME": "", "bMASS_DENS": true,
+                            "DAMP_RAT": damp,
+                            "PARAM": [{
+                                "P_TYPE": 2,
+                                "ELAST": m.e * KF,
+                                "POISN": m.nu,
+                                "THERMAL": m.alpha,
+                                "DEN": m.density * 9.80665 * KF,
+                                "MASS": m.density * KF
+                            }]
+                        }),
+                    )
+                })
+                .collect(),
+        ),
+    );
+    if grade_mats > 0 {
+        warnings.push(format!(
+            "{grade_mats} referenced material(s) exported as isotropic values; standard/grade not carried (MATL P_TYPE 2)"
+        ));
+    }
+    if strength_mats > 0 {
+        warnings.push(format!(
+            "{strength_mats} referenced material strength value(s) not exported (MATL record has no strength field)"
+        ));
+    }
+    if g_mats > 0 {
+        warnings.push(format!(
+            "{g_mats} referenced material shear modulus value(s) not exported (re-derived as E/2(1+nu) on import)"
+        ));
+    }
+
+    // SECT: VALUE stiffness records (official manual shape).
+    dbg.insert(
+        "SECT".into(),
+        table(
+            prep.sections
+                .iter()
+                .map(|(id, name, v, use_shear)| {
+                    (
+                        id.0,
+                        json!({
+                            "SECTTYPE": "VALUE",
+                            "SECT_NAME": clean_name(name, "SEC"),
+                            "CALC_OPT": false,
+                            "SECT_BEFORE": {
+                                "OFFSET_PT": "CC", "OFFSET_CENTER": 0,
+                                "USER_OFFSET_REF": 0, "HORZ_OFFSET_OPT": 0,
+                                "USERDEF_OFFSET_YI": 0.0,
+                                "VERT_OFFSET_OPT": 0,
+                                "USERDEF_OFFSET_ZI": 0.0,
+                                "USE_SHEAR_DEFORM": use_shear,
+                                "USE_WARPING_EFFECT": false,
+                                "SHAPE": "H",
+                                "SECT_I": {
+                                    "vSIZE": [v.depth, v.width, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                                    "BUILT_FLAG": 1,
+                                    "STIFF": {
+                                        "AREA": v.area, "ASY": v.asy,
+                                        "ASZ": v.asz, "RXX": v.j,
+                                        "RYY": v.iy, "RZZ": v.iz,
+                                        "CYP": 0.0, "CYM": 0.0,
+                                        "CZP": 0.0, "CZM": 0.0,
+                                        "QYB": 0.0, "QZB": 0.0,
+                                        "Y": [0.0, 0.0, 0.0, 0.0],
+                                        "Z": [0.0, 0.0, 0.0, 0.0],
+                                        "IW": 0.0,
+                                        "W": [0.0, 0.0, 0.0, 0.0],
+                                        "CXY": [0.0, 0.0, 0.0, 0.0],
+                                        "CXZ": [0.0, 0.0, 0.0, 0.0],
+                                        "YS_YC": 0.0, "ZS_ZC": 0.0,
+                                        "IP": v.iy + v.iz
+                                    }
+                                }
+                            }
+                        }),
+                    )
+                })
+                .collect(),
+        ),
+    );
+    let referenced_secs: std::collections::HashSet<SectionId> =
+        prep.member_sec.values().copied().collect();
+    if !referenced_secs.is_empty() {
+        warnings.push(format!(
+            "{} referenced section(s) exported as VALUE stiffness only; profile geometry / offsets / warping not carried",
+            referenced_secs.len()
+        ));
+    }
+    if !model.tapered_groups().is_empty() {
+        warnings.push(format!(
+            "{} tapered section group(s) exported as plain VALUE sections",
+            model.tapered_groups().len()
+        ));
+    }
+
+    // THIK
+    dbg.insert(
+        "THIK".into(),
+        table(
+            prep.thicknesses
+                .iter()
+                .map(|(id, t)| {
+                    (
+                        *id,
+                        json!({
+                            "NAME": id.to_string(), "TYPE": "VALUE",
+                            "bINOUT": false, "T_IN": t, "T_OUT": 0.0,
+                            "O_VALUE": 0.0
+                        }),
+                    )
+                })
+                .collect(),
+        ),
+    );
+
+    // ELEM: members (BEAM/TRUSS) + plates (PLATE).
+    let mut elems: Vec<(u32, Value)> = Vec::new();
+    for m in model.members() {
+        let truss = m.releases.iter().all(|r| r.is_pin());
+        let (a, b) = (
+            model
+                .node(m.node_i)
+                .map(|n| [n.x, n.y, n.z])
+                .unwrap_or([0.0; 3]),
+            model
+                .node(m.node_j)
+                .map(|n| [n.x, n.y, n.z])
+                .unwrap_or([0.0; 3]),
+        );
+        let dir = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let beta = civil_nx_beta(dir, m.ref_vec).unwrap_or(0.0);
+        elems.push((
+            m.id.0 + 1,
+            json!({
+                "TYPE": if truss { "TRUSS" } else { "BEAM" },
+                "MATL": prep.member_mat[&m.id].0,
+                "SECT": prep.member_sec[&m.id].0,
+                "NODE": [m.node_i.0 + 1, m.node_j.0 + 1, 0, 0, 0, 0, 0, 0],
+                "ANGLE": beta, "STYPE": 0
+            }),
+        ));
+    }
+    for p in &model.plates().plates {
+        let nodes: Vec<u32> = (0..8)
+            .map(|k| p.nodes.get(k).map(|n| n + 1).unwrap_or(0))
+            .collect();
+        elems.push((
+            prep.plate_elem[&p.id],
+            json!({
+                "TYPE": "PLATE",
+                "MATL": prep.plate_mats[&p.id],
+                "SECT": prep.plate_thk[&p.id],
+                "NODE": nodes,
+                "ANGLE": 0.0, "STYPE": 0
+            }),
+        ));
+    }
+    dbg.insert("ELEM".into(), table(elems));
+    if !model.solids().solids.is_empty() {
+        warnings.push(format!(
+            "{} solid element(s) not exported (JSON subset has no solid record)",
+            model.solids().solids.len()
+        ));
+    }
+    if !model.solids().pressures.is_empty() {
+        warnings.push(format!(
+            "{} solid face pressure load(s) not exported (JSON subset has no solid record)",
+            model.solids().pressures.len()
+        ));
+    }
+    let plate_kind = model
+        .plates()
+        .plates
+        .iter()
+        .filter(|p| p.kind != PlateKind::Thin || p.has_edge_releases())
+        .count();
+    if plate_kind > 0 {
+        warnings.push(format!(
+            "{plate_kind} plate(s) with thick kind / edge releases exported as plain PLATE (kind/releases not carried)"
+        ));
+    }
+
+    // CONS: 7-char mask (Dx Dy Dz Rx Ry Rz + warping 0).  Prescribed
+    // (non-zero) support values have no CONS field: counted.
+    let mut cons: Vec<(u32, Value)> = Vec::new();
+    let mut prescribed = 0usize;
+    for (id, spec) in model.supports() {
+        let dofs = spec.dofs();
+        if dofs.iter().any(|d| d.is_some_and(|v| v != 0.0)) {
+            prescribed += 1;
+        }
+        let mask: String = dofs
+            .iter()
+            .map(|d| if d.is_some() { '1' } else { '0' })
+            .collect();
+        if mask != "000000" {
+            cons.push((
+                id.0 + 1,
+                json!({"ITEMS": [{
+                    "ID": 1, "GROUP_NAME": "",
+                    "CONSTRAINT": format!("{mask}0")
+                }]}),
+            ));
+        }
+    }
+    dbg.insert("CONS".into(), table(cons));
+    if prescribed > 0 {
+        warnings.push(format!(
+            "{prescribed} support(s) with prescribed (non-zero) values exported as plain constraints; values not carried"
+        ));
+    }
+
+    // FRLS: pin releases as flags, semi-rigid springs as bVALUE
+    // values (kN·m/rad; semantics uncalibrated, partial).
+    let mut frls: Vec<(u32, Value)> = Vec::new();
+    let mut spring_members = 0usize;
+    for m in model.members() {
+        if m.releases.iter().all(|r| r.is_pin()) || m.releases.iter().all(|r| r.is_rigid()) {
+            continue;
+        }
+        let bvalue = m.releases.iter().any(|r| r.is_spring());
+        if bvalue {
+            spring_members += 1;
+        }
+        let flag = |end: usize| -> String {
+            let mut f = String::from("000");
+            for k in 0..3 {
+                f.push(if m.releases[end + k].is_rigid() {
+                    '0'
+                } else {
+                    '1'
+                });
+            }
+            f.push('0');
+            f
+        };
+        let vals = |end: usize| -> Vec<f64> {
+            let mut v = vec![0.0, 0.0, 0.0];
+            for k in 0..3 {
+                v.push(m.releases[end + k].spring_stiffness() * KF);
+            }
+            v.push(0.0);
+            v
+        };
+        frls.push((
+            m.id.0 + 1,
+            json!({"ITEMS": [{
+                "ID": 1, "GROUP_NAME": "", "bVALUE": bvalue,
+                "FLAG_I": flag(0), "VALUE_I": vals(0),
+                "FLAG_J": flag(3), "VALUE_J": vals(3)
+            }]}),
+        ));
+    }
+    dbg.insert("FRLS".into(), table(frls));
+    if spring_members > 0 {
+        warnings.push(format!(
+            "{spring_members} member(s) with semi-rigid end springs exported as FRLS spring values (bVALUE=true; value semantics uncalibrated against a real Civil sample, partial)"
+        ));
+    }
+
+    // STLD + BODF (self weight) + CNLD / BMLD / PRES per case.
+    dbg.insert(
+        "STLD".into(),
+        table(
+            model
+                .load_cases()
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    (
+                        i as u32 + 1,
+                        json!({
+                            "NO": i as u32 + 1,
+                            "NAME": prep.case_names[&c.id],
+                            "TYPE": if c.name.eq_ignore_ascii_case("DL") {
+                                "D"
+                            } else {
+                                "USER"
+                            },
+                            "DESC": ""
+                        }),
+                    )
+                })
+                .collect(),
+        ),
+    );
+    let mut bodf: Vec<(u32, Value)> = Vec::new();
+    // ITEMS tables keyed by node/element number, items in case order.
+    let mut cnld: Vec<(u32, Vec<Value>)> = Vec::new();
+    let mut bmld: Vec<(u32, Vec<Value>)> = Vec::new();
+    let mut pres: Vec<(u32, Vec<Value>)> = Vec::new();
+    fn push_item(rows: &mut Vec<(u32, Vec<Value>)>, key: u32, item: Value) {
+        match rows.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, items)) => items.push(item),
+            None => rows.push((key, vec![item])),
+        }
+    }
+    for c in model.load_cases() {
+        let lc = prep.case_names[&c.id].clone();
+        if c.self_weight {
+            let v = c.self_weight_vector();
+            bodf.push((
+                bodf.len() as u32 + 1,
+                json!({"LCNAME": lc, "GROUP_NAME": "", "FV": [v[0], v[1], v[2]]}),
+            ));
+        }
+        for (id, l) in model.nodal_loads_in(c.id) {
+            push_item(
+                &mut cnld,
+                id.0 + 1,
+                json!({
+                    "ID": 1, "LCNAME": lc, "GROUP_NAME": "",
+                    "FX": l.fx * KF, "FY": l.fy * KF, "FZ": l.fz * KF,
+                    "MX": l.mx * KF, "MY": l.my * KF, "MZ": l.mz * KF
+                }),
+            );
+        }
+        for (id, q) in model.member_uniform_loads_in(c.id) {
+            for (dir, v) in [("LX", q.qx), ("LY", q.qy), ("LZ", q.qz)] {
+                if v != 0.0 {
+                    push_item(
+                        &mut bmld,
+                        id.0 + 1,
+                        json!({
+                            "ID": 1, "LCNAME": lc, "GROUP_NAME": "",
+                            "CMD": "BEAM", "TYPE": "UNILOAD",
+                            "DIRECTION": dir,
+                            "USE_PROJECTION": false, "USE_ECCEN": false,
+                            "D": [0.0, 1.0, 0.0, 0.0],
+                            "P": [v * KF, v * KF, 0.0, 0.0],
+                            "USE_ADDITIONAL": false,
+                            "ADDITIONAL_I_END": 0.0,
+                            "ADDITIONAL_J_END": 0.0,
+                            "USE_ADDITIONAL_J_END": false
+                        }),
+                    );
+                }
+            }
+        }
+        for (id, p) in model.member_point_loads_in(c.id) {
+            for (dir, v) in [("LX", p.fx), ("LY", p.fy), ("LZ", p.fz)] {
+                if v != 0.0 {
+                    push_item(
+                        &mut bmld,
+                        id.0 + 1,
+                        json!({
+                            "ID": 1, "LCNAME": lc, "GROUP_NAME": "",
+                            "CMD": "BEAM", "TYPE": "CONLOAD",
+                            "DIRECTION": dir,
+                            "USE_PROJECTION": false, "USE_ECCEN": false,
+                            "D": [p.xi, p.xi, 0.0, 0.0],
+                            "P": [v * KF, 0.0, 0.0, 0.0],
+                            "USE_ADDITIONAL": false,
+                            "ADDITIONAL_I_END": 0.0,
+                            "ADDITIONAL_J_END": 0.0,
+                            "USE_ADDITIONAL_J_END": false
+                        }),
+                    );
+                }
+            }
+        }
+        for pr in model
+            .plates()
+            .pressures
+            .iter()
+            .filter(|pr| pr.case == c.id.0)
+        {
+            if !model.plates().plates.iter().any(|pl| pl.id == pr.plate) {
+                continue;
+            }
+            let dir = match pr.dir {
+                PressureDir::LocalZ => "LZ",
+                PressureDir::GlobalX => "GX",
+                PressureDir::GlobalY => "GY",
+                PressureDir::GlobalZ => "GZ",
+            };
+            push_item(
+                &mut pres,
+                prep.plate_elem[&pr.plate],
+                json!({
+                    "ID": 1, "LCNAME": lc, "GROUP_NAME": "",
+                    "CMD": "PRES", "ELEM_TYPE": "PLATE",
+                    "FACE_EDGE_TYPE": "FACE", "DIRECTION": dir,
+                    "OPT_PROJECTION": false,
+                    "FORCES": [pr.p * KF, 0.0, 0.0, 0.0, 0.0]
+                }),
+            );
+        }
+    }
+    let orphan_pressures = model
+        .plates()
+        .pressures
+        .iter()
+        .filter(|pr| {
+            model.load_case(LoadCaseId(pr.case)).is_none()
+                || !model.plates().plates.iter().any(|pl| pl.id == pr.plate)
+        })
+        .count();
+    if orphan_pressures > 0 {
+        warnings.push(format!(
+            "{orphan_pressures} plate pressure load(s) not exported (load case or plate no longer exists)"
+        ));
+    }
+    dbg.insert("BODF".into(), table(bodf));
+    let items_table = |rows: Vec<(u32, Vec<Value>)>| -> Value {
+        table(
+            rows.into_iter()
+                .map(|(k, items)| (k, json!({"ITEMS": items})))
+                .collect(),
+        )
+    };
+    dbg.insert("CNLD".into(), items_table(cnld));
+    dbg.insert("BMLD".into(), items_table(bmld));
+    dbg.insert("PRES".into(), items_table(pres));
+
+    // LCOM-GEN: keys from 2, NO from 1 (sample shape).
+    dbg.insert(
+        "LCOM-GEN".into(),
+        table(
+            model
+                .combinations()
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    (
+                        i as u32 + 2,
+                        json!({
+                            "NO": i as u32 + 1,
+                            "NAME": prep.combo_names[&c.id],
+                            "ACTIVE": "ACTIVE", "bCB": false,
+                            "iTYPE": 0, "DESC": "",
+                            "vCOMB": c.terms.iter()
+                                .filter(|t| model.load_case(t.case).is_some())
+                                .map(|t| json!({
+                                "ANAL": "ST",
+                                "LCNAME": prep.case_name(model, t.case),
+                                "FACTOR": t.factor
+                            })).collect::<Vec<_>>()
+                        }),
+                    )
+                })
+                .collect(),
+        ),
+    );
+
+    // Boundary / dynamic classes the 14 keys do not carry (MGT
+    // carries them in *APUS-* extension sections; JSON has no such
+    // extension here) — counted per class, never silent.
+    let b = model.boundary();
+    let boundary_classes: [(&str, usize); 13] = [
+        ("point spring(s)", b.point_springs.len()),
+        ("general spring(s)", b.general_springs.len()),
+        ("elastic link(s)", b.elastic_links.len()),
+        ("rigid link(s)", b.rigid_links.len()),
+        ("general link(s)", b.general_links.len()),
+        ("general link propertie(s)", b.general_link_properties.len()),
+        ("linear constraint(s)", b.linear_constraints.len()),
+        ("beam end offset(s)", b.end_offsets.len()),
+        ("node local axes definition(s)", b.node_axes.len()),
+        ("seismic device(s)", b.seismic_devices.len()),
+        ("surface spring definition(s)", b.surface_springs.len()),
+        ("soil spring definition(s)", b.soil_springs.len()),
+        (
+            "one-way iteration control setting(s)",
+            usize::from(!b.one_way_control.is_default()),
+        ),
+    ];
+    for (name, n) in boundary_classes {
+        if n > 0 {
+            warnings.push(format!(
+                "{n} {name} not exported (JSON subset has no record for them; MGT export carries them in *APUS-* sections)"
+            ));
+        }
+    }
+    let dyn_data = &model.loads().dynamic;
+    let dynamic_classes: [(&str, usize); 5] = [
+        ("time function(s)", dyn_data.functions.len()),
+        ("dynamic nodal load(s)", dyn_data.loads.len()),
+        ("time-varying static load(s)", dyn_data.time_varying.len()),
+        ("result function(s)", dyn_data.result_functions.len()),
+        (
+            "concurrent result group(s)",
+            dyn_data.concurrent_groups.len(),
+        ),
+    ];
+    for (name, n) in dynamic_classes {
+        if n > 0 {
+            warnings.push(format!(
+                "{n} {name} not exported (JSON subset has no record for them)"
+            ));
+        }
+    }
+    warnings.extend(uncarried_warnings(model, "exported"));
+
+    let root = json!({"DBG": Value::Object(dbg)});
+    reject_non_finite_json(&root)?;
+    let text = serde_json::to_string_pretty(&root).unwrap_or_else(|_| "{}".into());
+    Ok((text, warnings))
 }
 
 /// Decode Civil text bytes: UTF-8 (with/without BOM) and UTF-16 BOMs
@@ -1559,6 +2594,7 @@ fn is_mask(s: &str) -> bool {
 struct Scales {
     force: f64,  // newtons per file force unit
     length: f64, // metres per file length unit
+    mass: f64,   // kilograms per file mass unit (paired with force)
 }
 
 impl Default for Scales {
@@ -1566,6 +2602,7 @@ impl Default for Scales {
         Scales {
             force: 1.0,
             length: 1.0,
+            mass: 1.0,
         }
     }
 }
@@ -1906,16 +2943,16 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     .first()
                     .map(|s| s.to_ascii_uppercase())
                     .unwrap_or_default();
-                scales.force = match force.as_str() {
-                    "N" => 1.0,
-                    "KN" => 1.0e3,
-                    "KGF" => 9.806_65,
-                    "TONF" | "TF" => 9_806.65,
+                (scales.force, scales.mass) = match force.as_str() {
+                    "N" => (1.0, 1.0),
+                    "KN" => (1.0e3, 1.0e3),
+                    "KGF" => (9.806_65, 1.0),
+                    "TONF" | "TF" => (9_806.65, 1.0e3),
                     other => {
                         report
                             .warnings
                             .push(format!("unknown force unit '{other}', read as N"));
-                        1.0
+                        (1.0, 1.0)
                     }
                 };
                 let length = f.get(1).map(|s| s.to_ascii_uppercase()).unwrap_or_default();
@@ -2017,13 +3054,40 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     nu = fnum(&f, 11).unwrap_or(0.3);
                     alpha = fnum(&f, 12).unwrap_or(1.2e-5);
                     // DEN is weight density in file units in Civil;
-                    // a value that scales to a plausible mass density
-                    // is read as mass density instead (partial).
+                    // MASS is mass density (t/m3 in KN/M, kg/m3 in
+                    // N/M — the mass unit paired with the force
+                    // unit, EXT2).  A positive MASS wins (exact for
+                    // light materials too); otherwise a DEN that
+                    // scales to a plausible weight density is
+                    // divided by g, and a small DEN is read as mass
+                    // density instead (partial).
                     let den = fnum(&f, 13).unwrap_or(0.0);
+                    let mass = fnum(&f, 14).unwrap_or(0.0);
                     let weight = den * scales.force / scales.length.powi(3);
-                    density = if weight > 20_000.0 {
+                    density = if mass > 0.0 {
+                        mass * scales.mass / scales.length.powi(3)
+                    } else if weight > 20_000.0 {
                         weight / 9.806_65
                     } else if den > 0.0 {
+                        // Ambiguous branch (EXT2 audit suggestion):
+                        // a light material's weight density (e.g.
+                        // timber ~5 kN/m3 in KN/M) lands here too
+                        // and would be misread ~100x too light.
+                        // The value is kept (heuristic), never
+                        // silently: warn + coverage partial.
+                        warn_once(
+                            &mut report,
+                            &mut warned,
+                            "material-density-heuristic",
+                            format!(
+                                "material '{name}': MASS missing and DEN={den} is small, read as mass density {den} kg/m3 (heuristic, partial); if DEN is a light material's weight density the density is ~100x too small — check this material"
+                            ),
+                        );
+                        coverage_partial(
+                            &mut report.coverage,
+                            "MATERIAL",
+                            "density from DEN heuristic (MASS missing, small DEN read as mass density)",
+                        );
                         den
                     } else {
                         7850.0
@@ -3837,11 +4901,40 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
             let d = json_str(&sect_i, &["DB_NAME"]);
             if d.is_empty() { "GB-YB05" } else { d }
         };
-        out.push_str(&format!(
-            "   {id}, DBUSER, {}, CC, 0, 0, 0, 0, 0, 0, YES, NO, {shape}, 1, {db}, {}\n",
-            clean_name(name, "SEC"),
-            clean_name(name, "SEC")
-        ));
+        // EXT2: VALUE sections (official manual shape) carry
+        // SECT_I.STIFF + vSIZE; transcribe to the subset VALUE
+        // record.  DBUSER/DB sections keep the DB-name path.
+        let secttype = json_str(v, &["SECTTYPE"]);
+        if secttype.eq_ignore_ascii_case("VALUE") {
+            let stiff = sect_i
+                .get("STIFF")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let vsize: Vec<f64> = sect_i
+                .get("vSIZE")
+                .and_then(|a| a.as_array())
+                .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
+                .unwrap_or_default();
+            let g = |i: usize| vsize.get(i).copied().unwrap_or(0.0);
+            out.push_str(&format!(
+                "   {id}, VALUE, {}\n   {}, {}, {}, {}, {}, {}, {}, {}\n",
+                clean_name(name, "SEC"),
+                num(json_f64(&stiff, &["AREA"])),
+                num(json_f64(&stiff, &["ASY"])),
+                num(json_f64(&stiff, &["ASZ"])),
+                num(json_f64(&stiff, &["RXX"])),
+                num(json_f64(&stiff, &["RYY"])),
+                num(json_f64(&stiff, &["RZZ"])),
+                num(g(0)),
+                num(g(1))
+            ));
+        } else {
+            out.push_str(&format!(
+                "   {id}, DBUSER, {}, CC, 0, 0, 0, 0, 0, 0, YES, NO, {shape}, 1, {db}, {}\n",
+                clean_name(name, "SEC"),
+                clean_name(name, "SEC")
+            ));
+        }
     }
     // THIK
     out.push_str("*THICKNESS\n");
@@ -4825,34 +5918,35 @@ mod tests {
         });
         m.set_plates(plates).unwrap();
 
-        let (text, warnings) = export_mgt(&m);
+        let (text, warnings) = export_mgt(&m).unwrap();
         assert!(
             !warnings.iter().any(|w| w.contains("pressure")),
             "{warnings:?}\n{text}"
         );
         assert!(text.contains("*PRESSURE"), "{text}");
+        // Plate element numbers continue after the members (EXT2
+        // audit #1); with no members the plate is element 1.
         assert!(
-            text.contains("8, PRES, PLATE, FACE, GZ, 0, 0, 0, NO, -3.5e3,"),
+            text.contains("1, PRES, PLATE, FACE, GZ, 0, 0, 0, NO, -3.5e3,"),
             "{text}"
         );
         assert!(
-            text.contains("8, PRES, PLATE, FACE, LZ, 0, 0, 0, NO, 1.2e3,"),
+            text.contains("1, PRES, PLATE, FACE, LZ, 0, 0, 0, NO, 1.2e3,"),
             "{text}"
         );
 
         let (back, _report) = import_mgt(&text).unwrap();
         let pr = &back.plates().pressures;
         assert_eq!(pr.len(), 2, "{pr:?}");
-        // Export numbering is id+1 and import keeps raw ids, so the
-        // plate (and its pressures) come back as id 8 — consistent
-        // with members/nodes in the other round-trip tests.
-        assert_eq!(back.plates().plates[0].id, 8);
+        // Import keeps the file element number as the plate id, and
+        // the pressures follow it.
+        assert_eq!(back.plates().plates[0].id, 1);
         let gz = pr.iter().find(|p| p.dir == PressureDir::GlobalZ).unwrap();
-        assert_eq!(gz.plate, 8);
+        assert_eq!(gz.plate, 1);
         assert!(close(gz.p, -3500.0));
         assert_eq!(gz.case, back.load_cases()[0].id.0);
         let lz = pr.iter().find(|p| p.dir == PressureDir::LocalZ).unwrap();
-        assert_eq!(lz.plate, 8);
+        assert_eq!(lz.plate, 1);
         assert!(close(lz.p, 1200.0));
         assert_eq!(back.load_case(LoadCaseId(lz.case)).unwrap().name, "LL");
     }
@@ -4860,7 +5954,7 @@ mod tests {
     #[test]
     fn portal_round_trip() {
         let model = PresetModel::Portal.build_edit();
-        let (text, warnings) = export_mgt(&model);
+        let (text, warnings) = export_mgt(&model).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         let (back, report) = import_mgt(&text).unwrap();
         assert_eq!(report.nodes, model.n_nodes());
@@ -4921,7 +6015,7 @@ mod tests {
                 });
             })
             .unwrap();
-        let (text, warnings) = export_mgt(&model);
+        let (text, warnings) = export_mgt(&model).unwrap();
         assert!(
             !warnings.iter().any(|w| w.contains("linear constraint")),
             "{warnings:?}"
@@ -5006,8 +6100,12 @@ mod tests {
         m.set_plates(plates).unwrap();
         let _ = col;
 
-        let (text, warnings) = export_mgt(&m);
-        assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+        let (text, warnings) = export_mgt(&m).unwrap();
+        // The unlinked plate exports with the synthesised
+        // MAT-AUTO-PLATE solver defaults, counted (EXT2 audit #3);
+        // nothing else is lost for this model.
+        assert_eq!(warnings.len(), 1, "{warnings:?}\n{text}");
+        assert!(warnings[0].contains("MAT-AUTO-PLATE"), "{warnings:?}");
         let (back, report) = import_mgt(&text).unwrap();
         assert_eq!(report.nodes, 4);
         assert_eq!(report.members, 3);
@@ -5047,7 +6145,7 @@ mod tests {
         );
         assert!(close(back.plates().plates[0].thickness, 0.25));
         // Second export is stable (idempotent dialect).
-        let (text2, _) = export_mgt(&back);
+        let (text2, _) = export_mgt(&back).unwrap();
         let (back2, _) = import_mgt(&text2).unwrap();
         assert_eq!(sorted_coords(&back2), sorted_coords(&back));
         assert_eq!(back2.n_members(), 3);
@@ -5109,7 +6207,7 @@ mod tests {
     fn shell_append_overrides_support_and_load() {
         // MCT shell semantics: export, append commands, re-import.
         let model = PresetModel::Portal.build_edit();
-        let (mut text, _) = export_mgt(&model);
+        let (mut text, _) = export_mgt(&model).unwrap();
         text.push_str(
             "*CONSTRAINT\n   1, 000000, \n*USE-STLD, DL\n*CONLOAD\n   2, 12345, 0, 0, 0, 0, 0, \n",
         );
@@ -5236,7 +6334,7 @@ mod tests {
         fix[1] = EndFixity::Spring(2.0e7);
         fix[2] = EndFixity::Pin;
         m.set_member_releases(mem, fix).unwrap();
-        let (text, warnings) = export_mgt(&m);
+        let (text, warnings) = export_mgt(&m).unwrap();
         assert!(
             warnings
                 .iter()
@@ -5585,6 +6683,687 @@ mod tests {
         assert!(import_civil_json("not json").is_err());
     }
 
+    /// EXT2 round-trip benchmark: synthetic model -> MIDAS JSON ->
+    /// `import_civil_json`, core data field-equal (nodes, elements,
+    /// materials, sections, loads, combinations).  Export numbering
+    /// is id+1 and import keeps file numbers, as in MGT.
+    #[test]
+    fn midas_json_export_round_trip() {
+        use crate::edit_model::EndFixity;
+        let mut m = EditModel::new();
+        let n0 = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let n1 = m.add_node(6.0, 0.0, 0.0).unwrap();
+        let n2 = m.add_node(6.0, 4.0, 0.0).unwrap();
+        let n3 = m.add_node(0.0, 4.0, 3.0).unwrap();
+        let beam = m.add_member(n0, n1).unwrap();
+        let col = m.add_member(n1, n2).unwrap();
+        let diag = m.add_member(n2, n3).unwrap();
+        // Linked library material (light density: MASS must win over
+        // the DEN heuristic) + section on the beam.
+        let mut mat = MaterialProp::user(MaterialId(0), "TIMBER-X", 1.1e10, 0.35, 500.0);
+        mat.alpha = 5.0e-6;
+        let mat = m.add_material(mat).unwrap();
+        let sec = m
+            .add_section(
+                "RECT-X",
+                SectionShape::Value(ValueSection {
+                    area: 0.02,
+                    iy: 2.0e-4,
+                    iz: 1.0e-4,
+                    j: 3.0e-6,
+                    depth: 0.4,
+                    width: 0.2,
+                    asy: 0.016,
+                    asz: 0.012,
+                }),
+            )
+            .unwrap();
+        m.assign_properties(&[beam], Some(mat), Some(sec)).unwrap();
+        m.fix_node(n0).unwrap();
+        m.set_support(
+            n1,
+            SupportSpec::custom([Some(0.0), Some(0.0), Some(0.0), None, None, None]),
+        )
+        .unwrap();
+        m.set_member_releases(
+            beam,
+            [
+                EndFixity::Rigid,
+                EndFixity::Pin,
+                EndFixity::Pin,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+            ],
+        )
+        .unwrap();
+        m.set_member_releases(diag, [EndFixity::Pin; 6]).unwrap();
+        // Semi-rigid spring on the column (FRLS bVALUE values).
+        let mut fix = [EndFixity::Rigid; 6];
+        fix[1] = EndFixity::Spring(2.5e7);
+        m.set_member_releases(col, fix).unwrap();
+        let ll = m.add_load_case("LL").unwrap();
+        m.set_case_self_weight(LoadCaseId(0), true).unwrap();
+        m.set_nodal_load(
+            n3,
+            NodalLoadSpec::new(1000.0, 0.0, -2000.0, 0.0, 300.0, 0.0),
+        )
+        .unwrap();
+        m.set_member_uniform_load(beam, MemberUniformLoad3D::new(0.0, 0.0, -5000.0))
+            .unwrap();
+        m.set_active_case(ll).unwrap();
+        m.add_member_point_load(beam, MemberPointLoad3D::new(0.25, 0.0, 0.0, -9000.0))
+            .unwrap();
+        let combo = m.add_load_combination("ULS1").unwrap();
+        m.set_combination_terms(
+            combo,
+            vec![
+                ComboTerm {
+                    case: LoadCaseId(0),
+                    factor: 1.35,
+                },
+                ComboTerm {
+                    case: ll,
+                    factor: 1.5,
+                },
+            ],
+        )
+        .unwrap();
+        let mut plates = m.plates().clone();
+        plates.plates.push(EditPlate {
+            id: 7,
+            nodes: vec![n0.0, n1.0, n2.0, n3.0],
+            thickness: 0.25,
+            material: None,
+            kind: Default::default(),
+            edge_releases: [false; 4],
+        });
+        plates.next_id = 8;
+        plates.pressures.push(PlatePressure {
+            plate: 7,
+            case: ll.0,
+            p: -3500.0,
+            dir: PressureDir::GlobalZ,
+        });
+        m.set_plates(plates).unwrap();
+
+        let (text, warnings) = export_midas_json(&m).unwrap();
+        // Partial label + counted VALUE-geometry loss, nothing else
+        // silent for this model.
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("partial") && w.contains("Civil NX is unverified")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("VALUE stiffness only")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("semi-rigid")),
+            "{warnings:?}"
+        );
+        // Shape: DBG wrapper, KN/M, the 14 keys + PJCF/STYP.
+        let root: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let dbg = root.get("DBG").unwrap().as_object().unwrap();
+        for key in JSON_IMPORTED.iter().chain(["PJCF", "STYP"].iter()) {
+            assert!(dbg.contains_key(*key), "missing {key}");
+        }
+        assert_eq!(dbg.len(), 16);
+        assert_eq!(dbg["UNIT"]["1"]["FORCE"], "KN");
+        assert_eq!(dbg["SECT"]["1"]["SECTTYPE"], "VALUE");
+        assert_eq!(dbg["ELEM"]["3"]["TYPE"], "TRUSS");
+
+        let (back, report) = import_civil_json(&text).unwrap();
+        assert_eq!(
+            (report.nodes, report.members, report.plates),
+            (4, 3, 1),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!((report.load_cases, report.combinations), (2, 1));
+        assert_eq!(sorted_coords(&back), sorted_coords(&m));
+        // Material fields exact (incl. light density via MASS).
+        let bm = back
+            .materials()
+            .iter()
+            .find(|x| x.name == "TIMBER-X")
+            .unwrap();
+        assert!(close(bm.e, 1.1e10) && close(bm.nu, 0.35));
+        assert!(close(bm.alpha, 5.0e-6) && close(bm.density, 500.0));
+        // Section values exact.
+        let bs = back.sections().iter().find(|x| x.name == "RECT-X").unwrap();
+        assert!(close(bs.values.area, 0.02) && close(bs.values.iy, 2.0e-4));
+        assert!(close(bs.values.iz, 1.0e-4) && close(bs.values.j, 3.0e-6));
+        assert!(close(bs.values.asy, 0.016) && close(bs.values.asz, 0.012));
+        assert!(close(bs.values.depth, 0.4) && close(bs.values.width, 0.2));
+        // Supports + releases (pin, truss, semi-rigid spring).
+        assert_eq!(back.supports().len(), 2);
+        assert!(back.members().iter().any(|x| x.releases
+            == [
+                EndFixity::Rigid,
+                EndFixity::Pin,
+                EndFixity::Pin,
+                EndFixity::Rigid,
+                EndFixity::Rigid,
+                EndFixity::Rigid
+            ]));
+        assert!(
+            back.members()
+                .iter()
+                .any(|x| x.releases.iter().all(|r| r.is_pin()))
+        );
+        let spring = back
+            .members()
+            .iter()
+            .find(|x| x.releases.iter().any(|r| r.is_spring()))
+            .expect("semi-rigid spring member");
+        assert!(close(spring.releases[1].spring_stiffness(), 2.5e7));
+        // Loads + combination + plate pressure.
+        assert!(back.load_cases()[0].self_weight);
+        let nl = &back.nodal_loads_all()[0].1;
+        assert!(close(nl.fx, 1000.0) && close(nl.fz, -2000.0) && close(nl.my, 300.0));
+        assert!(
+            back.member_uniform_loads_all()
+                .iter()
+                .any(|(_, q, _)| close(q.qz, -5000.0))
+        );
+        assert!(
+            back.member_point_loads_all()
+                .iter()
+                .any(|(_, p, _)| close(p.xi, 0.25) && close(p.fz, -9000.0))
+        );
+        assert_eq!(back.combinations()[0].name, "ULS1");
+        assert!(close(back.combinations()[0].terms[0].factor, 1.35));
+        assert!(close(back.combinations()[0].terms[1].factor, 1.5));
+        assert!(close(back.plates().plates[0].thickness, 0.25));
+        assert_eq!(back.plates().pressures.len(), 1);
+        assert!(close(back.plates().pressures[0].p, -3500.0));
+        // Coverage: every exported key classified imported/metadata.
+        assert_eq!(report.coverage.len(), 16);
+        assert!(
+            report
+                .coverage
+                .iter()
+                .all(|c| c.status != CoverageStatus::SkippedUnsupported),
+            "{:?}",
+            report.coverage
+        );
+    }
+
+    /// EXT2: a model imported from a synthetic DBG fixture (sample
+    /// shapes: DBUSER section, P_TYPE 1 materials) exports to JSON
+    /// and re-imports with the same core data.
+    #[test]
+    fn midas_json_export_of_imported_dbg_fixture() {
+        let text = r#"{"DBG":{
+          "UNIT":{"1":{"FORCE":"KN","DIST":"M","HEAT":"KJ","TEMPER":"C"}},
+          "NODE":{"1":{"X":0,"Y":0,"Z":0},"2":{"X":4,"Y":0,"Z":0},"3":{"X":4,"Y":4,"Z":0},"4":{"X":0,"Y":4,"Z":0}},
+          "MATL":{"1":{"TYPE":"STEEL","NAME":"Q235","PARAM":[{"P_TYPE":1,"STANDARD":"GB50017-17(S)","CODE":"","DB":"Q235","bELAST":false,"ELAST":206000000.0}]},
+                  "2":{"TYPE":"CONC","NAME":"C30","PARAM":[{"P_TYPE":1,"STANDARD":"GB/T10(RC)","CODE":"","DB":"C30","bELAST":false,"ELAST":29791000.0}]}},
+          "SECT":{"1":{"SECTTYPE":"DBUSER","SECT_NAME":"HW 100x100x6/8","SECT_BEFORE":{"SHAPE":"H","SECT_I":{"DB_NAME":"GB-YB05","SECT_NAME":"HW 100x100x6/8"}}}},
+          "THIK":{"1":{"NAME":"1","TYPE":"VALUE","T_IN":0.12,"T_OUT":0}},
+          "ELEM":{"1":{"TYPE":"BEAM","MATL":1,"SECT":1,"NODE":[1,2,0,0,0,0,0,0],"ANGLE":0},
+                  "2":{"TYPE":"PLATE","MATL":2,"SECT":1,"NODE":[1,2,3,4,0,0,0,0],"ANGLE":0}},
+          "CONS":{"1":{"ITEMS":[{"ID":1,"GROUP_NAME":"","CONSTRAINT":"1110000"}]}},
+          "FRLS":{"1":{"ITEMS":[{"ID":1,"FLAG_I":"0000110","FLAG_J":"0000000"}]}},
+          "STLD":{"1":{"NO":1,"NAME":"SW","TYPE":"D"},"2":{"NO":2,"NAME":"DL","TYPE":"D"},"3":{"NO":3,"NAME":"LL","TYPE":"L"}},
+          "BODF":{"1":{"LCNAME":"SW","FV":[0,0,-1.1]}},
+          "CNLD":{"3":{"ITEMS":[{"LCNAME":"LL","FX":0,"FY":0,"FZ":-5,"MX":0,"MY":0,"MZ":0}]}},
+          "BMLD":{"1":{"ITEMS":[{"LCNAME":"LL","TYPE":"UNILOAD","DIRECTION":"GZ","D":[0,1,0,0],"P":[-5,-5,0,0]}]}},
+          "PRES":{"2":{"ITEMS":[{"LCNAME":"DL","DIRECTION":"GZ","FORCES":[-2,0,0,0,0]}]}},
+          "LCOM-GEN":{"2":{"NO":1,"NAME":"ULS","ACTIVE":"ACTIVE","vCOMB":[{"ANAL":"ST","LCNAME":"SW","FACTOR":1.3},{"ANAL":"ST","LCNAME":"LL","FACTOR":1.5}]}}
+        }}"#;
+        let (m, _) = import_civil_json(text).unwrap();
+        let (out, warnings) = export_midas_json(&m).unwrap();
+        // Grade/strength loss is counted, never silent.
+        assert!(
+            warnings.iter().any(|w| w.contains("standard/grade")),
+            "{warnings:?}"
+        );
+        let (back, report) = import_civil_json(&out).unwrap();
+        assert_eq!((report.nodes, report.members, report.plates), (4, 1, 1));
+        assert_eq!((report.load_cases, report.combinations), (3, 1));
+        assert_eq!(sorted_coords(&back), sorted_coords(&m));
+        assert!(close(back.materials()[0].e, m.materials()[0].e));
+        assert!(close(back.materials()[0].density, m.materials()[0].density));
+        assert!(close(
+            back.sections()[0].values.area,
+            m.sections()[0].values.area
+        ));
+        assert!(close(
+            back.sections()[0].values.iy,
+            m.sections()[0].values.iy
+        ));
+        assert_eq!(back.members()[0].releases, m.members()[0].releases);
+        assert!(back.load_cases()[0].self_weight);
+        assert!(close(back.plates().plates[0].thickness, 0.12));
+        assert!(close(back.plates().pressures[0].p, -2000.0));
+        assert!(
+            back.member_uniform_loads_all()
+                .iter()
+                .any(|(_, q, _)| close(q.qz, -5000.0))
+        );
+        assert_eq!(back.combinations()[0].terms.len(), 2);
+        // Second export is stable (idempotent dialect).
+        let (out2, _) = export_midas_json(&back).unwrap();
+        let (back2, _) = import_civil_json(&out2).unwrap();
+        assert_eq!(sorted_coords(&back2), sorted_coords(&back));
+        assert_eq!(back2.n_members(), 1);
+    }
+
+    /// EXT2 warnings discipline: boundary/dynamic classes the JSON
+    /// subset cannot carry are counted per class (the boundary
+    /// fixture model carries one of nearly everything).
+    #[test]
+    fn midas_json_export_counts_uncarried_classes() {
+        let m = boundary_model();
+        let (_text, warnings) = export_midas_json(&m).unwrap();
+        for needle in [
+            "point spring(s) not exported",
+            "elastic link(s) not exported",
+            "rigid link(s) not exported",
+            "linear constraint(s) not exported",
+            "beam end offset(s) not exported",
+            "seismic device(s) not exported",
+            "prescribed (non-zero) values",
+            "thick kind / edge releases",
+        ] {
+            assert!(
+                warnings.iter().any(|w| w.contains(needle)),
+                "missing '{needle}' in {warnings:?}"
+            );
+        }
+    }
+
+    /// EXT2 audit #1/#3 regression: member id=1 and plate id=1
+    /// must not collide in the element table (JSON `ELEM` map
+    /// overwrite / duplicate MGT `*ELEMENT` numbers), `PRES`
+    /// follows the plate's after-members number, and the
+    /// unlinked plate gets the synthesised MAT-AUTO-PLATE solver
+    /// defaults instead of the first library material.
+    #[test]
+    fn ext2_audit_member_plate_id_collision() {
+        let mut m = EditModel::new();
+        let n0 = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let n1 = m.add_node(6.0, 0.0, 0.0).unwrap();
+        let n2 = m.add_node(6.0, 4.0, 0.0).unwrap();
+        let n3 = m.add_node(0.0, 4.0, 0.0).unwrap();
+        let _beam = m.add_member(n0, n1).unwrap(); // member id 0
+        let col = m.add_member(n1, n2).unwrap(); // member id 1
+        assert_eq!(col.0, 1);
+        // First library material is concrete-like: the unlinked
+        // plate must not silently borrow it.
+        let conc = m
+            .add_material(MaterialProp::user(
+                MaterialId(0),
+                "CONC-X",
+                3.0e10,
+                0.2,
+                2500.0,
+            ))
+            .unwrap();
+        let mut plates = m.plates().clone();
+        plates.plates.push(EditPlate {
+            id: 1, // collides with member id 1 under id+1 numbering
+            nodes: vec![n0.0, n1.0, n2.0, n3.0],
+            thickness: 0.25,
+            material: None,
+            kind: Default::default(),
+            edge_releases: [false; 4],
+        });
+        plates.next_id = 2;
+        plates.pressures.push(PlatePressure {
+            plate: 1,
+            case: LoadCaseId(0).0,
+            p: -3500.0,
+            dir: PressureDir::GlobalZ,
+        });
+        m.set_plates(plates).unwrap();
+
+        // JSON: members 1/2, plate 3, PRES keyed 3, both present.
+        let (text, warnings) = export_midas_json(&m).unwrap();
+        assert!(
+            warnings.iter().any(|w| w.contains("MAT-AUTO-PLATE")),
+            "{warnings:?}"
+        );
+        let root: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let dbg = root.get("DBG").unwrap().as_object().unwrap();
+        let elem = dbg["ELEM"].as_object().unwrap();
+        assert_eq!(elem.len(), 3, "{elem:?}");
+        assert_eq!(elem["1"]["TYPE"], "BEAM");
+        assert_eq!(elem["2"]["TYPE"], "BEAM");
+        assert_eq!(elem["3"]["TYPE"], "PLATE");
+        assert!(dbg["PRES"].as_object().unwrap().contains_key("3"));
+        // Plate material is the synthetic solver-default one.
+        let plate_mat = elem["3"]["MATL"].as_u64().unwrap() as u32;
+        assert_ne!(plate_mat, conc.0);
+        let matl = &dbg["MATL"][plate_mat.to_string()];
+        assert_eq!(matl["NAME"], "MAT-AUTO-PLATE");
+        let param = &matl["PARAM"][0];
+        assert!(close(param["ELAST"].as_f64().unwrap(), 2.0e8)); // 200 GPa in kN/m2
+        assert!(close(param["POISN"].as_f64().unwrap(), 0.25));
+        assert!(close(param["MASS"].as_f64().unwrap(), 7.85));
+        let (back, report) = import_civil_json(&text).unwrap();
+        assert_eq!((report.members, report.plates), (2, 1));
+        assert_eq!(back.plates().pressures.len(), 1);
+        assert_eq!(back.plates().pressures[0].plate, back.plates().plates[0].id);
+
+        // MGT: unique ELEMENT numbers, plate + pressure on 3.
+        let (text, warnings) = export_mgt(&m).unwrap();
+        assert!(
+            warnings.iter().any(|w| w.contains("MAT-AUTO-PLATE")),
+            "{warnings:?}"
+        );
+        assert!(text.contains("   3, PLATE,"), "{text}");
+        assert!(text.contains("   3, PRES, PLATE, FACE, GZ,"), "{text}");
+        let mut elem_ids: Vec<&str> = Vec::new();
+        let mut in_elem = false;
+        for line in text.lines() {
+            if line.starts_with('*') {
+                in_elem = line.starts_with("*ELEMENT");
+                continue;
+            }
+            if in_elem && !line.trim().is_empty() {
+                elem_ids.push(line.split(',').next().unwrap().trim());
+            }
+        }
+        elem_ids.sort_unstable();
+        assert_eq!(elem_ids, ["1", "2", "3"], "{text}");
+        let (back, report) = import_mgt(&text).unwrap();
+        assert_eq!((report.members, report.plates), (2, 1));
+        assert_eq!(back.plates().pressures.len(), 1);
+        assert_eq!(back.plates().pressures[0].plate, back.plates().plates[0].id);
+        // Imported plate material carries the solver defaults.
+        let pm = back
+            .materials()
+            .iter()
+            .find(|x| x.name == "MAT-AUTO-PLATE")
+            .unwrap();
+        assert!(close(pm.e, 200.0e9) && close(pm.nu, 0.25) && close(pm.density, 7850.0));
+    }
+
+    /// EXT2 audit #2/#11/#12 regression: shear areas + flag follow
+    /// the solver caliber (Off/User/Auto, global switch), cleaned
+    /// name collisions are deduped with a counted warning,
+    /// dangling combination terms are counted, unreferenced
+    /// library items do not inflate loss counts, and solid face
+    /// pressures are counted separately.
+    #[test]
+    fn ext2_audit_shear_names_and_counting() {
+        use crate::properties::ShearAreaMode;
+        let mut m = EditModel::new();
+        let n0 = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let n1 = m.add_node(6.0, 0.0, 0.0).unwrap();
+        let n2 = m.add_node(6.0, 4.0, 0.0).unwrap();
+        let n3 = m.add_node(0.0, 4.0, 0.0).unwrap();
+        let members = [
+            m.add_member(n0, n1).unwrap(),
+            m.add_member(n1, n2).unwrap(),
+            m.add_member(n2, n3).unwrap(),
+        ];
+        let value = |asy: f64, asz: f64| {
+            SectionShape::Value(ValueSection {
+                area: 0.02,
+                iy: 2.0e-4,
+                iz: 1.0e-4,
+                j: 3.0e-6,
+                depth: 0.4,
+                width: 0.2,
+                asy,
+                asz,
+            })
+        };
+        let sec_off = m.add_section("SEC-OFF", value(0.016, 0.012)).unwrap();
+        m.set_section_shear(sec_off, ShearAreaMode::Off).unwrap();
+        let sec_user = m.add_section("SEC-USER", value(0.016, 0.012)).unwrap();
+        m.set_section_shear(
+            sec_user,
+            ShearAreaMode::User {
+                asy: 0.011,
+                asz: 0.007,
+            },
+        )
+        .unwrap();
+        let sec_auto = m.add_section("SEC-AUTO", value(0.016, 0.012)).unwrap();
+        // Unreferenced library section + graded material: written,
+        // but must not inflate the loss counts (#12).
+        let _sec_unused = m.add_section("SEC-UNUSED", value(0.01, 0.01)).unwrap();
+        let mat = m
+            .add_material(MaterialProp::user(
+                MaterialId(0),
+                "PLAIN",
+                2.0e11,
+                0.3,
+                7850.0,
+            ))
+            .unwrap();
+        let mut graded = MaterialProp::user(MaterialId(0), "GRADED", 2.06e11, 0.3, 7850.0);
+        graded.grade = "Q355".into();
+        graded.strength = 3.55e8;
+        m.add_material(graded).unwrap();
+        for (member, sec) in members.iter().zip([sec_off, sec_user, sec_auto]) {
+            m.assign_properties(&[*member], Some(mat), Some(sec))
+                .unwrap();
+        }
+        // Name collisions after cleaning + a dangling combo term.
+        let case_a = m.add_load_case("DL,1").unwrap();
+        let case_b = m.add_load_case("DL;1").unwrap();
+        let case_gone = m.add_load_case("GONE").unwrap();
+        let combo = m.add_load_combination("ULS").unwrap();
+        m.set_combination_terms(
+            combo,
+            vec![
+                ComboTerm {
+                    case: case_a,
+                    factor: 1.35,
+                },
+                ComboTerm {
+                    case: case_b,
+                    factor: 1.5,
+                },
+                ComboTerm {
+                    case: case_gone,
+                    factor: 1.0,
+                },
+            ],
+        )
+        .unwrap();
+        m.delete_load_case(case_gone).unwrap();
+        // Solid + face pressure, counted separately (#12).
+        let solid = m.add_solid(&[n0, n1, n2, n3]).unwrap();
+        m.edit_solids(|d| {
+            d.pressures.push(crate::solid::SolidFacePressure {
+                solid,
+                face: 0,
+                case: LoadCaseId(0).0,
+                p: -1000.0,
+            })
+        })
+        .unwrap();
+
+        let (text, warnings) = export_midas_json(&m).unwrap();
+        let root: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let dbg = root.get("DBG").unwrap().as_object().unwrap();
+        let sect = |id: SectionId| &dbg["SECT"][id.0.to_string()];
+        let stiff = |id: SectionId| &sect(id)["SECT_BEFORE"]["SECT_I"]["STIFF"];
+        let use_shear = |id: SectionId| {
+            sect(id)["SECT_BEFORE"]["USE_SHEAR_DEFORM"]
+                .as_bool()
+                .unwrap()
+        };
+        // Off -> [0, 0] + flag false; User -> user values; Auto -> values.
+        assert!(close(stiff(sec_off)["ASY"].as_f64().unwrap(), 0.0));
+        assert!(close(stiff(sec_off)["ASZ"].as_f64().unwrap(), 0.0));
+        assert!(!use_shear(sec_off));
+        assert!(close(stiff(sec_user)["ASY"].as_f64().unwrap(), 0.011));
+        assert!(close(stiff(sec_user)["ASZ"].as_f64().unwrap(), 0.007));
+        assert!(use_shear(sec_user));
+        assert!(close(stiff(sec_auto)["ASY"].as_f64().unwrap(), 0.016));
+        assert!(use_shear(sec_auto));
+        // Counted notes: shear modes (referenced only), renames,
+        // dangling term, solid face pressure; no grade/strength
+        // count from the unreferenced graded material.
+        for needle in [
+            "2 referenced section shear-area mode(s)",
+            "name(s) cleaned/renamed",
+            "DL_1-2",
+            "1 combination term(s) reference a nonexistent load case",
+            "1 solid element(s) not exported",
+            "1 solid face pressure load(s) not exported",
+            "3 referenced section(s) exported as VALUE stiffness only",
+        ] {
+            assert!(
+                warnings.iter().any(|w| w.contains(needle)),
+                "missing '{needle}' in {warnings:?}"
+            );
+        }
+        assert!(
+            !warnings.iter().any(|w| w.contains("standard/grade")),
+            "{warnings:?}"
+        );
+        // Deduped case names are distinct and combo terms follow.
+        let stld_names: Vec<&str> = dbg["STLD"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v["NAME"].as_str().unwrap())
+            .collect();
+        assert!(stld_names.contains(&"DL_1"), "{stld_names:?}");
+        assert!(stld_names.contains(&"DL_1-2"), "{stld_names:?}");
+        let lcnames: Vec<&str> = dbg["LCOM-GEN"]["2"]["vCOMB"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["LCNAME"].as_str().unwrap())
+            .collect();
+        // The dangling term is dropped, never written as "#<id>".
+        assert_eq!(lcnames, ["DL_1", "DL_1-2"]);
+        assert!(!text.contains(&format!("#{}", case_gone.0)), "{text}");
+        let (mgt, mgt_warnings) = export_mgt(&m).unwrap();
+        assert!(!mgt.contains(&format!("#{}", case_gone.0)), "{mgt}");
+        assert!(
+            mgt_warnings.iter().any(|w| w.contains("dropped on export")),
+            "{mgt_warnings:?}"
+        );
+
+        // Global shear off: every ASY/ASZ zero, flag false, counted.
+        m.set_shear_deformation(false);
+        let (text, warnings) = export_midas_json(&m).unwrap();
+        let root: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let dbg = root.get("DBG").unwrap().as_object().unwrap();
+        for id in [sec_off, sec_user, sec_auto] {
+            let s = &dbg["SECT"][id.0.to_string()];
+            assert_eq!(s["SECT_BEFORE"]["USE_SHEAR_DEFORM"], false);
+            assert!(close(
+                s["SECT_BEFORE"]["SECT_I"]["STIFF"]["ASY"].as_f64().unwrap(),
+                0.0
+            ));
+        }
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("global shear deformation is off")),
+            "{warnings:?}"
+        );
+        // MGT shares the caliber + counting.
+        let (_text, warnings) = export_mgt(&m).unwrap();
+        for needle in [
+            "global shear deformation is off",
+            "1 solid face pressure load(s) not exported",
+            "name(s) cleaned/renamed",
+        ] {
+            assert!(
+                warnings.iter().any(|w| w.contains(needle)),
+                "missing '{needle}' in {warnings:?}"
+            );
+        }
+    }
+
+    /// EXT2 cross-review: non-finite values refuse the export by
+    /// name instead of writing JSON `null` / MGT `NaN` tokens
+    /// (same refusal style as the `.aps` result file).
+    #[test]
+    fn export_refuses_non_finite_values() {
+        // Section Iy + Iz overflows to infinity in the JSON IP
+        // field: refused, field path named, no null written.
+        let mut m = EditModel::new();
+        let n0 = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let n1 = m.add_node(6.0, 0.0, 0.0).unwrap();
+        let member = m.add_member(n0, n1).unwrap();
+        let sec = m
+            .add_section(
+                "HUGE",
+                SectionShape::Value(ValueSection {
+                    area: 0.02,
+                    iy: 1.0e308,
+                    iz: 1.0e308,
+                    j: 3.0e-6,
+                    depth: 0.4,
+                    width: 0.2,
+                    asy: 0.016,
+                    asz: 0.012,
+                }),
+            )
+            .unwrap();
+        m.assign_properties(&[member], None, Some(sec)).unwrap();
+        let err = export_midas_json(&m).unwrap_err();
+        assert!(err.contains("non-finite") && err.contains("IP"), "{err}");
+        // MGT scan: standalone NaN/inf tokens refuse, naming the
+        // line; comment lines and names containing the letters do
+        // not trigger it.  `num` spells non-finite values as those
+        // tokens instead of panicking.
+        assert_eq!(num(f64::NAN), "NaN");
+        assert_eq!(num(f64::INFINITY), "inf");
+        let err = reject_non_finite_mgt("*NODE\n   1, NaN, 0, 0\n").unwrap_err();
+        assert!(
+            err.contains("non-finite") && err.contains("1, NaN"),
+            "{err}"
+        );
+        assert!(reject_non_finite_mgt("; NaN in a comment\n   1, 0, 0, 0\n").is_ok());
+        assert!(reject_non_finite_mgt("   1, USER, INFINITY-BEAM, 0\n").is_ok());
+    }
+
+    /// EXT2 audit suggestion: MASS missing + small DEN (a light
+    /// material's weight density) warns instead of silently
+    /// misreading density ~100x; MASS present stays exact and
+    /// warning-free.
+    #[test]
+    fn ext2_audit_density_heuristic_warning() {
+        let head = "*UNIT\n   KN, M, KJ, C\n*NODE\n   1, 0, 0, 0\n   2, 4, 0, 0\n";
+        let tail = "*SECTION\n   1, VALUE, SEC\n   0.02, 0.016, 0.012, 3e-6, 2e-4, 1e-4, 0.4, 0.2\n*ELEMENT\n   1, BEAM, 1, 1, 1, 2, 0\n*ENDDATA\n";
+        // DEN=5 (timber weight density kN/m3), MASS missing.
+        let text = format!(
+            "{head}*MATERIAL\n   1, USER, TIMBER, 0, 0, , C, NO, 0, 2, 1.1e7, 0.35, 5e-6, 5, 0\n{tail}"
+        );
+        let (m, report) = import_mgt(&text).unwrap();
+        assert!(close(m.materials()[0].density, 5.0));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("MASS missing") && w.contains("100x")),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(
+            coverage_of(&report, "MATERIAL").status,
+            CoverageStatus::Partial
+        );
+        // MASS=0.5 t/m3 present: exact 500 kg/m3, no heuristic note.
+        let text = format!(
+            "{head}*MATERIAL\n   1, USER, TIMBER, 0, 0, , C, NO, 0, 2, 1.1e7, 0.35, 5e-6, 4.903, 0.5\n{tail}"
+        );
+        let (m, report) = import_mgt(&text).unwrap();
+        assert!(close(m.materials()[0].density, 500.0));
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("MASS missing")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
     fn boundary_model() -> EditModel {
         use crate::boundary::{
             ElasticLink, EndOffset, GeneralLink, GeneralLinkKind, GeneralLinkProperty,
@@ -5756,15 +7535,23 @@ mod tests {
     #[test]
     fn boundary_extension_round_trip_field_by_field() {
         // X1a/X1b: every carried boundary class survives
-        // export->import exactly (node/member/plate refs shift by
-        // the +1 export numbering, definition ids and counters
-        // raw).  The only warning is the labelled FRAME-RLS
-        // spring-value partial.
+        // export->import exactly (node/member refs shift by the
+        // +1 export numbering, plate refs follow the
+        // after-members element numbering, definition ids and
+        // counters raw).  Warnings: the labelled FRAME-RLS
+        // spring-value partial plus the counted MAT-AUTO-PLATE
+        // synthesis for the unlinked plate (EXT2 audit #3).
         let m = boundary_model();
-        let (text, warnings) = export_mgt(&m);
-        assert_eq!(warnings.len(), 1, "{warnings:?}\n{text}");
+        let (text, warnings) = export_mgt(&m).unwrap();
+        assert_eq!(warnings.len(), 2, "{warnings:?}\n{text}");
         assert!(
-            warnings[0].contains("FRAME-RLS") && warnings[0].contains("partial"),
+            warnings
+                .iter()
+                .any(|w| w.contains("FRAME-RLS") && w.contains("partial")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("MAT-AUTO-PLATE")),
             "{warnings:?}"
         );
         for sec in [
@@ -5815,7 +7602,7 @@ mod tests {
         assert_eq!(b.surface_springs.len(), 1);
         assert_eq!(b.surface_springs[0].id, 3);
         assert_eq!(b.surface_springs[0].name, "raft");
-        assert_eq!(b.surface_springs[0].plates, vec![8]);
+        assert_eq!(b.surface_springs[0].plates, vec![3]);
         assert!(close(b.surface_springs[0].ks, 2.5e7));
         assert!(b.surface_springs[0].flip);
         assert_eq!(b.next_surface_spring_id, 9);
@@ -5893,12 +7680,14 @@ mod tests {
         assert_eq!(b.one_way_control.max_iterations, 33);
         assert!(close(b.one_way_control.tolerance, 2e-6));
         assert!(close(b.one_way_control.disp_band, 4e-9));
-        // Second round trip is stable (same single partial warning).
-        let (text2, w2) = export_mgt(&back);
+        // Second round trip is stable (the plate is now linked to
+        // the imported MAT-AUTO-PLATE, so only the FRAME-RLS
+        // partial warning remains).
+        let (text2, w2) = export_mgt(&back).unwrap();
         assert_eq!(w2.len(), 1, "{w2:?}");
         let (back2, _) = import_mgt(&text2).unwrap();
         assert_eq!(back2.boundary().point_springs[0].node, 2);
-        assert_eq!(back2.boundary().surface_springs[0].plates, vec![9]);
+        assert_eq!(back2.boundary().surface_springs[0].plates, vec![4]);
     }
 
     #[test]
@@ -5907,7 +7696,7 @@ mod tests {
         // must scale translational stiffness F/L = 1e6, rotational
         // F*L = 1, ks F/L^3 = 1e12, m F/L^4 = 1e15, lengths L =
         // 1e-3 (synthetic scaling check).
-        let (text, _) = export_mgt(&boundary_model());
+        let (text, _) = export_mgt(&boundary_model()).unwrap();
         let text = text.replacen("N, M", "KN, MM", 1);
         assert!(text.contains("KN, MM"), "{text}");
         let (m, _) = import_mgt(&text).unwrap();
@@ -5965,7 +7754,7 @@ mod tests {
         });
         plates.next_id = 2;
         m.set_plates(plates).unwrap();
-        let (text, w) = export_mgt(&m);
+        let (text, w) = export_mgt(&m).unwrap();
         assert!(!w.iter().any(|x| x.contains("thick")), "{w:?}");
         assert!(text.contains("*APUS-PLATE-RELEASE"), "{text}");
         let (back, _) = import_mgt(&text).unwrap();
@@ -5984,7 +7773,7 @@ mod tests {
             });
         })
         .unwrap();
-        let (_, w) = export_mgt(&m);
+        let (_, w) = export_mgt(&m).unwrap();
         assert!(w.iter().any(|x| x.contains("nodal mass")), "{w:?}");
         // X2 classes: concurrent groups, creep overrides and the
         // pushover increment function are named with counts, never
@@ -6038,7 +7827,7 @@ mod tests {
             d.pushover_increment.points = vec![[0.0, 0.0], [0.5, 0.8], [1.0, 1.0]];
         })
         .unwrap();
-        let (_, w) = export_mgt(&m);
+        let (_, w) = export_mgt(&m).unwrap();
         assert!(w.iter().any(|x| x.contains("concurrent reaction")), "{w:?}");
         assert!(
             w.iter().any(|x| x.contains("creep-coefficient override")),
@@ -6195,7 +7984,7 @@ mod tests {
             d.dynamic.next_load_id = 2;
         })
         .unwrap();
-        let (text, warnings) = export_mgt(&m);
+        let (text, warnings) = export_mgt(&m).unwrap();
         assert!(text.contains("*APUS-TIME-FUNCTION"));
         assert!(text.contains("*APUS-DYNAMIC-NODAL-LOAD"));
         assert!(
@@ -6334,7 +8123,7 @@ mod tests {
             d.dynamic.next_concurrent_group_id = 2;
         })
         .unwrap();
-        let (text, warnings) = export_mgt(&m);
+        let (text, warnings) = export_mgt(&m).unwrap();
         for section in [
             "*APUS-TIME-VARYING-STATIC",
             "*APUS-RESULT-FUNCTION",

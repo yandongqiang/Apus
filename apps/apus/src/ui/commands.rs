@@ -397,7 +397,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 422] = [
+    pub const ALL: [Command; 423] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -638,6 +638,7 @@ impl Command {
         Command::Connections(super::nx::connections::ConnTool::Perform),
         Command::Io(super::nx::io::IoTool::ImportMgt),
         Command::Io(super::nx::io::IoTool::ExportMgt),
+        Command::Io(super::nx::io::IoTool::ExportMidasJson),
         Command::Io(super::nx::io::IoTool::ImportDxf),
         Command::Io(super::nx::io::IoTool::ExportDxf),
         Command::Io(super::nx::io::IoTool::DxfUnderlay),
@@ -2011,19 +2012,19 @@ mod tests {
     }
 
     /// GUI round G1: empty query opens with favourites then recent, every
-    /// command exactly once (422 reachable; EXT1 +Save/Load Results); unknown ids are skipped.
+    /// command exactly once (423 reachable; EXT2 +Export MIDAS JSON); unknown ids are skipped.
     #[test]
     fn search_ranked_puts_favorites_then_recent_first() {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 422);
+        assert_eq!(out.len(), 423);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 422, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 423, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);

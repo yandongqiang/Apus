@@ -2268,6 +2268,12 @@ pub enum AiCommand {
     /// export.  Summary only — never the file text, never a file
     /// write (saving stays a GUI action).
     ExportMgt {},
+    /// MIDAS JSON (DBG) export summary query (EXT2, auto-run):
+    /// key/record counts, byte size and the per-class not-carried
+    /// warnings of a MIDAS JSON export.  Summary only — never the
+    /// file text, never a file write; partial (Civil NX opening
+    /// unverified) is relayed in the answer.
+    ExportMidasJson {},
     /// Save current results to the same-stem `.aps` beside the
     /// model file (EXT1, preview-confirm; no path is accepted —
     /// the file is always the model's own result file, stale
@@ -2975,6 +2981,7 @@ impl AiCommand {
                 | AiCommand::QueryMovingOptimization { .. }
                 | AiCommand::ToolboxCheck { .. }
                 | AiCommand::ExportMgt {}
+                | AiCommand::ExportMidasJson {}
         )
     }
     pub fn op_name(&self) -> &'static str {
@@ -3015,6 +3022,7 @@ impl AiCommand {
             AiCommand::ImportTable { .. } => "import_table",
             AiCommand::ImportMgt { .. } => "import_mgt",
             AiCommand::ExportMgt {} => "export_mgt",
+            AiCommand::ExportMidasJson {} => "export_midas_json",
             AiCommand::SaveResults {} => "save_results",
             AiCommand::LoadResults {} => "load_results",
             AiCommand::CreateStructureGroup { .. } => "create_structure_group",
@@ -3231,6 +3239,7 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         "import_table" => &["op", "template", "text", "unit_scale", "on_error"],
         "import_mgt" => &["op", "text", "mode"],
         "export_mgt" => &["op"],
+        "export_midas_json" => &["op"],
         "save_results" => &["op"],
         "load_results" => &["op"],
         "create_structure_group" => &["op", "name", "elements"],
@@ -4645,7 +4654,10 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 )),
             }
         }
-        AiCommand::ExportMgt {} | AiCommand::SaveResults {} | AiCommand::LoadResults {} => Ok(()),
+        AiCommand::ExportMgt {}
+        | AiCommand::ExportMidasJson {}
+        | AiCommand::SaveResults {}
+        | AiCommand::LoadResults {} => Ok(()),
         AiCommand::CreateStructureGroup { name, elements } => {
             check_group_name(name)?;
             check_id_list(elements.len())
@@ -7454,6 +7466,10 @@ pub fn apply_batch_with_mesh(
             AiCommand::ExportMgt {} => {
                 queries.push(cmd.clone());
                 lines.push(tr("Query: MGT export summary").to_string());
+            }
+            AiCommand::ExportMidasJson {} => {
+                queries.push(cmd.clone());
+                lines.push(tr("Query: MIDAS JSON export summary").to_string());
             }
             AiCommand::SaveResults {} | AiCommand::LoadResults {} => {
                 if result_file.is_some() {
@@ -11849,6 +11865,7 @@ pub fn run_query_with_moving(
         ),
         AiCommand::ToolboxCheck { .. } => toolbox_report(cmd).unwrap_or_else(|e| e),
         AiCommand::ExportMgt {} => export_mgt_summary(model),
+        AiCommand::ExportMidasJson {} => export_midas_json_summary(model),
         _ => tr("Not a query command.").to_string(),
     }
 }
@@ -12014,7 +12031,10 @@ fn query_influence_surface(
 /// `export_mgt` query answer (X1b): counts + warnings only, never
 /// the file text and never a file write.
 fn export_mgt_summary(model: &EditModel) -> String {
-    let (text, warnings) = structural_model::mgt::export_mgt(model);
+    let (text, warnings) = match structural_model::mgt::export_mgt(model) {
+        Ok(pair) => pair,
+        Err(e) => return e,
+    };
     let sections = text.lines().filter(|l| l.starts_with('*')).count();
     let records = text
         .lines()
@@ -12041,6 +12061,43 @@ fn export_mgt_summary(model: &EditModel) -> String {
         for w in &warnings {
             out.push_str(&format!("\n- {w}"));
         }
+    }
+    out
+}
+
+/// `export_midas_json` query answer (EXT2): counts + warnings
+/// only, never the file text and never a file write.  The partial
+/// label (Civil NX opening unverified) is always relayed.
+fn export_midas_json_summary(model: &EditModel) -> String {
+    let (text, warnings) = match structural_model::mgt::export_midas_json(model) {
+        Ok(pair) => pair,
+        Err(e) => return e,
+    };
+    let (keys, records) = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("DBG").and_then(|d| d.as_object().cloned()))
+        .map(|dbg| {
+            let records = dbg
+                .values()
+                .map(|t| t.as_object().map(|m| m.len()).unwrap_or(0))
+                .sum::<usize>();
+            (dbg.len(), records)
+        })
+        .unwrap_or((0, 0));
+    let mut out = trf!(
+        "MIDAS JSON (DBG) export summary: {} key(s), {} record(s), {} bytes. Partial: verified by Apus re-import only; opening in Civil NX is unverified. Saving the file is a GUI action; the text itself is not returned.",
+        "MIDAS JSON（DBG）导出摘要：{} 个键、{} 条记录、{} 字节。部分实现：仅经 Apus 重新导入验证，Civil NX 打开未验证。保存文件请在界面操作；此处不返回文件文本。",
+        keys,
+        records,
+        text.len()
+    );
+    out.push_str(&trf!(
+        "\n{} not-carried / partial warning(s):",
+        "\n{} 条未携带/partial 警告：",
+        warnings.len()
+    ));
+    for w in &warnings {
+        out.push_str(&format!("\n- {w}"));
     }
     out
 }
@@ -12610,6 +12667,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - import_table {{template: \"nodes\"|\"elements\", text: CSV/TSV table text, unit_scale? (default 1, 0.001 = mm), on_error?: \"abort\" (default) | \"skip\"}} (nodes columns id?,x,y,z; elements columns id?,i,j,section?,material?,type? beam|column|truss; ids are model numbers, section/material by existing library name; DXF/IFC file import is GUI-only)\n\
 - import_mgt {{text: MGT/MCT text, mode?: \"merge\" (default, renumbered append incl. boundary data) | \"replace\" (explicit only, discards current model)}} (text only, no file path; preview shows counts + coverage/warnings; *APUS-* extension sections and FRAME-RLS spring values are partial-labelled — relay that)\n\
 - export_mgt {{}} (auto-run query: MGT export section/record counts, byte size and not-carried warnings only; never returns file text or writes a file)\n\
+- export_midas_json {{}} (auto-run query: MIDAS JSON (DBG) export key/record counts, byte size and not-carried warnings only; never returns file text or writes a file; partial — verified by Apus re-import only, Civil NX opening unverified, relay that)\n\
 - save_results {{}} (preview-confirm: save current analysis results to the same-stem .aps result file beside the .apm model file; no path accepted, stale results refused, model fingerprint recorded; surface re-solve base and design-check results are not stored — relay that partial)\n\
 - load_results {{}} (preview-confirm: load results from the same-stem .aps; refused unless its model fingerprint matches the current model, never silently applied)\n\
 - time_function {{name, unit?: \"dimensionless\" (default, load scale) | \"g\" | \"mps2\" (ground acceleration), outside?: \"zero\" (default) | \"hold\", points: [[t, value], ...] strictly increasing t, delete?: true}} (define/update by name; delete rejected while referenced; preview-confirm)\n\
@@ -14075,6 +14133,7 @@ mod tests {
             r#"{"commands":[{"op":"import_mgt","text":"*NODE","mode":"overwrite"}]}"#,
             r#"{"commands":[{"op":"import_mgt","text":""}]}"#,
             r#"{"commands":[{"op":"export_mgt","path":"a.mgt"}]}"#,
+            r#"{"commands":[{"op":"export_midas_json","path":"a.json"}]}"#,
         ] {
             assert!(parse_batch_json(bad).is_err(), "{bad}");
         }
@@ -14084,8 +14143,20 @@ mod tests {
         let answer = run_query(&model, None, &[], &batch.commands[0]);
         assert!(answer.contains("MGT"), "{answer}");
         assert!(!answer.contains("*NODE"), "{answer}");
+        // export_midas_json: query, summary only (no file text),
+        // partial label relayed.
+        let batch = parse_batch_json(r#"{"commands":[{"op":"export_midas_json"}]}"#).unwrap();
+        assert!(!batch.has_mutations());
+        let answer = run_query(&model, None, &[], &batch.commands[0]);
+        assert!(answer.contains("MIDAS JSON"), "{answer}");
+        assert!(answer.contains("unverified"), "{answer}");
+        assert!(!answer.contains("\"DBG\""), "{answer}");
         let prompt = system_prompt();
-        assert!(prompt.contains("import_mgt") && prompt.contains("export_mgt"));
+        assert!(
+            prompt.contains("import_mgt")
+                && prompt.contains("export_mgt")
+                && prompt.contains("export_midas_json")
+        );
     }
 
     #[test]

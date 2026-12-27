@@ -1097,8 +1097,8 @@ fn constraint_label_ui(app: &mut ViewportApp, ui: &mut egui::Ui) {
 fn misc_load_ui(app: &mut ViewportApp, ui: &mut egui::Ui) {
     partial_note(
         ui,
-        "Record counts per load class in the current model. Partial: the Initial Forces Geometric Stiffness sub-table belongs to the IF cluster and is not included.",
-        "当前模型逐荷载类别的记录计数。Partial：初始力几何刚度子表属 IF 簇，未包含。",
+        "Record counts per load class in the current model, initial-force records included. The Initial Forces Geometric Stiffness sub-table is in the Table window (Misc. Load Tables drop-down). Partial: that table is read-only; edit in the Initial Forces dialog.",
+        "当前模型逐荷载类别的记录计数（含初始力记录）。初始力几何刚度子表在表格窗口（杂项荷载表下拉）。Partial：该表只读；在初始力对话框编辑。",
     );
     let Some(model) = app.project.model.clone() else {
         return;

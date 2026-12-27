@@ -930,6 +930,7 @@ use super::concrete::ConcreteTool as Cd;
 use super::connections::ConnTool as Cn;
 use super::gd::GdTool as Gd;
 use super::general::GenTool as G;
+use super::initial_forces::IfTool as IfT;
 use super::io::IoTool as Io;
 use super::p2::ModelOp as Op;
 use super::p3::PropTool as Pt;
@@ -1050,14 +1051,14 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 423 commands reachable through the palette registry
-        // (EXT2 +Export MIDAS JSON).
-        assert_eq!(Command::ALL.len(), 423);
+        // All 425 commands reachable through the palette registry
+        // (IFa +2 initial-force entries).
+        assert_eq!(Command::ALL.len(), 425);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/423");
+        println!("commands with a Ribbon location: {located}/425");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1447,7 +1448,11 @@ mod tests {
         // -> 160/352/63 (575), commands 422 (+2 EXT1).
         // EXT2: Export MIDAS JSON rides the Export drop-down (no new
         // registry item) -> counts unchanged, commands 423 (+1 EXT2).
-        assert_eq!((d, p, t), (160, 352, 63), "registry status counts");
+        // IFa geometric initial forces: 2 todo -> partial
+        // (geometric definition + control data; equilibrium entries
+        // stay todo for IFb) -> 160/354/61 (575), commands 425
+        // (+2 IFa), tables 118 (+1 Misc sub-table).
+        assert_eq!((d, p, t), (160, 354, 61), "registry status counts");
     }
 
     #[test]

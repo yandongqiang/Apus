@@ -103,6 +103,35 @@ are labelled in the UI/reports and are all GUI-editable.
   MASS 缺失时 DEN 小值阈值，补 AI `export_midas_json`
   不写文件说明。
 
+### IFa 初始力几何刚度型（partial）
+
+- **几何刚度初始力**（Loads ▸ Misc. ▸ Initial Forces ▸
+  Initial Forces for Geometric Stiffness / Initial Forces
+  Control Data，命令面板与 AI `set_initial_forces` 预览确认 +
+  `query_initial_forces` 自动查询同步）：逐构件轴向初始力
+  N0（拉 +）仅进入几何刚度 K_G(N0)——屈曲常数项（默认不随
+  λ 缩放，可选可变项/忽略）、P-Delta 耦合（叠加
+  N_total = N0 + N_组合(u) 迭代 / 固定 N0 / 忽略）、可选
+  模态/反应谱应力刚化（默认关）。全局/P-Delta/屈曲/模态
+  系数 GUI 可编辑带重置；覆盖率（已列/总构件、未列按 0、
+  拉压计数、最大实际生效 N0）与生效路径报告，无生效路径
+  显式警告；索条目在初拉力刚化已同路径计入时拒绝、未计入
+  时警告放行；模式互斥，非当前表冻结保留不静默激活/删除
+  （平衡本征应力模式 IFb）。Misc. Load Tables 子表
+  Initial Forces Geometric Stiffness Table 真表化（构件/
+  表 N0/实际生效 N0/拉压/模式，CSV 导出），表格 117→118。
+  MGT 以 `*APUS-INITIAL-FORCE-GEOM/-ELEMENT/-CONTROL`
+  真携带往返（含冻结表），JSON 导出计数警告未携带，合并
+  真携带；id 注册表/删除级联/复制携带/分割同步。时程/
+  移动荷载/施工阶段/材料非线性/谐响应不跟随应力刚化，
+  结果面警告标注；特征值/屈曲结果表标注初始力口径。
+  **partial：N0 未计入设计轴力/反力（对话框/设计报告/
+  AI 均标注，真实预载须另行核对设计内力）；Civil NX 原生
+  字段未核实；弯/扭/剪几何刚度与轴力沿构件变化未包含；
+  板/实体初始应力不支持；初始力不是初始几何缺陷。**
+  注册表 160/352/63→160/354/61（575），命令 423→425。
+  0.15.0 在 IFb 折叠，本轮不 bump。
+
 ## [0.14.0] - 2026-12-27
 
 ### MVa 面车道影响面（partial）

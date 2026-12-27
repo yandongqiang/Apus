@@ -87,6 +87,7 @@ fn udl(mems: &[usize], q: f64) -> LoadPacket {
                 q_y: q,
             })
             .collect(),
+        initial: vec![],
     }
 }
 

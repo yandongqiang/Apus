@@ -274,6 +274,11 @@ pub struct AnalysisResult {
     /// general links, rigid diaphragms and linear-constraint
     /// multipliers per case / Add combination.
     pub rigid_forces: crate::rigid_force::RigidForceReport,
+    /// IFb equilibrium baseline state (initial forces alone);
+    /// every case result includes it once and combinations add
+    /// it exactly once over the factored increments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_baseline: Option<FrameAnalysisResult3D>,
     solved_revision: u64,
     solved_backend: SolverBackend,
 }
@@ -329,6 +334,7 @@ impl AnalysisResult {
             one_way: crate::one_way::OneWayReport::default(),
             spring_link_forces: crate::spring_link_force::SpringLinkForceReport::default(),
             rigid_forces: crate::rigid_force::RigidForceReport::default(),
+            initial_baseline: None,
             solved_revision,
             solved_backend,
         }
@@ -417,9 +423,52 @@ impl AnalysisResult {
         }
     }
 
+    /// `r - baseline` (the load-case increment over the IFb
+    /// equilibrium baseline state).
+    fn minus_baseline(
+        r: &FrameAnalysisResult3D,
+        baseline: &FrameAnalysisResult3D,
+    ) -> FrameAnalysisResult3D {
+        let mut out = r.clone();
+        Self::add_scaled(&mut out, baseline, -1.0);
+        out
+    }
+
+    fn add_scaled(out: &mut FrameAnalysisResult3D, src: &FrameAnalysisResult3D, k: f64) {
+        for (o, v) in out.displacements.iter_mut().zip(&src.displacements) {
+            *o += k * v;
+        }
+        for (o, v) in out.reactions.iter_mut().zip(&src.reactions) {
+            *o += k * v;
+        }
+        for (o, f) in out.member_end_forces.iter_mut().zip(&src.member_end_forces) {
+            for (x, y) in o.iter_mut().zip(f) {
+                *x += k * y;
+            }
+        }
+        if let (Some(a), Some(b)) = (&mut out.applied_resultant, src.applied_resultant) {
+            for (x, y) in a.iter_mut().zip(b) {
+                *x += k * y;
+            }
+        }
+        if !src.shell_results.is_empty() || !out.shell_results.is_empty() {
+            out.shell_results = structural_analysis::combine_shell_results(&[
+                (out.shell_results.as_slice(), 1.0),
+                (src.shell_results.as_slice(), k),
+            ]);
+        }
+        if !src.solid_results.is_empty() || !out.solid_results.is_empty() {
+            out.solid_results = structural_analysis::combine_solid_results(&[
+                (out.solid_results.as_slice(), 1.0),
+                (src.solid_results.as_slice(), k),
+            ]);
+        }
+    }
+
     /// P7: combine a combination with interval terms (RS ±, moving
     /// [min, max], sub-combinations with a min side).  Returns
     /// `(max side, min side)`; `None` when a referenced result is missing.
+    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     pub fn combine_interval(
         cases: &[CaseResult],
@@ -436,7 +485,60 @@ impl AnalysisResult {
         FrameAnalysisResult3D,
         Option<crate::moving::Availability>,
     )> {
+        Self::combine_interval_baseline(
+            cases, combos, dynamics, moving, stages, terms, sub, dyn_terms, kind, None,
+        )
+    }
+
+    /// IFb: interval combination with the equilibrium baseline
+    /// counted exactly once: case / sub-combination results are
+    /// reduced to increments over the baseline, folded, and the
+    /// baseline is added back once (envelope min/max included).
+    /// RS / moving / CS terms are increments already.
+    #[allow(clippy::too_many_arguments)]
+    pub fn combine_interval_baseline(
+        cases: &[CaseResult],
+        combos: &[ComboResult],
+        dynamics: &crate::dynamics::DynamicResults,
+        moving: Option<&crate::moving::MovingResults>,
+        stages: Option<&crate::stage::StageResults>,
+        terms: &[ComboTerm],
+        sub: &[(u32, f64)],
+        dyn_terms: &[crate::moving::DynTerm],
+        kind: crate::loads::ComboKind,
+        baseline: Option<&FrameAnalysisResult3D>,
+    ) -> Option<(
+        FrameAnalysisResult3D,
+        FrameAnalysisResult3D,
+        Option<crate::moving::Availability>,
+    )> {
         use crate::moving::{DynSource, Interval};
+        let cases_owned: Vec<CaseResult>;
+        let combos_owned: Vec<ComboResult>;
+        let (cases, combos) = match baseline {
+            Some(b) => {
+                cases_owned = cases
+                    .iter()
+                    .map(|c| CaseResult {
+                        case: c.case,
+                        name: c.name.clone(),
+                        result: Self::minus_baseline(&c.result, b),
+                    })
+                    .collect();
+                combos_owned = combos
+                    .iter()
+                    .map(|c| ComboResult {
+                        combination: c.combination,
+                        name: c.name.clone(),
+                        result: Self::minus_baseline(&c.result, b),
+                        min: c.min.as_ref().map(|m| Self::minus_baseline(m, b)),
+                        availability: c.availability.clone(),
+                    })
+                    .collect();
+                (cases_owned.as_slice(), combos_owned.as_slice())
+            }
+            None => (cases, combos),
+        };
         let mut items: Vec<Interval> = Vec::new();
         for t in terms {
             items.push(Interval::value(
@@ -470,6 +572,16 @@ impl AnalysisResult {
         iv.lo.shell_results.clear();
         iv.hi.solid_results.clear();
         iv.lo.solid_results.clear();
+        if let Some(b) = baseline {
+            Self::add_scaled(&mut iv.hi, b, 1.0);
+            Self::add_scaled(&mut iv.lo, b, 1.0);
+            // Envelope sides carry no plate results (cleared above;
+            // the baseline add must not resurrect them).
+            iv.hi.shell_results.clear();
+            iv.lo.shell_results.clear();
+            iv.hi.solid_results.clear();
+            iv.lo.solid_results.clear();
+        }
         Some((iv.hi, iv.lo, iv.availability))
     }
 
@@ -508,8 +620,62 @@ impl AnalysisResult {
         sub: &[(u32, f64)],
         kind: crate::loads::ComboKind,
     ) -> Option<FrameAnalysisResult3D> {
+        Self::combine_kind_baseline(cases, combos, terms, sub, kind, None)
+    }
+
+    /// IFb: combination with the equilibrium baseline counted
+    /// exactly once (baseline + fold of factored increments;
+    /// arbitrary factors and envelope folds included).
+    pub fn combine_kind_baseline(
+        cases: &[CaseResult],
+        combos: &[ComboResult],
+        terms: &[ComboTerm],
+        sub: &[(u32, f64)],
+        kind: crate::loads::ComboKind,
+        baseline: Option<&FrameAnalysisResult3D>,
+    ) -> Option<FrameAnalysisResult3D> {
+        let cases_owned: Vec<CaseResult>;
+        let combos_owned: Vec<ComboResult>;
+        let (cases, combos) = match baseline {
+            Some(b) => {
+                cases_owned = cases
+                    .iter()
+                    .map(|c| CaseResult {
+                        case: c.case,
+                        name: c.name.clone(),
+                        result: Self::minus_baseline(&c.result, b),
+                    })
+                    .collect();
+                combos_owned = combos
+                    .iter()
+                    .map(|c| ComboResult {
+                        combination: c.combination,
+                        name: c.name.clone(),
+                        result: Self::minus_baseline(&c.result, b),
+                        min: c.min.as_ref().map(|m| Self::minus_baseline(m, b)),
+                        availability: c.availability.clone(),
+                    })
+                    .collect();
+                (cases_owned.as_slice(), combos_owned.as_slice())
+            }
+            None => (cases, combos),
+        };
+        let finish = |mut out: FrameAnalysisResult3D| {
+            if let Some(b) = baseline {
+                let had_shell = !out.shell_results.is_empty();
+                let had_solid = !out.solid_results.is_empty();
+                Self::add_scaled(&mut out, b, 1.0);
+                if !had_shell {
+                    out.shell_results.clear();
+                }
+                if !had_solid {
+                    out.solid_results.clear();
+                }
+            }
+            out
+        };
         if kind == crate::loads::ComboKind::Add && sub.is_empty() {
-            return Self::combine(cases, terms);
+            return Self::combine(cases, terms).map(finish);
         }
         let mut items: Vec<(&FrameAnalysisResult3D, f64)> = Vec::new();
         for t in terms {
@@ -585,7 +751,7 @@ impl AnalysisResult {
         } else {
             None
         };
-        Some(out)
+        Some(finish(out))
     }
 
     pub fn combine(cases: &[CaseResult], terms: &[ComboTerm]) -> Option<FrameAnalysisResult3D> {
@@ -1454,8 +1620,18 @@ pub fn compute_analysis(
     // N from the converged P-Δ iteration (identical K for all cases, so
     // combinations stay exact superpositions).
     crate::progress::step(0.02, "P-Delta")?;
+    // IFb: unbalanced / released-end / dangling-stage initial
+    // forces fail the run up front, never silently absorbed.
+    edit.validate_initial_forces(true)?;
     let p_delta = edit.run_p_delta()?;
     let axial = p_delta.as_ref().map(|p| p.axial.clone());
+    // IFb equilibrium baseline (initial forces alone, same
+    // operator): cases include it once via the frame model,
+    // combinations add it exactly once over the increments.
+    let initial_baseline = match edit.initial_baseline_result(axial.as_deref()) {
+        Some(r) => Some(r?),
+        None => None,
+    };
     let mut cases: Vec<CaseResult> = Vec::with_capacity(edit.n_load_cases());
     let mut cable_linear = crate::cable::LinearCableReport::default();
     let lin = edit.cable().linear.clone();
@@ -1927,7 +2103,7 @@ pub fn compute_analysis(
             )
         };
         let (result, min, availability) = if interval {
-            let (hi, lo, avail) = AnalysisResult::combine_interval(
+            let (hi, lo, avail) = AnalysisResult::combine_interval_baseline(
                 &cases,
                 &combinations,
                 &dynamics,
@@ -1937,12 +2113,20 @@ pub fn compute_analysis(
                 sub,
                 dyn_terms,
                 kind,
+                initial_baseline.as_ref(),
             )
             .ok_or_else(err)?;
             (hi, Some(lo), avail)
         } else {
-            let r = AnalysisResult::combine_kind(&cases, &combinations, &combo.terms, sub, kind)
-                .ok_or_else(err)?;
+            let r = AnalysisResult::combine_kind_baseline(
+                &cases,
+                &combinations,
+                &combo.terms,
+                sub,
+                kind,
+                initial_baseline.as_ref(),
+            )
+            .ok_or_else(err)?;
             (r, None, None)
         };
         combinations.push(ComboResult {
@@ -1955,6 +2139,7 @@ pub fn compute_analysis(
     }
 
     let mut result = AnalysisResult::new(cases, combinations, revision, backend);
+    result.initial_baseline = initial_baseline;
     result.dynamics = dynamics;
     result.moving = moving;
     result.stages = stages;

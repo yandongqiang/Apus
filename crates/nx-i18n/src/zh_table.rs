@@ -3169,6 +3169,10 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Epoxy joint", "环氧树脂接缝"),
     ("Equilibrium Element Nodal Forces", "平衡单元节点内力"),
     (
+        "Equilibrium Element Nodal Forces Table",
+        "平衡单元节点内力表格",
+    ),
+    (
         "Equivalent Moment correction Factor (Cm)",
         "等效弯矩修正系数（Cm）",
     ),
@@ -4632,8 +4636,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Not implemented", "未实现"),
     ("Not implemented (planned P6+)", "未实现（计划 P6+）"),
     (
-        "Not implemented: nonlinear / large-displacement CS, tangential installation of new nodes, initial forces of geometric stiffness, re-tensioning.",
-        "未实现：非线性/大位移施工阶段分析、新节点切向安装、几何刚度初始内力、二次张拉。",
+        "Not implemented: nonlinear / large-displacement CS, tangential installation of new nodes, geometric-stiffness initial forces in stages, re-tensioning. Equilibrium Initial Element Forces (CS) apply in their named stage under the Initial source (partial).",
+        "未实现：非线性/大位移施工阶段分析、新节点切向安装、阶段内几何刚度初始力、二次张拉。平衡型单元初始力（CS）在指定阶段以 Initial 来源施加（partial）。",
     ),
     ("Not run", "未运行"),
     ("Note", "备注"),
@@ -15346,6 +15350,14 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "初始力 mode 须为 geometric_only 或 equilibrium",
     ),
     (
+        "initial-force element values must be finite",
+        "单元初始力数值必须有限",
+    ),
+    (
+        "load-contribution entries need finite factors, one per case",
+        "荷载贡献条目系数必须有限且每工况一条",
+    ),
+    (
         "initial-force p_delta_coupling must be add, fixed or ignore",
         "初始力 p_delta_coupling 须为 add、fixed 或 ignore",
     ),
@@ -15374,5 +15386,25 @@ pub(super) static ZH: &[(&str, &str)] = &[
     (
         "W1: record counts per load class + CSV; IFa: Initial Forces Geometric Stiffness sub-table included as a real table (member / table N0 / effective N0 / tension-compression) with CSV export; partial: read-only table, edit in the Initial Forces dialog",
         "W1：逐荷载类记录计数 + CSV；IFa：初始力几何刚度子表已作为真表包含（构件 / 表 N0 / 实际生效 N0 / 拉压）带 CSV 导出；partial：表只读，在初始力对话框编辑",
+    ),
+    (
+        "IFa/IFb: mode (geometric / equilibrium, non-current table frozen), GUI-editable global/P-Delta/buckling/modal factors with reset, P-Delta coupling and buckling participation selectors, modal stress-stiffening switches (geometric default off, equilibrium baseline default on), element-balance tolerances; partial: Civil NX native fields unverified",
+        "IFa/IFb：模式（几何 / 平衡，非当前表冻结）、GUI 可编辑全局/P-Delta/屈曲/模态系数带重置、P-Delta 耦合与屈曲参与选择器、模态应力刚化开关（几何默认关、平衡基准默认开）、单元平衡容差；partial：Civil NX 原生字段未核实",
+    ),
+    (
+        "IFb entry-level partial: per-load-case contribution factors recorded, validated and carried (project file + MGT *APUS-LOAD-CONTRIBUTION) but NOT applied to design combinations \u{2014} Civil NX native semantics unverified, no invented algorithm",
+        "IFb 入口级 partial：逐工况贡献系数记录、校验并携带（项目文件 + MGT *APUS-LOAD-CONTRIBUTION），但不应用于设计组合——Civil NX 原生语义未核实，不发明算法冒充",
+    ),
+    (
+        "IFb: per-member eigenstress end forces f0 (f = k*u + f0, RHS -A^T f0 as a pair; deformation releases/redistributes f0), element-balance residual check with separately normalised force/moment tolerances (GUI-editable), N/My/Mz constant-fill helper with locked sign basis (tension f = [-N, .., +N]), pin-released-end rejection, baseline counted exactly once in cases/combinations/envelopes/reactions/design; partial: Civil NX native semantics unverified, plate/solid initial stress and hinge/fibre coupling not included",
+        "IFb：逐构件本征应力端力 f0（f = k*u + f0、右端项 -A^T f0 成对，变形释放/重分布 f0）、单元平衡残差校验（力/力矩容差分别归一化，GUI 可编辑）、N/My/Mz 常值填充助手（符号基准锁定，拉力 f = [-N, .., +N]）、铰释放端拒绝、基准在工况/组合/包络/反力/设计中只计一次；partial：Civil NX 原生语义未核实，板/实体初始应力与铰/纤维耦合未包含",
+    ),
+    (
+        "IFb: read-only export table of the equivalent nodal forces -A^T f0 (global axes, CSV via the table window); never auto-applied \u{2014} an explicit convert-to-nodal-loads action warns that the semantics change to a maintained preload; partial: Civil NX native fields unverified",
+        "IFb：等效节点力 -A^T f0 只读导出表（全局系，表格窗口 CSV）；不自动施加——显式转节点荷载时警告语义变为维持型预载；partial：Civil NX 原生字段未核实",
+    ),
+    (
+        "IFb: stage-tagged f0 applied as an increment in the named construction stage (member must be active then, renamed/deleted stage errors), new Initial source included in Summation (CS) and design by default, later stages redistribute/relax (creep history included); no-stage entries do not enter stages and warn; partial: Civil NX native semantics unverified",
+        "IFb：带阶段名 f0 在指定施工阶段以增量施加（当时构件须已激活，阶段改名/删除报错），新 Initial 来源 Summation (CS) 与设计默认包含，后续阶段重分布/松弛（含徐变历史）；无阶段名条目不进阶段并警告；partial：Civil NX 原生语义未核实",
     ),
 ];

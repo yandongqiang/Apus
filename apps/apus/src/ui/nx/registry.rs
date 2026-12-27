@@ -1050,14 +1050,14 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 422 commands reachable through the palette registry
-        // (EXT1 +Save/Load Results).
-        assert_eq!(Command::ALL.len(), 422);
+        // All 423 commands reachable through the palette registry
+        // (EXT2 +Export MIDAS JSON).
+        assert_eq!(Command::ALL.len(), 423);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
             .count();
-        println!("commands with a Ribbon location: {located}/422");
+        println!("commands with a Ribbon location: {located}/423");
         assert!(
             located >= 250,
             "most commands carry a Ribbon location hint, got {located}"
@@ -1445,6 +1445,8 @@ mod tests {
         // by 3) -> 160/350/63 (573), commands 420 (+6 MVb).
         // EXT1: Save/Load Results (.aps) added as partial extras
         // -> 160/352/63 (575), commands 422 (+2 EXT1).
+        // EXT2: Export MIDAS JSON rides the Export drop-down (no new
+        // registry item) -> counts unchanged, commands 423 (+1 EXT2).
         assert_eq!((d, p, t), (160, 352, 63), "registry status counts");
     }
 

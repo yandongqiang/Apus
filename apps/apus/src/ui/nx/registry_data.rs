@@ -37,8 +37,9 @@ pub const FILE_MENU: NxTab = tab(
                     part("DXF Underlay", C::Io(Io::DxfUnderlay), 9, "extra (not a Civil NX command): DXF drawing as a read-only tracing layer (path + offset/scale/rotation/opacity in the project file, not in the model or undo stack, missing file shown invalid); direct modeling snaps to underlay endpoints/mid-points/intersections; partial: linework only (no text/dimensions/hatches), large-drawing frame rate unverified on real hardware"),
                     part("Table Import (CSV/TSV)", C::Io(Io::ImportTable), 9, "extra (not a Civil NX command): CSV/TSV paste-or-file batch import with nodes/elements/sections/materials/nodal-loads templates (template save/copy), delimiter and header auto-detection, column mapping preview, GUI-editable length-unit scale and coincident-node tolerance, error-row report with skip-or-abort, dry-run preview counts, whole batch one undo step; partial: no xlsx (save as CSV or paste), header aliases not yet calibrated against a real PKPM/YJK/Excel sample"),
                     part("IFC Import", C::Io(Io::ImportIfc), 9, "extra (not a Civil NX command): bounded IFC STEP import — IfcBeam/IfcColumn/IfcMember axis placement (local-placement chains) with rectangular/circular/I/hollow profiles creating sections, IfcPlate/IfcSlab/IfcWall plates, length unit from IfcSIUnit/conversion unit, material names from associations, skipped/unsupported report, preview before replace/merge, one undo step; own IFC export round-trips; partial: real profile outlines beyond the parametric set, property sets, openings, curved axes and analysis-view entities not imported, material elastic values are defaults by name, not yet calibrated against a real Revit export"),
-                    part("Export", C::Io(Io::ExportMgt), 9, "Gen MGT (calibrated core subset + *APUS-* boundary extension sections X1a/X1b + FRAME-RLS semi-rigid spring values partial; uncarried classes counted in export warnings, never silently dropped), whole-model wireframe DXF with optional deformed layer, IFC4 STEP (rectangular profiles, no property sets, no external validator). MXT and Frame Section for Solid/Plate not supported").sub(&[
+                    part("Export", C::Io(Io::ExportMgt), 9, "Gen MGT (calibrated core subset + *APUS-* boundary extension sections X1a/X1b + FRAME-RLS semi-rigid spring values partial; uncarried classes counted in export warnings, never silently dropped), MIDAS JSON (DBG) export EXT2 (the importer 14 keys + PJCF/STYP basics, KN/M, VALUE sections + isotropic materials, uncarried classes counted; partial: verified by Apus re-import only, Civil NX opening unverified), whole-model wireframe DXF with optional deformed layer, IFC4 STEP (rectangular profiles, no property sets, no external validator). MXT and Frame Section for Solid/Plate not supported").sub(&[
                         "Gen MGT File",
+                        "MIDAS JSON File",
                         "MXT File (for FEA/GTS)",
                         "AutoCAD DXF File",
                         "Frame Section for Solid",
@@ -1447,6 +1448,7 @@ pub const SUB_COMMANDS: &[(&str, &str, Command)] = &[
     ("Import", "Table File (CSV/TSV)", C::Io(Io::ImportTable)),
     ("Import", "IFC File", C::Io(Io::ImportIfc)),
     ("Export", "Gen MGT File", C::Io(Io::ExportMgt)),
+    ("Export", "MIDAS JSON File", C::Io(Io::ExportMidasJson)),
     ("Export", "AutoCAD DXF File", C::Io(Io::ExportDxf)),
     ("Export", "IFC File", C::Io(Io::ExportIfc)),
     (

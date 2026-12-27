@@ -19,6 +19,12 @@
 //! Analysis Result, Dynamic Report and Convert Meta Files stay
 //! placeholders.
 //!
+//! EXT2: **Export MIDAS JSON** sits next to Export MGT (File ›
+//! Export drop-down + palette): DBG JSON for the importer's 14
+//! keys, uncarried classes counted in the export warnings,
+//! **partial** — verified by Apus re-import only, Civil NX opening
+//! the file is unverified (the dialog says so).
+//!
 //! X3b: **Merge data file** is an independent entry (File menu +
 //! command palette): an Apus project (`.apm`) or Civil
 //! MGT/MCT/JSON file is parsed, dry-run merged on a clone, and the
@@ -60,7 +66,10 @@ use apus::ifc::export_ifc;
 use apus::ifc_import::{
     DEFAULT_IFC_TOL_MM, IFC_IMPORT_STATUS, IfcImportOptions, IfcPreview, import_ifc, preview_ifc,
 };
-use apus::mgt::{export_mgt, import_civil_json_bytes, import_mgt, import_mgt_bytes, merge_models};
+use apus::mgt::{
+    export_mgt, export_midas_json, import_civil_json_bytes, import_mgt, import_mgt_bytes,
+    merge_models,
+};
 use apus::results_export::{self, Delimiter, ResultTable};
 use apus::table_import::{
     DEFAULT_TABLE_TOL_MM, DEFAULT_UNIT_SCALE, OnError, TABLE_IMPORT_STATUS, TableImportOptions,
@@ -80,6 +89,8 @@ use apus::trf;
 pub enum IoTool {
     ImportMgt,
     ExportMgt,
+    /// MIDAS JSON (DBG) export (EXT2; Ribbon + palette only).
+    ExportMidasJson,
     ImportDxf,
     ExportDxf,
     /// DXF underlay tracing layer (M4a; Ribbon + palette only).
@@ -99,9 +110,10 @@ pub enum IoTool {
 
 impl IoTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [IoTool; 13] = [
+    pub const ALL: [IoTool; 14] = [
         IoTool::ImportMgt,
         IoTool::ExportMgt,
+        IoTool::ExportMidasJson,
         IoTool::ImportDxf,
         IoTool::ExportDxf,
         IoTool::DxfUnderlay,
@@ -119,6 +131,7 @@ impl IoTool {
         match self {
             IoTool::ImportMgt => "Import MGT/MCT/JSON File",
             IoTool::ExportMgt => "Export MGT File",
+            IoTool::ExportMidasJson => "Export MIDAS JSON File",
             IoTool::ImportDxf => "Import DXF File",
             IoTool::ExportDxf => "Export DXF File",
             IoTool::DxfUnderlay => "DXF Underlay (Tracing)",
@@ -136,6 +149,7 @@ impl IoTool {
     fn default_file(self) -> &'static str {
         match self {
             IoTool::ImportMgt | IoTool::ExportMgt => "model.mgt",
+            IoTool::ExportMidasJson => "model.json",
             IoTool::ImportDxf | IoTool::ExportDxf | IoTool::DxfUnderlay => "model.dxf",
             IoTool::ImportTable => "nodes.csv",
             IoTool::ImportIfc | IoTool::ExportIfc => "model.ifc",
@@ -150,6 +164,7 @@ impl IoTool {
     fn extension(self) -> &'static str {
         match self {
             IoTool::ImportMgt | IoTool::ExportMgt => "mgt",
+            IoTool::ExportMidasJson => "json",
             IoTool::ImportDxf | IoTool::ExportDxf | IoTool::DxfUnderlay => "dxf",
             IoTool::ImportTable => "csv",
             IoTool::ImportIfc | IoTool::ExportIfc => "ifc",
@@ -1166,6 +1181,14 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 ui.label(theme::small(info.clone()));
             }
             match d.tool {
+                IoTool::ExportMidasJson => {
+                    ui.horizontal_wrapped(|ui| {
+                        theme::status_badge_label(ui, "partial");
+                        ui.label(theme::small(tr(
+                            "MIDAS Civil JSON (DBG) export: the same 14 keys the JSON importer reads (UNIT/NODE/ELEM/MATL/SECT/THIK/CONS/FRLS/STLD/BODF/CNLD/BMLD/PRES/LCOM-GEN) plus PJCF/STYP basics, KN/M units, field shapes per the Civil NX 9.6.5 sample and the official MIDAS API manual. Sections are VALUE stiffness records and materials isotropic values; boundary springs/links, dynamic loads, stages/tendons and design settings are not carried and are counted in the export warnings. Partial: verified by Apus re-import only — opening in Civil NX is unverified.",
+                        )));
+                    });
+                }
                 IoTool::ImportMgt | IoTool::ExportMgt => {
                     ui.label(theme::small(tr(
                         "MIDAS Civil text command subset: units, nodes, materials, VALUE sections, thickness, beam/truss/plate elements, constraints, end releases, static load cases with nodal/beam loads and self weight, load combinations. Import is calibrated against a real Civil NX 9.6.5 export for the core tables (GBK/JSON too, with a per-section coverage report). Boundary data (springs/links/linear constraints/end offsets/seismic devices/plate releases+kind/prescribed support values) travels in Apus extension sections (*APUS-*, not Civil dialect — other software should skip them; how Civil NX reacts is unverified); semi-rigid end springs travel as FRAME-RLS values (partial, semantics uncalibrated). Partial: stages/tendons, design settings and uncarried load classes are not carried and are counted in the export warnings.",
@@ -2063,8 +2086,20 @@ fn run_action(app: &mut ViewportApp, d: &mut IoDraft) {
                 d.error = Some(tr("No model loaded").into());
                 return;
             };
-            let (text, warnings) = export_mgt(model);
-            write_text(app, d, &text, &warnings);
+            match export_mgt(model) {
+                Ok((text, warnings)) => write_text(app, d, &text, &warnings),
+                Err(e) => d.error = Some(e),
+            }
+        }
+        IoTool::ExportMidasJson => {
+            let Some(model) = app.project.model.as_ref() else {
+                d.error = Some(tr("No model loaded").into());
+                return;
+            };
+            match export_midas_json(model) {
+                Ok((text, warnings)) => write_text(app, d, &text, &warnings),
+                Err(e) => d.error = Some(e),
+            }
         }
         IoTool::ExportDxf => {
             let Some(model) = app.project.model.as_ref() else {
@@ -2361,7 +2396,13 @@ fn run_action(app: &mut ViewportApp, d: &mut IoDraft) {
             if let Some(model) = app.project.model.as_ref()
                 && model.n_nodes() > 0
             {
-                let (_, warnings) = export_mgt(model);
+                let (_, warnings) = match export_mgt(model) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        d.error = Some(e);
+                        return;
+                    }
+                };
                 if !warnings.is_empty()
                     && !(d.shell_loss_confirm && d.shell_loss_warnings == warnings)
                 {
@@ -2378,7 +2419,13 @@ fn run_action(app: &mut ViewportApp, d: &mut IoDraft) {
             d.shell_loss_confirm = false;
             let combined = match app.project.model.as_ref() {
                 Some(model) if model.n_nodes() > 0 => {
-                    let (mut text, _) = export_mgt(model);
+                    let (mut text, _) = match export_mgt(model) {
+                        Ok(pair) => pair,
+                        Err(e) => {
+                            d.error = Some(e);
+                            return;
+                        }
+                    };
                     text.push_str(&d.shell_text);
                     text
                 }
@@ -2620,7 +2667,7 @@ ENDSEC
 EOF
 ";
 
-/// `NX_IO_DEMO=import|export|results|design|shell|dxfimport|underlay|merge|
+/// `NX_IO_DEMO=import|export|midasjson|results|design|shell|dxfimport|underlay|merge|
 /// tableimport|ifcimport` (debug builds only) stages a screenshot on
 /// the portal frame; the M4a scenarios stage the DXF import preview /
 /// underlay tracing, the M4b ones the table-import preview with
@@ -2732,8 +2779,9 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
         app.load_preset(crate::model::PresetModel::Portal);
         let path = std::env::temp_dir().join("apus-demo-merge.mgt");
         if let Some(model) = app.project.model.as_ref() {
-            let (text, _) = export_mgt(model);
-            let _ = std::fs::write(&path, text);
+            if let Ok((text, _)) = export_mgt(model) {
+                let _ = std::fs::write(&path, text);
+            }
         }
         app.open_io_tool(IoTool::MergeDataFile);
         if let Some(d) = app.io.draft.as_mut() {
@@ -2751,6 +2799,7 @@ pub(crate) fn apply_demo(app: &mut ViewportApp) {
     let tool = match scenario.as_str() {
         "import" => IoTool::ImportMgt,
         "export" => IoTool::ExportMgt,
+        "midasjson" => IoTool::ExportMidasJson,
         "dxf" => IoTool::ExportDxf,
         "ifc" => IoTool::ExportIfc,
         "results" => IoTool::ResultsCsv,
@@ -2875,7 +2924,7 @@ mod tests {
         app.load_preset(crate::model::PresetModel::Portal);
         let before = app.project.model.as_ref().unwrap().n_nodes();
         let path = std::env::temp_dir().join("apus-test-merge.mgt");
-        let (text, _) = export_mgt(app.project.model.as_ref().unwrap());
+        let (text, _) = export_mgt(app.project.model.as_ref().unwrap()).unwrap();
         std::fs::write(&path, text).unwrap();
         app.open_io_tool(IoTool::MergeDataFile);
         let mut d = app.io.draft.take().unwrap();
@@ -2909,6 +2958,7 @@ mod tests {
         assert!(!IoTool::ImportTable.is_whole_model_import());
         assert!(IoTool::ImportIfc.is_whole_model_import());
         assert!(!IoTool::ExportMgt.is_import());
+        assert!(!IoTool::ExportMidasJson.is_import());
         assert!(IoTool::MergeDataFile.is_import());
         assert!(!IoTool::MergeDataFile.is_whole_model_import());
     }

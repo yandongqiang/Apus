@@ -617,7 +617,7 @@ fn persistence_filesystem_round_trip() {
     m.set_support(a, SupportSpec::fixed()).unwrap();
     m.set_support(b, SupportSpec::pinned()).unwrap();
     let dir = std::env::temp_dir();
-    let path = dir.join("test_phase156_support.saproject");
+    let path = dir.join("test_phase156_support.apm");
     persistence::save_project(&path, &m).unwrap();
     let m2 = persistence::load_project(&path).unwrap();
     assert!(m2.support(a).unwrap().is_fixed());

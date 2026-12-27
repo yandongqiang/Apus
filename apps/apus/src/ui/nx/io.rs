@@ -20,7 +20,7 @@
 //! placeholders.
 //!
 //! X3b: **Merge data file** is an independent entry (File menu +
-//! command palette): an Apus project (`.saproject`) or Civil
+//! command palette): an Apus project (`.apm`) or Civil
 //! MGT/MCT/JSON file is parsed, dry-run merged on a clone, and the
 //! preview (added counts + every uncarried-block warning) must be
 //! reviewed and confirmed before the merge commits as one undo
@@ -625,14 +625,28 @@ fn commit_import(
     }
 }
 
-/// Parse a merge source file: Apus project (`.saproject`), Civil
+/// Parse a merge source file: Apus project (`.apm`), Civil
 /// JSON, or MGT/MCT text (GBK tolerated by the importer).
 fn parse_merge_source(
     path: &str,
     bytes: &[u8],
 ) -> Result<(apus::edit_model::EditModel, Vec<String>), String> {
     let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".saproject") {
+    // EXT1: merge sources are `.apm` / Civil JSON / MGT/MCT text
+    // only; anything else is refused by extension instead of
+    // being sniffed into a parser that would misread it.
+    let ext = std::path::Path::new(&lower)
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "apm" | "json" | "mgt" | "mct") {
+        return Err(trf!(
+            "Unsupported merge file extension \".{}\": merge an Apus project (.apm) or a Civil MGT/MCT/JSON file. If this is an Apus model file under the old extension, rename it to .apm (the format is unchanged) and merge it again.",
+            "不支持的合并文件扩展名“.{}”：请合并 Apus 项目（.apm）或 Civil MGT/MCT/JSON 文件。若这是旧扩展名的 Apus 模型文件，请改名为 .apm（格式不变）后重新合并。",
+            ext
+        ));
+    }
+    if lower.ends_with(".apm") {
         let text = String::from_utf8_lossy(bytes);
         let model = apus::persistence::deserialize_project(&text).map_err(|e| e.to_string())?;
         return Ok((model, Vec::new()));
@@ -1258,7 +1272,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     ui.horizontal_wrapped(|ui| {
                         theme::status_badge_label(ui, "partial");
                         ui.label(theme::small(tr(
-                            "Merge another data file into the current model: an Apus project (.saproject) or a Civil MGT/MCT/JSON file is appended with renumbered ids (load cases renamed on clash). Preview first — the counts and every block the merge cannot carry are listed before anything is applied; the merge is one undo step. Partial: stages/tendons, design settings, tapered groups and solids of the source are not merged and are counted in the warnings.",
+                            "Merge another data file into the current model: an Apus project (.apm) or a Civil MGT/MCT/JSON file is appended with renumbered ids (load cases renamed on clash). Preview first — the counts and every block the merge cannot carry are listed before anything is applied; the merge is one undo step. Partial: stages/tendons, design settings, tapered groups and solids of the source are not merged and are counted in the warnings.",
                         )));
                     });
                     if ui.button(tr("Preview merge")).clicked() {

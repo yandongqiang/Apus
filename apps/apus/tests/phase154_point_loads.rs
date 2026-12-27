@@ -421,7 +421,7 @@ fn v3_filesystem_round_trip() {
     m.add_member_point_load(mid, MemberPointLoad3D::new(0.3, 100.0, -200.0, 300.0))
         .unwrap();
     let dir = std::env::temp_dir();
-    let path = dir.join("test_phase154_point_loads.saproject");
+    let path = dir.join("test_phase154_point_loads.apm");
     persistence::save_project(&path, &m).unwrap();
     let m2 = persistence::load_project(&path).unwrap();
     let loads = m2.member_point_loads_for(mid);

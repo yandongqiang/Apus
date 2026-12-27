@@ -815,13 +815,27 @@ fn save_stage_ui(app: &mut ViewportApp, ui: &mut egui::Ui) {
                     .set_title(trf!("Save Current Stage As", "另存当前阶段"))
                     .set_directory(&dir)
                     .set_file_name(format!(
-                        "{}-stage{}.saproject",
+                        "{}-stage{}.apm",
                         apus::capture::sanitize_filename(&app.project.name),
                         app.w1.stage_sel + 1
                     ))
-                    .add_filter("Apus project", &["saproject"])
+                    .add_filter("Apus project", &["apm"])
                     .save_file();
                 if let Some(path) = picked {
+                    // EXT1: stage snapshots are `.apm` models.
+                    let path = if path.extension().is_none() {
+                        path.with_extension("apm")
+                    } else {
+                        path
+                    };
+                    if !apus::persistence::is_model_path(&path) {
+                        app.w1.error = Some(trf!(
+                            "Models are saved as .apm files only: {}. Change the extension to .apm and save again.",
+                            "模型只能保存为 .apm 文件：{}。请把扩展名改为 .apm 后重新保存。",
+                            path.display()
+                        ));
+                        return;
+                    }
                     let views = app.snapview.named.clone();
                     match apus::persistence::save_project_full(&path, &snap, None, &views) {
                         Ok(()) => {

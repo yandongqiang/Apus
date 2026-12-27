@@ -568,17 +568,13 @@ mod tests {
     fn start_page_draws_headlessly_and_esc_dismisses() {
         let mut app = app();
         app.nav.recent_files = vec![
-            "/definitely/missing/model.saproject".to_string(),
+            "/definitely/missing/model.apm".to_string(),
             std::env::temp_dir()
-                .join("sp-startpage-recent.saproject")
+                .join("sp-startpage-recent.apm")
                 .to_string_lossy()
                 .to_string(),
         ];
-        std::fs::write(
-            std::env::temp_dir().join("sp-startpage-recent.saproject"),
-            b"{}",
-        )
-        .unwrap();
+        std::fs::write(std::env::temp_dir().join("sp-startpage-recent.apm"), b"{}").unwrap();
         app.nav.toggle_favorite("analysis.run");
         open(&mut app);
         assert!(app.start_open);

@@ -26,7 +26,7 @@ fn unwritable_path(blocker_name: &str) -> (std::path::PathBuf, std::path::PathBu
     let _ = std::fs::create_dir_all(&dir);
     let blocker = dir.join(blocker_name);
     let _ = std::fs::write(&blocker, b"blocker");
-    let bad = blocker.join("child.saproject");
+    let bad = blocker.join("child.apm");
     (blocker, bad)
 }
 
@@ -55,7 +55,7 @@ fn p1_1_successful_save_returns_ok() {
     let m = model::PresetModel::Portal.build_edit();
     let dir = std::env::temp_dir().join("phase151_regression");
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("p1_1_ok.saproject");
+    let path = dir.join("p1_1_ok.apm");
     let result = persistence::save_project(&path, &m);
     assert!(
         result.is_ok(),
@@ -178,7 +178,7 @@ fn loaded_model_is_not_dirty() {
     let original = model::PresetModel::Grid3x3.build_edit();
     let dir = std::env::temp_dir().join("phase151_regression");
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("loaded_not_dirty.saproject");
+    let path = dir.join("loaded_not_dirty.apm");
 
     persistence::save_project(&path, &original).unwrap();
     let loaded = persistence::load_project(&path).unwrap();

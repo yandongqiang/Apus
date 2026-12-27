@@ -1986,14 +1986,14 @@ fn compare_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
         .show_scrolled(ctx, |ui| {
             ui.set_width(640.0);
             ui.add(egui::Label::new(theme::small(tr(
-                "Reference .saproject is solved in memory (no results stored) and diffed by entity id; only path, mapping and tolerances are saved.",
+                "Reference .apm is solved in memory (no results stored) and diffed by entity id; only path, mapping and tolerances are saved.",
             ))).wrap());
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr("Reference model"));
                 ui.add(
                     egui::TextEdit::singleline(&mut path_text)
                         .desired_width(260.0)
-                        .hint_text("reference.saproject"),
+                        .hint_text("reference.apm"),
                 );
                 if ui.button(tr("Browse…")).clicked() {
                     browse = true;
@@ -2281,25 +2281,34 @@ fn compare_dialog(app: &mut ViewportApp, ctx: &egui::Context) {
     if browse
         && let Some(p) = rfd::FileDialog::new()
             .set_title(tr("Reference model"))
-            .add_filter("Apus project", &["saproject"])
+            .add_filter("Apus project", &["apm"])
             .pick_file()
     {
         app.results_view.compare_path_text = Some(p.display().to_string());
     }
     if load_solve {
         let path = std::path::PathBuf::from(path_text.trim());
-        match apus::persistence::load_project_with_section(&path) {
-            Ok(loaded) => {
-                let mut s = app.compare_settings();
-                s.reference_path = path.display().to_string();
-                app.snapview.named.compare = s;
-                app.results_view.compare_pending = Some((path, loaded.model));
-                app.start_job(super::super::jobs::JobKind::ModelCompare);
+        // EXT1: reference models are `.apm` only, like Open.
+        if !apus::persistence::is_model_path(&path) {
+            app.messages.push(AppMessage::error(trf!(
+                "Only .apm model files can be opened: {}. If this is an Apus model file, rename it to .apm (the format is unchanged) and open it again.",
+                "只能打开 .apm 模型文件：{}。若这是 Apus 模型文件，请改名为 .apm（格式不变）后重新打开。",
+                path.display()
+            )));
+        } else {
+            match apus::persistence::load_project_with_section(&path) {
+                Ok(loaded) => {
+                    let mut s = app.compare_settings();
+                    s.reference_path = path.display().to_string();
+                    app.snapview.named.compare = s;
+                    app.results_view.compare_pending = Some((path, loaded.model));
+                    app.start_job(super::super::jobs::JobKind::ModelCompare);
+                }
+                Err(e) => app.messages.push(AppMessage::error(trf!(
+                    "Reference model load failed: {e}",
+                    "参考模型加载失败：{e}"
+                ))),
             }
-            Err(e) => app.messages.push(AppMessage::error(trf!(
-                "Reference model load failed: {e}",
-                "参考模型加载失败：{e}"
-            ))),
         }
     }
     if let Some((c, r)) = pick_pair {
@@ -4150,7 +4159,7 @@ pub fn apply_demo(app: &mut ViewportApp) {
                 apus::app_state::compute_analysis(&refr, app.project.solver_backend())
                     .expect("reference demo solves");
             app.results_view.compare = Some(CompareSession {
-                path: std::path::PathBuf::from("reference-portal.saproject"),
+                path: std::path::PathBuf::from("reference-portal.apm"),
                 model: refr,
                 analysis: ref_analysis,
             });

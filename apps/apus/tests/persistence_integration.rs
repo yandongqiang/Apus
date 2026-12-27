@@ -7,7 +7,7 @@
 //!   identical displacements and reactions.
 //! - Transaction safety: failed load preserves current model; failed
 //!   save preserves the existing file on disk.
-//! - Golden file: the hand-written `golden_v1.saproject` fixture
+//! - Golden file: the hand-written `golden_v1.apm` fixture
 //!   loads correctly and produces expected analysis results.
 //! - Dirty-state transitions: save clears dirty, edit sets dirty,
 //!   load clears dirty.
@@ -43,7 +43,7 @@ fn temp_file(name: &str) -> PathBuf {
 fn unwritable_path(blocker_name: &str) -> (PathBuf, PathBuf) {
     let blocker = temp_file(blocker_name);
     let _ = std::fs::write(&blocker, b"blocker");
-    let bad = blocker.join("child.saproject");
+    let bad = blocker.join("child.apm");
     (blocker, bad)
 }
 
@@ -157,7 +157,7 @@ fn assert_models_equivalent(a: &EditModel, b: &EditModel) {
 #[test]
 fn preset_portal_round_trip() {
     let original = model::PresetModel::Portal.build_edit();
-    let path = temp_file("preset_portal.saproject");
+    let path = temp_file("preset_portal.apm");
     persistence::save_project(&path, &original).unwrap();
     let loaded = persistence::load_project(&path).unwrap();
     assert_models_equivalent(&original, &loaded);
@@ -167,7 +167,7 @@ fn preset_portal_round_trip() {
 #[test]
 fn preset_inclined_round_trip() {
     let original = model::PresetModel::Inclined.build_edit();
-    let path = temp_file("preset_inclined.saproject");
+    let path = temp_file("preset_inclined.apm");
     persistence::save_project(&path, &original).unwrap();
     let loaded = persistence::load_project(&path).unwrap();
     assert_models_equivalent(&original, &loaded);
@@ -177,7 +177,7 @@ fn preset_inclined_round_trip() {
 #[test]
 fn preset_grid1x1_round_trip() {
     let original = model::PresetModel::Grid1x1.build_edit();
-    let path = temp_file("preset_grid1x1.saproject");
+    let path = temp_file("preset_grid1x1.apm");
     persistence::save_project(&path, &original).unwrap();
     let loaded = persistence::load_project(&path).unwrap();
     assert_models_equivalent(&original, &loaded);
@@ -187,7 +187,7 @@ fn preset_grid1x1_round_trip() {
 #[test]
 fn preset_grid3x3_round_trip() {
     let original = model::PresetModel::Grid3x3.build_edit();
-    let path = temp_file("preset_grid3x3.saproject");
+    let path = temp_file("preset_grid3x3.apm");
     persistence::save_project(&path, &original).unwrap();
     let loaded = persistence::load_project(&path).unwrap();
     assert_models_equivalent(&original, &loaded);
@@ -197,7 +197,7 @@ fn preset_grid3x3_round_trip() {
 #[test]
 fn preset_grid10x10_round_trip() {
     let original = model::PresetModel::Grid10x10.build_edit();
-    let path = temp_file("preset_grid10x10.saproject");
+    let path = temp_file("preset_grid10x10.apm");
     persistence::save_project(&path, &original).unwrap();
     let loaded = persistence::load_project(&path).unwrap();
     assert_models_equivalent(&original, &loaded);
@@ -212,7 +212,7 @@ fn numerical_round_trip_portal_displacements_match() {
     let fm_original = original.to_frame_model().unwrap();
     let result_original = fm_original.solve().unwrap();
 
-    let path = temp_file("numerical_portal.saproject");
+    let path = temp_file("numerical_portal.apm");
     persistence::save_project(&path, &original).unwrap();
     let loaded = persistence::load_project(&path).unwrap();
     let fm_loaded = loaded.to_frame_model().unwrap();
@@ -274,7 +274,7 @@ fn numerical_round_trip_inclined_displacements_match() {
     let fm_original = original.to_frame_model().unwrap();
     let result_original = fm_original.solve().unwrap();
 
-    let path = temp_file("numerical_inclined.saproject");
+    let path = temp_file("numerical_inclined.apm");
     persistence::save_project(&path, &original).unwrap();
     let loaded = persistence::load_project(&path).unwrap();
     let fm_loaded = loaded.to_frame_model().unwrap();
@@ -306,13 +306,13 @@ fn numerical_round_trip_inclined_displacements_match() {
 #[test]
 fn failed_load_preserves_current_model_in_memory() {
     let original = model::PresetModel::Portal.build_edit();
-    let good_path = temp_file("tx_good.saproject");
+    let good_path = temp_file("tx_good.apm");
     persistence::save_project(&good_path, &original).unwrap();
 
     let loaded_good = persistence::load_project(&good_path).unwrap();
     assert_eq!(loaded_good.n_nodes(), original.n_nodes());
 
-    let bad_path = temp_file("nonexistent_file_for_tx_test.saproject");
+    let bad_path = temp_file("nonexistent_file_for_tx_test.apm");
     let _ = std::fs::remove_file(&bad_path);
     let load_result = persistence::load_project(&bad_path);
     assert!(load_result.is_err(), "loading nonexistent file should fail");
@@ -326,7 +326,7 @@ fn failed_load_preserves_current_model_in_memory() {
 #[test]
 fn failed_save_does_not_overwrite_existing_file() {
     let model_a = model::PresetModel::Portal.build_edit();
-    let path = temp_file("tx_save_fail.saproject");
+    let path = temp_file("tx_save_fail.apm");
     persistence::save_project(&path, &model_a).unwrap();
     let content_a = std::fs::read_to_string(&path).unwrap();
 
@@ -348,8 +348,8 @@ fn failed_save_does_not_overwrite_existing_file() {
 #[test]
 fn save_then_load_then_save_is_idempotent() {
     let original = model::PresetModel::Grid3x3.build_edit();
-    let path1 = temp_file("idempotent_1.saproject");
-    let path2 = temp_file("idempotent_2.saproject");
+    let path1 = temp_file("idempotent_1.apm");
+    let path2 = temp_file("idempotent_2.apm");
 
     persistence::save_project(&path1, &original).unwrap();
     let loaded = persistence::load_project(&path1).unwrap();
@@ -368,7 +368,7 @@ fn save_then_load_then_save_is_idempotent() {
 
 #[test]
 fn load_nonexistent_file_returns_error() {
-    let path = temp_file("definitely_does_not_exist.saproject");
+    let path = temp_file("definitely_does_not_exist.apm");
     let _ = std::fs::remove_file(&path);
     let result = persistence::load_project(&path);
     assert!(result.is_err());
@@ -392,7 +392,7 @@ fn save_to_readonly_path_returns_error() {
 fn golden_v1_loads_successfully() {
     let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
-        .join("golden_v1.saproject");
+        .join("golden_v1.apm");
     let model = persistence::load_project(&golden_path).unwrap();
 
     assert_eq!(model.n_nodes(), 2);
@@ -438,7 +438,7 @@ fn golden_v1_loads_successfully() {
 fn golden_v1_solves_and_produces_expected_tip_displacement() {
     let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
-        .join("golden_v1.saproject");
+        .join("golden_v1.apm");
     let model = persistence::load_project(&golden_path).unwrap();
     let fm = model.to_frame_model().unwrap();
     let result = fm.solve().unwrap();
@@ -472,10 +472,10 @@ fn golden_v1_solves_and_produces_expected_tip_displacement() {
 fn golden_v1_round_trips_through_save_load() {
     let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
-        .join("golden_v1.saproject");
+        .join("golden_v1.apm");
     let original = persistence::load_project(&golden_path).unwrap();
 
-    let path = temp_file("golden_round_trip.saproject");
+    let path = temp_file("golden_round_trip.apm");
     persistence::save_project(&path, &original).unwrap();
     let loaded = persistence::load_project(&path).unwrap();
     let _ = std::fs::remove_file(&path);
@@ -513,7 +513,7 @@ fn dirty_state_edited_model_is_dirty() {
 #[test]
 fn dirty_state_loaded_model_is_not_dirty() {
     let original = model::PresetModel::Portal.build_edit();
-    let path = temp_file("dirty_loaded.saproject");
+    let path = temp_file("dirty_loaded.apm");
     persistence::save_project(&path, &original).unwrap();
     let loaded = persistence::load_project(&path).unwrap();
     let _ = std::fs::remove_file(&path);

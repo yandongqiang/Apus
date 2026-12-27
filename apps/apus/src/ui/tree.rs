@@ -477,7 +477,7 @@ fn project_file_section(app: &mut ViewportApp, ui: &mut egui::Ui) {
             ui.label(tr("File path:"));
             let response = ui.add(
                 egui::TextEdit::singleline(&mut app.file_path_input)
-                    .hint_text(tr("path to a .saproject file")),
+                    .hint_text(tr("path to a .apm file")),
             );
             if app.focus_project_path {
                 response.request_focus();

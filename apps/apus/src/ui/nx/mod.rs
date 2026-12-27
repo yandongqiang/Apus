@@ -33,6 +33,7 @@ pub mod checker;
 pub mod composite;
 pub mod concrete;
 pub mod connections;
+pub mod gd;
 pub mod general;
 pub mod io;
 pub mod p10;

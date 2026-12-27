@@ -479,6 +479,15 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
             l.moving.concurrent_groups.len()
         ));
     }
+    // GD group damping sits inside the analysis block above (so
+    // the block warning fires); name it with its entry count too.
+    if !l.analysis.group_damping.is_default() {
+        warnings.push(format!(
+            "group damping definition ({} entr(ies), enabled: {}) not {verb} (subset has no record for it)",
+            l.analysis.group_damping.entries.len(),
+            l.analysis.group_damping.enabled
+        ));
+    }
     if !l.stage.creep_overrides.is_empty() {
         warnings.push(format!(
             "{} creep-coefficient override(s) not {verb} (subset has no record for them)",

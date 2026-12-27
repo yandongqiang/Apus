@@ -172,10 +172,11 @@ pub use crate::frame3d::{
     HingeEvent, MassInput, ModalCombination, ModalResult, PDeltaOutcome, PushoverHingeSpec,
     PushoverHingeState, PushoverOptions, PushoverResult, RecordedForceChannel, SturmCheck,
     ThExcitation, ThForcePattern, TimeHistoryOptions, TimeHistoryResult, buckling_analysis,
-    capacity_spectrum, combine_modal_values, cqc_coefficient, harmonic_response,
-    member_axial_forces, modal_analysis, modal_analysis_with, negative_pivot_count,
-    p_delta_iterate, performance_point, pushover, rayleigh_from_freqs, response_spectrum,
-    sturm_count, time_history_direct, time_history_modal,
+    capacity_spectrum, combine_modal_values, combine_modal_values_per_mode, cqc_coefficient,
+    harmonic_response, harmonic_response_per_mode, member_axial_forces, modal_analysis,
+    modal_analysis_with, negative_pivot_count, p_delta_iterate, performance_point, pushover,
+    rayleigh_from_freqs, response_spectrum, response_spectrum_per_mode, sturm_count,
+    time_history_direct, time_history_modal,
 };
 pub use crate::frame3d::{
     ConstraintForce3D, ConstraintOwner, DirectConstraintRow, Dof3D, EndFixity, EndReleases3D,

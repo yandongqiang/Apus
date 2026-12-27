@@ -360,6 +360,8 @@ pub enum Command {
     X2(super::nx::x2cheap::X2Tool),
     /// W1 cheap entries (post-V2 scope check; ribbon + palette only).
     W1(super::nx::w1::W1Tool),
+    /// GD group damping (ribbon + palette only).
+    Gd(super::nx::gd::GdTool),
     /// View › Redraw: rebuild the scene and invalidate caches.
     Redraw,
 }
@@ -389,7 +391,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 409] = [
+    pub const ALL: [Command; 412] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -812,6 +814,10 @@ impl Command {
         Command::W1(super::nx::w1::W1Tool::PushoverHingeTable),
         Command::W1(super::nx::w1::W1Tool::MomentMagnifier),
         Command::W1(super::nx::w1::W1Tool::ColumnScaleUp),
+        // GD group damping
+        Command::Gd(super::nx::gd::GdTool::MassStiffness),
+        Command::Gd(super::nx::gd::GdTool::StrainEnergy),
+        Command::Gd(super::nx::gd::GdTool::ModalRatio),
         Command::Redraw,
     ];
 
@@ -936,6 +942,7 @@ impl Command {
             Command::Toolbox => "tools.toolbox".into(),
             Command::X2(t) => t.slug().into(),
             Command::W1(t) => t.slug().into(),
+            Command::Gd(t) => t.slug().into(),
             Command::Redraw => "view.redraw".into(),
         }
     }
@@ -1090,6 +1097,7 @@ impl Command {
             Command::Toolbox => "Structural Toolbox".into(),
             Command::X2(t) => t.label_en().into(),
             Command::W1(t) => t.label_en().into(),
+            Command::Gd(t) => t.label_en().into(),
             Command::Redraw => "Redraw".into(),
         }
     }
@@ -1215,6 +1223,7 @@ impl Command {
             | Command::Toolbox => CommandCategory::Tools,
             Command::X2(t) => t.category(),
             Command::W1(t) => t.category(),
+            Command::Gd(t) => t.category(),
             Command::Redraw => CommandCategory::View,
         }
     }
@@ -1319,6 +1328,7 @@ impl Command {
             | Command::Redraw => W::Results,
             Command::X2(t) => t.stage(),
             Command::W1(t) => t.stage(),
+            Command::Gd(t) => t.stage(),
             Command::UnitSystem
             | Command::DefineUcs
             | Command::ToggleCoordSystem
@@ -1824,6 +1834,7 @@ impl ViewportApp {
             Command::Toolbox => self.open_toolbox(),
             Command::X2(t) => self.open_x2_tool(t),
             Command::W1(t) => self.open_w1_tool(t),
+            Command::Gd(t) => self.open_gd_tool(t),
             Command::Redraw => self.redraw(ctx),
         }
     }
@@ -1972,19 +1983,19 @@ mod tests {
     }
 
     /// GUI round G1: empty query opens with favourites then recent, every
-    /// command exactly once (409 reachable); unknown ids are skipped.
+    /// command exactly once (412 reachable); unknown ids are skipped.
     #[test]
     fn search_ranked_puts_favorites_then_recent_first() {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 409);
+        assert_eq!(out.len(), 412);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 409, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 412, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);

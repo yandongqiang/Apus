@@ -9,7 +9,7 @@ the feature surface is still growing; anything labelled **partial** must be
 independently checked before use in real design work. Partial coefficients
 are labelled in the UI/reports and are all GUI-editable.
 
-## [Unreleased]
+## [0.13.0] - 2026-12-27
 
 ### W1 廉价入口与结果面
 
@@ -73,6 +73,32 @@ are labelled in the UI/reports and are all GUI-editable.
   `rigid_forces`（V2a/V2b 力表，自动运行只读，
   过期不查）；结果 digest 的 NG 与最高比值行逐行
   带 partial 标记。注册表 160/334/79，命令 409。
+
+### GD 组阻尼
+
+- **Group Damping 两式 + Modal Damping Ratio**（3 项
+  占位转 partial）：逐结构组阻尼定义（属性 ▸ 阻尼，
+  GUI 可编辑带默认值/Reset、一步撤销、组改名同一步
+  迁移条目）——应变能比例（逐组 ζ 按振型应变能份额
+  加权）与单元质量/刚度比例（逐组 α/β，
+  C_g = α·M_g + β·K_g）；未分组单元与板/实体/弹簧/
+  节点质量份额取基础值；同属多组的单元以第一个
+  条目为准并警告（不重复计量），条目组不存在明确
+  报错。振型阻尼比表（周期/频率/ζ+CSV，警告显示、
+  过期隐藏）。
+- **与统一 ζ/Rayleigh 互斥**（不叠加、不重复计量，
+  结果摘要明示阻尼来源）：启用后反应谱 CQC 用逐
+  振型 ζ（谱值不变、无阻尼修正 partial）、振型叠加
+  时程逐振型 ζ、谐响应逐振型 ζ（零值钳制 1e-6 并
+  明示）、直接/非线性时程用等效 Rayleigh 对锚定
+  振型 1–2 的组阻尼 ζ1/ζ2（partial 近似）。
+  基准：全组同 ζ 时逐振型精确等于该 ζ；β-only
+  同值时 ζ_i = β·ω_i/2 精确；等效 Rayleigh 回代
+  精确。partial：Civil 原生字段未核实；单元应变能
+  由节点振型+端内力估算（释放/偏心近似），单元
+  质量两端均分。AI 新增 `set_group_damping`
+  （预览确认，模型摘要明示启用状态）；MGT 不携带
+  组阻尼并计数警告。注册表 160/337/76，命令 412。
 
 ## [0.12.0] - 2026-12-26
 

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use structural_analysis::{
     BucklingResult, EigenOptions, FrameAnalysisResult3D, FrameSolver3D, MassInput,
     ModalCombination, ModalResult, PDeltaOutcome, buckling_analysis, member_axial_forces,
-    modal_analysis_with, p_delta_iterate, response_spectrum,
+    modal_analysis_with, p_delta_iterate, response_spectrum, response_spectrum_per_mode,
 };
 
 use crate::edit_model::{EditModel, LoadCaseId};
@@ -460,6 +460,153 @@ pub struct RsCase {
     pub dir_combination: DirCombination,
 }
 
+/// GD group-damping formulation (Civil NX *Group Damping*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum GroupDampingKind {
+    /// Element mass & stiffness proportional: per group
+    /// `C_g = alpha_g * M_g + beta_g * K_g`.
+    MassStiffness,
+    /// Strain-energy proportional: per group modal damping ratio
+    /// `zeta_g`, weighted by the group's share of modal strain
+    /// energy.
+    #[default]
+    StrainEnergy,
+}
+
+impl GroupDampingKind {
+    pub const ALL: [GroupDampingKind; 2] = [
+        GroupDampingKind::MassStiffness,
+        GroupDampingKind::StrainEnergy,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            GroupDampingKind::MassStiffness => {
+                "Group Damping : Element Mass & Stiffness Proportional"
+            }
+            GroupDampingKind::StrainEnergy => "Group Damping : Strain Energy Proportional",
+        }
+    }
+}
+
+/// One GD entry: damping values for one structure group (by name,
+/// like creep overrides).  A member in several listed groups uses
+/// the first entry (warned, never double-counted).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroupDampingEntry {
+    pub group: String,
+    /// Mass-proportional coefficient alpha (1/s), mass/stiffness kind.
+    #[serde(default)]
+    pub alpha: f64,
+    /// Stiffness-proportional coefficient beta (s), mass/stiffness kind.
+    #[serde(default)]
+    pub beta: f64,
+    /// Modal damping ratio of the group, strain-energy kind.
+    #[serde(default = "default_group_zeta")]
+    pub zeta: f64,
+}
+
+fn default_group_zeta() -> f64 {
+    0.05
+}
+
+impl Default for GroupDampingEntry {
+    fn default() -> Self {
+        Self {
+            group: String::new(),
+            alpha: 0.0,
+            beta: 0.0,
+            zeta: default_group_zeta(),
+        }
+    }
+}
+
+/// GD group damping data (additive in `AnalysisControl`).
+///
+/// Mutual exclusion (yan-locked decision): when `enabled`, the
+/// uniform modal damping ratio / Rayleigh coefficients of the
+/// time-history, harmonic and response-spectrum settings are NOT
+/// used where group damping applies — the two are never superposed
+/// (that would double-count damping).  Members in no listed group
+/// (and plate / solid / spring / nodal-mass shares) take the base
+/// values.  Partial: Civil NX native fields unverified; member
+/// strain energy from nodal mode shape + end forces (releases /
+/// eccentricity approximated), member mass lumped half-and-half.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroupDampingData {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub kind: GroupDampingKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<GroupDampingEntry>,
+    /// Base damping ratio for ungrouped shares (strain-energy kind).
+    #[serde(default = "default_group_zeta")]
+    pub base_zeta: f64,
+    /// Base alpha (1/s) for ungrouped shares (mass/stiffness kind).
+    #[serde(default)]
+    pub base_alpha: f64,
+    /// Base beta (s) for ungrouped shares (mass/stiffness kind).
+    #[serde(default)]
+    pub base_beta: f64,
+}
+
+impl Default for GroupDampingData {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            kind: GroupDampingKind::default(),
+            entries: Vec::new(),
+            base_zeta: default_group_zeta(),
+            base_alpha: 0.0,
+            base_beta: 0.0,
+        }
+    }
+}
+
+impl GroupDampingData {
+    pub fn is_default(&self) -> bool {
+        self == &GroupDampingData::default()
+    }
+
+    /// Value validation (group existence is checked where the model
+    /// is known — compute / GUI / AI).
+    pub fn validate(&self) -> Result<(), String> {
+        let zeta_ok = |z: f64| z.is_finite() && (0.0..1.0).contains(&z);
+        let coeff_ok = |v: f64| v.is_finite() && v >= 0.0;
+        if !zeta_ok(self.base_zeta) || !coeff_ok(self.base_alpha) || !coeff_ok(self.base_beta) {
+            return Err(trf!(
+                "group damping: base zeta in [0, 1), base alpha/beta finite and ≥ 0",
+                "组阻尼：基础 ζ 在 [0, 1) 内，基础 α/β 有限且 ≥ 0"
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for e in &self.entries {
+            if e.group.trim().is_empty() {
+                return Err(trf!(
+                    "group damping: entry with an empty group name",
+                    "组阻尼：存在组名为空的条目"
+                ));
+            }
+            if !seen.insert(e.group.as_str()) {
+                return Err(trf!(
+                    "group damping: duplicate entry for group '{}'",
+                    "组阻尼：组“{}”条目重复",
+                    e.group
+                ));
+            }
+            if !zeta_ok(e.zeta) || !coeff_ok(e.alpha) || !coeff_ok(e.beta) {
+                return Err(trf!(
+                    "group damping '{}': zeta in [0, 1), alpha/beta finite and ≥ 0",
+                    "组阻尼“{}”：ζ 在 [0, 1) 内，α/β 有限且 ≥ 0",
+                    e.group
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// All P6 analysis control data (stored in `LoadsData::analysis`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AnalysisControl {
@@ -477,6 +624,9 @@ pub struct AnalysisControl {
     pub spectra: Vec<SpectrumFunction>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rs_cases: Vec<RsCase>,
+    /// GD group damping (additive; default = disabled, not written).
+    #[serde(default, skip_serializing_if = "GroupDampingData::is_default")]
+    pub group_damping: GroupDampingData,
 }
 
 impl AnalysisControl {
@@ -618,6 +768,7 @@ impl AnalysisControl {
                 ));
             }
         }
+        self.group_damping.validate()?;
         Ok(())
     }
 }
@@ -755,6 +906,12 @@ pub struct DynamicResults {
     pub spectrum: Vec<SpectrumResult>,
     /// Total mass used by the modal analysis (kg, X / Y / Z).
     pub mass_summary: [f64; 3],
+    /// GD per-mode damping ratios from group damping (empty when
+    /// group damping is disabled or no modal analysis ran).
+    pub modal_damping: Vec<f64>,
+    /// GD computation warnings (multi-group members, clamped
+    /// shares); empty when disabled.
+    pub group_damping_warnings: Vec<String>,
 }
 
 /// Per-mode nodal RS response (X2 Nodal Results of RS): signed
@@ -974,6 +1131,14 @@ impl EditModel {
             )
             .map_err(|e| trf!("eigenvalue analysis: {e}", "特征值分析：{e}"))?;
             out.mode_display = modal.mode_results.iter().map(disp_scale).collect();
+            // GD group damping: per-mode ratios replace the spectrum
+            // function's uniform damping in the CQC correlation
+            // (mutual exclusion; ordinates unchanged, partial).
+            let gd = crate::group_damping::modal_group_damping(self, &modal, &mass)?;
+            if let Some(gd) = &gd {
+                out.modal_damping = gd.zeta.clone();
+                out.group_damping_warnings = gd.warnings.clone();
+            }
             for r in &ctl.rs_cases {
                 let func = ctl
                     .spectrum(r.function)
@@ -992,14 +1157,24 @@ impl EditModel {
                         .collect();
                     let mut dir = [0.0; 3];
                     dir[d] = 1.0;
-                    let (res, mode_res) = response_spectrum(
-                        &solver,
-                        &modal,
-                        &sa,
-                        dir,
-                        func.damping,
-                        r.method.to_solver(),
-                    )
+                    let (res, mode_res) = match &gd {
+                        Some(gd) => response_spectrum_per_mode(
+                            &solver,
+                            &modal,
+                            &sa,
+                            dir,
+                            &gd.zeta,
+                            r.method.to_solver(),
+                        ),
+                        None => response_spectrum(
+                            &solver,
+                            &modal,
+                            &sa,
+                            dir,
+                            func.damping,
+                            r.method.to_solver(),
+                        ),
+                    }
                     .map_err(|e| trf!("response spectrum '{}': {e}", "反应谱“{}”：{e}", r.name))?;
                     sa_all.extend(sa);
                     for (mode, mr) in mode_res.iter().enumerate() {

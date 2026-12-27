@@ -1240,12 +1240,18 @@ pub fn run_nonlinear_th(
     beta: f64,
     zeta: f64,
     force_channels: Vec<structural_analysis::ForceChannelSpec>,
+    // GD: equivalent Rayleigh pair from group damping; when set it
+    // replaces the uniform-ζ anchoring (mutual exclusion).
+    rayleigh_override: Option<[f64; 2]>,
 ) -> Result<NonlinearThOutput, String> {
     let s = model.loads().nonlinear.clone();
     let built = build_nonlinear(model, &s)?;
     let mass = model.mass_input()?;
     let solver = FrameSolver3D::from_model(&built.frame).map_err(|e| format!("{e}"))?;
-    let (rayleigh, rayleigh_warning) = rayleigh_anchored(&solver, &mass, zeta);
+    let (rayleigh, rayleigh_warning) = match rayleigh_override {
+        Some(r) => (r, None),
+        None => rayleigh_anchored(&solver, &mass, zeta),
+    };
     let result = nonlinear_time_history(
         &built.frame,
         &mass,

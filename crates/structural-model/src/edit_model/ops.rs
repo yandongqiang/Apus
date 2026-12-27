@@ -870,6 +870,13 @@ impl EditModel {
         copy_to_pieces!(self.loads.bridge_design.fatigue);
         copy_to_pieces!(self.loads.bridge_design.stiffeners);
         copy_to_pieces!(self.loads.bridge_design.cracks);
+        // IF geometric initial force: the same axial N0 acts in
+        // every piece of a divided member (series pieces), so it
+        // copies to all pieces.  The element (f0) table is NOT
+        // auto-allocated — splitting would fabricate imbalance at
+        // the new internal node; the entry stays on the first
+        // piece and the user must re-enter it (IFb, partial).
+        copy_to_pieces!(self.loads.initial_forces.geometric);
         // Tuple-keyed classes copy the same way.
         {
             let old: Vec<_> = self

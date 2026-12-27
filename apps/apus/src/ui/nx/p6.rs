@@ -968,6 +968,12 @@ pub(crate) fn result_rows(
                 String::new(),
                 String::new(),
             ]);
+            // IFa: initial-force caliber/warnings on the result surface.
+            for w in &dy.initial_force_warnings {
+                let mut r = vec![s("Initial forces"), w.clone()];
+                r.resize(h.len(), String::new());
+                rows.push(r);
+            }
             if let Some(st) = m.sturm {
                 rows.push(vec![
                     s("Sturm check"),
@@ -1038,7 +1044,7 @@ pub(crate) fn result_rows(
                 );
             };
             let h = vec![s("Mode"), s("Critical load factor \u{3bb}"), s("Converged")];
-            let rows = b
+            let mut rows = b
                 .factors
                 .iter()
                 .enumerate()
@@ -1049,7 +1055,11 @@ pub(crate) fn result_rows(
                         s(if b.converged { "yes" } else { "no" }),
                     ]
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            // IFa: constant/variable caliber labelled on the surface.
+            for w in &dy.initial_force_warnings {
+                rows.push(vec![s("Initial forces"), w.clone(), String::new()]);
+            }
             (h, rows)
         }
         T::ResultDisplacement => {

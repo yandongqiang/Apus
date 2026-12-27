@@ -1285,6 +1285,16 @@ impl ModelSummary {
         }
 
         let mut warnings = Vec::new();
+        // IF initial forces: defined-but-no-path and frozen-table
+        // states surface before running, never silent.
+        {
+            let ctl = model.analysis_control();
+            warnings.extend(model.loads().initial_forces.warnings(
+                ctl.p_delta.is_some(),
+                ctl.buckling.is_some(),
+                ctl.eigen.is_some() || !ctl.rs_cases.is_empty(),
+            ));
+        }
         if n_nodes == 0 {
             warnings.push("Model has no nodes.".to_string());
         }

@@ -847,9 +847,9 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Initial Forces",
                         &[
-                            todo("Initial Forces for Geometric Stiffness", 9),
+                            part("Initial Forces for Geometric Stiffness", C::InitialForces(IfT::Geometric), 9, "IFa: per-member axial N0 (tension +) entering geometric stiffness only — buckling constant term, P-Delta coupling (add/fixed/ignore), optional modal/RS stress stiffening (default off); coverage + effective-path reporting, no-effective-path warning, cable conditional rejection, frozen non-current table preserved; partial: N0 not included in design axial forces/reactions, Civil NX native fields unverified, bending/torsion/shear geometric stiffness and axial variation not included, plate/solid initial stress not supported"),
                             todo("Equilibrium Element Nodal Forces", 9),
-                            todo("Initial Forces Control Data", 9),
+                            part("Initial Forces Control Data", C::InitialForces(IfT::ControlData), 9, "IFa: mode (geometric / equilibrium frozen for IFb), GUI-editable global/P-Delta/buckling/modal factors with reset, P-Delta coupling and buckling participation (constant/variable/ignore) selectors, modal stress-stiffening switch; partial: equilibrium (eigenstress) semantics land in IFb, Civil NX native fields unverified"),
                             todo("Initial Element Forces", 9),
                             todo("Initial Element Forces (CS)", 9),
                         ],
@@ -857,7 +857,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "Misc. Load Tables",
                         &[
-                            part("Misc. Load Tables", C::W1(W1::MiscLoadTables), 9, "W1: record counts per load class + CSV; partial: Initial Forces Geometric Stiffness sub-table is the IF cluster, not included").sub(&["Initial Forces Geometric Stiffness Table"]),
+                            part("Misc. Load Tables", C::W1(W1::MiscLoadTables), 9, "W1: record counts per load class + CSV; IFa: Initial Forces Geometric Stiffness sub-table included as a real table (member / table N0 / effective N0 / tension-compression) with CSV export; partial: read-only table, edit in the Initial Forces dialog").sub(&["Initial Forces Geometric Stiffness Table"]),
                         ],
                     ),
                 ],
@@ -1505,5 +1505,10 @@ pub const SUB_COMMANDS: &[(&str, &str, Command)] = &[
         "Static Load Tables",
         "Pressure Loads Table",
         C::Plate(Pl::Pressure),
+    ),
+    (
+        "Misc. Load Tables",
+        "Initial Forces Geometric Stiffness Table",
+        C::OpenTable(TableKind::InitialForceGeometric),
     ),
 ];

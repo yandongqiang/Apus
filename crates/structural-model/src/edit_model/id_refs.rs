@@ -350,6 +350,14 @@ pub const MEMBER_ID_REF_CLASSES: &[IdRefClass] = &[
         Repoint,
         NotApplicable,
     ),
+    // IF initial forces: one record per member per table
+    // (duplicate definition is a data-layer error).
+    member_class(
+        "loads.initial_forces.geometric.member",
+        SurvivorWins,
+        Carried,
+    ),
+    member_class("loads.initial_forces.element.member", SurvivorWins, Carried),
 ];
 
 impl EditModel {
@@ -679,6 +687,12 @@ impl EditModel {
             if r.channel == ResultChannel::MemberForce {
                 f("loads.dynamic.result_functions.member", &mut r.member);
             }
+        }
+        for g in &mut l.initial_forces.geometric {
+            f("loads.initial_forces.geometric.member", &mut g.member);
+        }
+        for e in &mut l.initial_forces.element {
+            f("loads.initial_forces.element.member", &mut e.member);
         }
     }
 
@@ -1122,6 +1136,14 @@ impl EditModel {
         survivor_wins!(
             self.loads.bridge_design.cracks,
             |p: &crate::bridge_design::CrackParam| p.member
+        );
+        survivor_wins!(
+            self.loads.initial_forces.geometric,
+            |g: &crate::initial_forces::GeometricInitialForce| g.member
+        );
+        survivor_wins!(
+            self.loads.initial_forces.element,
+            |e: &crate::initial_forces::ElementInitialForce| e.member
         );
         // Hinge assignments key on (member, end, axis).
         {

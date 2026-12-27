@@ -249,6 +249,7 @@ impl ViewportApp {
             x2: Default::default(),
             w1: Default::default(),
             gd: Default::default(),
+            if_state: Default::default(),
             update: super::update::UpdateUi::new(settings.update.clone()),
             snapview: Default::default(),
             results_view: Default::default(),

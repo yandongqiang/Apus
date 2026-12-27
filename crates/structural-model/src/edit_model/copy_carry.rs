@@ -1013,6 +1013,15 @@ impl EditModel {
                 self.loads.bridge_design.stiffeners
             );
             clone_member_params!(l.bridge_design.cracks, self.loads.bridge_design.cracks);
+            // IF initial forces follow the copy (axial N0 is
+            // reflection-invariant; the element table is carried
+            // verbatim, its local-frame transform under reflection
+            // is IFb scope, partial).
+            clone_member_params!(
+                l.initial_forces.geometric,
+                self.loads.initial_forces.geometric
+            );
+            clone_member_params!(l.initial_forces.element, self.loads.initial_forces.element);
             for p in &l.building.punching {
                 if let Some(dst) = dst_fresh_node(p.node) {
                     let mut np = p.clone();

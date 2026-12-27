@@ -774,6 +774,7 @@ impl ConcreteResults {
             self.n_skipped
         ));
         s.push_str(crate::DEFLECTION_CHORD_NOTE);
+        s.push_str(crate::INITIAL_FORCE_DESIGN_NOTE);
         s.push_str(
             "| Member | Concrete | Rebar | Section | Governing check | Clause | Ratio | Combination | As req bot/top (mm²) | Av/s req | Result |\n",
         );

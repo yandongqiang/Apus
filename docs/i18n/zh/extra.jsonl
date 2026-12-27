@@ -2390,3 +2390,24 @@
 {"en": "query_moving_optimization needs a case name", "zh": "query_moving_optimization 需要工况名"}
 {"en": "query_moving_optimization component out of range", "zh": "query_moving_optimization component 越界"}
 {"en": "Query: moving load optimization scan (entry-level, partial)", "zh": "查询：移动荷载优化扫描（入口级，partial）"}
+{"en": "Geometric Stiffness Only", "zh": "仅几何刚度"}
+{"en": "Equilibrium (Eigenstress)", "zh": "平衡（本征应力）"}
+{"en": "Add to P-Delta Axial Force", "zh": "叠加到 P-Delta 轴力"}
+{"en": "Fixed at Initial Force", "zh": "固定为初始力"}
+{"en": "Ignore in P-Delta", "zh": "P-Delta 中忽略"}
+{"en": "Constant Term (Not Scaled by λ)", "zh": "常数项（不随 λ 缩放）"}
+{"en": "Variable Term (Scaled by λ)", "zh": "可变项（随 λ 缩放）"}
+{"en": "Ignore in Buckling", "zh": "屈曲中忽略"}
+{"en": "Initial forces (geometric)", "zh": "初始力（几何）"}
+{"en": "Initial forces (element)", "zh": "初始力（单元）"}
+{"en": "set_initial_forces needs a field to set", "zh": "set_initial_forces 需要要设置的字段"}
+{"en": "initial-force mode must be geometric_only or equilibrium", "zh": "初始力 mode 须为 geometric_only 或 equilibrium"}
+{"en": "initial-force p_delta_coupling must be add, fixed or ignore", "zh": "初始力 p_delta_coupling 须为 add、fixed 或 ignore"}
+{"en": "initial-force buckling must be constant, variable or ignore", "zh": "初始力 buckling 须为 constant、variable 或 ignore"}
+{"en": "initial-force factors must be finite", "zh": "初始力系数须为有限值"}
+{"en": "too many initial-force entries", "zh": "初始力条目过多"}
+{"en": "initial-force n_kn must be finite", "zh": "初始力 n_kn 须为有限值"}
+{"en": "Query: initial forces", "zh": "查询：初始力"}
+{"en": "IFa: per-member axial N0 (tension +) entering geometric stiffness only — buckling constant term, P-Delta coupling (add/fixed/ignore), optional modal/RS stress stiffening (default off); coverage + effective-path reporting, no-effective-path warning, cable conditional rejection, frozen non-current table preserved; partial: N0 not included in design axial forces/reactions, Civil NX native fields unverified, bending/torsion/shear geometric stiffness and axial variation not included, plate/solid initial stress not supported", "zh": "IFa：逐构件轴向 N0（拉 +）仅进入几何刚度——屈曲常数项、P-Delta 耦合（叠加/固定/忽略）、可选模态/反应谱应力刚化（默认关）；覆盖率 + 生效路径报告、无生效路径警告、索条件拒绝、冻结非当前表保留；partial：N0 未计入设计轴力/反力，Civil NX 原生字段未核实，弯/扭/剪几何刚度与轴力沿构件变化未包含，板/实体初始应力不支持"}
+{"en": "IFa: mode (geometric / equilibrium frozen for IFb), GUI-editable global/P-Delta/buckling/modal factors with reset, P-Delta coupling and buckling participation (constant/variable/ignore) selectors, modal stress-stiffening switch; partial: equilibrium (eigenstress) semantics land in IFb, Civil NX native fields unverified", "zh": "IFa：模式（几何 / 平衡冻结待 IFb）、GUI 可编辑全局/P-Delta/屈曲/模态系数带重置、P-Delta 耦合与屈曲参与（常数/可变/忽略）选择器、模态应力刚化开关；partial：平衡（本征应力）语义在 IFb 落地，Civil NX 原生字段未核实"}
+{"en": "W1: record counts per load class + CSV; IFa: Initial Forces Geometric Stiffness sub-table included as a real table (member / table N0 / effective N0 / tension-compression) with CSV export; partial: read-only table, edit in the Initial Forces dialog", "zh": "W1：逐荷载类记录计数 + CSV；IFa：初始力几何刚度子表已作为真表包含（构件 / 表 N0 / 实际生效 N0 / 拉压）带 CSV 导出；partial：表只读，在初始力对话框编辑"}

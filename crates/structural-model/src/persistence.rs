@@ -1625,6 +1625,616 @@ fn validate_dto(dto: &ModelFileV1) -> Result<(), PersistenceError> {
     Ok(())
 }
 
+// ── Non-finite checking serializer (X4a) ─────────────────────────────
+//
+// `serde_json` silently writes NaN / ±∞ as `null`, which is
+// indistinguishable from a legitimate `Option::None` on reload — a
+// support prescribed value `Some(∞)` or an infinite coefficient
+// would come back as "free" / default without any error.  Saving
+// therefore goes through this checking serializer: it builds the
+// same JSON value tree `serde_json::to_string_pretty` would write
+// (field order preserved, identical pretty layout and number
+// spelling), but `serialize_f32` / `serialize_f64` refuse
+// non-finite values, naming the field path.  Legitimate `null`
+// (`Option::None`, unit) is untouched.  The refusal happens in
+// `serialize_project_full_info`, i.e. before `write_atomic`, so a
+// refused save leaves the existing file byte-identical.
+
+/// JSON value tree built by [`CheckingSerializer`].
+enum CheckedValue {
+    Null,
+    Bool(bool),
+    /// Already-spelled JSON number.
+    Number(String),
+    String(String),
+    Array(Vec<CheckedValue>),
+    Object(Vec<(String, CheckedValue)>),
+}
+
+impl CheckedValue {
+    /// Pretty-print exactly like `serde_json::to_string_pretty`
+    /// (two-space indent, `": "` separator, empty containers inline).
+    fn write_pretty(&self, indent: usize, out: &mut String) {
+        match self {
+            CheckedValue::Null => out.push_str("null"),
+            CheckedValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            CheckedValue::Number(n) => out.push_str(n),
+            CheckedValue::String(s) => {
+                out.push_str(&serde_json::to_string(s).expect("string escaping cannot fail"));
+            }
+            CheckedValue::Array(items) => {
+                if items.is_empty() {
+                    out.push_str("[]");
+                    return;
+                }
+                out.push_str("[\n");
+                for (i, item) in items.iter().enumerate() {
+                    out.push_str(&"  ".repeat(indent + 1));
+                    item.write_pretty(indent + 1, out);
+                    if i + 1 < items.len() {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                }
+                out.push_str(&"  ".repeat(indent));
+                out.push(']');
+            }
+            CheckedValue::Object(entries) => {
+                if entries.is_empty() {
+                    out.push_str("{}");
+                    return;
+                }
+                out.push_str("{\n");
+                for (i, (k, v)) in entries.iter().enumerate() {
+                    out.push_str(&"  ".repeat(indent + 1));
+                    out.push_str(&serde_json::to_string(k).expect("string escaping cannot fail"));
+                    out.push_str(": ");
+                    v.write_pretty(indent + 1, out);
+                    if i + 1 < entries.len() {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                }
+                out.push_str(&"  ".repeat(indent));
+                out.push('}');
+            }
+        }
+    }
+}
+
+/// Serializer error carrying the named refusal message.
+#[derive(Debug)]
+struct CheckingError(String);
+
+impl std::fmt::Display for CheckingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CheckingError {}
+
+impl serde::ser::Error for CheckingError {
+    fn custom<T: std::fmt::Display>(msg: T) -> Self {
+        CheckingError(msg.to_string())
+    }
+}
+
+/// `serde::Serializer` producing a [`CheckedValue`]; `path` is the
+/// dotted field path used to name a non-finite value.
+struct CheckingSerializer {
+    path: String,
+}
+
+impl CheckingSerializer {
+    fn child(&self, segment: &str) -> Self {
+        CheckingSerializer {
+            path: if self.path.is_empty() {
+                segment.to_string()
+            } else {
+                format!("{}.{}", self.path, segment)
+            },
+        }
+    }
+    fn index_child(&self, index: usize) -> Self {
+        CheckingSerializer {
+            path: format!("{}[{}]", self.path, index),
+        }
+    }
+    fn non_finite(&self, what: &str) -> CheckingError {
+        CheckingError(format!(
+            "non-finite number ({what}) at {}; save refused — fix that value first \
+             (writing it would silently become null)",
+            if self.path.is_empty() {
+                "<root>"
+            } else {
+                &self.path
+            }
+        ))
+    }
+}
+
+macro_rules! checking_int {
+    ($name:ident, $ty:ty) => {
+        fn $name(self, v: $ty) -> Result<CheckedValue, CheckingError> {
+            Ok(CheckedValue::Number(v.to_string()))
+        }
+    };
+}
+
+impl serde::Serializer for CheckingSerializer {
+    type Ok = CheckedValue;
+    type Error = CheckingError;
+    type SerializeSeq = CheckingSeq;
+    type SerializeTuple = CheckingSeq;
+    type SerializeTupleStruct = CheckingSeq;
+    type SerializeTupleVariant = CheckingTupleVariant;
+    type SerializeMap = CheckingMap;
+    type SerializeStruct = CheckingMap;
+    type SerializeStructVariant = CheckingStructVariant;
+
+    fn serialize_bool(self, v: bool) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::Bool(v))
+    }
+    checking_int!(serialize_i8, i8);
+    checking_int!(serialize_i16, i16);
+    checking_int!(serialize_i32, i32);
+    checking_int!(serialize_i64, i64);
+    checking_int!(serialize_i128, i128);
+    checking_int!(serialize_u8, u8);
+    checking_int!(serialize_u16, u16);
+    checking_int!(serialize_u32, u32);
+    checking_int!(serialize_u64, u64);
+    checking_int!(serialize_u128, u128);
+    fn serialize_f32(self, v: f32) -> Result<CheckedValue, CheckingError> {
+        self.serialize_f64(f64::from(v))
+    }
+    fn serialize_f64(self, v: f64) -> Result<CheckedValue, CheckingError> {
+        if !v.is_finite() {
+            return Err(self.non_finite(if v.is_nan() {
+                "NaN"
+            } else if v > 0.0 {
+                "+infinity"
+            } else {
+                "-infinity"
+            }));
+        }
+        // Same spelling as serde_json (ryu shortest round-trip).
+        Ok(CheckedValue::Number(
+            serde_json::Number::from_f64(v)
+                .expect("finite f64 is a JSON number")
+                .to_string(),
+        ))
+    }
+    fn serialize_char(self, v: char) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::String(v.to_string()))
+    }
+    fn serialize_str(self, v: &str) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::String(v.to_string()))
+    }
+    fn serialize_bytes(self, v: &[u8]) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::Array(
+            v.iter()
+                .map(|b| CheckedValue::Number(b.to_string()))
+                .collect(),
+        ))
+    }
+    fn serialize_none(self) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::Null)
+    }
+    fn serialize_some<T: ?Sized + Serialize>(
+        self,
+        value: &T,
+    ) -> Result<CheckedValue, CheckingError> {
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::Null)
+    }
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::Null)
+    }
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+    ) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::String(variant.to_string()))
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        value: &T,
+    ) -> Result<CheckedValue, CheckingError> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::Object(vec![(
+            variant.to_string(),
+            value.serialize(self.child(variant))?,
+        )]))
+    }
+    fn serialize_seq(self, len: Option<usize>) -> Result<CheckingSeq, CheckingError> {
+        Ok(CheckingSeq {
+            path: self.path,
+            items: Vec::with_capacity(len.unwrap_or(0)),
+        })
+    }
+    fn serialize_tuple(self, len: usize) -> Result<CheckingSeq, CheckingError> {
+        self.serialize_seq(Some(len))
+    }
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        len: usize,
+    ) -> Result<CheckingSeq, CheckingError> {
+        self.serialize_seq(Some(len))
+    }
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<CheckingTupleVariant, CheckingError> {
+        Ok(CheckingTupleVariant {
+            variant: variant.to_string(),
+            seq: CheckingSeq {
+                path: self.child(variant).path,
+                items: Vec::with_capacity(len),
+            },
+        })
+    }
+    fn serialize_map(self, len: Option<usize>) -> Result<CheckingMap, CheckingError> {
+        Ok(CheckingMap {
+            path: self.path,
+            entries: Vec::with_capacity(len.unwrap_or(0)),
+            pending_key: None,
+        })
+    }
+    fn serialize_struct(
+        self,
+        _name: &'static str,
+        len: usize,
+    ) -> Result<CheckingMap, CheckingError> {
+        self.serialize_map(Some(len))
+    }
+    fn serialize_struct_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<CheckingStructVariant, CheckingError> {
+        Ok(CheckingStructVariant {
+            variant: variant.to_string(),
+            map: CheckingMap {
+                path: self.child(variant).path,
+                entries: Vec::with_capacity(len),
+                pending_key: None,
+            },
+        })
+    }
+}
+
+struct CheckingSeq {
+    path: String,
+    items: Vec<CheckedValue>,
+}
+
+impl serde::ser::SerializeSeq for CheckingSeq {
+    type Ok = CheckedValue;
+    type Error = CheckingError;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), CheckingError> {
+        let ser = CheckingSerializer {
+            path: self.path.clone(),
+        }
+        .index_child(self.items.len());
+        self.items.push(value.serialize(ser)?);
+        Ok(())
+    }
+    fn end(self) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::Array(self.items))
+    }
+}
+
+impl serde::ser::SerializeTuple for CheckingSeq {
+    type Ok = CheckedValue;
+    type Error = CheckingError;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), CheckingError> {
+        serde::ser::SerializeSeq::serialize_element(self, value)
+    }
+    fn end(self) -> Result<CheckedValue, CheckingError> {
+        serde::ser::SerializeSeq::end(self)
+    }
+}
+
+impl serde::ser::SerializeTupleStruct for CheckingSeq {
+    type Ok = CheckedValue;
+    type Error = CheckingError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), CheckingError> {
+        serde::ser::SerializeSeq::serialize_element(self, value)
+    }
+    fn end(self) -> Result<CheckedValue, CheckingError> {
+        serde::ser::SerializeSeq::end(self)
+    }
+}
+
+struct CheckingTupleVariant {
+    variant: String,
+    seq: CheckingSeq,
+}
+
+impl serde::ser::SerializeTupleVariant for CheckingTupleVariant {
+    type Ok = CheckedValue;
+    type Error = CheckingError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), CheckingError> {
+        serde::ser::SerializeSeq::serialize_element(&mut self.seq, value)
+    }
+    fn end(self) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::Object(vec![(
+            self.variant,
+            CheckedValue::Array(self.seq.items),
+        )]))
+    }
+}
+
+struct CheckingMap {
+    path: String,
+    entries: Vec<(String, CheckedValue)>,
+    pending_key: Option<String>,
+}
+
+impl CheckingMap {
+    fn push_value<T: ?Sized + Serialize>(
+        &mut self,
+        key: String,
+        value: &T,
+    ) -> Result<(), CheckingError> {
+        let ser = CheckingSerializer {
+            path: self.path.clone(),
+        }
+        .child(&key);
+        let v = value.serialize(ser)?;
+        self.entries.push((key, v));
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeMap for CheckingMap {
+    type Ok = CheckedValue;
+    type Error = CheckingError;
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), CheckingError> {
+        self.pending_key = Some(key.serialize(CheckingKeySerializer {
+            path: self.path.clone(),
+        })?);
+        Ok(())
+    }
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), CheckingError> {
+        let key = self
+            .pending_key
+            .take()
+            .ok_or_else(|| CheckingError("map value without key".into()))?;
+        self.push_value(key, value)
+    }
+    fn serialize_entry<K: ?Sized + Serialize, V: ?Sized + Serialize>(
+        &mut self,
+        key: &K,
+        value: &V,
+    ) -> Result<(), CheckingError> {
+        let key = key.serialize(CheckingKeySerializer {
+            path: self.path.clone(),
+        })?;
+        self.push_value(key, value)
+    }
+    fn end(self) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::Object(self.entries))
+    }
+}
+
+impl serde::ser::SerializeStruct for CheckingMap {
+    type Ok = CheckedValue;
+    type Error = CheckingError;
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), CheckingError> {
+        self.push_value(key.to_string(), value)
+    }
+    fn end(self) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::Object(self.entries))
+    }
+}
+
+struct CheckingStructVariant {
+    variant: String,
+    map: CheckingMap,
+}
+
+impl serde::ser::SerializeStructVariant for CheckingStructVariant {
+    type Ok = CheckedValue;
+    type Error = CheckingError;
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), CheckingError> {
+        serde::ser::SerializeStruct::serialize_field(&mut self.map, key, value)
+    }
+    fn end(self) -> Result<CheckedValue, CheckingError> {
+        Ok(CheckedValue::Object(vec![(
+            self.variant,
+            CheckedValue::Object(self.map.entries),
+        )]))
+    }
+}
+
+/// Map-key serializer: JSON object keys are strings; integer / bool
+/// keys spell as their JSON text (as `serde_json` does), float keys
+/// are refused when non-finite.
+struct CheckingKeySerializer {
+    path: String,
+}
+
+macro_rules! checking_key_int {
+    ($name:ident, $ty:ty) => {
+        fn $name(self, v: $ty) -> Result<String, CheckingError> {
+            Ok(v.to_string())
+        }
+    };
+}
+
+impl serde::Serializer for CheckingKeySerializer {
+    type Ok = String;
+    type Error = CheckingError;
+    type SerializeSeq = serde::ser::Impossible<String, CheckingError>;
+    type SerializeTuple = serde::ser::Impossible<String, CheckingError>;
+    type SerializeTupleStruct = serde::ser::Impossible<String, CheckingError>;
+    type SerializeTupleVariant = serde::ser::Impossible<String, CheckingError>;
+    type SerializeMap = serde::ser::Impossible<String, CheckingError>;
+    type SerializeStruct = serde::ser::Impossible<String, CheckingError>;
+    type SerializeStructVariant = serde::ser::Impossible<String, CheckingError>;
+
+    fn serialize_bool(self, v: bool) -> Result<String, CheckingError> {
+        Ok(v.to_string())
+    }
+    checking_key_int!(serialize_i8, i8);
+    checking_key_int!(serialize_i16, i16);
+    checking_key_int!(serialize_i32, i32);
+    checking_key_int!(serialize_i64, i64);
+    checking_key_int!(serialize_i128, i128);
+    checking_key_int!(serialize_u8, u8);
+    checking_key_int!(serialize_u16, u16);
+    checking_key_int!(serialize_u32, u32);
+    checking_key_int!(serialize_u64, u64);
+    checking_key_int!(serialize_u128, u128);
+    fn serialize_f32(self, v: f32) -> Result<String, CheckingError> {
+        self.serialize_f64(f64::from(v))
+    }
+    fn serialize_f64(self, v: f64) -> Result<String, CheckingError> {
+        if !v.is_finite() {
+            return Err(CheckingSerializer { path: self.path }.non_finite("map key"));
+        }
+        Ok(serde_json::Number::from_f64(v)
+            .expect("finite f64 is a JSON number")
+            .to_string())
+    }
+    fn serialize_char(self, v: char) -> Result<String, CheckingError> {
+        Ok(v.to_string())
+    }
+    fn serialize_str(self, v: &str) -> Result<String, CheckingError> {
+        Ok(v.to_string())
+    }
+    fn serialize_bytes(self, _v: &[u8]) -> Result<String, CheckingError> {
+        Err(CheckingError("bytes cannot be a JSON object key".into()))
+    }
+    fn serialize_none(self) -> Result<String, CheckingError> {
+        Err(CheckingError("null cannot be a JSON object key".into()))
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<String, CheckingError> {
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<String, CheckingError> {
+        Err(CheckingError("unit cannot be a JSON object key".into()))
+    }
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<String, CheckingError> {
+        Err(CheckingError("unit cannot be a JSON object key".into()))
+    }
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+    ) -> Result<String, CheckingError> {
+        Ok(variant.to_string())
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        value: &T,
+    ) -> Result<String, CheckingError> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _value: &T,
+    ) -> Result<String, CheckingError> {
+        Err(CheckingError(
+            "enum variant cannot be a JSON object key".into(),
+        ))
+    }
+    fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, CheckingError> {
+        Err(CheckingError("sequence cannot be a JSON object key".into()))
+    }
+    fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, CheckingError> {
+        Err(CheckingError("tuple cannot be a JSON object key".into()))
+    }
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleStruct, CheckingError> {
+        Err(CheckingError("tuple cannot be a JSON object key".into()))
+    }
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleVariant, CheckingError> {
+        Err(CheckingError(
+            "enum variant cannot be a JSON object key".into(),
+        ))
+    }
+    fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, CheckingError> {
+        Err(CheckingError("map cannot be a JSON object key".into()))
+    }
+    fn serialize_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStruct, CheckingError> {
+        Err(CheckingError("struct cannot be a JSON object key".into()))
+    }
+    fn serialize_struct_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStructVariant, CheckingError> {
+        Err(CheckingError(
+            "enum variant cannot be a JSON object key".into(),
+        ))
+    }
+}
+
+/// Serialize `value` to pretty JSON, refusing non-finite floats by
+/// field path (X4a).  Byte-identical to
+/// `serde_json::to_string_pretty` for finite values.
+fn to_string_pretty_checked<T: Serialize>(value: &T) -> Result<String, PersistenceError> {
+    let tree = value
+        .serialize(CheckingSerializer {
+            path: String::new(),
+        })
+        .map_err(|e| PersistenceError::Validation(e.0))?;
+    let mut out = String::new();
+    tree.write_pretty(0, &mut out);
+    Ok(out)
+}
+
 // ── Serialization API ───────────────────────────────────────────────
 
 /// A project loaded from disk: the structural model plus the optional
@@ -1686,7 +2296,9 @@ pub fn serialize_project_full_info(
         views: views.clone(),
         project_info: project_info.cloned(),
     };
-    serde_json::to_string_pretty(&file).map_err(|e| PersistenceError::JsonError(e.to_string()))
+    // X4a: refuse non-finite values here, before write_atomic,
+    // instead of letting serde_json write them as null.
+    to_string_pretty_checked(&file)
 }
 
 /// Deserialize a JSON string to an EditModel (dropping any section state).
@@ -2109,6 +2721,51 @@ mod tests {
         assert_eq!(m2.nodes()[0].id, m.nodes()[0].id);
         assert_eq!(m2.members()[0].id, m.members()[0].id);
 
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn non_finite_save_refused_named_and_file_unchanged() {
+        // X4a: Some(inf) support value / infinite coefficient must
+        // refuse the save by field path instead of writing null
+        // (indistinguishable from a legitimate Option::None), and
+        // the refusal precedes write_atomic: the existing file
+        // stays byte-identical.
+        let path = std::env::temp_dir().join("test_x4a_non_finite.apm");
+        let good = sample_model();
+        save_project(&path, &good).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        // Normal model still saves / reopens unchanged, and its
+        // legitimate nulls (pinned rotations) survive.
+        let reopened = load_project(&path).unwrap();
+        assert_eq!(
+            serialize_project(&reopened).unwrap(),
+            serialize_project(&good).unwrap()
+        );
+
+        let mut bad = sample_model();
+        bad.set_support(
+            NodeId(0),
+            SupportSpec::custom([Some(f64::INFINITY), None, None, None, None, None]),
+        )
+        .unwrap();
+        let err = save_project(&path, &bad).unwrap_err().to_string();
+        assert!(
+            err.contains("non-finite") && err.contains("supports"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        let mut bad2 = sample_model();
+        let mut loads = bad2.loads().clone();
+        loads.psc.coeffs.gamma0 = f64::INFINITY;
+        bad2.set_loads_parts(loads);
+        let err = save_project(&path, &bad2).unwrap_err().to_string();
+        assert!(
+            err.contains("non-finite") && err.contains("gamma0"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         let _ = std::fs::remove_file(&path);
     }
 

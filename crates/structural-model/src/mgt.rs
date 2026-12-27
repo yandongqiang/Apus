@@ -652,6 +652,309 @@ fn dedupe_export_names(names: &[(&str, &str)]) -> (Vec<String>, Vec<(String, Str
     (out, renamed)
 }
 
+/// X4a export reference census helpers, shared by `prepare_export`
+/// (counting / refusing) and the MGT writer (filtering), so the
+/// counted drops and the written records can never disagree.
+fn export_node_exists(model: &EditModel, id: u32) -> bool {
+    model.node(NodeId(id)).is_some()
+}
+
+fn export_member_exists(model: &EditModel, id: u32) -> bool {
+    model.member(MemberId(id)).is_some()
+}
+
+fn export_function_exists(model: &EditModel, id: u32) -> bool {
+    model.loads().dynamic.functions.iter().any(|f| f.id == id)
+}
+
+fn export_result_function_valid(
+    model: &EditModel,
+    f: &crate::dynamic_loads::ResultFunction,
+) -> bool {
+    use crate::dynamic_loads::ResultChannel as C;
+    if f.dir > f.channel.max_dir() {
+        return false;
+    }
+    match f.channel {
+        C::BaseShear => true,
+        C::MemberForce => f.end <= 1 && export_member_exists(model, f.member),
+        C::GeneralLinkForce => model
+            .boundary()
+            .general_links
+            .iter()
+            .any(|l| l.id == f.member),
+        _ => export_node_exists(model, f.node),
+    }
+}
+
+fn export_linear_constraint_valid(model: &EditModel, c: &LinearConstraint) -> bool {
+    c.slave_dof < 6
+        && export_node_exists(model, c.slave_node)
+        && c.terms
+            .iter()
+            .all(|t| t.dof < 6 && export_node_exists(model, t.node))
+}
+
+/// Core-connection census (X4a): member / plate nodes, support
+/// nodes and nodal / beam load references.  A dangling core
+/// reference would export as a record pointing at a nonexistent
+/// node / element / case, so the export is refused by name
+/// instead of writing it (or silently dropping a real load).
+fn core_dangling_refs(model: &EditModel) -> Vec<String> {
+    let mut bad: Vec<String> = Vec::new();
+    for m in model.members() {
+        for (end, node) in [("i", m.node_i), ("j", m.node_j)] {
+            if model.node(node).is_none() {
+                bad.push(format!(
+                    "member {} end {end} references nonexistent node {}",
+                    m.id.0, node.0
+                ));
+            }
+        }
+    }
+    for p in &model.plates().plates {
+        if !(3..=4).contains(&p.nodes.len()) {
+            bad.push(format!(
+                "plate {} has {} nodes (3 or 4 expected)",
+                p.id,
+                p.nodes.len()
+            ));
+        }
+        for n in &p.nodes {
+            if !export_node_exists(model, *n) {
+                bad.push(format!("plate {} references nonexistent node {n}", p.id));
+            }
+        }
+    }
+    for (node, _) in model.supports() {
+        if model.node(*node).is_none() {
+            bad.push(format!("support references nonexistent node {}", node.0));
+        }
+    }
+    for (node, _, case) in model.nodal_loads_all() {
+        if model.node(*node).is_none() {
+            bad.push(format!("nodal load references nonexistent node {}", node.0));
+        }
+        if model.load_case(*case).is_none() {
+            bad.push(format!(
+                "nodal load on node {} references nonexistent load case {}",
+                node.0, case.0
+            ));
+        }
+    }
+    for (member, _, case) in model.member_uniform_loads_all() {
+        if model.member(*member).is_none() {
+            bad.push(format!(
+                "member uniform load references nonexistent member {}",
+                member.0
+            ));
+        }
+        if model.load_case(*case).is_none() {
+            bad.push(format!(
+                "member uniform load on member {} references nonexistent load case {}",
+                member.0, case.0
+            ));
+        }
+    }
+    for (member, _, case) in model.member_point_loads_all() {
+        if model.member(*member).is_none() {
+            bad.push(format!(
+                "member point load references nonexistent member {}",
+                member.0
+            ));
+        }
+        if model.load_case(*case).is_none() {
+            bad.push(format!(
+                "member point load on member {} references nonexistent load case {}",
+                member.0, case.0
+            ));
+        }
+    }
+    bad
+}
+
+/// Extension-class census (X4a): dangling references in the
+/// `*APUS-*` / dynamic / initial-force classes are dropped on
+/// export and counted here, EXT2 style — never written pointing
+/// at a nonexistent entity, never silently lost.  The MGT writer
+/// filters with the same predicates.
+fn extension_dangling_warnings(model: &EditModel) -> Vec<String> {
+    let mut warnings: Vec<String> = Vec::new();
+    let mut count = |n: usize, what: &str| {
+        if n > 0 {
+            warnings.push(format!(
+                "{n} {what} reference a nonexistent entity and were dropped on export (not written)"
+            ));
+        }
+    };
+    let lc = &model.loads().load_contribution;
+    count(
+        lc.entries
+            .iter()
+            .filter(|e| model.load_case(LoadCaseId(e.case)).is_none())
+            .count(),
+        "load-contribution entr(ies)",
+    );
+    let dyn_data = &model.loads().dynamic;
+    count(
+        dyn_data
+            .loads
+            .iter()
+            .filter(|l| {
+                !export_node_exists(model, l.node) || !export_function_exists(model, l.function)
+            })
+            .count(),
+        "dynamic nodal load(s)",
+    );
+    count(
+        dyn_data
+            .time_varying
+            .iter()
+            .filter(|l| !export_function_exists(model, l.function))
+            .count(),
+        "time-varying static load(s) (time function)",
+    );
+    let valid_rf: std::collections::HashSet<u32> = dyn_data
+        .result_functions
+        .iter()
+        .filter(|f| export_result_function_valid(model, f))
+        .map(|f| f.id)
+        .collect();
+    count(
+        dyn_data.result_functions.len() - valid_rf.len(),
+        "result function(s)",
+    );
+    count(
+        dyn_data
+            .concurrent_groups
+            .iter()
+            .filter(|g| !valid_rf.contains(&g.governing))
+            .count(),
+        "concurrent result group(s) (governing function)",
+    );
+    count(
+        dyn_data
+            .concurrent_groups
+            .iter()
+            .filter(|g| valid_rf.contains(&g.governing))
+            .flat_map(|g| g.members.iter())
+            .filter(|m| !valid_rf.contains(m))
+            .count(),
+        "concurrent result group member reference(s)",
+    );
+    let b = model.boundary();
+    count(
+        b.point_springs
+            .iter()
+            .filter(|s| !export_node_exists(model, s.node))
+            .count(),
+        "point spring(s)",
+    );
+    count(
+        b.general_springs
+            .iter()
+            .filter(|s| !export_node_exists(model, s.node))
+            .count(),
+        "general spring(s)",
+    );
+    count(
+        b.surface_springs
+            .iter()
+            .flat_map(|d| d.plates.iter())
+            .filter(|p| !model.plates().plates.iter().any(|pl| pl.id == **p))
+            .count(),
+        "surface-spring plate reference(s)",
+    );
+    count(
+        b.soil_springs
+            .iter()
+            .flat_map(|d| d.members.iter())
+            .filter(|m| !export_member_exists(model, **m))
+            .count(),
+        "soil-spring member reference(s)",
+    );
+    count(
+        b.elastic_links
+            .iter()
+            .filter(|l| {
+                !export_node_exists(model, l.node_i) || !export_node_exists(model, l.node_j)
+            })
+            .count(),
+        "elastic link(s)",
+    );
+    count(
+        b.rigid_links
+            .iter()
+            .filter(|r| !export_node_exists(model, r.master))
+            .count()
+            + b.rigid_links
+                .iter()
+                .filter(|r| export_node_exists(model, r.master))
+                .flat_map(|r| r.slaves.iter())
+                .filter(|n| !export_node_exists(model, **n))
+                .count(),
+        "rigid link(s) / slave reference(s)",
+    );
+    count(
+        b.general_links
+            .iter()
+            .filter(|l| {
+                !export_node_exists(model, l.node_i)
+                    || !export_node_exists(model, l.node_j)
+                    || !b
+                        .general_link_properties
+                        .iter()
+                        .any(|p| p.id == l.property_id)
+            })
+            .count(),
+        "general link(s)",
+    );
+    count(
+        b.node_axes
+            .iter()
+            .filter(|a| !export_node_exists(model, a.node))
+            .count(),
+        "node-axes entr(ies)",
+    );
+    count(
+        b.linear_constraints
+            .iter()
+            .filter(|c| !export_linear_constraint_valid(model, c))
+            .count(),
+        "linear constraint(s) (node / DOF out of range)",
+    );
+    count(
+        b.end_offsets
+            .iter()
+            .filter(|o| !export_member_exists(model, o.member))
+            .count(),
+        "end offset(s)",
+    );
+    count(
+        b.seismic_devices
+            .iter()
+            .filter(|d| {
+                !export_node_exists(model, d.node_i) || !export_node_exists(model, d.node_j)
+            })
+            .count(),
+        "seismic device(s)",
+    );
+    let ifd = &model.loads().initial_forces;
+    count(
+        ifd.geometric
+            .iter()
+            .filter(|g| !export_member_exists(model, g.member))
+            .count()
+            + ifd
+                .element
+                .iter()
+                .filter(|e| !export_member_exists(model, e.member))
+                .count(),
+        "initial-force entr(ies)",
+    );
+    warnings
+}
+
 /// Library materials/sections plus synthesised entries for unlinked
 /// members/plates, shared by the MGT and MIDAS JSON exporters so
 /// both assign identical material/section/thickness/element
@@ -682,17 +985,33 @@ struct PreparedExport {
 }
 
 impl PreparedExport {
-    fn case_name(&self, model: &EditModel, id: LoadCaseId) -> String {
-        self.case_names.get(&id).cloned().unwrap_or_else(|| {
-            model
-                .load_case(id)
-                .map(|c| clean_name(&c.name, "CASE"))
-                .unwrap_or_else(|| format!("#{id}", id = id.0))
-        })
+    /// Exported name of a load case, `None` when the case does
+    /// not exist (X4a: no fabricated `#<id>` / `CASE<id>` name —
+    /// dangling references are counted in `prepare_export` and
+    /// filtered by the writers, so `None` is unreachable there).
+    fn case_name(&self, id: LoadCaseId) -> Option<String> {
+        self.case_names.get(&id).cloned()
     }
 }
 
-fn prepare_export(model: &EditModel) -> PreparedExport {
+fn prepare_export(model: &EditModel) -> Result<PreparedExport, String> {
+    // X4a reference census: core dangling references refuse the
+    // export by name; extension-class dangling references are
+    // counted below and dropped by the writers.
+    let core_bad = core_dangling_refs(model);
+    if !core_bad.is_empty() {
+        let shown: Vec<&str> = core_bad.iter().take(8).map(String::as_str).collect();
+        return Err(format!(
+            "Export refused: {} dangling core reference(s): {}{}; fix those references first — writing them would point at nonexistent nodes / elements / load cases.",
+            core_bad.len(),
+            shown.join("; "),
+            if core_bad.len() > shown.len() {
+                "; ..."
+            } else {
+                ""
+            }
+        ));
+    }
     let mut warnings: Vec<String> = Vec::new();
     let shear_on = model.loads().analysis.structure.shear_deformation;
     // ── Materials: library entries + synthesised ones for unlinked
@@ -1004,7 +1323,8 @@ fn prepare_export(model: &EditModel) -> PreparedExport {
             "{dangling_tv} time-varying static load(s) reference a nonexistent load case and were dropped on export (not written)"
         ));
     }
-    PreparedExport {
+    warnings.extend(extension_dangling_warnings(model));
+    Ok(PreparedExport {
         materials,
         member_mat,
         plate_mats,
@@ -1016,7 +1336,7 @@ fn prepare_export(model: &EditModel) -> PreparedExport {
         case_names,
         combo_names,
         warnings,
-    }
+    })
 }
 
 /// Export the model as MGT text (subset documented above).
@@ -1040,7 +1360,7 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
     );
     out.push_str("*VERSION\n   1.0\n");
     out.push_str("*UNIT    ; Force, Length, Heat, Temperature\n   N, M, KJ, C\n");
-    let prep = prepare_export(model);
+    let prep = prepare_export(model)?;
     warnings.extend(prep.warnings.iter().cloned());
     let (materials, member_mat, plate_mats, sections, member_sec, thicknesses, plate_thk) = (
         &prep.materials,
@@ -1378,9 +1698,10 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
                 "   {}, GEN, ACTIVE, 0, \n",
                 prep.combo_names[&c.id]
             ));
-            for t in c.terms.iter().filter(|t| model.load_case(t.case).is_some()) {
-                let name = prep.case_name(model, t.case);
-                out.push_str(&format!("   ST, {name}, {}\n", num(t.factor)));
+            for t in c.terms.iter() {
+                if let Some(name) = prep.case_name(t.case) {
+                    out.push_str(&format!("   ST, {name}, {}\n", num(t.factor)));
+                }
             }
         }
     }
@@ -1389,9 +1710,16 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
     // references the after-members element numbering (#1);
     // definition ids are already Civil-style (from 1) and go raw.
     let b = model.boundary();
-    if !b.point_springs.is_empty() {
+    if b.point_springs
+        .iter()
+        .any(|s| export_node_exists(model, s.node))
+    {
         out.push_str("*APUS-POINT-SPRING    ; node, kind, SDx, SDy, SDz, SRx, SRy, SRz\n");
-        for s in &b.point_springs {
+        for s in b
+            .point_springs
+            .iter()
+            .filter(|s| export_node_exists(model, s.node))
+        {
             out.push_str(&format!(
                 "   {}, {}, {}\n",
                 s.node + 1,
@@ -1400,11 +1728,18 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             ));
         }
     }
-    if !b.general_springs.is_empty() {
+    if b.general_springs
+        .iter()
+        .any(|s| export_node_exists(model, s.node))
+    {
         out.push_str(
             "*APUS-GENERAL-SPRING    ; node, kind, k11, k12, .. k66 (upper triangle, row-major)\n",
         );
-        for s in &b.general_springs {
+        for s in b
+            .general_springs
+            .iter()
+            .filter(|s| export_node_exists(model, s.node))
+        {
             let vals: Vec<String> = (0..6)
                 .flat_map(|a| (a..6).map(move |c| num(s.k[a][c])))
                 .collect();
@@ -1416,7 +1751,10 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             ));
         }
     }
-    if !b.surface_springs.is_empty() {
+    if b.surface_springs
+        .iter()
+        .any(|d| d.plates.iter().any(|p| plate_elem.contains_key(p)))
+    {
         out.push_str("*APUS-SURFACE-SPRING    ; id, name, ks, direction, flip, kind, plates...\n");
         for d in &b.surface_springs {
             let dir = match d.direction {
@@ -1432,12 +1770,8 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
                 .iter()
                 .filter_map(|p| plate_elem.get(p).map(|e| e.to_string()))
                 .collect();
-            if plates.len() != d.plates.len() {
-                warnings.push(format!(
-                    "surface spring '{}': {} plate reference(s) not exported (plate no longer exists)",
-                    d.name,
-                    d.plates.len() - plates.len()
-                ));
+            if plates.is_empty() {
+                continue;
             }
             out.push_str(&format!(
                 "   {}, {}, {}, {dir}, {}, {}, {}\n",
@@ -1450,12 +1784,23 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             ));
         }
     }
-    if !b.soil_springs.is_empty() {
+    if b.soil_springs
+        .iter()
+        .any(|d| d.members.iter().any(|m| export_member_exists(model, *m)))
+    {
         out.push_str(
             "*APUS-SOIL-SPRING    ; id, name, m, b0x, b0y, b0_factor, ground_z, kind, members...\n",
         );
         for d in &b.soil_springs {
-            let members: Vec<String> = d.members.iter().map(|m| (m + 1).to_string()).collect();
+            let members: Vec<String> = d
+                .members
+                .iter()
+                .filter(|m| export_member_exists(model, **m))
+                .map(|m| (m + 1).to_string())
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
             out.push_str(&format!(
                 "   {}, {}, {}, {}, {}, {}, {}, {}, {}\n",
                 d.id,
@@ -1470,11 +1815,18 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             ));
         }
     }
-    if !b.elastic_links.is_empty() {
+    if b.elastic_links
+        .iter()
+        .any(|l| export_node_exists(model, l.node_i) && export_node_exists(model, l.node_j))
+    {
         out.push_str(
             "*APUS-ELASTIC-LINK    ; id, node_i, node_j, kind, SDx..SRz, ref_x, ref_y, ref_z\n",
         );
-        for l in &b.elastic_links {
+        for l in b
+            .elastic_links
+            .iter()
+            .filter(|l| export_node_exists(model, l.node_i) && export_node_exists(model, l.node_j))
+        {
             out.push_str(&format!(
                 "   {}, {}, {}, {}, {}, {}, {}, {}\n",
                 l.id,
@@ -1488,10 +1840,22 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             ));
         }
     }
-    if !b.rigid_links.is_empty() {
+    if b.rigid_links
+        .iter()
+        .any(|r| export_node_exists(model, r.master))
+    {
         out.push_str("*APUS-RIGID-LINK    ; master, mask(Dx Dy Dz Rx Ry Rz), slaves...\n");
-        for r in &b.rigid_links {
-            let slaves: Vec<String> = r.slaves.iter().map(|n| (n + 1).to_string()).collect();
+        for r in b
+            .rigid_links
+            .iter()
+            .filter(|r| export_node_exists(model, r.master))
+        {
+            let slaves: Vec<String> = r
+                .slaves
+                .iter()
+                .filter(|n| export_node_exists(model, **n))
+                .map(|n| (n + 1).to_string())
+                .collect();
             out.push_str(&format!(
                 "   {}, {}, {}\n",
                 r.master + 1,
@@ -1513,11 +1877,23 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             ));
         }
     }
-    if !b.general_links.is_empty() {
+    if b.general_links.iter().any(|l| {
+        export_node_exists(model, l.node_i)
+            && export_node_exists(model, l.node_j)
+            && b.general_link_properties
+                .iter()
+                .any(|p| p.id == l.property_id)
+    }) {
         out.push_str(
             "*APUS-GENERAL-LINK    ; id, node_i, node_j, property_id, ref_x, ref_y, ref_z\n",
         );
-        for l in &b.general_links {
+        for l in b.general_links.iter().filter(|l| {
+            export_node_exists(model, l.node_i)
+                && export_node_exists(model, l.node_j)
+                && b.general_link_properties
+                    .iter()
+                    .any(|p| p.id == l.property_id)
+        }) {
             out.push_str(&format!(
                 "   {}, {}, {}, {}, {}, {}, {}\n",
                 l.id,
@@ -1530,9 +1906,16 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             ));
         }
     }
-    if !b.node_axes.is_empty() {
+    if b.node_axes
+        .iter()
+        .any(|a| export_node_exists(model, a.node))
+    {
         out.push_str("*APUS-NODE-AXES    ; node, alpha_x, alpha_y, alpha_z (degrees)\n");
-        for a in &b.node_axes {
+        for a in b
+            .node_axes
+            .iter()
+            .filter(|a| export_node_exists(model, a.node))
+        {
             out.push_str(&format!(
                 "   {}, {}, {}, {}\n",
                 a.node + 1,
@@ -1557,19 +1940,30 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
     // ── X1b extension sections: linear constraints, plate edge
     // releases + kind, prescribed support values, end offsets,
     // seismic devices.
-    if !b.linear_constraints.is_empty() {
+    if b.linear_constraints
+        .iter()
+        .any(|c| export_linear_constraint_valid(model, c))
+    {
         out.push_str(
             "*APUS-LINEAR-CONSTRAINT    ; id, slave_node, slave_dof, node, dof, coeff, ...\n",
         );
-        for c in &b.linear_constraints {
+        for c in b
+            .linear_constraints
+            .iter()
+            .filter(|c| export_linear_constraint_valid(model, c))
+        {
             let mut fields = vec![
                 c.id.to_string(),
                 (c.slave_node + 1).to_string(),
-                DOF_NAMES[c.slave_dof].to_string(),
+                DOF_NAMES
+                    .get(c.slave_dof)
+                    .copied()
+                    .unwrap_or("?")
+                    .to_string(),
             ];
             for t in &c.terms {
                 fields.push((t.node + 1).to_string());
-                fields.push(DOF_NAMES[t.dof].to_string());
+                fields.push(DOF_NAMES.get(t.dof).copied().unwrap_or("?").to_string());
                 fields.push(num(t.coeff));
             }
             out.push_str(&format!("   {}\n", fields.join(", ")));
@@ -1578,7 +1972,10 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
         let labelled: Vec<_> = b
             .linear_constraints
             .iter()
-            .filter(|c| !c.label.is_empty() || c.label_dir != [0.0; 3])
+            .filter(|c| {
+                export_linear_constraint_valid(model, c)
+                    && (!c.label.is_empty() || c.label_dir != [0.0; 3])
+            })
             .collect();
         if !labelled.is_empty() {
             out.push_str("*APUS-CONSTRAINT-LABEL    ; constraint_id, dx, dy, dz, label\n");
@@ -1641,11 +2038,18 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             out.push_str(&format!("   {}, {mask}, {}\n", id.0 + 1, vals.join(", ")));
         }
     }
-    if !b.end_offsets.is_empty() {
+    if b.end_offsets
+        .iter()
+        .any(|o| export_member_exists(model, o.member))
+    {
         out.push_str(
             "*APUS-END-OFFSET    ; member, ELEMENT|GLOBAL, i_x, i_y, i_z, j_x, j_y, j_z\n",
         );
-        for o in &b.end_offsets {
+        for o in b
+            .end_offsets
+            .iter()
+            .filter(|o| export_member_exists(model, o.member))
+        {
             let coord = match o.coord {
                 OffsetCoord::Element => "ELEMENT",
                 OffsetCoord::Global => "GLOBAL",
@@ -1662,11 +2066,18 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             ));
         }
     }
-    if !b.seismic_devices.is_empty() {
+    if b.seismic_devices
+        .iter()
+        .any(|d| export_node_exists(model, d.node_i) && export_node_exists(model, d.node_j))
+    {
         out.push_str(
             "*APUS-SEISMIC-DEVICE    ; id, node_i, node_j, kind, k1, k2, qd, dy, radius, mu, weight, c_damp, alpha_exp, f_max, k_vertical, rot_factor, design_disp, design_vel\n",
         );
-        for d in &b.seismic_devices {
+        for d in b
+            .seismic_devices
+            .iter()
+            .filter(|d| export_node_exists(model, d.node_i) && export_node_exists(model, d.node_j))
+        {
             let params = [
                 d.k1,
                 d.k2,
@@ -1738,11 +2149,17 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             }
         }
     }
-    if !dyn_data.loads.is_empty() {
+    if dyn_data
+        .loads
+        .iter()
+        .any(|l| export_node_exists(model, l.node) && export_function_exists(model, l.function))
+    {
         out.push_str(
             "*APUS-DYNAMIC-NODAL-LOAD    ; id, node, function_id, factor, Fx, Fy, Fz, Mx, My, Mz, enabled, arrival_s, phase_deg\n",
         );
-        for l in &dyn_data.loads {
+        for l in dyn_data.loads.iter().filter(|l| {
+            export_node_exists(model, l.node) && export_function_exists(model, l.function)
+        }) {
             out.push_str(&format!(
                 "   {}, {}, {}, {}, {}, {}, {}, {}\n",
                 l.id,
@@ -1763,16 +2180,19 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
     // TH1b: time varying static loads (case by name — case ids
     // are reassigned on import), result functions, concurrent
     // result groups.
-    if !dyn_data.time_varying.is_empty() {
+    if dyn_data.time_varying.iter().any(|l| {
+        model.load_case(LoadCaseId(l.case)).is_some() && export_function_exists(model, l.function)
+    }) {
         out.push_str(
             "*APUS-TIME-VARYING-STATIC    ; id, case_name, function_id, factor, enabled, arrival_s\n",
         );
-        for l in dyn_data
-            .time_varying
-            .iter()
-            .filter(|l| model.load_case(LoadCaseId(l.case)).is_some())
-        {
-            let case_name = prep.case_name(model, LoadCaseId(l.case));
+        for l in dyn_data.time_varying.iter().filter(|l| {
+            model.load_case(LoadCaseId(l.case)).is_some()
+                && export_function_exists(model, l.function)
+        }) {
+            let Some(case_name) = prep.case_name(LoadCaseId(l.case)) else {
+                continue;
+            };
             out.push_str(&format!(
                 "   {}, {}, {}, {}, {}, {}\n",
                 l.id,
@@ -1784,11 +2204,19 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             ));
         }
     }
-    if !dyn_data.result_functions.is_empty() {
+    if dyn_data
+        .result_functions
+        .iter()
+        .any(|f| export_result_function_valid(model, f))
+    {
         out.push_str(
             "*APUS-RESULT-FUNCTION    ; id, name, channel(DISP|VEL|ACCEL-REL|ACCEL-ABS|BASE-SHEAR|MEMBER-FORCE|REACTION|GENERAL-LINK-FORCE), node(0 = base shear/member/link), dir(0..5), member(element+1 or general-link id, TH2a), end(0=i,1=j)\n",
         );
-        for f in &dyn_data.result_functions {
+        for f in dyn_data
+            .result_functions
+            .iter()
+            .filter(|f| export_result_function_valid(model, f))
+        {
             out.push_str(&format!(
                 "   {}, {}, {}, {}, {}, {}, {}\n",
                 f.id,
@@ -1816,11 +2244,21 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
             ));
         }
     }
-    if !dyn_data.concurrent_groups.is_empty() {
+    if dyn_data.concurrent_groups.iter().any(|g| {
+        dyn_data
+            .result_functions
+            .iter()
+            .any(|f| f.id == g.governing && export_result_function_valid(model, f))
+    }) {
         out.push_str(
             "*APUS-CONCURRENT-RESULT-GROUP    ; id, name, governing_result_function_id, member_result_function_ids...\n",
         );
-        for g in &dyn_data.concurrent_groups {
+        for g in dyn_data.concurrent_groups.iter().filter(|g| {
+            dyn_data
+                .result_functions
+                .iter()
+                .any(|f| f.id == g.governing && export_result_function_valid(model, f))
+        }) {
             out.push_str(&format!(
                 "   {}, {}, {}, {}\n",
                 g.id,
@@ -1828,6 +2266,12 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
                 g.governing,
                 g.members
                     .iter()
+                    .filter(|m| {
+                        dyn_data
+                            .result_functions
+                            .iter()
+                            .any(|f| f.id == **m && export_result_function_valid(model, f))
+                    })
                     .map(|m| m.to_string())
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -1855,15 +2299,31 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
     // without silent activation).
     let ifd = &model.loads().initial_forces;
     if !ifd.is_default() {
-        if !ifd.geometric.is_empty() {
+        if ifd
+            .geometric
+            .iter()
+            .any(|g| export_member_exists(model, g.member))
+        {
             out.push_str("*APUS-INITIAL-FORCE-GEOM    ; member, n (N, tension +)\n");
-            for g in &ifd.geometric {
+            for g in ifd
+                .geometric
+                .iter()
+                .filter(|g| export_member_exists(model, g.member))
+            {
                 out.push_str(&format!("   {}, {}\n", g.member + 1, num(g.n)));
             }
         }
-        if !ifd.element.is_empty() {
+        if ifd
+            .element
+            .iter()
+            .any(|e| export_member_exists(model, e.member))
+        {
             out.push_str("*APUS-INITIAL-FORCE-ELEMENT    ; member, f1..f12, stage_name|-\n");
-            for e in &ifd.element {
+            for e in ifd
+                .element
+                .iter()
+                .filter(|e| export_member_exists(model, e.member))
+            {
                 let vals: Vec<String> = e.f.iter().map(|v| num(*v)).collect();
                 let stage = e
                     .stage
@@ -1908,16 +2368,18 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
     // IFb Load Contribution (entry-level partial): carried by
     // case name so renumbering cannot mis-point it.
     let lc = &model.loads().load_contribution;
-    if !lc.entries.is_empty() {
+    let lc_valid: Vec<_> = lc
+        .entries
+        .iter()
+        .filter_map(|e| {
+            prep.case_name(LoadCaseId(e.case))
+                .map(|name| (name, e.factor))
+        })
+        .collect();
+    if !lc_valid.is_empty() {
         out.push_str("*APUS-LOAD-CONTRIBUTION    ; case_name, factor\n");
-        for e in &lc.entries {
-            let name = model
-                .load_cases()
-                .iter()
-                .find(|c| c.id.0 == e.case)
-                .map(|c| clean_name(&c.name, "CASE"))
-                .unwrap_or_else(|| format!("CASE{}", e.case));
-            out.push_str(&format!("   {name}, {}\n", num(e.factor)));
+        for (name, factor) in lc_valid {
+            out.push_str(&format!("   {name}, {}\n", num(factor)));
         }
     }
     out.push_str("*ENDDATA\n");
@@ -1978,7 +2440,7 @@ pub fn export_midas_json(model: &EditModel) -> Result<(String, Vec<String>), Str
     use serde_json::{Map, Value, json};
     // kN per newton; lengths stay in metres.
     const KF: f64 = 0.001;
-    let prep = prepare_export(model);
+    let prep = prepare_export(model)?;
     let mut warnings: Vec<String> = Vec::new();
     warnings.push(
         "MIDAS JSON export is partial: verified by Apus re-import only; \
@@ -2512,12 +2974,11 @@ pub fn export_midas_json(model: &EditModel) -> Result<(String, Vec<String>), Str
                             "ACTIVE": "ACTIVE", "bCB": false,
                             "iTYPE": 0, "DESC": "",
                             "vCOMB": c.terms.iter()
-                                .filter(|t| model.load_case(t.case).is_some())
-                                .map(|t| json!({
+                                .filter_map(|t| prep.case_name(t.case).map(|name| json!({
                                 "ANAL": "ST",
-                                "LCNAME": prep.case_name(model, t.case),
+                                "LCNAME": name,
                                 "FACTOR": t.factor
-                            })).collect::<Vec<_>>()
+                            }))).collect::<Vec<_>>()
                         }),
                     )
                 })
@@ -8640,5 +9101,150 @@ mod tests {
         // JSON export counts the uncarried definition.
         let (_json, jw) = export_midas_json(&m).unwrap();
         assert!(jw.iter().any(|x| x.contains("initial-force")), "{jw:?}");
+    }
+
+    #[test]
+    fn export_census_refuses_core_and_drops_extension_dangling() {
+        // X4a core: dangling support / member node / beam load /
+        // plate node refuse both exporters by name.
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(3.0, 0.0, 0.0).unwrap();
+        m.add_member(a, b).unwrap();
+        let nodes = m.nodes().to_vec();
+        let members = m.members().to_vec();
+        let core = EditModel::from_parts_single_case(
+            nodes.clone(),
+            members.clone(),
+            vec![(NodeId(99), SupportSpec::fixed())],
+            vec![],
+            vec![(
+                MemberId(77),
+                MemberUniformLoad3D {
+                    qx: 0.0,
+                    qy: 0.0,
+                    qz: -1.0,
+                },
+            )],
+            vec![],
+            100,
+            100,
+        );
+        for err in [
+            export_mgt(&core).unwrap_err(),
+            export_midas_json(&core).unwrap_err(),
+        ] {
+            assert!(err.contains("dangling core"), "{err}");
+            assert!(
+                err.contains("support references nonexistent node 99"),
+                "{err}"
+            );
+            assert!(err.contains("nonexistent member 77"), "{err}");
+        }
+        let mut plate_core = m.clone();
+        let mut plates = plate_core.plates().clone();
+        plates.plates.push(EditPlate {
+            id: 1,
+            nodes: vec![a.0, b.0, 98],
+            thickness: 0.2,
+            material: None,
+            kind: PlateKind::Thin,
+            edge_releases: [false; 4],
+        });
+        plate_core.set_plates_parts(plates);
+        let err = export_mgt(&plate_core).unwrap_err();
+        assert!(
+            err.contains("plate 1 references nonexistent node 98"),
+            "{err}"
+        );
+
+        // X4a extension: dangling load-contribution case (no
+        // fabricated CASE999), result function, concurrent group,
+        // dynamic load and an out-of-range linear-constraint DOF
+        // are dropped + counted, never written, never panic.
+        let mut loads = m.loads().clone();
+        loads.load_contribution.entries = vec![
+            crate::initial_forces::LoadContributionEntry {
+                case: 999,
+                factor: 0.5,
+            },
+            crate::initial_forces::LoadContributionEntry {
+                case: m.load_cases()[0].id.0,
+                factor: 0.75,
+            },
+        ];
+        loads
+            .dynamic
+            .loads
+            .push(crate::dynamic_loads::DynamicNodalLoad {
+                id: 1,
+                node: 99,
+                function: 99,
+                factor: 1.0,
+                components: [0.0; 6],
+                enabled: true,
+                arrival: 0.0,
+                phase_deg: 0.0,
+            });
+        loads
+            .dynamic
+            .result_functions
+            .push(crate::dynamic_loads::ResultFunction {
+                id: 1,
+                name: "bad".into(),
+                channel: crate::dynamic_loads::ResultChannel::Disp,
+                node: 99,
+                dir: 0,
+                member: 0,
+                end: 0,
+            });
+        loads
+            .dynamic
+            .concurrent_groups
+            .push(crate::dynamic_loads::ConcurrentResultGroup {
+                id: 1,
+                name: "bad-group".into(),
+                governing: 1,
+                members: vec![1],
+            });
+        m.set_loads_parts(loads);
+        let mut boundary = m.boundary().clone();
+        boundary.linear_constraints.push(LinearConstraint {
+            id: 1,
+            slave_node: a.0,
+            slave_dof: 9,
+            terms: vec![LinearConstraintTerm {
+                node: b.0,
+                dof: 0,
+                coeff: 1.0,
+            }],
+            label: String::new(),
+            label_dir: [0.0; 3],
+        });
+        m.set_boundary_parts(boundary);
+        let (text, w) = export_mgt(&m).unwrap();
+        assert!(!text.contains("CASE999"), "{text}");
+        assert!(text.contains("*APUS-LOAD-CONTRIBUTION"), "{text}");
+        assert!(!text.contains("bad-group"), "{text}");
+        assert!(!text.contains("*APUS-LINEAR-CONSTRAINT"), "{text}");
+        for needle in [
+            "load-contribution",
+            "dynamic nodal load",
+            "result function",
+            "concurrent result group",
+            "linear constraint",
+        ] {
+            assert!(
+                w.iter()
+                    .any(|x| x.contains(needle) && x.contains("dropped on export")),
+                "missing {needle}: {w:?}"
+            );
+        }
+        let (_json, jw) = export_midas_json(&m).unwrap();
+        assert!(
+            jw.iter()
+                .any(|x| x.contains("load-contribution") && x.contains("dropped")),
+            "{jw:?}"
+        );
     }
 }

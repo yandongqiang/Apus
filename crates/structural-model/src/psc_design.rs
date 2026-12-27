@@ -1207,6 +1207,103 @@ impl PscResults {
         for w in &self.warnings {
             s.push_str(&format!("> {w}\n"));
         }
+        // X4a: partial / unverified provenance reaches the report,
+        // generated from the same provenance tables the GUI shows
+        // (status != Verified): D60 factors (unverified),
+        // gamma_p2 (unverified), §5.5 torsion / §5.3 eccentric
+        // coefficients (partial) and interpolated design
+        // materials (partial).  Nothing partial stays GUI-only.
+        s.push_str("\n## Notes\n\n");
+        s.push_str(crate::DEFLECTION_CHORD_NOTE);
+        s.push_str(crate::INITIAL_FORCE_DESIGN_NOTE);
+        {
+            use design_codes::time_dependent::VerificationStatus as V;
+            let status_label = |st: V| match st {
+                V::Verified => "verified",
+                V::VerifiedSecondary => "verified-secondary",
+                V::Partial => "partial",
+                V::Unverified => "unverified",
+            };
+            let mut coeff_current: std::collections::HashMap<&str, f64> =
+                std::collections::HashMap::new();
+            let mut mirror = data.coeffs;
+            for (k, v) in mirror.fields_mut() {
+                coeff_current.insert(k, *v);
+            }
+            let mut d60_current: std::collections::HashMap<&str, f64> =
+                std::collections::HashMap::new();
+            let mut d60 = data.d60;
+            for (k, v) in d60.fields_mut() {
+                d60_current.insert(k, *v);
+            }
+            let materials: Vec<DesignMaterial> = if data.materials.is_empty() {
+                vec![DesignMaterial::default()]
+            } else {
+                data.materials.clone()
+            };
+            let mut rows: Vec<String> = Vec::new();
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut push_prov = |group: &str,
+                                 info: design_codes::time_dependent::ParamInfo,
+                                 current: Option<f64>,
+                                 rows: &mut Vec<String>| {
+                if info.status == V::Verified {
+                    return;
+                }
+                let edited = current.is_some_and(|v| v != info.default);
+                let line = format!(
+                    "- **{group} {}** ({}) — {}: {}{}. Source: {}",
+                    info.key,
+                    info.label,
+                    status_label(info.status),
+                    match info.status {
+                        V::Unverified => {
+                            "default not checked against the code text; verify before design use"
+                        }
+                        V::VerifiedSecondary => {
+                            "checked against a secondary source only; verify before design use"
+                        }
+                        _ => "secondary-source / interpolated value; verify before design use",
+                    },
+                    if edited {
+                        " (current value differs from the code default)"
+                    } else {
+                        ""
+                    },
+                    info.source
+                );
+                if seen.insert(line.clone()) {
+                    rows.push(line);
+                }
+            };
+            for info in pd::DesignCoefficients::provenance() {
+                let cur = coeff_current.get(info.key).copied();
+                push_prov("JTG 3362 coefficient", info, cur, &mut rows);
+            }
+            for info in D60Factors::provenance() {
+                let cur = d60_current.get(info.key).copied();
+                push_prov("JTG D60 factor", info, cur, &mut rows);
+            }
+            for m in &materials {
+                for info in material_info(
+                    pd::ConcreteDesign::is_table_grade(m.fcu_k),
+                    m.fpk_in_table(),
+                ) {
+                    push_prov("Design material", info, None, &mut rows);
+                }
+            }
+            if rows.is_empty() {
+                s.push_str("- All coefficients verified.\n");
+            } else {
+                s.push_str(
+                    "Coefficients below are **partial / unverified** (not checked against the primary code text); they are GUI-editable and must be verified before formal design use:\n\n",
+                );
+                for line in rows {
+                    s.push_str(&line);
+                    s.push('\n');
+                }
+            }
+        }
         let titles = [
             "Flexural strength",
             "Shear strength",
@@ -1226,20 +1323,29 @@ impl PscResults {
             if rows.is_empty() {
                 continue;
             }
-            s.push_str(&format!("\n## {title}\n\n| Elem | Part | Check | Tag | Load | Demand | Capacity | Unit | Ratio | Result |\n|---|---|---|---|---|---|---|---|---|---|\n"));
+            s.push_str(&format!("\n## {title}\n\n| Elem | Part | Check | Tag | Load | Demand | Capacity | Unit | Ratio | Result | Detail |\n|---|---|---|---|---|---|---|---|---|---|---|\n"));
             for r in rows {
+                // X4a: detail reaches the report and extra_ng is
+                // merged into Result, so an NG row always says why.
+                let cell = |t: &str| t.replace('|', "/").replace('\n', " ");
+                let result = match (&r.extra_ng, r.ok()) {
+                    (Some(extra), _) => format!("NG ({})", cell(extra)),
+                    (None, true) => "OK".to_string(),
+                    (None, false) => "NG".to_string(),
+                };
                 s.push_str(&format!(
-                    "| {} | {} | {} | {} | {} | {:.4} | {:.4} | {} | {:.3} | {} |\n",
+                    "| {} | {} | {} | {} | {} | {:.4} | {:.4} | {} | {:.3} | {} | {} |\n",
                     r.member,
                     r.part,
                     crate::i18n::tr(r.check.label()),
-                    r.tag,
-                    r.load,
+                    cell(&r.tag),
+                    cell(&r.load),
                     r.demand,
                     r.capacity,
                     r.unit,
                     r.ratio(),
-                    if r.ok() { "OK" } else { "NG" }
+                    result,
+                    cell(&r.detail)
                 ));
             }
         }
@@ -1348,15 +1454,12 @@ fn combo_sets(
     mi: usize,
     j_end: bool,
     axis: u8,
-    warn: &mut Vec<String>,
 ) -> Vec<ForceSet> {
     let mut out = Vec::new();
     for &id in ids {
+        // X4a: the entry gate already refused any selected id
+        // with no result, so this always resolves.
         let Some(c) = an.combinations.iter().find(|c| c.combination.0 == id) else {
-            warn.push(trf!(
-                "combination {id} has no result",
-                "荷载组合 {id} 没有结果"
-            ));
             continue;
         };
         let f_tendon: f64 = model
@@ -1720,6 +1823,7 @@ pub fn shear_positions(
 /// Run every enabled check for every design element end.
 pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<PscResults, String> {
     let data = &model.loads().psc;
+    an.validate_design_combos(model.loads(), "psc")?;
     data.validate()?;
     if data.members.is_empty() {
         return Err("No design elements: select elements in Design Position / Parameters".into());
@@ -1928,19 +2032,11 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<PscResults, String>
             let sigma_p = |y: f64| sst::fibre_on(&gp, &g, pnc, pm, y);
             let fa = |nc: f64, m: f64, y: f64| sst::fibre_on(&ga, &g, nc, m, y);
             let fc = |nc: f64, m: f64, y: f64| sst::fibre_on(&gc, &g, nc, m, y);
-            let sets = |ids: &[u32], warn: &mut Vec<String>| {
-                combo_sets(model, an, ids, tendon_cs, mi, j_end, axis, warn)
-            };
-            let mut warn = Vec::new();
-            let uls = sets(&data.uls, &mut warn);
-            let freq = sets(&data.frequent, &mut warn);
-            let quasi = sets(&data.quasi, &mut warn);
-            let chr = sets(&data.characteristic, &mut warn);
-            for w in warn {
-                if !res.warnings.contains(&w) {
-                    res.warnings.push(w);
-                }
-            }
+            let sets = |ids: &[u32]| combo_sets(model, an, ids, tendon_cs, mi, j_end, axis);
+            let uls = sets(&data.uls);
+            let freq = sets(&data.frequent);
+            let quasi = sets(&data.quasi);
+            let chr = sets(&data.characteristic);
             let row =
                 |check, tag: &str, load: &str, demand, capacity, unit, detail: String| PscRow {
                     member: eid,

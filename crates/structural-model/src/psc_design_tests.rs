@@ -666,3 +666,42 @@ fn torsion_eccentric_data_defaults_for_old_files() {
     assert_eq!(c.torsion_conc, 0.35);
     assert_eq!(c.to_crate(), DesignCoefficients::default());
 }
+
+#[test]
+fn report_notes_carry_partial_provenance() {
+    // X4a: D60 unverified factors, gamma_p2, §5.5/§5.3 partial
+    // coefficients and interpolated-material partials reach the
+    // report Notes; detail / extra_ng reach the table.
+    let mut data = PscDesignData::default();
+    data.materials = vec![DesignMaterial::code(1, 52.0, 1, 1, 0, 1800.0)];
+    let mut r = PscResults::default();
+    r.rows.push(PscRow {
+        member: 1,
+        part: "I",
+        check: PscCheck::Flexure,
+        tag: "+M".into(),
+        load: "ULS".into(),
+        demand: 10.0,
+        capacity: 5.0,
+        unit: "kN·m",
+        extra_ng: Some("x > ξb·h0".into()),
+        detail: "hand detail".into(),
+    });
+    let md = r.report_markdown(&data);
+    for needle in [
+        "## Notes",
+        "D60",
+        "unverified",
+        "partial",
+        "gamma_p2",
+        "torsion_conc",
+        "interpolation",
+        "Deflection caliber",
+        "Initial forces",
+        "| Detail |",
+        "hand detail",
+        "NG (x > ξb·h0)",
+    ] {
+        assert!(md.contains(needle), "missing {needle}:\n{md}");
+    }
+}

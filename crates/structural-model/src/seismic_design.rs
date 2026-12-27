@@ -500,6 +500,7 @@ fn governing_forces(
 /// Run the seismic design check.
 pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<SeismicResults, String> {
     let data = &model.loads().seismic;
+    an.validate_design_combos(model.loads(), "seismic")?;
     data.validate()?;
     let c = data.coeff.to_crate();
     let combos: Vec<_> = an

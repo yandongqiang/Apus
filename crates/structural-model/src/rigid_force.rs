@@ -44,7 +44,7 @@ use crate::spring_link_force::{
 };
 
 /// Constraint class of a force row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum RigidForceClass {
     RigidLink,
     GeneralLinkRigid,
@@ -67,7 +67,7 @@ impl RigidForceClass {
 }
 
 /// One recovered constraint-force row (identity stored in-row).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RigidForceRow {
     pub class: RigidForceClass,
     /// Index in its source list (identity registry / boundary list).
@@ -113,7 +113,7 @@ impl RigidForceRow {
 }
 
 /// Per-case constraint-force rows.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RigidCaseReport {
     pub case: u32,
     pub name: String,
@@ -124,7 +124,7 @@ pub struct RigidCaseReport {
 }
 
 /// Constraint-force report of a whole analysis.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RigidForceReport {
     pub cases: Vec<RigidCaseReport>,
     /// Per combination: superposed rows (Add) or `None` (cleared:

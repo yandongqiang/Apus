@@ -136,7 +136,7 @@ pub struct GeneratedSoilSpring {
 /// / displacement / soil pressure recovered from `−K·u`.
 /// Pressures are per direction (`p = −kh·u`, Pa); the resultant
 /// magnitude is [`SoilSpringRow::pressure`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SoilSpringRow {
     pub def_id: u32,
     pub def_name: String,
@@ -196,7 +196,7 @@ impl SoilSpringRow {
 }
 
 /// Per-case soil-spring outcome.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SoilSpringCaseReport {
     pub case: u32,
     pub name: String,
@@ -204,7 +204,7 @@ pub struct SoilSpringCaseReport {
 }
 
 /// Soil-spring report of a whole analysis.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SoilSpringReport {
     pub cases: Vec<SoilSpringCaseReport>,
     /// `(combination id, rows)`; `None` = cleared (envelope / Abs /

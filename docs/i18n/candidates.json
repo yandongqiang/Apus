@@ -1480,11 +1480,11 @@
 "- 构件类别：{}\\n- {}\\n- 环境类别：{}\\n- γ0 = {}\\n- 验算：{} 行，{} 项 NG\\n\\n": [
 "i18n/zh_table.rs:78:"
 ],
-".saproject files": [
+".apm files": [
 "i18n/zh_table.rs:79:",
 "ui/nx/registry_data.rs:18:note"
 ],
-".saproject 文件": [
+".apm 文件": [
 "i18n/zh_table.rs:79:"
 ],
 "0.5 in C2 = 1 + 0.5Ml/Ms": [
@@ -3119,11 +3119,11 @@
 "仅中国 JTG D60-2015：qk / Pk(L0) / 1.2·Pk / 550 kN 车辆 / 冲击系数 μ 经二手资料核实；多车道、纵向及公路-II级系数为部分": [
 "i18n/zh_table.rs:436:"
 ],
-"Choose a .saproject file to open (native file dialog)": [
+"Choose a .apm file to open (native file dialog)": [
 "i18n/zh_table.rs:437:",
 "ui/menu.rs:70:tr"
 ],
-"选择要打开的 .saproject 文件（系统文件对话框）": [
+"选择要打开的 .apm 文件（系统文件对话框）": [
 "i18n/zh_table.rs:437:"
 ],
 "Choose at least one parameter to change": [
@@ -14587,11 +14587,11 @@
 "i18n/zh_table.rs:2958:",
 "ui/nx/p6.rs:889:trf!"
 ],
-"path to a .saproject file": [
+"path to a .apm file": [
 "i18n/zh_table.rs:2959:",
 "ui/tree.rs:347:tr"
 ],
-".saproject 文件路径": [
+".apm 文件路径": [
 "i18n/zh_table.rs:2959:"
 ],
 "per load case and cable / truss element: linear = initial strain −T/(E_eq·A), nonlinear = unstressed length shortened by T·L/(EA); undoable, saved; no external-type load case": [
@@ -16377,7 +16377,7 @@
 "Added member M{} (N{} \\u{2192} N{})": [
 "ui/actions.rs:1587:trf!"
 ],
-"saproject": [
+"apm": [
 "ui/actions.rs:1695:"
 ],
 "Open Project\\u{2026}": [

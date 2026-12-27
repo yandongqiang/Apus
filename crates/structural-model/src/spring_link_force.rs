@@ -54,7 +54,7 @@ use crate::soil_spring::GeneratedSoilSpring;
 use crate::surface_spring::GeneratedSurfaceSpring;
 
 /// Boundary class of an identity-registry entry / force row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SpringLinkClass {
     PointSpring,
     GeneralSpring,
@@ -354,7 +354,7 @@ pub fn validate_identity(entries: &[SpringLinkEntry], fm: &FrameModel3D) -> Resu
 }
 
 /// Per-component one-way state of a force row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CompState {
     Active,
     Released,
@@ -375,7 +375,7 @@ impl CompState {
 }
 
 /// One recovered spring / link force row (identity stored in-row).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpringLinkForceRow {
     pub class: SpringLinkClass,
     pub source_index: usize,
@@ -434,7 +434,7 @@ impl SpringLinkForceRow {
 }
 
 /// Per-case spring / link force rows.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpringLinkCaseReport {
     pub case: u32,
     pub name: String,
@@ -445,7 +445,7 @@ pub struct SpringLinkCaseReport {
 }
 
 /// Spring / link force report of a whole analysis.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpringLinkForceReport {
     pub cases: Vec<SpringLinkCaseReport>,
     /// Per combination: superposed rows (Add) or `None` (cleared:

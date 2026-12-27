@@ -162,7 +162,7 @@ pub fn spring_active(kind: SpringKind, n_dot_u: f64, was_active: bool, band: f64
 /// pressure).  `pressure` is compression positive; a negative value
 /// is tension — in a converged compression-only case lifted rows
 /// report exactly 0 and `lifted` is set instead.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SoilPressureRow {
     pub def_id: u32,
     pub def_name: String,
@@ -196,7 +196,7 @@ impl SoilPressureRow {
 }
 
 /// Per-case surface-spring outcome (iteration log + soil pressure).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SurfaceSpringCaseReport {
     pub case: u32,
     pub name: String,
@@ -213,7 +213,7 @@ pub struct SurfaceSpringCaseReport {
 }
 
 /// Surface-spring report of a whole analysis.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SurfaceSpringReport {
     pub cases: Vec<SurfaceSpringCaseReport>,
     /// `(combination id, rows)`; `None` = cleared (envelope / Abs /

@@ -33,7 +33,7 @@ def is_candidate(v):
         return False
     if ' ' not in v and re.fullmatch(r'[A-Za-z\u2220\[]*\d[\w\u00d7.\-]*', v):  # designations
         return False
-    if re.search(r'\.(rs|json|saproject|png|bmp|md|ttf|otf|glsl)\b', v) and ' ' not in v:
+    if re.search(r'\.(rs|json|apm|png|bmp|md|ttf|otf|glsl)\b', v) and ' ' not in v:
         return False
     if v.startswith('#version') or 'gl_' in v or 'uniform ' in v:
         return False

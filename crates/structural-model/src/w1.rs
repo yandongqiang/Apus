@@ -369,7 +369,7 @@ pub struct InelasticHingeRow {
     pub axis: usize,
     pub theta: f64,
     pub moment_knm: f64,
-    pub state: &'static str,
+    pub state: String,
     /// |θ| / θy of the hinge backbone (0 when θy unknown).
     pub ductility: f64,
     pub dissipated_j: f64,
@@ -394,7 +394,7 @@ pub fn inelastic_hinge_rows(model: &EditModel, output: &NonlinearOutput) -> Vec<
                 axis: h.axis,
                 theta: h.theta,
                 moment_knm: h.moment_knm,
-                state: h.state,
+                state: h.state.clone(),
                 ductility: if theta_y > 0.0 {
                     h.theta.abs() / theta_y
                 } else {

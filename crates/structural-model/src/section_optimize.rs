@@ -52,7 +52,7 @@ impl OptimizeSettings {
 }
 
 /// One group of the proposal (members sharing a section).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OptimizeGroupRow {
     pub member_ids: Vec<u32>,
     pub from_section: u32,
@@ -66,7 +66,7 @@ pub struct OptimizeGroupRow {
 }
 
 /// Optimisation proposal (not yet applied).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OptimizeProposal {
     pub groups: Vec<OptimizeGroupRow>,
     pub iterations: usize,

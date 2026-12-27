@@ -894,7 +894,7 @@ pub fn jtg2231_curve(p: &Jtg2231Params) -> Vec<[f64; 2]> {
 // ---------------------------------------------------------------------------
 
 /// Results of the P6 analyses of one solve.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct DynamicResults {
     pub modal: Option<ModalResult>,
     /// Mode shapes scaled for display (max translation = 1 / 1000 of the
@@ -918,7 +918,7 @@ pub struct DynamicResults {
 /// displacements / reactions of one mode in one excited direction,
 /// retained from the solver instead of discarded.  The combined
 /// result remains all-absolute modal-combination magnitudes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RsModeNodal {
     /// Excited direction 0/1/2 = X/Y/Z.
     pub dir: usize,
@@ -929,7 +929,7 @@ pub struct RsModeNodal {
 }
 
 /// One RS load case's combined result.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SpectrumResult {
     pub id: u32,
     pub name: String,

@@ -185,7 +185,7 @@ pub struct ReactionPosition {
 }
 
 /// One station row of a reaction-by-position table.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ReactionPositionRow {
     pub def_id: u32,
     pub def_name: String,
@@ -220,7 +220,7 @@ pub fn to_local(global: [f64; 6], angle_deg: f64) -> [f64; 6] {
 /// One Reduction Moment row: an interior-pier lane support, one
 /// moving case, the bending-moment envelope at the support member
 /// ends before / after the support-width reduction.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ReductionMomentRow {
     pub support_id: u32,
     pub support_name: String,

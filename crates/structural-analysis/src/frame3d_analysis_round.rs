@@ -317,7 +317,7 @@ pub struct ForceChannelSpec {
 /// One recorded force channel (TH2a).  `unavailable` is set (and
 /// `series` empty) when the channel cannot be truly recovered —
 /// explicit, never an elastic-recovery fake.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RecordedForceChannel {
     pub id: u32,
     pub key: String,
@@ -352,7 +352,7 @@ pub fn rayleigh_from_freqs(zeta: f64, w1: f64, w2: f64) -> [f64; 2] {
 }
 
 /// Stored histories of one time-history run (full 6-per-node vectors).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TimeHistoryResult {
     pub times: Vec<f64>,
     pub disp: Vec<Vec<f64>>,
@@ -1000,7 +1000,7 @@ pub fn time_history_modal(
 
 /// Steady-state harmonic result: per frequency, full-DOF displacement
 /// amplitude and phase (rad, response lagging the excitation).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct HarmonicResult {
     pub freqs_hz: Vec<f64>,
     pub amplitude: Vec<Vec<f64>>,
@@ -1150,7 +1150,7 @@ pub fn harmonic_response_per_mode(
 // ---------------------------------------------------------------------------
 
 /// One formed plastic hinge.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HingeEvent {
     pub member: usize,
     /// 0 = i end, 1 = j end.
@@ -1244,7 +1244,7 @@ impl Default for PushoverOptions {
 }
 
 /// Per-hinge state at one converged pushover step (W1 Hinge Table).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PushoverHingeState {
     pub member: usize,
     pub end: usize,
@@ -1259,7 +1259,7 @@ pub struct PushoverHingeState {
 }
 
 /// Pushover capacity curve and hinge sequence.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PushoverResult {
     /// `(control displacement m, base shear N)` points.
     pub curve: Vec<[f64; 2]>,

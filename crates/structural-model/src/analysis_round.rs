@@ -678,7 +678,7 @@ fn node_index(model: &EditModel, id: u32) -> usize {
 }
 
 /// Output bundle of one analysis-round run (job payload / GUI state).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum AnalysisRoundOutput {
     TimeHistory {
         result: Box<TimeHistoryResult>,

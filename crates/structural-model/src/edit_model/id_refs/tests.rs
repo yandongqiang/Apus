@@ -1033,7 +1033,9 @@ fn copy_carries_every_registered_class_or_warns() {
     // The seven warned classes each produced a warning, and
     // nothing else warned on a plain translation (MVa added the
     // influence-surface channel warning; MVb added the lane
-    // support and reaction-by-position warnings).
+    // support and reaction-by-position warnings — the MVb
+    // baseline asserted 5 and failed, EXT1/MVb-fix corrected
+    // the count to 7).
     assert_eq!(warnings.len(), 7, "{warnings:?}");
     // Fresh ids / shared references: dynamic load is a new record
     // sharing the time function; general link shares its property.

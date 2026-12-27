@@ -3170,7 +3170,7 @@ fn invert_dense(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
 /// coordinate system via [`member_local_axes`](Self::member_local_axes).
 /// Combined with `node_coords` and `member_nodes`, this provides complete
 /// post-processing capability without requiring the original model.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct FrameAnalysisResult3D {
     /// Full displacement vector `[ux, uy, uz, rx, ry, rz]` per node.
     pub displacements: Vec<f64>,

@@ -313,7 +313,7 @@ pub struct HingeAssignment {
 }
 
 /// Hinge state at the end of a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum HingeState {
     #[default]
     Elastic,
@@ -327,7 +327,7 @@ pub enum HingeState {
 }
 
 /// Per-hinge result, aligned with [`NonlinearOptions::hinges`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct HingeStatus {
     pub member: usize,
     pub end: usize,
@@ -361,7 +361,7 @@ pub struct FibreAssignment {
 
 /// Per-fibre-element result, aligned with
 /// [`NonlinearOptions::fibres`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct FibreStatus {
     pub member: usize,
     /// Largest |curvature| over integration points (1/m).
@@ -570,7 +570,7 @@ impl DeviceLink {
 }
 
 /// Per-device result, aligned with [`NonlinearOptions::devices`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct DeviceStatus {
     /// Final deformation d (m).
     pub deform: f64,
@@ -602,7 +602,7 @@ pub enum ControlMode {
 }
 
 /// Converged state carried between stages (see [`nonlinear_stages`]).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonlinearState {
     /// Full displacement vector (length `n_dof`, global DOF order;
     /// restrained DOFs carry their prescribed value).
@@ -2496,7 +2496,7 @@ impl Default for NonlinearThOptions {
 /// Units follow the entity: hinge rad / N·m, device m / N,
 /// fibre curvature 1/m / N·m; energy in J (fibre: trapezoidal
 /// loop-work approximation, partial).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HysteresisSeries {
     pub points: Vec<[f64; 3]>,
     pub backbone: Vec<[f64; 2]>,
@@ -2519,7 +2519,7 @@ impl HysteresisSeries {
 
 /// Nonlinear time-history result (histories at the input samples;
 /// sub-steps are not stored).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct NonlinearThResult {
     pub times: Vec<f64>,
     pub disp: Vec<Vec<f64>>,

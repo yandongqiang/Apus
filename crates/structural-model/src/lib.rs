@@ -70,6 +70,7 @@ pub mod properties;
 pub mod psc_design;
 pub mod rebar_drawing;
 pub mod report;
+pub mod result_file;
 pub mod result_stats;
 pub mod result_view;
 pub mod results_export;

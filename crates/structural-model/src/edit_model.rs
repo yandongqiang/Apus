@@ -177,7 +177,7 @@ pub struct MemberId(pub u32);
 /// Load combinations live in their own ID space (`u32` values starting at 0)
 /// but share this type: exactly one of them can be the *active result
 /// selection*, never both.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct LoadCaseId(pub u32);
 
 /// Standard gravity (m/s²) used by the self-weight option.

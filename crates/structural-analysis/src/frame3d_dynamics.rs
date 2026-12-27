@@ -553,7 +553,7 @@ fn pseudo_random(n: usize, seed: u64) -> Vec<f64> {
 }
 
 /// Eigen solver of the modal / buckling analysis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum EigenMethod {
     /// Shift-invert block Lanczos with full re-orthogonalisation, thick
     /// restarts and a Sturm-verified completeness loop (default).  Falls
@@ -822,7 +822,7 @@ fn subspace_iteration(
 // ---------------------------------------------------------------------------
 
 /// Result of an eigenvalue (modal) analysis.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ModalResult {
     /// Circular frequencies ω (rad/s), ascending.
     pub omega: Vec<f64>,
@@ -861,7 +861,7 @@ pub struct ModalResult {
 /// `LDLᵀ(K − σM)` equals the number of eigenvalues `ω² < σ`.  With the
 /// shift just above the highest computed `ω²` it must equal the number of
 /// computed modes; a larger count means modes were missed.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SturmCheck {
     /// Shift σ (rad²/s²).
     pub shift: f64,
@@ -1407,7 +1407,7 @@ impl FrameSolver3D {
 // ---------------------------------------------------------------------------
 
 /// Result of a linear buckling analysis.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BucklingResult {
     /// Critical load factors λ (ascending |λ|; negative = load reversal).
     pub factors: Vec<f64>,
@@ -1678,7 +1678,7 @@ fn buckling_lanczos(
 // ---------------------------------------------------------------------------
 
 /// Outcome of a P-Δ iteration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PDeltaOutcome {
     /// Converged member axial forces of the P-Δ combination (tension +).
     pub axial: Vec<f64>,

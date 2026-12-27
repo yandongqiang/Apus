@@ -1154,7 +1154,7 @@ pub struct DynTerm {
 /// by combinations, tables, CSV or AI summaries.  `None` on a
 /// result / interval means every displacement / reaction / member
 /// component is available (line lanes, plain cases).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Availability {
     pub displacements: Vec<bool>,
     pub reactions: Vec<bool>,
@@ -1427,7 +1427,7 @@ impl Interval {
 // ── Results ────────────────────────────────────────────────────────────
 
 /// Influence table of one lane.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LaneInfluence {
     pub id: u32,
     pub name: String,
@@ -1439,7 +1439,7 @@ pub struct LaneInfluence {
 /// One load point of a surface lane (a plate node inside the lane
 /// strip; ordinates are also computed at the remaining plate nodes
 /// so wheel shape-function distribution can land there).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SurfaceLoadPoint {
     pub node_id: u32,
     /// Solver node index.
@@ -1457,7 +1457,7 @@ pub struct SurfaceLoadPoint {
 }
 
 /// Influence surface of one surface lane (MVa).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SurfaceLaneResult {
     pub id: u32,
     pub name: String,
@@ -1502,7 +1502,7 @@ impl SurfaceLaneResult {
 }
 
 /// Envelope of one selected channel in a surface case.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ChannelEnvelope {
     pub channel: SurfaceChannel,
     pub min: f64,
@@ -1511,7 +1511,7 @@ pub struct ChannelEnvelope {
 
 /// Critical surface placement: nodal loads (solver node, downward
 /// load N, factors included) per surface lane.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SurfaceArrangement {
     /// `(surface lane index, [(solver node, load N)])`.
     pub lanes: Vec<(usize, Vec<(usize, f64)>)>,
@@ -1521,7 +1521,7 @@ pub struct SurfaceArrangement {
 }
 
 /// One solved moving load case.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MovingCaseResult {
     pub id: u32,
     pub name: String,
@@ -1572,7 +1572,7 @@ pub struct MovingCaseResult {
 }
 
 /// Load model of a surface-lane case (MVa).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SurfaceLoadModel {
     /// User surface load: `q` N/m² adverse region + `p` N at peak.
     Area { q: f64, p: f64 },
@@ -1581,7 +1581,7 @@ pub enum SurfaceLoadModel {
 }
 
 /// Moving tracer output.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TracerResult {
     pub case: u32,
     pub component: ResponseComponent,
@@ -1600,7 +1600,7 @@ pub struct TracerResult {
 }
 
 /// A drawn tracer load.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TracerLoad {
     /// Concentrated load (N) at lane distance `s`.
     Point { s: f64, p: f64 },
@@ -1609,7 +1609,7 @@ pub enum TracerLoad {
 }
 
 /// All moving-load results.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct MovingResults {
     pub lanes: Vec<LaneInfluence>,
     pub cases: Vec<MovingCaseResult>,
@@ -1619,9 +1619,16 @@ pub struct MovingResults {
     /// Counted run warnings (line-table memory, spacing, …).
     pub warnings: Vec<String>,
     /// Base solver model for surface critical-placement re-solves
-    /// (present only when a surface case was solved).
+    /// (present only when a surface case was solved).  EXT1: not
+    /// stored in the `.aps` result file (solver-internal state, not
+    /// a result); after loading results the surface concurrent
+    /// re-solve reports its base missing explicitly until the
+    /// analysis is re-run — recorded in the file's `not_stored`.
+    #[serde(skip)]
     pub surface_base: Option<structural_analysis::FrameModel3D>,
-    /// Solver selection of the run (for re-solves).
+    /// Solver selection of the run (for re-solves); likewise not
+    /// stored in `.aps` (see `surface_base`).
+    #[serde(skip)]
     pub surface_selection: Option<section_properties::SolverSelection>,
     /// MVb Reduction Moment rows (lane supports × cases).
     pub reduction_rows: Vec<ReductionMomentRow>,

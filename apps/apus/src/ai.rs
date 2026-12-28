@@ -1730,7 +1730,7 @@ pub struct AiLoadContributionEntry {
 }
 
 /// CSa one composite-section definition in `set_cs_ps`
-/// (recorded only — solver application is CSb).
+/// (applied in construction-stage analysis from the effective stage; static/PostCS exclude composite action, partial).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct AiCompositeEntry {
     pub name: String,
@@ -1795,6 +1795,52 @@ pub struct AiExternalCaseEntry {
     pub case: u32,
     #[serde(default)]
     pub external_pretension: Option<bool>,
+}
+
+/// CSb one prestress beam load in `set_cs_ps`: simplified
+/// parabolic tendon, `force_kn` in kN, eccentricities in m
+/// positive downward (−local z); `e_end_j` absent = symmetric
+/// ends.  Applied as equivalent loads in `case`; an element a
+/// tendon profile already covers is rejected (double counting).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiPrestressBeamEntry {
+    pub name: String,
+    pub case: u32,
+    pub member: u32,
+    pub force_kn: f64,
+    #[serde(default)]
+    pub e_end: f64,
+    #[serde(default)]
+    pub e_mid: f64,
+    #[serde(default)]
+    pub e_end_j: Option<f64>,
+}
+
+/// CSb one tendon-location entry in `set_cs_ps` (`location`:
+/// `part1` / `part2` / `composite`; recorded caliber, equivalent
+/// loads are not recomputed — relay that).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiTendonLocationEntry {
+    pub tendon: String,
+    pub member: u32,
+    pub location: String,
+}
+
+/// CSb one pre-composite section definition in `set_cs_ps`
+/// (composite from the member's activation stage; conflicts
+/// with a composite definition on the same element).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiPreCompositeEntry {
+    pub name: String,
+    pub member: u32,
+    #[serde(default)]
+    pub part1_material: Option<u32>,
+    #[serde(default)]
+    pub part1_section: Option<u32>,
+    #[serde(default)]
+    pub part2_material: Option<u32>,
+    #[serde(default)]
+    pub part2_section: Option<u32>,
 }
 
 /// MVa one selected channel in `surface_channels`.
@@ -3118,6 +3164,12 @@ pub enum AiCommand {
         #[serde(default)]
         external_cases: Option<Vec<AiExternalCaseEntry>>,
         #[serde(default)]
+        prestress_beam_loads: Option<Vec<AiPrestressBeamEntry>>,
+        #[serde(default)]
+        tendon_locations: Option<Vec<AiTendonLocationEntry>>,
+        #[serde(default)]
+        pre_composite_sections: Option<Vec<AiPreCompositeEntry>>,
+        #[serde(default)]
         clear: Option<bool>,
     },
     /// CSa CS/PS state query (auto-run, read-only).
@@ -3576,6 +3628,9 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "boundary_changes",
             "boundary_assignments",
             "external_cases",
+            "prestress_beam_loads",
+            "tendon_locations",
+            "pre_composite_sections",
             "clear",
         ],
         "query_cs_ps" => &["op"],
@@ -4698,6 +4753,9 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
             boundary_changes,
             boundary_assignments,
             external_cases,
+            prestress_beam_loads,
+            tendon_locations,
+            pre_composite_sections,
             clear,
         } => {
             if *clear != Some(true)
@@ -4706,6 +4764,9 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 && boundary_changes.is_none()
                 && boundary_assignments.is_none()
                 && external_cases.is_none()
+                && prestress_beam_loads.is_none()
+                && tendon_locations.is_none()
+                && pre_composite_sections.is_none()
             {
                 return Err(tr("set_cs_ps needs a field to set").to_string());
             }
@@ -4802,6 +4863,73 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 for e in entries {
                     if !seen.insert(e.case) {
                         return Err(tr("external-type markers: one per load case").to_string());
+                    }
+                }
+            }
+            if let Some(entries) = prestress_beam_loads {
+                if entries.len() > 100000 {
+                    return Err(trf!(
+                        "too many prestress beam load entries",
+                        "预应力梁单元荷载条目过多"
+                    ));
+                }
+                let mut seen = std::collections::HashSet::new();
+                for e in entries {
+                    if !name_ok(&e.name)
+                        || !seen.insert(e.name.as_str())
+                        || !e.force_kn.is_finite()
+                        || e.force_kn <= 0.0
+                        || !e.e_end.is_finite()
+                        || !e.e_mid.is_finite()
+                        || e.e_end_j.is_some_and(|v| !v.is_finite())
+                    {
+                        return Err(trf!(
+                            "prestress beam load entries need a unique name, force_kn > 0 and finite eccentricities (m, positive downward)",
+                            "预应力梁单元荷载条目需要唯一名称、force_kn > 0 与有限偏心（m，向下为正）"
+                        ));
+                    }
+                }
+            }
+            if let Some(entries) = tendon_locations {
+                if entries.len() > 100000 {
+                    return Err(trf!(
+                        "too many tendon location entries",
+                        "组合截面钢束位置条目过多"
+                    ));
+                }
+                let mut seen = std::collections::HashSet::new();
+                for e in entries {
+                    if !name_ok(&e.tendon) || !seen.insert((e.tendon.as_str(), e.member)) {
+                        return Err(trf!(
+                            "tendon location entries need a tendon name, one per tendon and element",
+                            "组合截面钢束位置条目需要钢束名，每钢束每单元一条"
+                        ));
+                    }
+                    if structural_model::cs_ps::TendonCompositeLocation::from_code(&e.location)
+                        .is_none()
+                    {
+                        return Err(trf!(
+                            "unknown tendon location '{}' (expected part1, part2 or composite)",
+                            "未知钢束位置 '{}'（应为 part1、part2 或 composite）",
+                            e.location
+                        ));
+                    }
+                }
+            }
+            if let Some(entries) = pre_composite_sections {
+                if entries.len() > 100000 {
+                    return Err(trf!(
+                        "too many pre-composite section entries",
+                        "预组合截面条目过多"
+                    ));
+                }
+                let mut seen = std::collections::HashSet::new();
+                for e in entries {
+                    if !name_ok(&e.name) || !seen.insert(e.member) {
+                        return Err(trf!(
+                            "pre-composite section entries need a name, one per element",
+                            "预组合截面条目需要名称，每单元一条"
+                        ));
                     }
                 }
             }
@@ -9112,12 +9240,16 @@ pub fn apply_batch_with_mesh(
                 boundary_changes,
                 boundary_assignments,
                 external_cases,
+                prestress_beam_loads,
+                tendon_locations,
+                pre_composite_sections,
                 clear,
             } => {
                 use structural_model::cs_ps::{
                     BoundaryChangeAssignment, BoundaryChangeSet, BoundaryChangeTarget,
                     BoundaryChangeType, CompositeSectionDef, CsPsData, ExternalPretensionCase,
-                    TimeLoadEntry, WetConcreteBearer,
+                    PreCompositeSectionDef, PrestressBeamLoad, TendonCompositeLocation,
+                    TendonLocationEntry, TimeLoadEntry, WetConcreteBearer,
                 };
                 let mut data = if *clear == Some(true) {
                     CsPsData::default()
@@ -9193,6 +9325,44 @@ pub fn apply_batch_with_mesh(
                         })
                         .collect();
                 }
+                if let Some(entries) = prestress_beam_loads {
+                    data.prestress_beam_loads = entries
+                        .iter()
+                        .map(|e| PrestressBeamLoad {
+                            name: e.name.clone(),
+                            case: e.case,
+                            member: e.member,
+                            force: e.force_kn * 1000.0,
+                            e_end: e.e_end,
+                            e_mid: e.e_mid,
+                            e_end_j: e.e_end_j,
+                        })
+                        .collect();
+                }
+                if let Some(entries) = tendon_locations {
+                    data.tendon_locations = entries
+                        .iter()
+                        .map(|e| TendonLocationEntry {
+                            tendon: e.tendon.clone(),
+                            member: e.member,
+                            location: TendonCompositeLocation::from_code(&e.location)
+                                .unwrap_or_default(),
+                        })
+                        .collect();
+                }
+                if let Some(entries) = pre_composite_sections {
+                    data.pre_composite_sections = entries
+                        .iter()
+                        .map(|e| PreCompositeSectionDef {
+                            name: e.name.clone(),
+                            member: e.member,
+                            part1_material: e.part1_material,
+                            part1_section: e.part1_section,
+                            part2_material: e.part2_material,
+                            part2_section: e.part2_section,
+                        })
+                        .collect();
+                }
                 // Full validation on a candidate: dangling stage /
                 // group / case references refused by name, whole
                 // batch rejected (clone dry-run).
@@ -9203,13 +9373,16 @@ pub fn apply_batch_with_mesh(
                 let warnings = candidate.validate_cs_ps(candidate.loads()).map_err(step)?;
                 m = candidate;
                 lines.push(trf!(
-                    "Set CS/PS data: {} composite-section definition(s) (recorded only — NOT applied by the solver yet, CSb; relay that), {} time-load age offset(s), {} boundary-change set(s) / {} assignment(s), {} external-type case marker(s) (partial)",
-                    "设置施工阶段/预应力数据：组合截面定义 {} 条（仅记录——求解器尚未应用，CSb；请转述），时间荷载龄期偏置 {} 条，边界变更集 {} 个 / 指派 {} 条，体外型工况标记 {} 条（partial）",
+                    "Set CS/PS data: {} composite-section definition(s) (recorded only — NOT applied by the solver yet, CSb; relay that), {} time-load age offset(s), {} boundary-change set(s) / {} assignment(s), {} external-type case marker(s), {} prestress beam load(s) (equivalent loads in the named case; element covered by a tendon profile rejected — double counting), {} tendon-location entr(ies) (recorded caliber; equivalent loads NOT recomputed — relay that), {} pre-composite definition(s) (composite from activation stage; static results exclude composite action) (partial)",
+                    "设置施工阶段/预应力数据：组合截面定义 {} 条（施工阶段分析自生效阶段应用；静力/PostCS 不含组合作用——请转述），时间荷载龄期偏置 {} 条，边界变更集 {} 个 / 指派 {} 条，体外型工况标记 {} 条，预应力梁单元荷载 {} 条（等效荷载施加于指定工况；已被钢束线形覆盖的单元拒绝——防双计），组合截面钢束位置 {} 条（仅记录口径；等效荷载不重算——请转述），预组合截面定义 {} 条（自激活阶段组合；静力结果不含组合作用）（partial）",
                     data.composite_sections.len(),
                     data.time_loads.len(),
                     data.boundary_changes.len(),
                     data.boundary_assignments.len(),
-                    data.external_cases.len()
+                    data.external_cases.len(),
+                    data.prestress_beam_loads.len(),
+                    data.tendon_locations.len(),
+                    data.pre_composite_sections.len()
                 ));
                 for w in warnings {
                     lines.push(w);
@@ -11824,12 +11997,15 @@ pub fn model_summary(model: &EditModel) -> String {
             out.push_str("cs/ps data: none\n");
         } else {
             out.push_str(&format!(
-                "cs/ps data: {} composite-section definition(s) (recorded only, NOT applied by solver yet — CSb), {} time-load age offset(s), {} boundary-change set(s) / {} assignment(s), {} external-type case marker(s) (partial)\n",
+                "cs/ps data: {} composite-section definition(s) (recorded only, NOT applied by solver yet — CSb), {} time-load age offset(s), {} boundary-change set(s) / {} assignment(s), {} external-type case marker(s), {} prestress beam load(s), {} tendon-location entr(ies) (recorded caliber, not recomputed), {} pre-composite definition(s) (partial)\n",
                 d.composite_sections.len(),
                 d.time_loads.len(),
                 d.boundary_changes.len(),
                 d.boundary_assignments.len(),
-                d.external_cases.len()
+                d.external_cases.len(),
+                d.prestress_beam_loads.len(),
+                d.tendon_locations.len(),
+                d.pre_composite_sections.len()
             ));
             for c in d.composite_sections.iter().take(50) {
                 out.push_str(&format!(
@@ -12739,13 +12915,16 @@ pub fn run_query_with_moving(
         AiCommand::QueryCsPs {} => {
             let d = &model.loads().cs_ps;
             let mut out = trf!(
-                "CS/PS data: {} composite-section definition(s) (recorded only — NOT applied by the solver yet, CSb), {} time-load age offset(s), {} boundary-change set(s), {} assignment(s), {} external-type case marker(s) (partial).\n",
-                "施工阶段/预应力数据：组合截面定义 {} 条（仅记录——求解器尚未应用，CSb），时间荷载龄期偏置 {} 条，边界变更集 {} 个，指派 {} 条，体外型工况标记 {} 条（partial）。\n",
+                "CS/PS data: {} composite-section definition(s) (recorded only — NOT applied by the solver yet, CSb), {} time-load age offset(s), {} boundary-change set(s), {} assignment(s), {} external-type case marker(s), {} prestress beam load(s), {} tendon-location entr(ies) (recorded caliber, not recomputed), {} pre-composite definition(s) (partial).\n",
+                "施工阶段/预应力数据：组合截面定义 {} 条（阶段分析生效；静力不含组合作用），时间荷载龄期偏置 {} 条，边界变更集 {} 个，指派 {} 条，体外型工况标记 {} 条，预应力梁单元荷载 {} 条，组合截面钢束位置 {} 条（仅记录口径，不重算），预组合截面定义 {} 条（partial）。\n",
                 d.composite_sections.len(),
                 d.time_loads.len(),
                 d.boundary_changes.len(),
                 d.boundary_assignments.len(),
-                d.external_cases.len()
+                d.external_cases.len(),
+                d.prestress_beam_loads.len(),
+                d.tendon_locations.len(),
+                d.pre_composite_sections.len()
             );
             for c in d.composite_sections.iter().take(50) {
                 out.push_str(&format!(
@@ -12786,6 +12965,37 @@ pub fn run_query_with_moving(
                 out.push_str(&format!(
                     "  external type case {} external_pretension {}\n",
                     e.case, e.external_pretension
+                ));
+            }
+            for p in d.prestress_beam_loads.iter().take(50) {
+                out.push_str(&format!(
+                    "  prestress beam load '{}' case {} element {} force_kn {} e_end {} e_mid {} e_end_j {:?} (eccentricity positive downward)\n",
+                    p.name,
+                    p.case,
+                    p.member,
+                    p.force / 1000.0,
+                    p.e_end,
+                    p.e_mid,
+                    p.e_end_j
+                ));
+            }
+            for t in d.tendon_locations.iter().take(50) {
+                out.push_str(&format!(
+                    "  tendon location tendon '{}' element {} location {}\n",
+                    t.tendon,
+                    t.member,
+                    t.location.code()
+                ));
+            }
+            for c in d.pre_composite_sections.iter().take(50) {
+                out.push_str(&format!(
+                    "  pre-composite '{}' element {} part1 mat {:?}/sec {:?} part2 mat {:?}/sec {:?}\n",
+                    c.name,
+                    c.member,
+                    c.part1_material,
+                    c.part1_section,
+                    c.part2_material,
+                    c.part2_section
                 ));
             }
             match model.validate_cs_ps(model.loads()) {
@@ -13622,8 +13832,8 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - set_group_damping {{enabled?, kind?: \"strain_energy\"|\"mass_stiffness\", entries?: [{{group: structure-group name, alpha?, beta?, zeta?}}] (replaces entry list), base_zeta?, base_alpha?, base_beta?, clear?: true}} (per-structure-group damping; when enabled it REPLACES uniform zeta/Rayleigh in RS/time-history/harmonic — mutual exclusion, never superposed; partial approximations, preview-confirm)\n\
 - set_initial_forces {{mode?: \"geometric_only\"(default)|\"equilibrium\", geometric?: [{{member: element id, n_kn: axial N0 kN, tension +}}] (replaces geometric table), element?: [{{member, f_kn?: [12 local end forces kN/kN*m] OR n_kn?/my_knm?/mz_knm? constant fill, stage?: construction stage name (absent = global baseline)}}] (replaces element table; unbalanced f0 and pin-released-end f0 rejected), global_factor?, p_delta_coupling?, p_delta_factor?, buckling?, buckling_factor?, modal_stress_stiffening?, modal_factor?, balance_force_tol?, balance_moment_tol?, equilibrium_modal_stiffening?: bool (default true), load_contribution?: [{{case, factor}}] (recorded, NOT applied — partial), clear?: true}} (geometric N0 enters geometric stiffness ONLY, NOT in design forces; equilibrium f0 is eigenstress f=k*u+f0 counted exactly once in cases/combinations/design, CS entries apply in their stage under the Initial source; partial — always relay whether results include initial forces and the design inclusion/exclusion; cable entries rejected when pretension stiffening is already counted; preview-confirm)\n\
 - query_initial_forces {{}} (auto-run query: coverage, baseline/CS entries, effective paths, warnings; relay no-effective-path and design inclusion/exclusion labelling)\n\
-- set_cs_ps {{composite_sections?: [{{name, member, part1_material?, part1_section?, part2_material?, part2_section?, effective_stage?: stage name, wet_concrete_bearer?: \"steel_part\"(default)|\"composite_section\", wet_concrete_factor?: default 1}}] (replaces table; recorded only — solver does NOT apply composite action yet, CSb; always relay that), time_loads?: [{{name, group: structure-group name, stage: activating stage name (must follow the members' activation stage; same stage rejected), age_offset_days: [0,36500]}}] (replaces; overlapping entries and creep-override overlap rejected — one creep path per member; stage durations stay the single elapsed-time source), boundary_changes?: [{{name, boundary_groups: [names], types?: [support|point_spring|general_spring|surface_spring|soil_spring|elastic_link|rigid_link|general_link|linear_constraint|seismic_device|node_axes|beam_end_release|plate_end_release|beam_end_offset|stiffness_reduction|gap_hook], stiffness_reduction_factor?: (0,1] default 1}}] (replaces; core types switch in CSa, stiffness-reduction/release/offset close in CSb, rest not in CSa — checked non-core types are named, relay them), boundary_assignments?: [{{set, case? XOR analysis?: construction_stage|p_delta|buckling|eigen|response_spectrum|time_history|pushover|moving_load|settlement|nonlinear, enabled?}}] (replaces; several enabled sets per target union; a set with no types checked switches nothing and is named; eigen/response_spectrum/moving_load hooks applied, other analysis assignments stored with named warning; PostCS final-stage baseline applies), external_cases?: [{{case, external_pretension?: bool default true}}] (replaces; external force pair, no stiffness redistribution; P-Delta/buckling/Gap-Hook refused at analysis), clear?: true}} (dangling stage/group/case references rejected by name; preview-confirm)\n\
-- query_cs_ps {{}} (auto-run query: composite/time-load/boundary-change/external-type state + warnings; relay composite not-applied and non-core boundary types)\n\
+- set_cs_ps {{composite_sections?: [{{name, member, part1_material?, part1_section?, part2_material?, part2_section?, effective_stage?: stage name, wet_concrete_bearer?: \"steel_part\"(default)|\"composite_section\", wet_concrete_factor?: default 1}}] (replaces table; recorded only — solver does NOT apply composite action yet, CSb; always relay that), time_loads?: [{{name, group: structure-group name, stage: activating stage name (must follow the members' activation stage; same stage rejected), age_offset_days: [0,36500]}}] (replaces; overlapping entries and creep-override overlap rejected — one creep path per member; stage durations stay the single elapsed-time source), boundary_changes?: [{{name, boundary_groups: [names], types?: [support|point_spring|general_spring|surface_spring|soil_spring|elastic_link|rigid_link|general_link|linear_constraint|seismic_device|node_axes|beam_end_release|plate_end_release|beam_end_offset|stiffness_reduction|gap_hook], stiffness_reduction_factor?: (0,1] default 1}}] (replaces; core types switch in CSa, stiffness-reduction/release/offset close in CSb, rest not in CSa — checked non-core types are named, relay them), boundary_assignments?: [{{set, case? XOR analysis?: construction_stage|p_delta|buckling|eigen|response_spectrum|time_history|pushover|moving_load|settlement|nonlinear, enabled?}}] (replaces; several enabled sets per target union; a set with no types checked switches nothing and is named; eigen/response_spectrum/moving_load hooks applied, other analysis assignments stored with named warning; PostCS final-stage baseline applies), external_cases?: [{{case, external_pretension?: bool default true}}] (replaces; external force pair, no stiffness redistribution; P-Delta/buckling/Gap-Hook refused at analysis), prestress_beam_loads?: [{{name, case, member, force_kn>0, e_end?: m, e_mid?: m, e_end_j?: m}}] (replaces; simplified parabolic tendon equivalent loads in the case, eccentricity positive DOWNWARD, upward w=8P(e_mid-e_end)/L^2 + end moments P*e_end + axial pair P; element already covered by a tendon profile rejected — double counting), tendon_locations?: [{{tendon: profile name, member, location: part1|part2|composite}}] (replaces; element must be in the tendon chain and carry a composite/pre-composite definition; recorded caliber only — equivalent loads NOT recomputed for the composite neutral-axis shift, relay that), pre_composite_sections?: [{{name, member, part1_material?, part1_section?, part2_material?, part2_section?}}] (replaces; composite from the member's activation stage, conflicts with a composite definition on the same element; static results exclude composite action), clear?: true}} (dangling stage/group/case references rejected by name; preview-confirm)\n\
+- query_cs_ps {{}} (auto-run query: composite/time-load/boundary-change/external-type/prestress-beam-load/tendon-location/pre-composite state + warnings; relay composite not-applied, non-core boundary types and tendon-location not-recomputed caliber)\n\
 - surface_lane {{name?, plates: [plate ids], heading_deg? (default 0 = +X), offset? (m, left +), width? (default 3.5), direction?: \"forward\"|\"backward\"|\"both\", distribution_width? (default 0 = point wheel), delete?: true with name}} (MVa plate-deck surface lane, define/update by name; influence surfaces cover selected channels only — unselected components unavailable, never zero; partial: discrete placement, mesh-dependent peaks; preview-confirm)\n\
 - surface_channels {{channels: [{{kind: \"displacement\"|\"reaction\"|\"member_force\"|\"plate_centroid\", id, component}}] (replaces list; component: displacement/reaction 0-5, member_force 0-11 I then J, plate_centroid 0-7 Nx Ny Nxy Mx My Mxy Qx Qy, Mx>0 top tension), clear?: true}} (selected influence-surface channels, cap in model summary; preview-confirm)\n\
 - user_surface_load {{name?, q_kn_m2, p_kn, wheel_track? (default 1.8 m)}} (user surface load vehicle for surface lanes only; NOT a JTG lane load divided by width; partial; preview-confirm)\n\
@@ -14786,8 +14996,9 @@ mod tests {
                     });
             })
             .unwrap();
+        let other = model.members()[1].id.0;
         let batch = parse_batch_json(&format!(
-            r#"{{"commands":[{{"op":"set_cs_ps","composite_sections":[{{"name":"C1","member":{member},"effective_stage":"S1"}}],"time_loads":[{{"name":"TL1","group":"SG","stage":"S2","age_offset_days":7}}],"boundary_changes":[{{"name":"BC1","boundary_groups":["BG"],"types":["support","beam_end_release"]}}],"boundary_assignments":[{{"set":"BC1","case":{case}}}] ,"external_cases":[{{"case":{case}}}]}},{{"op":"query_cs_ps"}}]}}"#
+            r#"{{"commands":[{{"op":"set_cs_ps","composite_sections":[{{"name":"C1","member":{member},"effective_stage":"S1"}}],"time_loads":[{{"name":"TL1","group":"SG","stage":"S2","age_offset_days":7}}],"boundary_changes":[{{"name":"BC1","boundary_groups":["BG"],"types":["support","beam_end_release"]}}],"boundary_assignments":[{{"set":"BC1","case":{case}}}] ,"external_cases":[{{"case":{case}}}],"prestress_beam_loads":[{{"name":"PBL1","case":{case},"member":{other},"force_kn":1000,"e_end":0.1,"e_mid":0.5}}],"pre_composite_sections":[{{"name":"PC1","member":{other}}}] }},{{"op":"query_cs_ps"}}]}}"#
         ))
         .unwrap();
         assert!(batch.commands[0].is_mutating());
@@ -14802,6 +15013,8 @@ mod tests {
         assert_eq!(d.time_loads[0].age_offset_days, 7.0);
         assert_eq!(d.boundary_changes[0].types.len(), 2);
         assert!(d.is_external_case(case));
+        assert_eq!(d.prestress_beam_loads[0].force, 1.0e6);
+        assert_eq!(d.pre_composite_sections[0].member, other);
         assert!(
             out.lines
                 .iter()
@@ -14833,6 +15046,25 @@ mod tests {
             )
             .is_err()
         );
+        // CSb: bad tendon location code and non-positive P rejected
+        // at parse; pre-composite/composite conflict refused wholly.
+        assert!(
+            parse_batch_json(
+                r#"{"commands":[{"op":"set_cs_ps","tendon_locations":[{"tendon":"T1","member":1,"location":"banana"}]}]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_batch_json(
+                r#"{"commands":[{"op":"set_cs_ps","prestress_beam_loads":[{"name":"P","case":0,"member":1,"force_kn":0}]}]}"#
+            )
+            .is_err()
+        );
+        let bad = parse_batch_json(&format!(
+            r#"{{"commands":[{{"op":"set_cs_ps","pre_composite_sections":[{{"name":"PC","member":{member}}}]}}]}}"#
+        ))
+        .unwrap();
+        assert!(apply_batch(&m2, &bad).is_err());
     }
 
     #[test]

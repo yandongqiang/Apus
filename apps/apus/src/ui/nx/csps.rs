@@ -1,6 +1,7 @@
 //! CSa CS/PS data dialogs (locked scope 2026-12-28): Composite
-//! Section for Construction Stage (definition shape frozen —
-//! **not applied by the solver yet, CSb**, stated in the dialog),
+//! Section for Construction Stage (definition shape frozen in
+//! CSa; applied by the construction-stage solver since CSb,
+//! with the partial scope stated in the dialog),
 //! Time Loads for Construction Stage (age offsets), Boundary
 //! Change Assignment to Load Cases/Analyses (sets + assignment
 //! table; non-core types named not-yet-effective) and External
@@ -19,7 +20,8 @@ use apus::app_state::AppMessage;
 use apus::cs_ps::{
     ANALYSIS_KINDS, BoundaryChangeActivation, BoundaryChangeAssignment, BoundaryChangeSet,
     BoundaryChangeTarget, BoundaryChangeType, CompositeSectionDef, CsPsData,
-    ExternalPretensionCase, TimeLoadEntry, WetConcreteBearer,
+    ExternalPretensionCase, PreCompositeSectionDef, PrestressBeamLoad, TendonCompositeLocation,
+    TendonLocationEntry, TimeLoadEntry, WetConcreteBearer,
 };
 use apus::i18n::trs;
 use apus::trf;
@@ -31,14 +33,20 @@ pub enum CsPsTool {
     TimeLoads,
     BoundaryChange,
     ExternalType,
+    PrestressBeam,
+    TendonLocation,
+    PreComposite,
 }
 
 impl CsPsTool {
-    pub const ALL: [CsPsTool; 4] = [
+    pub const ALL: [CsPsTool; 7] = [
         CsPsTool::Composite,
         CsPsTool::TimeLoads,
         CsPsTool::BoundaryChange,
         CsPsTool::ExternalType,
+        CsPsTool::PrestressBeam,
+        CsPsTool::TendonLocation,
+        CsPsTool::PreComposite,
     ];
 
     pub const fn label_en(self) -> &'static str {
@@ -47,6 +55,9 @@ impl CsPsTool {
             CsPsTool::TimeLoads => "Time Loads for Construction Stage",
             CsPsTool::BoundaryChange => "Boundary Change Assignment to Load Cases/Analyses",
             CsPsTool::ExternalType => "External Type Loadcase for Pretension",
+            CsPsTool::PrestressBeam => "Prestress Beam Loads",
+            CsPsTool::TendonLocation => "Tendon Location for Composite Section",
+            CsPsTool::PreComposite => "Pre-Composite Section",
         }
     }
 
@@ -68,6 +79,9 @@ impl CsPsTool {
             CsPsTool::TimeLoads => "load.time_loads_cs",
             CsPsTool::BoundaryChange => "analysis.boundary_change_assignment",
             CsPsTool::ExternalType => "load.external_type_pretension",
+            CsPsTool::PrestressBeam => "load.prestress_beam_loads",
+            CsPsTool::TendonLocation => "load.tendon_location_composite",
+            CsPsTool::PreComposite => "load.pre_composite_section",
         }
     }
 }
@@ -130,17 +144,15 @@ fn opt_id_combo(
 }
 
 fn composite_ui(app: &mut ViewportApp, ui: &mut egui::Ui, model: &apus::edit_model::EditModel) {
-    theme::warning_row(
+    partial_note(
         ui,
-        &trf!(
-            "Definitions are recorded only — the solver does NOT apply composite-section action yet (CSb). Results do not include it. The data shape (member, two material/section parts, effective stage, wet-concrete bearer) is frozen in the project format.",
-            "定义仅记录——求解器尚未应用组合截面作用（CSb），结果不含组合截面。数据形态（构件、两部分材料/截面、生效阶段、湿混凝土承担方）已冻结进项目格式。"
-        ),
+        "Applied in the construction-stage analysis: increments before the effective stage keep the part 1 (steel) section with frozen history, increments from the effective stage use the transformed composite section (part 2 scaled by the modulus ratios). Static load cases and the PostCS final-stage boundary state do not include composite action. Part 1 must be the element's own material / section. An incomplete definition (missing part material / section or effective stage) refuses the stage run by name.",
+        "在施工阶段分析中生效：生效阶段前的增量走部分 1（钢）截面、历史内力冻结；自生效阶段起增量走换算组合截面（部分 2 按弹模比换算）。静力工况与 PostCS 最终阶段边界状态不含组合截面作用。部分 1 须为单元自身的材料/截面。定义不完整（缺部分材料/截面或生效阶段）时阶段运行具名拒绝。",
     );
     partial_note(
         ui,
-        "Wet-concrete self weight defaults to the steel part alone (switchable per definition). Wet-concrete factor: user coefficient, default 1.0. Partial: Civil NX native fields unverified.",
-        "湿混凝土自重默认由钢梁部分单独承担（逐定义可切换）。湿混凝土系数：用户系数，默认 1.0。Partial：Civil NX 原生字段未核实。",
+        "Wet-concrete self weight (part 2 density x area x g x factor) is applied exactly once: in the element's activation stage when the steel part alone bears it (default, switchable per definition), in the effective stage when the composite section bears it; removal and reinstallation do not reapply it. Wet-concrete factor: user coefficient, default 1.0. Partial: both parts are assumed coaxial — centroid offset / neutral-axis shift is not modelled, shear areas are scaled by E2/E1, and Civil NX native fields are unverified.",
+        "湿混凝土自重（部分 2 密度×面积×g×系数）只施加一次：钢梁单独承担（默认，逐定义可切换）时在单元激活阶段施加，组合截面承担时在生效阶段施加；拆除重装不重复施加。湿混凝土系数：用户系数，默认 1.0。Partial：两部分假定同轴——形心偏移/中性轴移动未建模，剪切面积按 E2/E1 换算，Civil NX 原生字段未核实。",
     );
     let materials: Vec<(u32, String)> = model
         .materials()
@@ -251,10 +263,21 @@ fn composite_ui(app: &mut ViewportApp, ui: &mut egui::Ui, model: &apus::edit_mod
         };
         for m in members {
             if draft.composite_of(m).is_none() {
+                // Part 1 defaults to the element's own material /
+                // section (the stage run refuses a mismatch), and
+                // the effective stage to the second stage when one
+                // exists — the steel part alone carries the first.
+                let own = model.members().iter().find(|x| x.id.0 == m);
                 draft.composite_sections.push(CompositeSectionDef {
                     name: format!("Composite {m}"),
                     member: m,
-                    effective_stage: stage_names.first().cloned().unwrap_or_default(),
+                    part1_material: own.and_then(|x| x.material).map(|id| id.0),
+                    part1_section: own.and_then(|x| x.section_id).map(|id| id.0),
+                    effective_stage: stage_names
+                        .get(1)
+                        .or_else(|| stage_names.first())
+                        .cloned()
+                        .unwrap_or_default(),
                     ..Default::default()
                 });
             }
@@ -361,8 +384,8 @@ fn boundary_change_ui(
 ) {
     partial_note(
         ui,
-        "A change set names boundary groups plus the boundary types checked to participate (the one place types are selected; no type checked = nothing switches, named on analysis); assignments apply sets to load cases / analyses (several enabled sets per target union; eigen / response-spectrum / moving-load hooks applied, other analysis assignments stored with a named warning; PostCS final-stage baseline applies). Core types switch in CSa; stiffness-reduction / release / offset types close in CSb and the remaining types are not in CSa — checked non-core types are named on Apply, never silently ignored. Stiffness-reduction factor: user coefficient, default 1.0 (no reduction). Partial: the Civil NX 16-type list is unverified; this is the Apus boundary-class mapping.",
-        "变更集指定边界组与勾选参与切换的边界类型（类型勾选的唯一位置；未勾选任何类型=不切换，分析时具名提示）；指派表将变更集用于工况/分析（同一目标多个启用变更集取并集；特征值/反应谱/移动荷载钩子已接通，其余分析指派存储并具名警告；PostCS 最终阶段基线适用）。核心类型在 CSa 切换；刚度折减/释放/偏置类在 CSb 收口，其余类型不在 CSa——勾选的非核心类型在应用时具名提示，绝不静默忽略。刚度折减系数：用户系数，默认 1.0（不折减）。Partial：Civil NX 16 类清单未核实，此为 Apus 边界类映射。",
+        "A change set names boundary groups plus the boundary types checked to participate (the one place types are selected; no type checked = nothing switches, named on analysis); assignments apply sets to load cases / analyses (several enabled sets per target union; eigen / response-spectrum / moving-load / buckling / P-Delta / time-history / pushover / nonlinear hooks applied — an analysis assignment governs that analysis and load-case assignments are not composed on top; construction-stage / settlement assignments are stored with a named warning; PostCS final-stage baseline applies). Core types switch in CSa; stiffness-reduction / beam & plate end release / beam end offset types switch in CSb (release/offset items outside the checked set groups become rigid / zero; stiffness-reduction scales E/G of members with an end node in the set groups, several sets by product) and the remaining types are not switched yet — checked ones are named on Apply, never silently ignored. Stiffness-reduction factor: user coefficient, default 1.0 (no reduction, no warning). Partial: the Civil NX 16-type list is unverified; this is the Apus boundary-class mapping.",
+        "变更集指定边界组与勾选参与切换的边界类型（类型勾选的唯一位置；未勾选任何类型=不切换，分析时具名提示）；指派表将变更集用于工况/分析（同一目标多个启用变更集取并集；特征值/反应谱/移动荷载/屈曲/P-Delta/时程/推覆/非线性钩子已接通——分析指派治理该分析，不与工况指派叠加；施工阶段/沉降指派存储并具名警告；PostCS 最终阶段基线适用）。核心类型在 CSa 切换；刚度折减/梁板端释放/梁端偏置类在 CSb 切换（勾选变更集组外的释放/偏置项变刚接/清零；刚度折减对端节点在变更集组内的构件 E/G 乘系数，多集取乘积），其余类型尚未切换——勾选时在应用时具名提示，绝不静默忽略。刚度折减系数：用户系数，默认 1.0（不折减、不警告）。Partial：Civil NX 16 类清单未核实，此为 Apus 边界类映射。",
     );
     let group_names: Vec<String> = model
         .construction()
@@ -410,14 +433,11 @@ fn boundary_change_ui(
             let mut on = s.types.contains(&t);
             let suffix = match t.activation() {
                 BoundaryChangeActivation::CoreCsa => trf!(" — CSa core", " — CSa 核心"),
-                BoundaryChangeActivation::DeferredCsb => {
-                    trf!(
-                        " — closes in CSb, does not switch in CSa",
-                        " — CSb 收口，CSa 不切换"
-                    )
+                BoundaryChangeActivation::EffectiveCsb => {
+                    trf!(" — switches in CSb", " — CSb 切换")
                 }
                 BoundaryChangeActivation::NotInCsa => {
-                    trf!(" — not in CSa, does not switch", " — 不在 CSa，不切换")
+                    trf!(" — not switched yet", " — 尚未切换")
                 }
             };
             if ui
@@ -589,6 +609,295 @@ fn external_type_ui(app: &mut ViewportApp, ui: &mut egui::Ui, model: &apus::edit
     }
 }
 
+fn prestress_beam_ui(
+    app: &mut ViewportApp,
+    ui: &mut egui::Ui,
+    model: &apus::edit_model::EditModel,
+) {
+    partial_note(
+        ui,
+        "Simplified parabolic tendon on one beam element, applied as equivalent loads in the named load case: upward w = 8·P·(e_mid − e_end)/L² along local +z, end moments P·e_end, axial compression pair P. Eccentricity is positive DOWNWARD (−local z; local z is up at β = 0), so a sagging tendon has e_mid > e_end. Constant P (effective prestress after losses, as entered — no friction/loss model; that is the tendon-profile path). An element already covered by a tendon profile is refused on Apply (double counting). Partial: Civil NX native fields unverified.",
+        "单梁单元简化抛物线钢束，按等效荷载施加于指定工况：沿局部 +z 向上 w = 8·P·(e_mid − e_end)/L²、端弯矩 P·e_end、轴向压力对 P。偏心向下为正（−局部 z；β = 0 时局部 z 向上），下垂钢束 e_mid > e_end。P 为常值（按输入的有效预应力——无摩擦/损失模型；那是钢束线形路径）。已被钢束线形覆盖的单元在应用时拒绝（防双计）。Partial：Civil NX 原生字段未核实。",
+    );
+    let cases: Vec<(u32, String)> = model
+        .load_cases()
+        .iter()
+        .map(|c| (c.id.0, c.name.clone()))
+        .collect();
+    let selected: Vec<u32> = app.selected.members().iter().map(|m| m.0).collect();
+    let draft = &mut app.csps_state.draft;
+    let mut remove: Option<usize> = None;
+    for (i, p) in draft.prestress_beam_loads.iter_mut().enumerate() {
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(trf!("Name", "名称"));
+            ui.text_edit_singleline(&mut p.name);
+            ui.label(trf!("Load case", "荷载工况"));
+            let text = cases
+                .iter()
+                .find(|(id, _)| *id == p.case)
+                .map(|(_, n)| format!("#{} {n}", p.case))
+                .unwrap_or_else(|| format!("#{}", p.case));
+            egui::ComboBox::from_id_salt(("csps_pbl_case", i))
+                .selected_text(text)
+                .show_ui(ui, |ui| {
+                    for (id, name) in &cases {
+                        ui.selectable_value(&mut p.case, *id, format!("#{id} {name}"));
+                    }
+                });
+            ui.label(trf!("Element", "单元"));
+            let mut id = p.member as i64;
+            ui.add(egui::DragValue::new(&mut id).range(0..=1_000_000));
+            p.member = id.max(0) as u32;
+            if ui.button(trf!("Remove", "删除")).clicked() {
+                remove = Some(i);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(trf!("Force P (N)", "力 P (N)"));
+            ui.add(
+                egui::DragValue::new(&mut p.force)
+                    .range(0.0..=1.0e12)
+                    .speed(1000.0)
+                    .fixed_decimals(1),
+            );
+            ui.label(trf!("e_end (m, down +)", "e_end (m，向下 +)"));
+            ui.add(
+                egui::DragValue::new(&mut p.e_end)
+                    .range(-100.0..=100.0)
+                    .speed(0.01)
+                    .fixed_decimals(4),
+            );
+            ui.label(trf!("e_mid (m, down +)", "e_mid (m，向下 +)"));
+            ui.add(
+                egui::DragValue::new(&mut p.e_mid)
+                    .range(-100.0..=100.0)
+                    .speed(0.01)
+                    .fixed_decimals(4),
+            );
+            if ui.button(trf!("Reset e", "重置偏心")).clicked() {
+                p.e_end = 0.0;
+                p.e_mid = 0.0;
+                p.e_end_j = None;
+            }
+        });
+        ui.horizontal_wrapped(|ui| match &mut p.e_end_j {
+            Some(v) => {
+                ui.label(trf!(
+                    "e_end_j (m, asymmetric j end)",
+                    "e_end_j (m，j 端不对称偏心)"
+                ));
+                ui.add(
+                    egui::DragValue::new(v)
+                        .range(-100.0..=100.0)
+                        .speed(0.01)
+                        .fixed_decimals(4),
+                );
+                if ui.button(trf!("Symmetric ends", "两端对称")).clicked() {
+                    p.e_end_j = None;
+                }
+            }
+            None => {
+                if ui
+                    .button(trf!("Asymmetric j end…", "j 端不对称偏心…"))
+                    .clicked()
+                {
+                    p.e_end_j = Some(p.e_end);
+                }
+            }
+        });
+    }
+    if let Some(i) = remove {
+        draft.prestress_beam_loads.remove(i);
+    }
+    ui.separator();
+    if ui
+        .button(trf!(
+            "Add load (selected elements, else first)",
+            "添加荷载（选中单元，否则第一个）"
+        ))
+        .clicked()
+    {
+        let members: Vec<u32> = if selected.is_empty() {
+            model
+                .members()
+                .first()
+                .map(|m| vec![m.id.0])
+                .unwrap_or_default()
+        } else {
+            selected
+        };
+        for m in members {
+            let mut n = draft.prestress_beam_loads.len() + 1;
+            while draft
+                .prestress_beam_loads
+                .iter()
+                .any(|p| p.name == format!("PBL{n}"))
+            {
+                n += 1;
+            }
+            draft.prestress_beam_loads.push(PrestressBeamLoad {
+                name: format!("PBL{n}"),
+                case: cases.first().map(|c| c.0).unwrap_or(0),
+                member: m,
+                // Entry default 1 MN, GUI-editable; the design
+                // value is the user's effective prestress.
+                force: 1.0e6,
+                e_end: 0.0,
+                e_mid: 0.0,
+                e_end_j: None,
+            });
+        }
+    }
+}
+
+fn tendon_location_ui(
+    app: &mut ViewportApp,
+    ui: &mut egui::Ui,
+    model: &apus::edit_model::EditModel,
+) {
+    partial_note(
+        ui,
+        "Records which part a tendon's eccentricity is referenced to on a composite element (part 1 / part 2 / composite centroid). The element must carry a composite or pre-composite definition and belong to the tendon chain (refused by name on Apply otherwise). Recorded caliber only: when the tendon is stressed at/after the composite section becomes effective, stage analysis states the caliber by name — equivalent loads are NOT recomputed for the composite neutral-axis shift. Partial: Civil NX native fields unverified.",
+        "记录钢束在组合单元上的偏心参照部分（part 1 / part 2 / 组合截面形心）。单元须有组合/预组合截面定义且属于钢束单元链（否则应用时具名拒绝）。仅记录口径：钢束在组合截面生效时/后张拉时，阶段分析具名说明口径——等效荷载不按组合中性轴偏移重算。Partial：Civil NX 原生字段未核实。",
+    );
+    let tendons: Vec<(String, Vec<u32>)> = model
+        .construction()
+        .tendons
+        .profiles
+        .iter()
+        .map(|t| (t.name.clone(), t.members.clone()))
+        .collect();
+    let draft = &mut app.csps_state.draft;
+    let mut remove: Option<usize> = None;
+    for (i, t) in draft.tendon_locations.iter_mut().enumerate() {
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(trf!("Tendon", "钢束"));
+            egui::ComboBox::from_id_salt(("csps_tloc_tendon", i))
+                .selected_text(if t.tendon.is_empty() {
+                    trf!("(no tendon)", "（无钢束）")
+                } else {
+                    t.tendon.clone()
+                })
+                .show_ui(ui, |ui| {
+                    for (name, _) in &tendons {
+                        ui.selectable_value(&mut t.tendon, name.clone(), name);
+                    }
+                });
+            ui.label(trf!("Element", "单元"));
+            let mut id = t.member as i64;
+            ui.add(egui::DragValue::new(&mut id).range(0..=1_000_000));
+            t.member = id.max(0) as u32;
+            if ui.button(trf!("Remove", "删除")).clicked() {
+                remove = Some(i);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(trf!("Location", "位置"));
+            for loc in TendonCompositeLocation::ALL {
+                ui.radio_value(&mut t.location, loc, trs(loc.label()));
+            }
+        });
+    }
+    if let Some(i) = remove {
+        draft.tendon_locations.remove(i);
+    }
+    if tendons.is_empty() {
+        ui.label(theme::small(trf!(
+            "no tendon profiles defined yet",
+            "尚未定义钢束线形"
+        )));
+    }
+    ui.separator();
+    if ui.button(trf!("Add entry", "添加条目")).clicked()
+        && let Some((name, chain)) = tendons.first()
+    {
+        draft.tendon_locations.push(TendonLocationEntry {
+            tendon: name.clone(),
+            member: chain.first().copied().unwrap_or(0),
+            location: TendonCompositeLocation::Part1,
+        });
+    }
+}
+
+fn pre_composite_ui(app: &mut ViewportApp, ui: &mut egui::Ui, model: &apus::edit_model::EditModel) {
+    partial_note(
+        ui,
+        "The member is composite from its activation stage on (no steel-only phase): stage assembly converts the definition to a composite section effective at the activation stage, wet-concrete bearer = composite section. A member with both a pre-composite and a composite definition is refused on Apply. Static (non-stage) results do not include composite-section action and say so. Partial: Civil NX native fields unverified.",
+        "构件自激活阶段起即组合（无纯钢阶段）：阶段装配将定义转为自激活阶段生效的组合截面，湿混凝土由组合截面承担。同一构件同有预组合与组合定义时应用拒绝。静力（非阶段）结果不含组合截面作用并具名说明。Partial：Civil NX 原生字段未核实。",
+    );
+    let materials: Vec<(u32, String)> = model
+        .materials()
+        .iter()
+        .map(|m| (m.id.0, m.name.clone()))
+        .collect();
+    let sections: Vec<(u32, String)> = model
+        .sections()
+        .iter()
+        .map(|s| (s.id.0, s.name.clone()))
+        .collect();
+    let selected: Vec<u32> = app.selected.members().iter().map(|m| m.0).collect();
+    let draft = &mut app.csps_state.draft;
+    let mut remove: Option<usize> = None;
+    for (i, c) in draft.pre_composite_sections.iter_mut().enumerate() {
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(trf!("Name", "名称"));
+            ui.text_edit_singleline(&mut c.name);
+            ui.label(trf!("Element", "单元"));
+            let mut id = c.member as i64;
+            ui.add(egui::DragValue::new(&mut id).range(0..=1_000_000));
+            c.member = id.max(0) as u32;
+            if ui.button(trf!("Remove", "删除")).clicked() {
+                remove = Some(i);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(trf!("Part 1 (steel) material", "部分 1（钢）材料"));
+            opt_id_combo(ui, ("csps_pc_p1m", i), &mut c.part1_material, &materials);
+            ui.label(trf!("section", "截面"));
+            opt_id_combo(ui, ("csps_pc_p1s", i), &mut c.part1_section, &sections);
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(trf!("Part 2 (concrete) material", "部分 2（混凝土）材料"));
+            opt_id_combo(ui, ("csps_pc_p2m", i), &mut c.part2_material, &materials);
+            ui.label(trf!("section", "截面"));
+            opt_id_combo(ui, ("csps_pc_p2s", i), &mut c.part2_section, &sections);
+        });
+    }
+    if let Some(i) = remove {
+        draft.pre_composite_sections.remove(i);
+    }
+    ui.separator();
+    if ui
+        .button(trf!(
+            "Add definition (selected elements, else first)",
+            "添加定义（选中单元，否则第一个）"
+        ))
+        .clicked()
+    {
+        let members: Vec<u32> = if selected.is_empty() {
+            model
+                .members()
+                .first()
+                .map(|m| vec![m.id.0])
+                .unwrap_or_default()
+        } else {
+            selected
+        };
+        for m in members {
+            if draft.pre_composite_of(m).is_none() && draft.composite_of(m).is_none() {
+                draft.pre_composite_sections.push(PreCompositeSectionDef {
+                    name: format!("PreComposite {m}"),
+                    member: m,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+}
+
 fn definition_ui(app: &mut ViewportApp, ui: &mut egui::Ui, tool: CsPsTool) {
     let Some(model) = app.project.model.clone() else {
         return;
@@ -598,6 +907,9 @@ fn definition_ui(app: &mut ViewportApp, ui: &mut egui::Ui, tool: CsPsTool) {
         CsPsTool::TimeLoads => time_loads_ui(app, ui, &model),
         CsPsTool::BoundaryChange => boundary_change_ui(app, ui, &model),
         CsPsTool::ExternalType => external_type_ui(app, ui, &model),
+        CsPsTool::PrestressBeam => prestress_beam_ui(app, ui, &model),
+        CsPsTool::TendonLocation => tendon_location_ui(app, ui, &model),
+        CsPsTool::PreComposite => pre_composite_ui(app, ui, &model),
     }
     ui.separator();
     if ui.button(trf!("Apply", "应用")).clicked() {

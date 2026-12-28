@@ -13,6 +13,57 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-28
+
+### CSb Composite 求解 + 钢束/预组合 + Boundary 收口（0.16.0 第二轮，partial）
+
+- **Composite Section for Construction Stage 生效**：生效前
+  增量走部分 1、生效阶段起走换算截面（部分 2 按 E2/E1
+  缩放 A/Iy/Iz、J 按 G2/G1、剪切面积按 E2/E1），历史
+  内力冻结不重算（冻结不变性基准：生效前与无定义模型
+  逐值一致）；湿混凝土自重只施加一次（承担方默认钢梁
+  在激活阶段、组合截面在生效阶段，系数 GUI 可编辑默认
+  1.0）；定义不完整、部分 1 与单元自身材料/截面不一致、
+  生效阶段构件未激活、变截面/索单元具名拒绝；同轴假定
+  具名警告（形心偏移/中性轴移动未建模），静力/PostCS
+  不含组合作用具名警告，倒拆含组合截面具名拒绝
+  （partial）。两阶段简支梁手算闭式基准锁定。
+- **Prestress Beam Loads**：逐工况/构件抛物线束等效荷载
+  {P, e_end, e_mid}（偏心向下为正），共用 tendon-packet
+  路径（向上均布 8P(e_mid−e_end)/L²、端弯矩、轴向力对）；
+  已被钢束线形覆盖的构件具名拒绝防双计；闭式基准
+  （反力零、跨中 −P·e_mid）。
+- **Tendon Location for Composite Section**：逐钢束/构件
+  位置记录（part1/part2/composite 偏心参照），构件须有
+  组合/预组合定义且在钢束链内（否则具名拒绝）；组合
+  生效后张拉具名警告参照口径、等效荷载不按中性轴
+  偏移重算（partial，不假装重算）。
+- **Pre-Composite Section**：自构件激活阶段起组合（转
+  生效=激活阶段的组合定义，湿重由组合截面承担）；与
+  组合定义同构件冲突、永不激活具名拒绝。
+- **Boundary Change 延后 4 类收口**：刚度折减（多集
+  系数取乘积、克隆材料不污染库、仅构件）、梁/板端
+  释放逐端/逐边、梁端偏置逐端清零，与核心类同一
+  交集语义（工况边界集=阶段激活集∩指派组合（切换
+  类型）∪非切换类型全集；指派未激活组不生效+具名
+  警告；PostCS 同一公式；弹簧双算负基准反力=k·δ、
+  钝化组与无该组模型逐值对照）。分析钩子扩至屈曲/
+  P-Delta/时程/推覆/非线性（屈曲不再静默共用 eigen
+  指派）；施工阶段/沉降指派具名未接原因。土弹簧/
+  地震装置/节点轴/间隙钩 4 类仍具名不切换（partial：
+  Civil NX 16 类清单未核实）。
+- **CS 关闭门槛补齐**：Time Loads 单一龄期函数
+  （`age_at` 共用徐变/收缩/弹模/报告龄期，双计负
+  基准 1+Δφ 非 1+2Δφ、同阶段激活负基准）；External
+  贡献恒等（组合中杆力=P+其他工况增量、平衡残差零）
+  与 P-Δ/屈曲/Gap-Hook 报错矩阵含组合引用路径。
+- 注册表 160/365/50（575，Tendon Location/Prestress
+  Beam Loads/Pre-Composite 占位转 partial）、命令 436、
+  表格 119。同步面：三新数据类 validate/导出具名丢失/
+  删除级联/id 登记/copy-carry/divide 展开/AI
+  `set_cs_ps` 三表/GUI 三入口。
+
+
 ### CSa CS/PS 数据与求解（0.16.0 首轮，partial）
 
 单一数据源：四类数据只存于 additive `CsPsData` 块

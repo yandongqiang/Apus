@@ -877,6 +877,58 @@ impl EditModel {
         // the new internal node; the entry stays on the first
         // piece and the user must re-enter it (IFb, partial).
         copy_to_pieces!(self.loads.initial_forces.geometric);
+        // CSa/CSb CS/PS member definitions follow the split to
+        // every piece (composite was missing here — it silently
+        // covered only the first piece); tendon locations too
+        // (the tendon chain expands below).
+        copy_to_pieces!(self.loads.cs_ps.composite_sections);
+        copy_to_pieces!(self.loads.cs_ps.pre_composite_sections);
+        copy_to_pieces!(self.loads.cs_ps.tendon_locations);
+        // CSb Prestress Beam Loads: each piece keeps the exact
+        // parabola segment (e_end / e_mid / e_end_j sampled from
+        // the original parabola), never a symmetric refit.
+        {
+            let old: Vec<_> = self
+                .loads
+                .cs_ps
+                .prestress_beam_loads
+                .iter()
+                .filter(|p| p.member == id.0)
+                .cloned()
+                .collect();
+            if n > 1 && !old.is_empty() {
+                self.loads
+                    .cs_ps
+                    .prestress_beam_loads
+                    .retain(|p| p.member != id.0);
+                for p in &old {
+                    for k in 0..n {
+                        let (a, b) = (bounds[k], bounds[k + 1]);
+                        let mut np = p.clone();
+                        np.member = ids[k].0;
+                        np.e_end = p.eccentricity_at(a);
+                        np.e_mid = p.eccentricity_at(0.5 * (a + b));
+                        np.e_end_j = Some(p.eccentricity_at(b));
+                        if k > 0 {
+                            let mut name = format!("{} (piece {})", p.name, k + 1);
+                            let mut m = 2;
+                            while self
+                                .loads
+                                .cs_ps
+                                .prestress_beam_loads
+                                .iter()
+                                .any(|e| e.name == name)
+                            {
+                                name = format!("{} (piece {}-{m})", p.name, k + 1);
+                                m += 1;
+                            }
+                            np.name = name;
+                        }
+                        self.loads.cs_ps.prestress_beam_loads.push(np);
+                    }
+                }
+            }
+        }
         // Tuple-keyed classes copy the same way.
         {
             let old: Vec<_> = self
@@ -1231,6 +1283,20 @@ impl EditModel {
             && ma.density == mb.density;
         if !same_sec
             || length(cross(normalize(ma.ref_vec), normalize(mb.ref_vec))) > sin_tol.max(1e-9)
+        {
+            return None;
+        }
+        // CSb Prestress Beam Loads are parabolas over the whole
+        // element: merging would stretch/double them silently.
+        // Refuse the merge (remove the load, merge, re-enter it
+        // on the merged element) rather than re-parametrise
+        // approximately.
+        if self
+            .loads
+            .cs_ps
+            .prestress_beam_loads
+            .iter()
+            .any(|p| p.member == a.0 || p.member == b.0)
         {
             return None;
         }

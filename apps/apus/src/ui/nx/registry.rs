@@ -1032,7 +1032,7 @@ mod tests {
 
     /// GUI round G1: the workflow display order is a permutation of all
     /// tabs (none removed), grouped 建模→荷载→分析→设计→结果→工具， and every
-    /// one of the 433 palette commands stays reachable (palette lists the
+    /// one of the 436 palette commands stays reachable (palette lists the
     /// whole registry; Ribbon location resolves for the wired majority).
     #[test]
     fn workflow_display_order_keeps_every_tab_and_command() {
@@ -1052,9 +1052,9 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 433 commands reachable through the palette registry
+        // All 436 commands reachable through the palette registry
         // (IFa +2 / IFb +4 initial-force entries).
-        assert_eq!(Command::ALL.len(), 433);
+        assert_eq!(Command::ALL.len(), 436);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
@@ -1462,9 +1462,9 @@ mod tests {
         // Boundary Change / External Type todo -> partial (data
         // class + sync surfaces; composite solver is CSb);
         // Set-Back + Steel/SRC Optimal Design deferred notes
-        // (placeholders kept) -> 160/362/53 (575), commands 433
+        // (placeholders kept) -> 160/365/50 (575), commands 436
         // (+4 CSa).
-        assert_eq!((d, p, t), (160, 362, 53), "registry status counts");
+        assert_eq!((d, p, t), (160, 365, 50), "registry status counts");
     }
 
     #[test]

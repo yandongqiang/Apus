@@ -2632,6 +2632,89 @@ impl EditModel {
                     .map_err(|e| EditError::FrameModelBuild(format!("{e}")))?;
             }
         }
+        // CSb Prestress Beam Loads: simplified parabolic-tendon
+        // equivalent loads of this case, through the same
+        // `tendon_packet` path as staged tendons (packet
+        // eccentricities [-e_end, -e_mid, -e_end] on local axis
+        // z — entry eccentricities are positive downward =
+        // −local z; see `cs_ps::PrestressBeamLoad`).  Applied
+        // before `apply_boundary` sets node local axes, so the
+        // packet's nodal actions are still global, matching
+        // `add_nodal_load`.  A member a tendon profile already
+        // covers is refused at the data layer (double counting).
+        {
+            let mut spans: Vec<structural_analysis::stage::TendonSpan> = Vec::new();
+            for p in self
+                .loads
+                .cs_ps
+                .prestress_beam_loads
+                .iter()
+                .filter(|p| p.case == case.0)
+            {
+                // Dangling member refused by name at the data
+                // layer; assembly never silently drops the load.
+                let idx = self
+                    .members
+                    .iter()
+                    .position(|m| m.id.0 == p.member)
+                    .ok_or(EditError::MemberNotFound(MemberId(p.member)))?;
+                spans.push(structural_analysis::stage::TendonSpan {
+                    member: idx,
+                    dir: 2,
+                    e: [-p.e_end, -p.e_mid, -p.e_end_j()],
+                    p: [p.force, p.force],
+                });
+            }
+            if !spans.is_empty() {
+                let packet = structural_analysis::stage::tendon_packet(&model, &spans)
+                    .map_err(|e| EditError::FrameModelBuild(format!("{e}")))?;
+                for (node, g) in &packet.nodal {
+                    model
+                        .add_nodal_load(*node, g[0], g[1], g[2], g[3], g[4], g[5])
+                        .map_err(|e| EditError::FrameModelBuild(format!("{e}")))?;
+                }
+                for load in &packet.member {
+                    use structural_analysis::FrameMemberLoad as Fml;
+                    let build = |e: structural_analysis::FemError| {
+                        EditError::FrameModelBuild(format!("{e}"))
+                    };
+                    match *load {
+                        Fml::UniformAxial { member_idx, q_x } => {
+                            model.add_uniform_axial(member_idx, q_x).map_err(build)?;
+                        }
+                        Fml::UniformY { member_idx, q_y } => {
+                            model.add_uniform_y(member_idx, q_y).map_err(build)?;
+                        }
+                        Fml::UniformZ { member_idx, q_z } => {
+                            model.add_uniform_z(member_idx, q_z).map_err(build)?;
+                        }
+                        Fml::LinearY {
+                            member_idx,
+                            q_i,
+                            q_j,
+                        } => {
+                            model.add_linear_y(member_idx, q_i, q_j).map_err(build)?;
+                        }
+                        Fml::LinearZ {
+                            member_idx,
+                            q_i,
+                            q_j,
+                        } => {
+                            model.add_linear_z(member_idx, q_i, q_j).map_err(build)?;
+                        }
+                        // Constant force: tendon_packet emits no
+                        // other variant; anything else is a solver
+                        // change that must be wired here, not
+                        // silently dropped.
+                        other => {
+                            return Err(EditError::FrameModelBuild(format!(
+                                "prestress beam load: unhandled equivalent-load variant {other:?}"
+                            )));
+                        }
+                    }
+                }
+            }
+        }
         self.apply_boundary(&mut model, &id_to_idx)?;
         // Round 3: rigid-diaphragm storey constraints.
         self.apply_diaphragms(&mut model, &id_to_idx)?;

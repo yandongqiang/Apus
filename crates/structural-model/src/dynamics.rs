@@ -1129,21 +1129,31 @@ impl EditModel {
             return Ok(None);
         };
         let equilibrium = self.loads().initial_forces.equilibrium_active();
+        // CSb Boundary Change: a P-Delta assignment governs the
+        // term models (load-case assignments are not composed on
+        // top); without one the term cases keep their own
+        // assignments / PostCS baseline as before.  Plan warnings
+        // surface through compute_analysis (this entry has no
+        // warnings channel).
+        let (bc_model, _bc_plan) = self.boundary_change_analysis_model("p_delta")?;
         let models: Vec<(structural_analysis::FrameModel3D, f64)> = p
             .terms
             .iter()
             .map(|(c, f)| {
-                self.to_frame_model_for_case(LoadCaseId(*c))
-                    .map(|mut m| {
-                        // IFb: term models are increments; the
-                        // baseline axial force enters once as the
-                        // constant offset below (never per term).
-                        if equilibrium {
-                            m.clear_initial_element_forces();
-                        }
-                        (m, *f)
-                    })
-                    .map_err(|e| e.message())
+                match &bc_model {
+                    Some(m) => m.to_frame_model_for_case_no_boundary_change(LoadCaseId(*c)),
+                    None => self.to_frame_model_for_case(LoadCaseId(*c)),
+                }
+                .map(|mut m| {
+                    // IFb: term models are increments; the
+                    // baseline axial force enters once as the
+                    // constant offset below (never per term).
+                    if equilibrium {
+                        m.clear_initial_element_forces();
+                    }
+                    (m, *f)
+                })
+                .map_err(|e| e.message())
             })
             .collect::<Result<_, _>>()?;
         let refs: Vec<(&structural_analysis::FrameModel3D, f64)> =
@@ -1269,10 +1279,7 @@ impl EditModel {
         let rs_plan = self.boundary_change_plan(&crate::cs_ps::BoundaryChangeTarget::Analysis(
             "response_spectrum".into(),
         ))?;
-        if !ctl.rs_cases.is_empty()
-            && (rs_plan.combos != bc_plan.combos
-                || rs_plan.selected_kinds != bc_plan.selected_kinds)
-        {
+        if !ctl.rs_cases.is_empty() && !rs_plan.same_boundary_state(&bc_plan) {
             return Err(trf!(
                 "Boundary Change: Response Spectrum assignment (set(s) {:?}) differs from the Eigenvalue assignment (set(s) {:?}) — Apus shares one modal operator and cannot yet apply different boundaries to the spectrum (partial); assign the same set to both",
                 "边界变更：反应谱指派（变更集 {:?}）与特征值指派（变更集 {:?}）不同——Apus 共用一个模态算子，尚不能给反应谱施加不同边界（partial）；请给两者指派同一变更集",
@@ -1517,14 +1524,55 @@ impl EditModel {
             out.modal = Some(modal);
         }
         if let Some(b) = &ctl.buckling {
+            // CSb Boundary Change: buckling takes its own
+            // assignment's boundary state.  It used to share the
+            // modal (eigenvalue-assignment) operator silently —
+            // now a differing buckling state builds its own base
+            // model, and an eigenvalue assignment no longer
+            // governs buckling when buckling has none (the
+            // PostCS baseline still applies to both).
+            let (bk_model, bk_plan) = self.boundary_change_model(
+                &crate::cs_ps::BoundaryChangeTarget::Analysis("buckling".into()),
+            )?;
+            let bk_differs = !bk_plan.same_boundary_state(&bc_plan);
+            if bk_differs {
+                for w in &bk_plan.warnings {
+                    if !out.warnings.contains(w) {
+                        out.warnings.push(w.clone());
+                    }
+                }
+            }
+            let bk_src = if bk_differs {
+                bk_model.as_ref().unwrap_or(self)
+            } else {
+                bc_src
+            };
+            let bk_base;
+            let bk_operator = if bk_differs {
+                let mut m = bk_src
+                    .to_frame_model_for_case_no_boundary_change(first_case)
+                    .map_err(|e| e.message())?;
+                m.clear_initial_element_forces();
+                bk_base = m;
+                &bk_base
+            } else {
+                &base
+            };
             let n_mem = self.members().len();
             let mut var = vec![0.0; n_mem];
             let mut cst = vec![0.0; n_mem];
             let mut any_const = false;
             for t in &b.terms {
-                let mut fm = self
-                    .to_frame_model_for_case(LoadCaseId(t.case))
-                    .map_err(|e| e.message())?;
+                // A buckling assignment also governs the reference
+                // cases' axial forces (same boundary state as the
+                // operator); without one the term cases keep
+                // their own assignments as before.
+                let mut fm = if bk_plan.combos.is_empty() {
+                    self.to_frame_model_for_case(LoadCaseId(t.case))
+                } else {
+                    bk_src.to_frame_model_for_case_no_boundary_change(LoadCaseId(t.case))
+                }
+                .map_err(|e| e.message())?;
                 // Reference increments only; baseline axial is
                 // the constant term below (never scaled by lambda).
                 fm.clear_initial_element_forces();
@@ -1589,7 +1637,7 @@ impl EditModel {
                 && ifd.buckling == crate::initial_forces::BucklingParticipation::Constant)
                 || ifd.equilibrium_active();
             let res = buckling_analysis(
-                &base,
+                bk_operator,
                 &var,
                 any_const.then_some(cst.as_slice()),
                 b.n_modes as usize,

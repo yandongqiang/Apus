@@ -603,7 +603,16 @@ fn mechanism_summary(mechanisms: &[bool], names: &[String]) -> (bool, Option<Str
 }
 
 fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonlinear, String> {
-    let mut warnings: Vec<String> = Vec::new();
+    // CSb Boundary Change: a nonlinear assignment governs
+    // (boundary-changed clone; load-case assignments are not
+    // composed on top — hinge skipping then follows the
+    // switched releases).  Without one the original model —
+    // and its pattern case's assignment / PostCS baseline —
+    // applies as before.  A time-history clone arriving here
+    // has its assignments cleared, so it is not re-filtered.
+    let (bc_model, bc_plan) = model.boundary_change_analysis_model("nonlinear")?;
+    let mut warnings: Vec<String> = bc_plan.warnings.clone();
+    let model = bc_model.as_ref().unwrap_or(model);
     // IFa: material/geometric nonlinear path does not follow the
     // geometric initial force — warn, never silently ignore.
     if let Some(w) = model

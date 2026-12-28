@@ -319,6 +319,33 @@ fn full_model() -> EditModel {
             member: M,
             ..Default::default()
         });
+    // CSb CS/PS member classes (synthetic co-location on M, like
+    // the mutually exclusive initial-force tables above).
+    l.cs_ps
+        .prestress_beam_loads
+        .push(crate::cs_ps::PrestressBeamLoad {
+            name: "PBL1".into(),
+            case: 0,
+            member: M,
+            force: 1.0e6,
+            e_end: 0.1,
+            e_mid: 0.4,
+            e_end_j: None,
+        });
+    l.cs_ps
+        .tendon_locations
+        .push(crate::cs_ps::TendonLocationEntry {
+            tendon: "T1".into(),
+            member: M,
+            location: crate::cs_ps::TendonCompositeLocation::Part1,
+        });
+    l.cs_ps
+        .pre_composite_sections
+        .push(crate::cs_ps::PreCompositeSectionDef {
+            name: "PC1".into(),
+            member: M,
+            ..Default::default()
+        });
     l.cs_ps.time_loads.push(crate::cs_ps::TimeLoadEntry {
         name: "TL1".into(),
         group: "SG".into(),
@@ -1058,13 +1085,13 @@ fn copy_carries_every_registered_class_or_warns() {
             CopyPolicy::NotApplicable => {}
         }
     }
-    // The seven warned classes each produced a warning, and
+    // The warned classes each produced a warning, and
     // nothing else warned on a plain translation (MVa added the
     // influence-surface channel warning; MVb added the lane
     // support and reaction-by-position warnings — the MVb
     // baseline asserted 5 and failed, EXT1/MVb-fix corrected
-    // the count to 7).
-    assert_eq!(warnings.len(), 7, "{warnings:?}");
+    // the count to 7; CSb tendon locations add the eighth).
+    assert_eq!(warnings.len(), 8, "{warnings:?}");
     // Fresh ids / shared references: dynamic load is a new record
     // sharing the time function; general link shares its property.
     let dyn_loads = &m.loads.dynamic.loads;

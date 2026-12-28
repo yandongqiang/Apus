@@ -176,6 +176,14 @@ impl StagedModel {
         if self.control.creep || self.control.shrinkage {
             return unsupported("creep / shrinkage — switch them off in the analysis control");
         }
+        if !self.composite_sections.is_empty() {
+            // CSb: dismantling would have to remove the one-off
+            // wet-concrete load and un-switch the section in
+            // reverse order; not modelled, never silently dropped.
+            return unsupported(
+                "composite sections for construction stage (partial) — run the forward construction-stage analysis instead",
+            );
+        }
         if self.tendons.iter().any(|t| !t.remaining.is_empty()) {
             return unsupported("tendon time-dependent losses");
         }
@@ -262,7 +270,7 @@ impl StagedModel {
             let mods: Vec<f64> = (0..nm)
                 .map(|m| {
                     if st[m].active {
-                        self.ratio(m, t - st[m].cast)
+                        self.ratio(m, st[m].age_at(t))
                     } else {
                         1.0
                     }
@@ -296,7 +304,7 @@ impl StagedModel {
             // 2. remove the stage's loads (tensioned members still attached).
             if !loads.is_empty() {
                 let src = one(loads);
-                let inc = self.solve_step(&st, &bnd, &mods, &src, &mut template)?;
+                let inc = self.solve_step(&st, &bnd, &mods, &src, &mut template, si)?;
                 self.record(&mut st, &taus, &inc, &src, &mut total, &mut by_src);
             }
             // 3. release the jacking: lack of fit that brings the tensioned
@@ -314,6 +322,7 @@ impl StagedModel {
                     &tensioned,
                     &vec![0.0; tensioned.len()],
                     &mut template,
+                    si,
                 )?;
                 let mut src: [LoadPacket; 6] = Default::default();
                 for (k, &m) in tensioned.iter().enumerate() {
@@ -324,7 +333,7 @@ impl StagedModel {
                         curv_y: 0.0,
                     });
                 }
-                let inc = self.solve_step(&st, &bnd, &mods, &src, &mut template)?;
+                let inc = self.solve_step(&st, &bnd, &mods, &src, &mut template, si)?;
                 self.record(&mut st, &taus, &inc, &src, &mut total, &mut by_src);
             }
             // 4. members and boundaries activated in the stage.
@@ -362,7 +371,7 @@ impl StagedModel {
             }
             if !rel.is_empty() && st.iter().any(|m| m.active) {
                 let src = one(rel);
-                let inc = self.solve_step(&st, &bnd, &mods, &src, &mut template)?;
+                let inc = self.solve_step(&st, &bnd, &mods, &src, &mut template, si)?;
                 self.record(&mut st, &taus, &inc, &src, &mut total, &mut by_src);
             }
             // Displacements of nodes that left the structure stay as the

@@ -42,11 +42,28 @@
 //! so it is never re-added per stage or per duration (no double
 //! counting), and no creep/shrinkage jump is applied at the activation
 //! instant: only later increments see the older age.  Creep, shrinkage
-//! and modulus development all read the shifted age.  A member may take
+//! and modulus development all read the shifted age through the single
+//! age function `MemberState::age_at` (the cast-time state is the only
+//! age state; there is no second age computation).  A member may take
 //! creep from exactly one path: a Time Load group overlapping a named
 //! Creep source ([`StagedModel::creep_sources`], e.g. a creep-coefficient
 //! override) is refused by name, as is a group activated in the same
 //! stage as its members (the offset would not be counted there).
+//!
+//! **Composite Section for Construction Stage (CSb).**  A
+//! [`StageCompositeSection`] switches one member's section for the
+//! *increments* of its effective stage and later stages: earlier
+//! increments keep the member's original (part 1) section and their
+//! internal forces are frozen history — the incremental method never
+//! recomputes them on the composite section.  The caller supplies the
+//! transformed section (part 2 scaled to part 1's moduli); both parts
+//! are assumed coaxial, so centroid offset / neutral-axis shift is not
+//! modelled (named warning, partial).  The wet-concrete self weight is
+//! applied exactly once, as a Dead Load increment: in the member's
+//! activation stage when the steel part alone bears it, in the
+//! effective stage when the composite section bears it.  Removal and
+//! reinstallation do not reapply it (named warning).  A member that is
+//! not active in its effective stage is refused by name.
 //!
 //! Results are kept per step as totals and, at stage ends, split by source
 //! (loads, tendons, creep, shrinkage, erection = released reactions /
@@ -382,6 +399,57 @@ pub struct ConstructionStage {
     pub initial_forces: Vec<(usize, [f64; 12])>,
 }
 
+/// Who carries the wet-concrete self weight of a
+/// [`StageCompositeSection`] (CSb; the model layer's default is the
+/// steel part alone).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WetConcreteBearer {
+    /// Applied in the member's activation stage, on the part 1
+    /// section alone (default).  If the member is first activated in
+    /// the effective stage itself there is no steel-alone stage, so
+    /// the load lands on the composite section with a named warning.
+    #[default]
+    SteelPart,
+    /// Applied in the effective stage, on the composite section.
+    CompositeSection,
+}
+
+/// CSb Composite Section for Construction Stage, as seen by the
+/// staged solver: from `effective_stage` on, increments of `member`
+/// use the transformed `section` instead of the base model's section
+/// (part 1).  The transformation itself (part 2 scaled by the modulus
+/// ratios to part 1, coaxial parts) is the caller's; see the module
+/// doc for the frozen-history and wet-concrete semantics.
+#[derive(Debug, Clone)]
+pub struct StageCompositeSection {
+    /// Display label (named in refusals / warnings; empty = the
+    /// member index is reported).
+    pub name: String,
+    /// Member index of the base model (one definition per member).
+    pub member: usize,
+    /// Stage index from which the composite section is effective.
+    /// The member must be active in that stage.
+    pub effective_stage: usize,
+    /// Transformed composite section (reference moduli = part 1).
+    pub section: FrameSection3D,
+    /// Wet-concrete self-weight bearer.
+    pub wet_bearer: WetConcreteBearer,
+    /// Wet-concrete self-weight member loads (on `member` only),
+    /// applied exactly once per the bearer rule; empty = no wet
+    /// load (e.g. a zero wet-concrete factor).
+    pub wet_loads: Vec<FrameMemberLoad>,
+}
+
+impl StageCompositeSection {
+    fn label(&self) -> String {
+        if self.name.is_empty() {
+            format!("composite section (member {})", self.member)
+        } else {
+            format!("composite section '{}' (member {})", self.name, self.member)
+        }
+    }
+}
+
 /// Staged-analysis control (Civil NX *Construction Stage Analysis Control*).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StageControl {
@@ -439,6 +507,9 @@ pub struct StagedModel {
     /// none of its active cables has a component (Civil NX auto-constraint
     /// of truss / cable nodes).  Empty = no auto-constraint.
     pub cable_members: Vec<bool>,
+    /// CSb Composite Sections for Construction Stage (see
+    /// [`StageCompositeSection`]).  Empty = no composite action.
+    pub composite_sections: Vec<StageCompositeSection>,
 }
 
 /// Result sources.
@@ -618,8 +689,22 @@ enum MemberActivation {
 #[derive(Clone)]
 struct MemberState {
     active: bool,
+    /// Global time of casting on the member's age clock: set at
+    /// activation (`time - age`) and shifted once by a Time Load
+    /// offset.  Every age the solver reads — creep, shrinkage,
+    /// modulus development, history stamps, reported member
+    /// ages — goes through [`MemberState::age_at`], the single
+    /// age function; there is no second age computation.
     cast: f64,
     hist: Vec<Hist>,
+}
+
+impl MemberState {
+    /// Concrete age (days) at global time `t`: the one age
+    /// function of the staged solver (CS closing gate).
+    fn age_at(&self, t: f64) -> f64 {
+        t - self.cast
+    }
 }
 
 impl StagedModel {
@@ -712,7 +797,76 @@ impl StagedModel {
                 return bad(format!("stage {n} (#{si}): time load group out of range"));
             }
         }
+        self.validate_composite_sections()?;
         self.validate_time_loads()
+    }
+
+    /// CSb Composite Section validation: one definition per member,
+    /// member / effective stage in range, a valid transformed
+    /// section, wet loads on the member itself, and no tapered or
+    /// cable member (the transformed section is prismatic; a taper
+    /// would silently keep the part 1 j-end section — partial).
+    /// Whether the member is active in its effective stage is
+    /// checked in [`StagedModel::analyze`] at that stage.
+    fn validate_composite_sections(&self) -> Result<(), FemError> {
+        let nm = self.base.n_members();
+        let bad = |s: String| Err(FemError::InvalidInput(s));
+        let mut seen = vec![false; nm];
+        for c in &self.composite_sections {
+            let label = c.label();
+            if c.member >= nm {
+                return bad(format!("{label}: member out of range"));
+            }
+            if seen[c.member] {
+                return bad(format!(
+                    "{label}: member {} already has a composite-section definition (one per member)",
+                    c.member
+                ));
+            }
+            seen[c.member] = true;
+            if c.effective_stage >= self.stages.len() {
+                return bad(format!(
+                    "{label}: effective stage {} does not exist",
+                    c.effective_stage
+                ));
+            }
+            c.section.validate().map_err(|e| {
+                FemError::InvalidInput(format!("{label}: transformed section is invalid: {e}"))
+            })?;
+            if self.base.members[c.member].taper.is_some() {
+                return bad(format!(
+                    "{label}: tapered (non-prismatic) members do not support a composite section (partial) — the transformed section is prismatic, so the j-end would silently keep the part 1 section; split the member or remove the definition"
+                ));
+            }
+            if self.cable_members.get(c.member).copied().unwrap_or(false) {
+                return bad(format!(
+                    "{label}: cable / truss members do not support a composite section"
+                ));
+            }
+            for l in &c.wet_loads {
+                if l.member_idx() != c.member {
+                    return bad(format!(
+                        "{label}: wet-concrete load on member {} instead of the composite member",
+                        l.member_idx()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The section increments of member `m` use in stage `si`: the
+    /// transformed composite section from its effective stage on,
+    /// the base (part 1) section before that.
+    fn effective_section(&self, m: usize, si: usize) -> FrameSection3D {
+        match self
+            .composite_sections
+            .iter()
+            .find(|c| c.member == m && si >= c.effective_stage)
+        {
+            Some(c) => c.section,
+            None => self.base.members[m].section,
+        }
     }
 
     /// CSa Time Load validation (see the module doc): offsets are
@@ -1117,6 +1271,31 @@ impl StagedModel {
         // CSa: members whose Time Load offset has been applied (a
         // later removal + reinstallation does not reapply it).
         let mut offset_applied = vec![false; nm];
+        // CSb composite sections: wet-concrete weight applied once
+        // per definition (removal + reinstallation does not
+        // reapply it), and members active in any earlier stage
+        // (first-activation detection for the steel-part bearer).
+        let mut wet_applied = vec![false; self.composite_sections.len()];
+        let mut ever_active_all = vec![false; nm];
+        for c in &self.composite_sections {
+            push_warning(
+                &mut warnings,
+                format!(
+                    "{}: effective from stage '{}' — increments before it keep the part 1 section and their internal forces stay frozen; the transformed section assumes both parts coaxial (centroid offset / neutral-axis shift is not modelled) and its shear areas are scaled by the modulus ratio (partial)",
+                    c.label(),
+                    self.stages[c.effective_stage].name
+                ),
+            );
+            if self.member_law[c.member].is_some() {
+                push_warning(
+                    &mut warnings,
+                    format!(
+                        "{}: the member also carries a time-dependent law — creep / shrinkage / modulus development act on the whole transformed section uniformly, not part by part (partial)",
+                        c.label()
+                    ),
+                );
+            }
+        }
         let mut template: Option<FrameAnalysisResult3D> = None;
         let mut time = 0.0;
         for (si, s) in self.stages.iter().enumerate() {
@@ -1126,6 +1305,11 @@ impl StagedModel {
             )?;
             // ---- instantaneous step --------------------------------------
             let mut src: [LoadPacket; 6] = Default::default();
+            // CSb: activation bookkeeping for the wet-concrete
+            // once-only rule (see the composite block below).
+            let active_at_start: Vec<bool> = st.iter().map(|m| m.active).collect();
+            let ever_before = ever_active_all.clone();
+            let wet_before = wet_applied.clone();
             for &m in &s.deactivate_members {
                 if st[m].active {
                     // Release the member's end forces onto its nodes.
@@ -1454,16 +1638,78 @@ impl StagedModel {
                 }
                 src[5].initial.push((m, f0));
             }
+            // CSb Composite Sections: the member must stand in its
+            // effective stage, and the wet-concrete weight lands
+            // exactly once (Dead Load source) — in the activation
+            // stage for the steel-part bearer, in the effective
+            // stage for the composite bearer.  Section switching
+            // itself is in `solve_step` / `effective_section`, so
+            // earlier increments keep the part 1 section and their
+            // forces stay frozen history.
+            for (ci, c) in self.composite_sections.iter().enumerate() {
+                let m = c.member;
+                if si == c.effective_stage && !st[m].active {
+                    return Err(FemError::InvalidInput(format!(
+                        "{}: element is not active in its effective stage '{}' (not yet activated or already removed) — the composite section cannot take effect; activate the element in or before that stage, or move the effective stage",
+                        c.label(),
+                        s.name
+                    )));
+                }
+                let wet_nonzero = c.wet_loads.iter().any(member_load_nonzero);
+                let first_activation = st[m].active && !ever_before[m];
+                if wet_before[ci]
+                    && wet_nonzero
+                    && st[m].active
+                    && !first_activation
+                    && (!active_at_start[m] || s.deactivate_members.contains(&m))
+                {
+                    push_warning(
+                        &mut warnings,
+                        format!(
+                            "construction stage '{}': {} reactivated after removal — its wet-concrete self weight was applied once before the removal and is not reapplied on reinstallation, so the reinstalled element does not carry it (partial)",
+                            s.name,
+                            c.label()
+                        ),
+                    );
+                }
+                let wet_due = !wet_applied[ci]
+                    && match c.wet_bearer {
+                        WetConcreteBearer::SteelPart => first_activation,
+                        WetConcreteBearer::CompositeSection => si == c.effective_stage,
+                    };
+                if wet_due {
+                    if c.wet_bearer == WetConcreteBearer::SteelPart
+                        && si == c.effective_stage
+                        && wet_nonzero
+                    {
+                        push_warning(
+                            &mut warnings,
+                            format!(
+                                "construction stage '{}': {} is first activated in its effective stage, so there is no steel-alone stage to carry the wet concrete — the wet-concrete self weight is applied in this stage on the composite section although the bearer is the steel part (partial); activate the element in an earlier stage or set the bearer to the composite section",
+                                s.name,
+                                c.label()
+                            ),
+                        );
+                    }
+                    src[0].member.extend(c.wet_loads.iter().copied());
+                    wet_applied[ci] = true;
+                }
+            }
+            for m in 0..nm {
+                if st[m].active {
+                    ever_active_all[m] = true;
+                }
+            }
             let mods: Vec<f64> = (0..nm)
                 .map(|m| {
                     if st[m].active {
-                        self.ratio(m, time - st[m].cast)
+                        self.ratio(m, st[m].age_at(time))
                     } else {
                         1.0
                     }
                 })
                 .collect();
-            let taus: Vec<f64> = (0..nm).map(|m| time - st[m].cast).collect();
+            let taus: Vec<f64> = (0..nm).map(|m| st[m].age_at(time)).collect();
             if !tensioned.is_empty() {
                 let ms: Vec<usize> = tensioned.iter().map(|x| x.0).collect();
                 let target: Vec<f64> = tensioned.iter().map(|x| x.1).collect();
@@ -1478,6 +1724,7 @@ impl StagedModel {
                     &ms,
                     &target,
                     &mut template,
+                    si,
                 )?;
                 for (k, &m) in ms.iter().enumerate() {
                     src[1].member.push(FrameMemberLoad::Thermal {
@@ -1488,7 +1735,7 @@ impl StagedModel {
                     });
                 }
             }
-            let inc = self.solve_step(&st, &bnd_active, &mods, &src, &mut template)?;
+            let inc = self.solve_step(&st, &bnd_active, &mods, &src, &mut template, si)?;
             self.record(&mut st, &taus, &inc, &src, &mut total, &mut by_src);
             steps.push(StageStep {
                 stage: si,
@@ -1509,7 +1756,7 @@ impl StagedModel {
                     if !st[m].active {
                         continue;
                     }
-                    let (a0, a1) = (prev - st[m].cast, tn - st[m].cast);
+                    let (a0, a1) = (st[m].age_at(prev), st[m].age_at(tn));
                     let tau = (a0 * a1).sqrt();
                     taus[m] = tau;
                     let Some(l) = self.member_law[m] else {
@@ -1528,7 +1775,10 @@ impl StagedModel {
                             0.0
                         };
                     mods[m] = 1.0 / jr;
-                    let sec = &self.base.members[m].section;
+                    // CSb: creep imposed strains conjugate to the
+                    // section the increments actually use in this
+                    // stage (composite from its effective stage).
+                    let sec = self.effective_section(m, si);
                     let (ea, eiy, eiz) = (sec.E * sec.area, sec.E * sec.iy, sec.E * sec.iz);
                     if self.control.creep && !st[m].hist.is_empty() {
                         let mut e = [0.0; 3];
@@ -1604,7 +1854,7 @@ impl StagedModel {
                         }
                     }
                 }
-                let inc = self.solve_step(&st, &bnd_active, &mods, &src, &mut template)?;
+                let inc = self.solve_step(&st, &bnd_active, &mods, &src, &mut template, si)?;
                 self.record(&mut st, &taus, &inc, &src, &mut total, &mut by_src);
                 steps.push(StageStep {
                     stage: si,
@@ -1622,7 +1872,7 @@ impl StagedModel {
                 active_members: st.iter().map(|m| m.active).collect(),
                 member_ages: st
                     .iter()
-                    .map(|m| m.active.then_some(time - m.cast))
+                    .map(|m| m.active.then_some(m.age_at(time)))
                     .collect(),
             });
         }
@@ -1756,11 +2006,12 @@ impl StagedModel {
         ms: &[usize],
         target: &[f64],
         template: &mut Option<FrameAnalysisResult3D>,
+        stage_idx: usize,
     ) -> Result<Vec<f64>, FemError> {
         let forces = |src: &[LoadPacket; 6],
                       template: &mut Option<FrameAnalysisResult3D>|
          -> Result<Vec<f64>, FemError> {
-            let inc = self.solve_step(st, bnd, mods, src, template)?;
+            let inc = self.solve_step(st, bnd, mods, src, template, stage_idx)?;
             let mut st2: Vec<MemberState> = st.to_vec();
             let mut tot = total.clone();
             let mut bs: Vec<StageResponse> = by_src.to_vec();
@@ -1802,7 +2053,9 @@ impl StagedModel {
     }
 
     /// Solve one step for each non-empty source with the active structure
-    /// and modulus ratios `mods`.
+    /// and modulus ratios `mods`.  `stage_idx` selects the CSb
+    /// composite sections effective in that stage (increments only;
+    /// earlier history is untouched).
     fn solve_step(
         &self,
         st: &[MemberState],
@@ -1810,6 +2063,7 @@ impl StagedModel {
         mods: &[f64],
         src: &[LoadPacket; 6],
         template: &mut Option<FrameAnalysisResult3D>,
+        stage_idx: usize,
     ) -> Result<[Option<StageResponse>; 6], FemError> {
         if self.base.n_shells() > 0 {
             return Err(FemError::InvalidModel(
@@ -1832,6 +2086,10 @@ impl StagedModel {
         for (i, el) in self.base.members.iter().enumerate() {
             if st[i].active {
                 let mut e = el.clone();
+                // CSb: from the effective stage on, increments use
+                // the transformed composite section; the modulus
+                // ratio (creep / age) scales it uniformly.
+                e.section = self.effective_section(i, stage_idx);
                 let s = mods[i];
                 e.section.E *= s;
                 e.section.G *= s;

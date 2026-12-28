@@ -12,6 +12,14 @@
 //! * **Time-dependent materials** and **tendons** live in
 //!   [`crate::prestress_data`].
 //!
+//! CSb Composite Sections for Construction Stage
+//! (`LoadsData::cs_ps.composite_sections`) are assembled here into
+//! solver [`StageCompositeSection`]s: the transformed section
+//! (part 2 scaled to part 1's moduli, coaxial parts — partial) and
+//! the one-off wet-concrete self-weight loads.  Incomplete
+//! definitions and part 1 mismatches are refused by name here, at
+//! the stage run.
+//!
 //! Supports, springs and links that are in no boundary group are active
 //! from the first stage; elements in no structure group are active from
 //! the first stage with the first stage's default age.
@@ -23,11 +31,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use structural_analysis::FrameAnalysisResult3D;
 use structural_analysis::stage::{
-    ConstructionStage, LoadPacket, StageBoundary, StageControl, StageSource, StageTendon,
-    StagedModel, StagedResult, TimeDependentLaw, TimeLoadGroup,
+    ConstructionStage, LoadPacket, StageBoundary, StageCompositeSection, StageControl, StageSource,
+    StageTendon, StagedModel, StagedResult, TimeDependentLaw, TimeLoadGroup,
+    WetConcreteBearer as SolverWetBearer,
 };
+use structural_analysis::{FrameAnalysisResult3D, FrameMemberLoad, FrameSection3D};
 
 use crate::edit_model::{EditModel, LoadCaseId};
 use crate::prestress_data::{TdMaterial, TendonData, TendonLossRow};
@@ -635,9 +644,44 @@ impl StageResults {
         Some(self.result.to_result(&s.total))
     }
 
-    /// Concrete age (days) of member `mi` at global time `t`
-    /// (CSa: plus the Time Load offset once its stage is reached).
+    /// Concrete age (days) of member `mi` at global time `t`.
+    /// Single age source (CS closing gate): derived from the
+    /// staged solver's own `member_ages` at the stage ends —
+    /// age advances one day per day inside a stage, and at a
+    /// stage boundary the incoming stage's age wins (a Time
+    /// Load offset activating there is already counted, as in
+    /// the solver's instantaneous step).  Older result files
+    /// without `member_ages` fall back to the birth + offset
+    /// bookkeeping.
     pub fn concrete_age(&self, mi: usize, t: f64) -> Option<f64> {
+        let ends = &self.result.stage_ends;
+        if ends.iter().any(|e| !e.member_ages.is_empty()) {
+            // Containing stage: first end after `t` (a boundary
+            // belongs to the incoming stage), else the last.
+            let idx = ends
+                .iter()
+                .position(|e| t < e.time)
+                .unwrap_or(ends.len() - 1);
+            let end = &ends[idx];
+            if let Some(age) = end.member_ages.get(mi).copied().flatten() {
+                let start = if idx == 0 { 0.0 } else { ends[idx - 1].time };
+                if t >= start {
+                    return Some(age - (end.time - t));
+                }
+                return None;
+            }
+            // Inactive at that stage end (removed / not yet
+            // activated): extrapolate the last known solver age,
+            // if any; never activated = no age.
+            let known = ends[..=idx].iter().rev().find_map(|e| {
+                e.member_ages
+                    .get(mi)
+                    .copied()
+                    .flatten()
+                    .map(|a| (e.time, a))
+            });
+            return known.map(|(et, age)| age + (t - et).max(0.0));
+        }
         let (t0, a0) = (*self.birth.get(mi)?)?;
         let offset = match self.time_load_offsets.get(mi) {
             Some(Some((apply_t, days))) if t >= *apply_t => *days,
@@ -816,6 +860,11 @@ impl EditModel {
         // CSa: single CsPsData validation (Time Loads same-stage /
         // creep-path refusals included) before the staged solve.
         self.validate_cs_ps(self.loads())?;
+        // CSb Pre-Composite: convert to equivalent composite
+        // definitions effective at the members' activation stage
+        // (the uniform list the composite solver path consumes);
+        // a never-activated member is refused by name here.
+        let effective_composite = self.effective_composite_sections()?;
         // IFb: dangling stage names / unbalanced f0 / released
         // ends error before the stage run, never silently skip.
         self.validate_initial_forces(true)?;
@@ -1272,6 +1321,221 @@ impl EditModel {
             .iter()
             .map(|m| self.cable().element(m.id.0).is_some())
             .collect();
+        // ── CSb Composite Sections for Construction Stage. ───────────────
+        // Assembled from the single CsPsData block.  An incomplete
+        // definition refuses the stage run by name (never silently
+        // ignored); part 1 must match the element's own material /
+        // section values, because pre-effective increments and the
+        // element's self-weight packet already carry part 1 — a
+        // different part 1 would make the history section and the
+        // steel self weight ambiguous.  The transformed section
+        // scales part 2 to part 1's moduli (A/Iy/Iz by E2/E1, J by
+        // G2/G1, shear areas by E2/E1 — partial, coaxial parts).
+        let composite_sections: Vec<StageCompositeSection> = {
+            let mut out = Vec::new();
+            // Wet-concrete direction: the self-weight direction of
+            // the first self-weight case (unit vector; the case
+            // factor is not applied — the wet-concrete factor is
+            // the definition's own coefficient), default -Z.
+            let wet_dir = {
+                let v = self
+                    .load_cases()
+                    .iter()
+                    .find(|c| c.self_weight)
+                    .map(|c| c.self_weight_vector())
+                    .unwrap_or(crate::edit_model::GRAVITY_DIR);
+                let n = v[0].hypot(v[1]).hypot(v[2]);
+                if n.is_finite() && n > 1e-12 {
+                    [v[0] / n, v[1] / n, v[2] / n]
+                } else {
+                    crate::edit_model::GRAVITY_DIR
+                }
+            };
+            let shear_on = self.loads().analysis.structure.shear_deformation;
+            for c in &effective_composite {
+                let mi = mem_idx[&c.member];
+                let missing: Vec<&str> = [
+                    ("part 1 material", c.part1_material.is_none()),
+                    ("part 1 section", c.part1_section.is_none()),
+                    ("part 2 material", c.part2_material.is_none()),
+                    ("part 2 section", c.part2_section.is_none()),
+                    ("effective stage", c.effective_stage.trim().is_empty()),
+                ]
+                .into_iter()
+                .filter(|(_, m)| *m)
+                .map(|(w, _)| w)
+                .collect();
+                if !missing.is_empty() {
+                    return Err(trf!(
+                        "composite section '{}' (element {}): incomplete definition — missing {}; construction-stage analysis refuses to run instead of silently ignoring it; complete the definition or remove it",
+                        "组合截面 '{}'（单元 {}）：定义不完整——缺 {}；施工阶段分析拒绝运行而非静默忽略；请补全定义或删除",
+                        c.name,
+                        c.member,
+                        missing.join(", ")
+                    ));
+                }
+                // Dangling references were refused by validate_cs_ps.
+                let mat = |id: Option<u32>| {
+                    self.materials()
+                        .iter()
+                        .find(|m| Some(m.id.0) == id)
+                        .expect("validated material")
+                };
+                let sec = |id: Option<u32>| {
+                    self.sections()
+                        .iter()
+                        .find(|x| Some(x.id.0) == id)
+                        .expect("validated section")
+                };
+                let (m1, s1, m2, s2) = (
+                    mat(c.part1_material),
+                    sec(c.part1_section),
+                    mat(c.part2_material),
+                    sec(c.part2_section),
+                );
+                let member = &self.members()[mi];
+                let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
+                let mismatched: Vec<&str> = [
+                    ("E", !close(m1.e, member.section.E())),
+                    ("G", !close(m1.g, member.section.G())),
+                    ("density", !close(m1.density, member.density)),
+                    ("A", !close(s1.values.area, member.section.area())),
+                    ("Iy", !close(s1.values.iy, member.section.iy())),
+                    ("Iz", !close(s1.values.iz, member.section.iz())),
+                    ("J", !close(s1.values.j, member.section.j())),
+                ]
+                .into_iter()
+                .filter(|(_, m)| *m)
+                .map(|(w, _)| w)
+                .collect();
+                if !mismatched.is_empty() {
+                    return Err(trf!(
+                        "composite section '{}' (element {}): part 1 does not match the element's own material / section ({}) — pre-effective increments and the element's self-weight packet already carry part 1, so a different part 1 is ambiguous; assign the part 1 material / section to the element or change the definition",
+                        "组合截面 '{}'（单元 {}）：部分 1 与单元自身材料/截面不一致（{}）——生效前增量与单元自重包已含部分 1，不同的部分 1 会造成歧义；请将部分 1 材料/截面赋给单元或修改定义",
+                        c.name,
+                        c.member,
+                        mismatched.join(", ")
+                    ));
+                }
+                if self
+                    .member_taper(member)
+                    .map_err(|e| e.message())?
+                    .is_some()
+                {
+                    return Err(trf!(
+                        "composite section '{}' (element {}): tapered (non-prismatic) elements do not support a composite section (partial) — the transformed section is prismatic; split the element or remove the definition",
+                        "组合截面 '{}'（单元 {}）：变截面单元不支持组合截面（partial）——换算截面为等截面；请拆分单元或删除定义",
+                        c.name,
+                        c.member
+                    ));
+                }
+                if cable_members[mi] {
+                    return Err(trf!(
+                        "composite section '{}' (element {}): cable / truss elements do not support a composite section",
+                        "组合截面 '{}'（单元 {}）：索/桁架单元不支持组合截面",
+                        c.name,
+                        c.member
+                    ));
+                }
+                if !(m2.e.is_finite() && m2.e > 0.0)
+                    || !(m2.g.is_finite() && m2.g > 0.0)
+                    || !(m2.density.is_finite() && m2.density >= 0.0)
+                    || [s2.values.area, s2.values.iy, s2.values.iz, s2.values.j]
+                        .iter()
+                        .any(|v| !(v.is_finite() && *v > 0.0))
+                {
+                    return Err(trf!(
+                        "composite section '{}' (element {}): part 2 material / section values must be positive (E, G, A, Iy, Iz, J) with density ≥ 0",
+                        "组合截面 '{}'（单元 {}）：部分 2 材料/截面数值必须为正（E、G、A、Iy、Iz、J），密度 ≥ 0",
+                        c.name,
+                        c.member
+                    ));
+                }
+                let effective_stage = cs
+                    .stages
+                    .iter()
+                    .position(|st| st.name == c.effective_stage)
+                    .expect("validated effective stage");
+                let ne = m2.e / m1.e;
+                let ng = m2.g / m1.g;
+                // Shear areas: part 1 as the base model carries it
+                // (global shear-deformation switch already applied),
+                // part 2 scaled by E2/E1 (partial — not G2/G1).
+                let as1 = base
+                    .member(mi)
+                    .map(|e| e.section().shear_areas())
+                    .unwrap_or([0.0; 2]);
+                let as2 = if shear_on { s2.shear_areas() } else { [0.0; 2] };
+                let section = FrameSection3D::new(
+                    m1.e,
+                    m1.g,
+                    s1.values.area + ne * s2.values.area,
+                    s1.values.iy + ne * s2.values.iy,
+                    s1.values.iz + ne * s2.values.iz,
+                    s1.values.j + ng * s2.values.j,
+                )
+                .and_then(|x| x.with_shear_areas(as1[0] + ne * as2[0], as1[1] + ne * as2[1]))
+                .map_err(|e| {
+                    trf!(
+                        "composite section '{}' (element {}): transformed section is invalid: {e}",
+                        "组合截面 '{}'（单元 {}）：换算截面无效：{e}",
+                        c.name,
+                        c.member
+                    )
+                })?;
+                // Wet-concrete self weight: density2 * A2 * g *
+                // factor along the self-weight direction, resolved
+                // into the element's local axes.  The element's own
+                // self-weight packet already carries part 1, so
+                // only part 2 is added here (no double count).
+                let w = m2.density * self.gravity() * s2.values.area * c.wet_concrete_factor;
+                let mut wet_loads = Vec::new();
+                if w != 0.0 {
+                    let el = base.member(mi).expect("member in base model");
+                    let pi = self.nodes()[el.node_i()].clone();
+                    let pj = self.nodes()[el.node_j()].clone();
+                    let (ax, ay, az) = el
+                        .local_axes((pi.x, pi.y, pi.z), (pj.x, pj.y, pj.z))
+                        .map_err(|e| e.to_string())?;
+                    let q = [wet_dir[0] * w, wet_dir[1] * w, wet_dir[2] * w];
+                    let dot = |a: [f64; 3]| q[0] * a[0] + q[1] * a[1] + q[2] * a[2];
+                    let (qx, qy, qz) = (dot(ax), dot(ay), dot(az));
+                    if qx != 0.0 {
+                        wet_loads.push(FrameMemberLoad::UniformAxial {
+                            member_idx: mi,
+                            q_x: qx,
+                        });
+                    }
+                    if qy != 0.0 {
+                        wet_loads.push(FrameMemberLoad::UniformY {
+                            member_idx: mi,
+                            q_y: qy,
+                        });
+                    }
+                    if qz != 0.0 {
+                        wet_loads.push(FrameMemberLoad::UniformZ {
+                            member_idx: mi,
+                            q_z: qz,
+                        });
+                    }
+                }
+                out.push(StageCompositeSection {
+                    name: format!("{} (element {})", c.name, c.member),
+                    member: mi,
+                    effective_stage,
+                    section,
+                    wet_bearer: match c.wet_concrete_bearer {
+                        crate::cs_ps::WetConcreteBearer::SteelPart => SolverWetBearer::SteelPart,
+                        crate::cs_ps::WetConcreteBearer::CompositeSection => {
+                            SolverWetBearer::CompositeSection
+                        }
+                    },
+                    wet_loads,
+                });
+            }
+            out
+        };
+
         if method != 0 {
             // P10b: cables of structure groups are installed by tension /
             // unstressed length; pretension-only load groups are skipped.
@@ -1328,6 +1592,7 @@ impl EditModel {
                 stages,
                 control,
                 cable_members,
+                composite_sections,
             },
             loss_rows,
         )))
@@ -1465,6 +1730,11 @@ impl EditModel {
                         self.loads().cs_ps.time_loads.len()
                     ));
                 }
+                // CSb Tendon Location: eccentricity-reference
+                // caliber stated by name for tendons stressed
+                // at/after the composite section is effective
+                // (equivalent loads not recomputed, partial).
+                w.extend(self.tendon_location_warnings());
                 w.extend(solver_warnings);
                 w
             },
@@ -1830,6 +2100,24 @@ mod tests {
         let s1_first = sm.time_loads[0].members[0];
         let ages = &st.result.stage_ends[3].member_ages;
         assert_eq!(ages[s1_first], Some(7.0 + 42.0 + 3650.0 + 200.0));
+        // Single age source: the reporting age (concrete_age,
+        // used by PSC strength) agrees with the solver's
+        // member_ages at every stage end, and at the CS4 start
+        // instant it already includes the offset exactly once.
+        for (i, end) in st.result.stage_ends.iter().enumerate() {
+            if let Some(age) = end.member_ages[s1_first] {
+                // At the CS3/CS4 boundary (t = 42) the incoming
+                // stage's age wins: solver CS3-end age 49, plus
+                // the 200 d offset activating in CS4.
+                let want = if i == 2 { age + 200.0 } else { age };
+                assert_eq!(st.concrete_age(s1_first, end.time), Some(want));
+            }
+        }
+        assert_eq!(st.concrete_age(s1_first, 42.0), Some(7.0 + 42.0 + 200.0));
+        assert_eq!(
+            st.concrete_age(s1_first, 42.0 + 1000.0),
+            Some(7.0 + 42.0 + 200.0 + 1000.0)
+        );
         // Provenance: GUI-editable coefficient, partial, default 0.
         let prov = TimeLoadEntry::provenance();
         assert_eq!(prov.len(), 1);
@@ -1859,7 +2147,7 @@ mod tests {
             .edit_loads(|l| l.cs_ps.time_loads = vec![def("CS1")])
             .unwrap_err()
             .message();
-        assert!(err.contains("TL-S1"), "{err}");
+        assert!(err.contains("TL-S1") && err.contains("same stage"), "{err}");
         let err = bad
             .edit_loads(|l| l.cs_ps.time_loads = vec![def("nope")])
             .unwrap_err()
@@ -2240,5 +2528,455 @@ mod tests {
         // Zero prescribed / specified values are legal.
         let st = build(0.0, Some(0.0)).run_stages().unwrap().unwrap();
         assert!(st.warnings.is_empty(), "{:?}", st.warnings);
+    }
+    /// CSb benchmark model: 10 m simply supported beam (two 5 m
+    /// elements), steel part 1 (E1 = 200 GPa, A1 = 0.01 m²,
+    /// Iy1 = 1e-4 m⁴, Asz1 = 0.006 m², ρ1 = 7850) + concrete
+    /// part 2 (E2 = 30 GPa, A2 = 0.20 m², Iy2 = 2e-3 m⁴,
+    /// Asz2 = 0.12 m², ρ2 = 2500).  CS1 activates the beam with
+    /// its self weight; CS2 is the composite effective stage and
+    /// applies the superimposed uniform load `sidl_q` (N/m).
+    fn composite_beam(bearer: crate::cs_ps::WetConcreteBearer, sidl_q: f64) -> EditModel {
+        use crate::cs_ps::CompositeSectionDef;
+        use crate::edit_model::{MemberUniformLoad3D, SupportSpec};
+        use crate::properties::{MaterialId, MaterialProp, SectionShape, ValueSection};
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let c = m.add_node(5.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(10.0, 0.0, 0.0).unwrap();
+        let e1 = m.add_member(a, c).unwrap();
+        let e2 = m.add_member(c, b).unwrap();
+        let steel = m
+            .add_material(MaterialProp::user(
+                MaterialId(0),
+                "STEEL",
+                200.0e9,
+                0.3,
+                7850.0,
+            ))
+            .unwrap();
+        let conc = m
+            .add_material(MaterialProp::user(
+                MaterialId(0),
+                "CONC",
+                30.0e9,
+                0.2,
+                2500.0,
+            ))
+            .unwrap();
+        let s1 = m
+            .add_section(
+                "STEEL-SEC",
+                SectionShape::Value(ValueSection {
+                    area: 0.01,
+                    iy: 1.0e-4,
+                    iz: 5.0e-5,
+                    j: 2.0e-6,
+                    depth: 0.4,
+                    width: 0.2,
+                    asy: 0.008,
+                    asz: 0.006,
+                }),
+            )
+            .unwrap();
+        let s2 = m
+            .add_section(
+                "CONC-SEC",
+                SectionShape::Value(ValueSection {
+                    area: 0.20,
+                    iy: 2.0e-3,
+                    iz: 1.0e-3,
+                    j: 4.0e-5,
+                    depth: 0.25,
+                    width: 0.8,
+                    asy: 0.15,
+                    asz: 0.12,
+                }),
+            )
+            .unwrap();
+        m.assign_properties(&[e1, e2], Some(steel), Some(s1))
+            .unwrap();
+        m.set_support(
+            a,
+            SupportSpec::custom([Some(0.0), Some(0.0), Some(0.0), Some(0.0), None, None]),
+        )
+        .unwrap();
+        m.set_support(
+            b,
+            SupportSpec::custom([None, Some(0.0), Some(0.0), Some(0.0), None, None]),
+        )
+        .unwrap();
+        let dl = m.load_cases()[0].id;
+        m.set_case_self_weight(dl, true).unwrap();
+        let sidl = m.add_load_case("SIDL").unwrap();
+        if sidl_q != 0.0 {
+            m.set_active_case(sidl).unwrap();
+            for e in [e1, e2] {
+                m.set_member_uniform_load(
+                    e,
+                    MemberUniformLoad3D {
+                        qx: 0.0,
+                        qy: 0.0,
+                        qz: -sidl_q,
+                    },
+                )
+                .unwrap();
+            }
+            m.set_active_case(dl).unwrap();
+        }
+        m.edit_loads(|l| {
+            let cs = &mut l.stage;
+            cs.structure_groups.push(NamedGroup {
+                name: "G".into(),
+                ids: vec![e1.0, e2.0],
+            });
+            cs.load_groups.push(LoadGroup {
+                name: "SW".into(),
+                cases: vec![dl.0],
+            });
+            cs.load_groups.push(LoadGroup {
+                name: "SIDL".into(),
+                cases: vec![sidl.0],
+            });
+            let mut cs1 = StageDef {
+                name: "CS1".into(),
+                ..Default::default()
+            };
+            cs1.elements_on.push(GroupActivation {
+                group: "G".into(),
+                age: 28.0,
+            });
+            cs1.loads_on.push("SW".into());
+            let mut cs2 = StageDef {
+                name: "CS2".into(),
+                ..Default::default()
+            };
+            cs2.loads_on.push("SIDL".into());
+            cs.stages = vec![cs1, cs2];
+            cs.control.creep = false;
+            cs.control.shrinkage = false;
+            for (i, e) in [e1, e2].into_iter().enumerate() {
+                l.cs_ps.composite_sections.push(CompositeSectionDef {
+                    name: format!("COMP{}", i + 1),
+                    member: e.0,
+                    part1_material: Some(steel.0),
+                    part1_section: Some(s1.0),
+                    part2_material: Some(conc.0),
+                    part2_section: Some(s2.0),
+                    effective_stage: "CS2".into(),
+                    wet_concrete_bearer: bearer,
+                    wet_concrete_factor: 1.0,
+                });
+            }
+        })
+        .unwrap();
+        m
+    }
+
+    /// CSb hand benchmark (closed form, independent of the
+    /// solver): L = 10 m, q_steel = 7850·g·0.01,
+    /// q_wet = 2500·g·0.20, EI1 = 2.0e7, EI_comp = 8.0e7
+    /// (Iy = 1e-4 + 0.15·2e-3 = 4e-4 at E1), shear areas
+    /// Asz1 = 0.006 → Asz_comp = 0.006 + 0.15·0.12 = 0.024.
+    /// Midspan δ(q) = 5qL⁴/(384EI) + qL²/(8·G·Asz),
+    /// M_mid = qL²/8, R = qL/2.
+    #[test]
+    fn csb_composite_section_two_stage_hand_benchmark() {
+        use crate::cs_ps::WetConcreteBearer;
+        let g = 9.80665;
+        let (l, q1, qw, q2): (f64, f64, f64, f64) =
+            (10.0, 7850.0 * g * 0.01, 2500.0 * g * 0.20, 10_000.0);
+        let g1 = 200.0e9 / 2.6;
+        let delta = |q: f64, ei: f64, asz: f64| {
+            5.0 * q * l.powi(4) / (384.0 * ei) + q * l * l / (8.0 * g1 * asz)
+        };
+        let close = |what: &str, got: f64, want: f64| {
+            assert!(
+                (got - want).abs() <= 1e-6 * want.abs().max(1.0),
+                "{what}: got {got}, hand {want}"
+            );
+        };
+
+        // Transformed section values (assembly level).
+        let m = composite_beam(WetConcreteBearer::SteelPart, q2);
+        let (sm, _) = m.staged_model().unwrap().unwrap();
+        assert_eq!(sm.composite_sections.len(), 2);
+        let sec = sm.composite_sections[0].section;
+        close("A_comp", sec.area(), 0.01 + 0.15 * 0.20);
+        close("Iy_comp", sec.iy(), 4.0e-4);
+        close("Iz_comp", sec.iz(), 5.0e-5 + 0.15 * 1.0e-3);
+        close("J_comp", sec.j(), 2.0e-6 + (12.5e9 / g1) * 4.0e-5);
+        close("E_comp", sec.E(), 200.0e9);
+        close("G_comp", sec.G(), g1);
+        close("Asy_comp", sec.shear_areas()[0], 0.008 + 0.15 * 0.15);
+        close("Asz_comp", sec.shear_areas()[1], 0.024);
+        assert_eq!(sm.composite_sections[0].effective_stage, 1);
+
+        // Steel bearer: CS1 = steel + wet on part 1 alone,
+        // CS2 increment = SIDL on the composite section.
+        let st = m.run_stages().unwrap().unwrap();
+        let t1 = st.result.stage_total(0).unwrap();
+        let t2 = st.result.stage_total(1).unwrap();
+        close("CS1 midspan uz", -t1.u[6 + 2], delta(q1 + qw, 2.0e7, 0.006));
+        close(
+            "CS1 midspan |My|",
+            t1.f[0][10].abs(),
+            (q1 + qw) * l * l / 8.0,
+        );
+        close("CS1 reaction", t1.r[2], (q1 + qw) * l / 2.0);
+        close(
+            "CS2 increment uz",
+            -(t2.u[6 + 2] - t1.u[6 + 2]),
+            delta(q2, 8.0e7, 0.024),
+        );
+        close(
+            "CS2 increment |My|",
+            (t2.f[0][10] - t1.f[0][10]).abs(),
+            q2 * l * l / 8.0,
+        );
+        close(
+            "total uz = CS1 + CS2 increment",
+            -t2.u[6 + 2],
+            delta(q1 + qw, 2.0e7, 0.006) + delta(q2, 8.0e7, 0.024),
+        );
+        close(
+            "total |My|",
+            t2.f[0][10].abs(),
+            (q1 + qw + q2) * l * l / 8.0,
+        );
+        assert!(
+            st.warnings.iter().any(|w| w.contains("coaxial")),
+            "coaxial partial warning named: {:?}",
+            st.warnings
+        );
+        // Static surface: composite action is stage-only.
+        let sw = m.loads().cs_ps.solver_warnings();
+        assert!(
+            sw[0].contains("construction-stage analysis") && sw[0].contains("static load cases"),
+            "{sw:?}"
+        );
+
+        // History frozen: switching the section in CS2 with no
+        // new load changes nothing — CS1 forces are not
+        // recomputed on the composite section.
+        let m0 = composite_beam(WetConcreteBearer::SteelPart, 0.0);
+        let st0 = m0.run_stages().unwrap().unwrap();
+        let (a, b) = (
+            st0.result.stage_total(0).unwrap(),
+            st0.result.stage_total(1).unwrap(),
+        );
+        for k in 0..12 {
+            close("frozen f", b.f[0][k], a.f[0][k]);
+        }
+        close("frozen uz", b.u[6 + 2], a.u[6 + 2]);
+
+        // Composite bearer: CS1 = steel alone, wet lands with
+        // SIDL on the composite section in CS2.
+        let mc = composite_beam(WetConcreteBearer::CompositeSection, q2);
+        let stc = mc.run_stages().unwrap().unwrap();
+        let c1 = stc.result.stage_total(0).unwrap();
+        let c2 = stc.result.stage_total(1).unwrap();
+        close("bearer-comp CS1 uz", -c1.u[6 + 2], delta(q1, 2.0e7, 0.006));
+        close(
+            "bearer-comp CS2 increment uz",
+            -(c2.u[6 + 2] - c1.u[6 + 2]),
+            delta(qw + q2, 8.0e7, 0.024),
+        );
+        assert!(
+            (-c2.u[6 + 2]) < (-t2.u[6 + 2]),
+            "composite bearer deflects less in total"
+        );
+    }
+
+    /// CSb: wet-concrete weight is applied exactly once —
+    /// removal releases it, reinstallation does not reapply it
+    /// (named warning); the steel self weight does reapply.
+    #[test]
+    fn csb_wet_concrete_applied_once_remove_reinstall() {
+        use crate::cs_ps::WetConcreteBearer;
+        let g = 9.80665;
+        let (q1, qw) = (7850.0 * g * 0.01, 2500.0 * g * 0.20);
+        let mut m = composite_beam(WetConcreteBearer::SteelPart, 0.0);
+        m.edit_loads(|l| {
+            let mut cs3 = StageDef {
+                name: "CS3".into(),
+                ..Default::default()
+            };
+            cs3.elements_off.push("G".into());
+            let mut cs4 = StageDef {
+                name: "CS4".into(),
+                ..Default::default()
+            };
+            cs4.elements_on.push(GroupActivation {
+                group: "G".into(),
+                age: 28.0,
+            });
+            l.stage.stages.push(cs3);
+            l.stage.stages.push(cs4);
+        })
+        .unwrap();
+        let st = m.run_stages().unwrap().unwrap();
+        let rz = |stage: usize| {
+            let t = st.result.stage_total(stage).unwrap();
+            t.r[2] + t.r[2 * 6 + 2]
+        };
+        assert!(
+            (rz(0) - (q1 + qw) * 10.0).abs() < 1e-6 * qw * 10.0,
+            "CS1 Rz {} vs steel+wet {}",
+            rz(0),
+            (q1 + qw) * 10.0
+        );
+        assert!(rz(2).abs() < 1e-6 * qw * 10.0, "CS3 removed: Rz {}", rz(2));
+        assert!(
+            (rz(3) - q1 * 10.0).abs() < 1e-6 * qw * 10.0,
+            "CS4 reinstalled Rz {} vs steel only {} (wet once, not reapplied)",
+            rz(3),
+            q1 * 10.0
+        );
+        assert!(
+            st.warnings
+                .iter()
+                .any(|w| w.contains("wet-concrete") && w.contains("not reapplied")),
+            "reinstall warning named: {:?}",
+            st.warnings
+        );
+    }
+
+    /// CSb negative benchmarks: incomplete definitions, an
+    /// effective stage before activation (member not active
+    /// then) and a part 1 mismatch are refused by name at the
+    /// stage run — never silently ignored.
+    #[test]
+    fn csb_composite_section_refusals_by_name() {
+        use crate::cs_ps::WetConcreteBearer;
+        // Missing part 2 material.
+        let mut m = composite_beam(WetConcreteBearer::SteelPart, 0.0);
+        m.edit_loads(|l| l.cs_ps.composite_sections[0].part2_material = None)
+            .unwrap();
+        let err = m.run_stages().err().unwrap();
+        assert!(
+            err.contains("COMP1") && err.contains("incomplete") && err.contains("part 2 material"),
+            "{err}"
+        );
+        // Empty effective stage.
+        let mut m = composite_beam(WetConcreteBearer::SteelPart, 0.0);
+        m.edit_loads(|l| l.cs_ps.composite_sections[1].effective_stage.clear())
+            .unwrap();
+        let err = m.run_stages().err().unwrap();
+        assert!(
+            err.contains("COMP2") && err.contains("effective stage"),
+            "{err}"
+        );
+        // Effective stage CS1 but the beam only activates in CS2.
+        let mut m = composite_beam(WetConcreteBearer::SteelPart, 0.0);
+        m.edit_loads(|l| {
+            for c in &mut l.cs_ps.composite_sections {
+                c.effective_stage = "CS1".into();
+            }
+            let on = std::mem::take(&mut l.stage.stages[0].elements_on);
+            l.stage.stages[1].elements_on = on;
+            let loads = std::mem::take(&mut l.stage.stages[0].loads_on);
+            l.stage.stages[1].loads_on = loads;
+        })
+        .unwrap();
+        let err = m.run_stages().err().unwrap();
+        assert!(err.contains("not active in its effective stage"), "{err}");
+        // Part 1 section is not the element's own section.
+        let mut m = composite_beam(WetConcreteBearer::SteelPart, 0.0);
+        let conc_sec = m.loads().cs_ps.composite_sections[0].part2_section;
+        m.edit_loads(|l| l.cs_ps.composite_sections[0].part1_section = conc_sec)
+            .unwrap();
+        let err = m.run_stages().err().unwrap();
+        assert!(
+            err.contains("COMP1") && err.contains("part 1 does not match"),
+            "{err}"
+        );
+    }
+    /// CS closing gate (CSa frozen invariance, benchmark update):
+    /// pre-effective stage results are identical value-by-value
+    /// to the same model with no composite definition — the
+    /// section switch cannot reach back into frozen history.
+    /// With the composite bearer the wet load also lands in the
+    /// effective stage, so CS1 must match the no-composite model
+    /// exactly; with the steel bearer CS1 differs from the
+    /// no-composite model only by the wet-concrete load itself,
+    /// i.e. it matches a no-composite model carrying that load
+    /// as an ordinary CS1 uniform load on the steel section.
+    /// CS2 must differ in both cases (the switch is not vacuous).
+    #[test]
+    fn csb_composite_pre_effective_frozen_invariance() {
+        use crate::cs_ps::WetConcreteBearer;
+        use crate::edit_model::MemberUniformLoad3D;
+        let q_wet = 2500.0 * 9.80665 * 0.20;
+        let same = |what: &str, a: &[f64], b: &[f64]| {
+            assert_eq!(a.len(), b.len(), "{what} length");
+            for (i, (x, y)) in a.iter().zip(b).enumerate() {
+                assert!(
+                    (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0),
+                    "{what}[{i}]: {x} vs no-composite {y}"
+                );
+            }
+        };
+        let flat_f = |t: &structural_analysis::stage::StageResponse| {
+            t.f.iter().flatten().copied().collect::<Vec<f64>>()
+        };
+
+        // No-composite reference.
+        let mut plain = composite_beam(WetConcreteBearer::CompositeSection, 10_000.0);
+        plain
+            .edit_loads(|l| l.cs_ps.composite_sections.clear())
+            .unwrap();
+        let plain = plain.run_stages().unwrap().unwrap();
+        let p1 = plain.result.stage_total(0).unwrap();
+        let p2 = plain.result.stage_total(1).unwrap();
+
+        // Composite bearer: CS1 identical, CS2 differs.
+        let m = composite_beam(WetConcreteBearer::CompositeSection, 10_000.0);
+        let st = m.run_stages().unwrap().unwrap();
+        let t1 = st.result.stage_total(0).unwrap();
+        same("CS1 u", &t1.u, &p1.u);
+        same("CS1 r", &t1.r, &p1.r);
+        same("CS1 f", &flat_f(t1), &flat_f(p1));
+        let t2 = st.result.stage_total(1).unwrap();
+        assert!(
+            (t2.u[6 + 2] - p2.u[6 + 2]).abs() > 1e-4,
+            "CS2 must differ once the composite section is effective"
+        );
+
+        // Steel bearer vs no-composite + explicit wet load in CS1.
+        let mut explicit = composite_beam(WetConcreteBearer::SteelPart, 10_000.0);
+        let members: Vec<_> = explicit.members().iter().map(|x| x.id).collect();
+        let wet_case = explicit.add_load_case("WET").unwrap();
+        explicit.set_active_case(wet_case).unwrap();
+        for e in members {
+            explicit
+                .set_member_uniform_load(
+                    e,
+                    MemberUniformLoad3D {
+                        qx: 0.0,
+                        qy: 0.0,
+                        qz: -q_wet,
+                    },
+                )
+                .unwrap();
+        }
+        explicit
+            .edit_loads(|l| {
+                l.cs_ps.composite_sections.clear();
+                l.stage.load_groups.push(LoadGroup {
+                    name: "WET".into(),
+                    cases: vec![wet_case.0],
+                });
+                l.stage.stages[0].loads_on.push("WET".into());
+            })
+            .unwrap();
+        let explicit = explicit.run_stages().unwrap().unwrap();
+        let e1 = explicit.result.stage_total(0).unwrap();
+        let m = composite_beam(WetConcreteBearer::SteelPart, 10_000.0);
+        let st = m.run_stages().unwrap().unwrap();
+        let t1 = st.result.stage_total(0).unwrap();
+        same("steel-bearer CS1 u", &t1.u, &e1.u);
+        same("steel-bearer CS1 r", &t1.r, &e1.r);
+        same("steel-bearer CS1 f", &flat_f(t1), &flat_f(e1));
     }
 }

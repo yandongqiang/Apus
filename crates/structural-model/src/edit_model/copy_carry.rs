@@ -1022,6 +1022,15 @@ impl EditModel {
                 self.loads.initial_forces.geometric
             );
             clone_member_params!(l.initial_forces.element, self.loads.initial_forces.element);
+            // CSa CS/PS member class follows the copy (composite
+            // definition is recorded-only until CSb).  Time loads,
+            // boundary-change sets/assignments and external-type
+            // markers name groups/stages/cases, not members, and
+            // are not duplicated by a member copy.
+            clone_member_params!(
+                l.cs_ps.composite_sections,
+                self.loads.cs_ps.composite_sections
+            );
             for p in &l.building.punching {
                 if let Some(dst) = dst_fresh_node(p.node) {
                     let mut np = p.clone();

@@ -242,6 +242,8 @@ pub struct EditLoadCase {
     /// L1 self-weight direction (unit vector, default global `-Z`,
     /// GUI-editable with reset).  Stored normalised.
     pub self_weight_dir: [f64; 3],
+    // CSa External Type marker: stored once, in
+    // `LoadsData::cs_ps.external_cases` (not a case field).
 }
 
 impl EditLoadCase {
@@ -1770,6 +1772,34 @@ impl EditModel {
         Ok(())
     }
 
+    /// Flag / clear the CSa External Type mark on a load case
+    /// (pretension loads of the case then apply as an external
+    /// force pair; see `boundary_change` module docs).  The marker
+    /// lives once, in `LoadsData::cs_ps.external_cases`.
+    pub fn set_case_external_pretension(
+        &mut self,
+        id: LoadCaseId,
+        on: bool,
+    ) -> Result<(), EditError> {
+        if self.load_case(id).is_none() {
+            return Err(EditError::LoadCaseNotFound(id));
+        }
+        if self.loads.cs_ps.is_external_case(id.0) == on {
+            return Ok(());
+        }
+        self.edit_loads(|l| {
+            l.cs_ps.external_cases.retain(|e| e.case != id.0);
+            if on {
+                l.cs_ps
+                    .external_cases
+                    .push(crate::cs_ps::ExternalPretensionCase {
+                        case: id.0,
+                        external_pretension: true,
+                    });
+            }
+        })
+    }
+
     /// Set a load case's self-weight factor + direction (L1; GUI
     /// editable, defaults factor 1.0 / direction `-Z`, reset restores
     /// both).  The direction is stored normalised; it must be finite
@@ -2536,6 +2566,26 @@ impl EditModel {
     /// with `case` are applied, plus the members' self weight when the case
     /// has [`self_weight`](EditLoadCase::self_weight) enabled.
     pub fn to_frame_model_for_case(&self, case: LoadCaseId) -> Result<FrameModel3D, EditError> {
+        // CSa Boundary Change / PostCS: a case assigned a boundary
+        // combination (or any case in a staged model, whose final
+        // stage deactivated a group) solves on the filtered model.
+        let (filtered, _plan) = self
+            .boundary_change_model(&crate::cs_ps::BoundaryChangeTarget::LoadCase(case.0))
+            .map_err(EditError::InvalidOperation)?;
+        match filtered {
+            Some(m) => m.to_frame_model_for_case_no_boundary_change(case),
+            None => self.to_frame_model_for_case_no_boundary_change(case),
+        }
+    }
+
+    /// [`to_frame_model_for_case`](Self::to_frame_model_for_case)
+    /// without Boundary Change / PostCS filtering — for callers
+    /// that need every boundary (the staged base model, load-packet
+    /// extraction) or that already filtered for an analysis target.
+    pub fn to_frame_model_for_case_no_boundary_change(
+        &self,
+        case: LoadCaseId,
+    ) -> Result<FrameModel3D, EditError> {
         let case_def = self
             .load_case(case)
             .ok_or(EditError::LoadCaseNotFound(case))?;
@@ -2716,14 +2766,57 @@ impl EditModel {
         self.apply_p5_loads(&mut model, case, &member_id_to_idx, &id_to_idx)?;
         // Round 3: floor / plane / hydrostatic / earth / group-temp loads.
         self.apply_storey_loads(&mut model, case, &member_id_to_idx, &id_to_idx)?;
-        // P10 pretension loads: initial strain −T/(E·A).
+        // P10 pretension loads: initial strain −T/(E·A) (Internal
+        // Type).  CSa External Type: an external force pair at the
+        // member ends instead — the structure displaces under the
+        // pair and the reported member force is held at T (see
+        // `apply_external_pretension_forces`).
         if !self.loads.cable.pretensions.is_empty() {
-            for (idx, member) in self.members.iter().enumerate() {
-                let eps = self.pretension_strain(member, case);
-                if eps != 0.0 {
+            if self.loads.cs_ps.is_external_case(case.0) {
+                for member in &self.members {
+                    let t: f64 = self
+                        .loads
+                        .cable
+                        .pretensions
+                        .iter()
+                        .filter(|p| p.case == case.0 && p.member == member.id.0)
+                        .map(|p| p.force)
+                        .sum();
+                    if t == 0.0 {
+                        continue;
+                    }
+                    let ni = self
+                        .node(member.node_i)
+                        .ok_or(EditError::NodeNotFound(member.node_i))?;
+                    let nj = self
+                        .node(member.node_j)
+                        .ok_or(EditError::NodeNotFound(member.node_j))?;
+                    let d = [nj.x - ni.x, nj.y - ni.y, nj.z - ni.z];
+                    let l = d[0].hypot(d[1]).hypot(d[2]);
+                    if !(l > 0.0) {
+                        return Err(EditError::FrameModelBuild(format!(
+                            "External Type pretension on zero-length element {}",
+                            member.id.0
+                        )));
+                    }
+                    let e = [d[0] / l, d[1] / l, d[2] / l];
+                    let ii = id_to_idx[&member.node_i];
+                    let jj = id_to_idx[&member.node_j];
                     model
-                        .add_thermal_load(idx, eps, 0.0, 0.0)
+                        .add_nodal_load(ii, t * e[0], t * e[1], t * e[2], 0.0, 0.0, 0.0)
                         .map_err(|e| EditError::FrameModelBuild(format!("{e}")))?;
+                    model
+                        .add_nodal_load(jj, -t * e[0], -t * e[1], -t * e[2], 0.0, 0.0, 0.0)
+                        .map_err(|e| EditError::FrameModelBuild(format!("{e}")))?;
+                }
+            } else {
+                for (idx, member) in self.members.iter().enumerate() {
+                    let eps = self.pretension_strain(member, case);
+                    if eps != 0.0 {
+                        model
+                            .add_thermal_load(idx, eps, 0.0, 0.0)
+                            .map_err(|e| EditError::FrameModelBuild(format!("{e}")))?;
+                    }
                 }
             }
         }

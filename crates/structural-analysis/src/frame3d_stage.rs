@@ -31,6 +31,23 @@
 //! act as uniform imposed strains.  Imposed strains go through
 //! [`FrameMemberLoad::Thermal`].
 //!
+//! **Time Loads (CSa).**  A [`TimeLoadGroup`] adds a one-off
+//! `age_offset_days` to the concrete-age clock of its members when the
+//! group is activated in a stage *after* the members' activation stage.
+//! Two clocks then run: the global stage clock (the stage `duration`s,
+//! the single source of elapsed time) and each member's age clock
+//! (`age at activation + age_offset_days + elapsed stage time since
+//! activation`).  The offset is applied exactly once — shifting the
+//! cast time and the recorded creep-history ages by the same amount —
+//! so it is never re-added per stage or per duration (no double
+//! counting), and no creep/shrinkage jump is applied at the activation
+//! instant: only later increments see the older age.  Creep, shrinkage
+//! and modulus development all read the shifted age.  A member may take
+//! creep from exactly one path: a Time Load group overlapping a named
+//! Creep source ([`StagedModel::creep_sources`], e.g. a creep-coefficient
+//! override) is refused by name, as is a group activated in the same
+//! stage as its members (the offset would not be counted there).
+//!
 //! Results are kept per step as totals and, at stage ends, split by source
 //! (loads, tendons, creep, shrinkage, erection = released reactions /
 //! removed members) so the final stage can enter load combinations as
@@ -285,6 +302,34 @@ fn fraction_of(remaining: &[(f64, f64)], days: f64) -> f64 {
     prev.1
 }
 
+/// CSa Time Load group: a one-off concrete-age offset for a set of
+/// members, activated by one construction stage
+/// ([`ConstructionStage::activate_time_loads`]) strictly after the
+/// stage that activated each member.  See the module doc for the
+/// dual-clock semantics.  `age_offset_days` is GUI-editable user data
+/// (default 0 = no offset); its provenance is the user's erection /
+/// curing record, not a code coefficient (partial: the native
+/// semantics of the corresponding Civil NX command are unverified).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TimeLoadGroup {
+    /// Group name (named in refusals; empty = the group index).
+    pub name: String,
+    /// Member indices of the base model.
+    pub members: Vec<usize>,
+    /// Age offset added once to each member's age clock (days, ≥ 0).
+    pub age_offset_days: f64,
+}
+
+impl TimeLoadGroup {
+    fn label(&self, idx: usize) -> String {
+        if self.name.is_empty() {
+            format!("#{idx}")
+        } else {
+            format!("'{}'", self.name)
+        }
+    }
+}
+
 /// One construction stage.
 #[derive(Debug, Clone, Default)]
 pub struct ConstructionStage {
@@ -306,6 +351,10 @@ pub struct ConstructionStage {
     pub deactivate_loads: Vec<usize>,
     /// Tendons stressed at the stage start.
     pub activate_tendons: Vec<usize>,
+    /// CSa Time Load groups activated at the stage start (indices into
+    /// [`StagedModel::time_loads`]).  Each group must be activated
+    /// exactly once, in a stage after its members' activation stage.
+    pub activate_time_loads: Vec<usize>,
     /// Additional step times (days from the stage start).
     pub extra_steps: Vec<f64>,
     /// P10b: cables / trusses installed **with a given tension** `(member,
@@ -371,6 +420,14 @@ pub struct StagedModel {
     pub packets: Vec<LoadPacket>,
     /// Tendons.
     pub tendons: Vec<StageTendon>,
+    /// CSa Time Load groups (age offsets; see [`TimeLoadGroup`]).
+    pub time_loads: Vec<TimeLoadGroup>,
+    /// CSa creep-path bookkeeping: per member, the name of the Creep
+    /// source that already defines its creep outside the time-dependent
+    /// law (e.g. a creep-coefficient override group), or `None`.  A
+    /// Time Load group covering such a member is refused by name —
+    /// one creep path per member.  Empty = no Creep source anywhere.
+    pub creep_sources: Vec<Option<String>>,
     /// Stages in order.
     pub stages: Vec<ConstructionStage>,
     /// Control data.
@@ -411,6 +468,17 @@ impl StageSource {
         StageSource::Erection,
         StageSource::Initial,
     ];
+
+    /// CSa source mapping: every source — Creep, Erection and Tendon
+    /// included — enters the final-stage Summation (CS) case by
+    /// default, and design combinations taking Summation (or the
+    /// per-source CS cases) therefore include them by default.  Time
+    /// Load effects are not a separate source: their creep/shrinkage
+    /// increments land in [`StageSource::Creep`] /
+    /// [`StageSource::Shrinkage`], so they inherit this mapping.
+    pub const fn in_summation_by_default(self) -> bool {
+        true
+    }
 
     /// Civil NX-style label.
     pub fn label(self) -> &'static str {
@@ -484,6 +552,11 @@ pub struct StageEnd {
     pub by_source: Vec<StageResponse>,
     /// Members active at the stage end.
     pub active_members: Vec<bool>,
+    /// CSa: concrete age (days) of each member at the stage end —
+    /// activation age + Time Load offset (once) + elapsed stage time;
+    /// `None` for members not active.  Empty in older result files.
+    #[serde(default)]
+    pub member_ages: Vec<Option<f64>>,
 }
 
 /// Result of [`StagedModel::analyze`].
@@ -533,6 +606,13 @@ struct Hist {
     tau: f64,
     /// Mean `[N, m_y, m_z]` increment (see module doc).
     d: [f64; 3],
+}
+
+/// CSa: member activation state relative to a Time Load stage.
+enum MemberActivation {
+    Earlier,
+    SameStage,
+    NotActive,
 }
 
 #[derive(Clone)]
@@ -625,8 +705,125 @@ impl StagedModel {
                     "stage {n}: additional steps must lie in (0, duration]"
                 ));
             }
+            if s.activate_time_loads
+                .iter()
+                .any(|&g| g >= self.time_loads.len())
+            {
+                return bad(format!("stage {n} (#{si}): time load group out of range"));
+            }
+        }
+        self.validate_time_loads()
+    }
+
+    /// CSa Time Load validation (see the module doc): offsets are
+    /// finite and non-negative, every group is activated exactly once
+    /// in a stage after each member's (current) activation stage, a
+    /// member belongs to at most one group, and no member takes creep
+    /// from both a Time Load group and a named Creep source.
+    fn validate_time_loads(&self) -> Result<(), FemError> {
+        let nm = self.base.n_members();
+        let bad = |s: String| Err(FemError::InvalidInput(s));
+        if !self.creep_sources.is_empty() && self.creep_sources.len() != nm {
+            return bad(format!(
+                "creep_sources has {} entries, model has {nm} members",
+                self.creep_sources.len()
+            ));
+        }
+        // Activation stage of each group (exactly once).
+        let mut group_stage: Vec<Option<usize>> = vec![None; self.time_loads.len()];
+        for (si, s) in self.stages.iter().enumerate() {
+            for &g in &s.activate_time_loads {
+                if group_stage[g].is_some() {
+                    return bad(format!(
+                        "time load group {} is activated more than once (stage '{}') — the age offset applies exactly once",
+                        self.time_loads[g].label(g),
+                        s.name
+                    ));
+                }
+                group_stage[g] = Some(si);
+            }
+        }
+        let mut claimed: Vec<Option<usize>> = vec![None; nm];
+        for (gi, g) in self.time_loads.iter().enumerate() {
+            let label = g.label(gi);
+            if !(g.age_offset_days.is_finite() && (0.0..=36500.0).contains(&g.age_offset_days)) {
+                return bad(format!(
+                    "time load group {label}: age_offset_days must be within [0, 36500]"
+                ));
+            }
+            if g.members.is_empty() {
+                return bad(format!("time load group {label}: no members"));
+            }
+            let Some(gsi) = group_stage[gi] else {
+                return bad(format!(
+                    "time load group {label} is never activated by any stage — its age offset would silently not count; activate it in a stage after its members or remove the group"
+                ));
+            };
+            for &m in &g.members {
+                if m >= nm {
+                    return bad(format!("time load group {label}: member {m} out of range"));
+                }
+                if let Some(other) = claimed[m] {
+                    return bad(format!(
+                        "time load groups {} and {label} both cover member {m} — the age offset would be ambiguous / double-counted, refused",
+                        self.time_loads[other].label(other)
+                    ));
+                }
+                claimed[m] = Some(gi);
+                // One creep path per member (data-layer mutual
+                // exclusion, named).
+                if let Some(Some(src)) = self.creep_sources.get(m) {
+                    return bad(format!(
+                        "member {m} takes creep from both time load group {label} and Creep source '{src}' — one creep path per member, refused; remove the member from one of the two"
+                    ));
+                }
+                // The group must activate after the member's current
+                // activation stage (same stage does not count).
+                match self.member_activation_stage_before(m, gsi) {
+                    MemberActivation::Earlier => {}
+                    MemberActivation::SameStage => {
+                        return bad(format!(
+                            "time load group {label} is activated in stage '{}', the same stage that activates member {m} — the age offset is not counted in the activation stage; activate the group in a later stage",
+                            self.stages[gsi].name
+                        ));
+                    }
+                    MemberActivation::NotActive => {
+                        return bad(format!(
+                            "time load group {label} is activated in stage '{}' but member {m} is not active then (not yet activated or already removed) — activate the group in a stage after the member's activation",
+                            self.stages[gsi].name
+                        ));
+                    }
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Whether member `m` is active entering stage `gsi`'s
+    /// instantaneous step, and from which stage.  Mirrors the
+    /// activation order of [`StagedModel::analyze`]: removals, then
+    /// activations (incl. tensioned / unstressed cables).
+    fn member_activation_stage_before(&self, m: usize, gsi: usize) -> MemberActivation {
+        let mut active_since: Option<usize> = None;
+        for (si, s) in self.stages.iter().enumerate().take(gsi + 1) {
+            if s.deactivate_members.contains(&m) {
+                active_since = None;
+            }
+            let activates = s.activate_members.iter().any(|&(x, _)| x == m)
+                || s.tension_members.iter().any(|&(x, _)| x == m)
+                || s.unstressed_members.iter().any(|&(x, _)| x == m);
+            if activates && active_since.is_none() {
+                active_since = Some(si);
+            }
+            if si == gsi {
+                return match active_since {
+                    Some(a) if a < gsi => MemberActivation::Earlier,
+                    Some(_) => MemberActivation::SameStage,
+                    None => MemberActivation::NotActive,
+                };
+            }
+        }
+        MemberActivation::NotActive
     }
 
     /// Step times (days from the stage start) of a stage, excluding the
@@ -917,6 +1114,9 @@ impl StagedModel {
         // Members that were active in an earlier stage (X4b
         // reactivation check below).
         let mut ever_active = vec![false; nm];
+        // CSa: members whose Time Load offset has been applied (a
+        // later removal + reinstallation does not reapply it).
+        let mut offset_applied = vec![false; nm];
         let mut template: Option<FrameAnalysisResult3D> = None;
         let mut time = 0.0;
         for (si, s) in self.stages.iter().enumerate() {
@@ -1008,6 +1208,15 @@ impl StagedModel {
                             );
                         }
                     }
+                    if ever_active[m] && offset_applied[m] {
+                        push_warning(
+                            &mut warnings,
+                            format!(
+                                "construction stage '{}': member {m} reactivated after removal — its Time Load age offset was applied to the previous incarnation and is not reapplied; the reinstalled member ages from its activation age {age} d (partial)",
+                                s.name
+                            ),
+                        );
+                    }
                     ever_active[m] = true;
                     st[m] = MemberState {
                         active: true,
@@ -1055,6 +1264,23 @@ impl StagedModel {
                     curv_z: 0.0,
                     curv_y: 0.0,
                 });
+            }
+            // CSa Time Loads: shift each member's age clock once
+            // (cast time and creep-history ages together), so later
+            // creep / shrinkage / modulus increments read the older
+            // age and the stage durations keep advancing both clocks
+            // exactly once.  Validation has already refused same-stage
+            // activation, inactive members, double coverage and the
+            // Creep-source overlap by name.
+            for &gi in &s.activate_time_loads {
+                let g = &self.time_loads[gi];
+                for &m in &g.members {
+                    offset_applied[m] = true;
+                    st[m].cast -= g.age_offset_days;
+                    for h in &mut st[m].hist {
+                        h.tau += g.age_offset_days;
+                    }
+                }
             }
             // Nodes carrying an active member right now (spring /
             // link release eligibility, X4b).
@@ -1394,6 +1620,10 @@ impl StagedModel {
                 time,
                 by_source: by_src.clone(),
                 active_members: st.iter().map(|m| m.active).collect(),
+                member_ages: st
+                    .iter()
+                    .map(|m| m.active.then_some(time - m.cast))
+                    .collect(),
             });
         }
         let template = match template {

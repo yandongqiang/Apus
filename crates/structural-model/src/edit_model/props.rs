@@ -242,12 +242,23 @@ impl EditModel {
             .iter()
             .filter(|p| p.material == Some(id.0))
             .count();
-        if !used.is_empty() || used_plates > 0 {
+        // CSa: a composite-section part referencing the
+        // material would dangle (recorded-only until CSb, but
+        // never silently broken).
+        let used_composite = self
+            .loads
+            .cs_ps
+            .composite_sections
+            .iter()
+            .filter(|c| c.part1_material == Some(id.0) || c.part2_material == Some(id.0))
+            .count();
+        if !used.is_empty() || used_plates > 0 || used_composite > 0 {
             return Err(op(format!(
-                "material {} is used by {} element(s) and {} plate(s); assign another material first",
+                "material {} is used by {} element(s), {} plate(s) and {} composite-section definition(s); assign another material first",
                 id.0,
                 used.len(),
-                used_plates
+                used_plates,
+                used_composite
             )));
         }
         self.materials.retain(|m| m.id != id);
@@ -423,6 +434,20 @@ impl EditModel {
             return Err(op(format!(
                 "section {} belongs to tapered group '{}'",
                 id.0, g.name
+            )));
+        }
+        // CSa: a composite-section part referencing the
+        // section would dangle.
+        if let Some(c) = self
+            .loads
+            .cs_ps
+            .composite_sections
+            .iter()
+            .find(|c| c.part1_section == Some(id.0) || c.part2_section == Some(id.0))
+        {
+            return Err(op(format!(
+                "section {} is used by composite-section definition '{}'; assign another section first",
+                id.0, c.name
             )));
         }
         self.sections.retain(|s| s.id != id);

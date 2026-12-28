@@ -44,6 +44,7 @@ fn settings_serde_roundtrip_and_old_file_default() {
             end: 1,
             axis: 1,
             my_knm: 42.0,
+            property: String::new(),
         }],
         gaps: vec![GapDef::default()],
         stage_mode: true,
@@ -124,12 +125,14 @@ fn control_modes_and_selected_hinges() {
             end: 0,
             axis: 2,
             my_knm: 10.0,
+            property: String::new(),
         },
         HingeAssignDef {
             member_id: 999_999,
             end: 0,
             axis: 2,
             my_knm: 0.0,
+            property: String::new(),
         },
     ];
     let out = run_nonlinear_settings(&m, &s).unwrap();
@@ -349,4 +352,277 @@ fn x4d_mechanism_stage_marks_run_and_names_stage() {
         summary.contains("mechanism") || summary.contains("机构"),
         "summary must not read clean: {summary}"
     );
+}
+
+// ---- NL: named hinge / inelastic-material / plastic libraries ----
+
+#[test]
+fn nl_library_validation_refuses_by_name() {
+    let mut s = NonlinearSettings::default();
+    // Duplicate + empty names, per library class.
+    s.hinge_properties = vec![
+        HingePropertyDef {
+            name: "H1".into(),
+            ..Default::default()
+        },
+        HingePropertyDef {
+            name: "H1".into(),
+            ..Default::default()
+        },
+    ];
+    let e = s.validate_libraries().unwrap_err();
+    assert!(
+        e.contains("H1") && (e.contains("duplicate") || e.contains("重复")),
+        "{e}"
+    );
+    s.hinge_properties = vec![HingePropertyDef::default()];
+    assert!(s.validate_libraries().is_err(), "empty name refused");
+    // Illegal hinge parameters name the entry.
+    s.hinge_properties = vec![HingePropertyDef {
+        name: "BAD".into(),
+        theta_y: 0.03,
+        theta_u: 0.02,
+        ..Default::default()
+    }];
+    let e = s.validate_libraries().unwrap_err();
+    assert!(e.contains("BAD"), "{e}");
+    // Dangling hinge-property reference.
+    s.hinge_properties.clear();
+    s.assignments = vec![HingeAssignDef {
+        member_id: 1,
+        property: "GHOST".into(),
+        ..Default::default()
+    }];
+    let e = s.validate_libraries().unwrap_err();
+    assert!(e.contains("GHOST"), "{e}");
+    s.assignments.clear();
+    // Dangling inelastic-material reference + illegal set.
+    s.fibre.material_set = "GHOST".into();
+    let e = s.validate_libraries().unwrap_err();
+    assert!(e.contains("GHOST"), "{e}");
+    s.fibre.material_set.clear();
+    s.inelastic_materials = vec![InelasticMaterialDef {
+        name: "M1".into(),
+        eps_cu: 0.001,
+        ..Default::default()
+    }];
+    let e = s.validate_libraries().unwrap_err();
+    assert!(e.contains("M1"), "{e}");
+    s.inelastic_materials.clear();
+    // Plastic: illegal fy / hardening / model, duplicate member.
+    s.plastic_materials = vec![PlasticMaterialDef {
+        name: "P1".into(),
+        fy_mpa: 0.0,
+        ..Default::default()
+    }];
+    assert!(s.validate_libraries().unwrap_err().contains("P1"));
+    s.plastic_materials[0].fy_mpa = 355.0;
+    s.plastic_materials[0].hardening_ratio = 1.0;
+    assert!(s.validate_libraries().unwrap_err().contains("P1"));
+    s.plastic_materials[0].hardening_ratio = 0.01;
+    s.plastic_materials[0].model = 1;
+    assert!(s.validate_libraries().unwrap_err().contains("P1"));
+    s.plastic_materials[0].model = 0;
+    s.plastic_materials[0].member_ids = vec![7];
+    s.plastic_materials.push(PlasticMaterialDef {
+        name: "P2".into(),
+        member_ids: vec![7],
+        ..Default::default()
+    });
+    let e = s.validate_libraries().unwrap_err();
+    assert!(
+        e.contains('7') && e.contains("P1") && e.contains("P2"),
+        "{e}"
+    );
+}
+
+#[test]
+fn nl_hinge_property_priority_and_run() {
+    let m = nonlinear_demo();
+    let mut s = m.loads().nonlinear.clone();
+    s.hinge_properties = vec![HingePropertyDef {
+        name: "WEAK".into(),
+        my_knm: 5.0,
+        mu_knm: 6.0,
+        theta_y: 0.002,
+        theta_u: 0.01,
+        residual_ratio: 0.5,
+    }];
+    let member_id = m.members()[0].id.0;
+    // Priority: property backbone as entered...
+    let a = HingeAssignDef {
+        member_id,
+        end: 0,
+        axis: 2,
+        my_knm: 0.0,
+        property: "WEAK".into(),
+    };
+    let bb = s.backbone_for_assignment(&a).unwrap();
+    assert_eq!((bb.my, bb.mu, bb.theta_y), (5000.0, 6000.0, 0.002));
+    // ...My override wins and scales Mu by the ratio...
+    let a2 = HingeAssignDef {
+        my_knm: 10.0,
+        ..a.clone()
+    };
+    let bb = s.backbone_for_assignment(&a2).unwrap();
+    assert_eq!((bb.my, bb.mu), (10000.0, 12000.0));
+    // ...empty property = global backbone (pre-NL behaviour).
+    let a3 = HingeAssignDef {
+        property: String::new(),
+        ..a.clone()
+    };
+    let bb = s.backbone_for_assignment(&a3).unwrap();
+    assert_eq!(bb.my, s.my_knm * 1000.0);
+    // Run with the weak property at both column bases: hinge
+    // moments stay at/below the property Mu (softening to
+    // residual 0.5*Mu past theta_r).
+    s.hinge_mode = 1;
+    s.assignments = [0usize, 2]
+        .iter()
+        .map(|&mi| HingeAssignDef {
+            member_id: m.members()[mi].id.0,
+            end: 0,
+            axis: 1,
+            my_knm: 0.0,
+            property: "WEAK".into(),
+        })
+        .collect();
+    let out = run_nonlinear_settings(&m, &s).unwrap();
+    assert_eq!(out.hinges.len(), 2);
+    assert!(
+        out.hinges.iter().all(|h| h.moment_knm.abs() <= 6.0 + 1e-9),
+        "property Mu caps the moment: {:?}",
+        out.hinges
+    );
+    assert!(out.hinges.iter().any(|h| h.state != "elastic"));
+}
+
+#[test]
+fn nl_inelastic_material_set_applies_and_runs() {
+    let mut s = NonlinearSettings::default();
+    let base = fibre_preview(&s).unwrap();
+    // A stronger named set referenced by the fibre section
+    // changes the preview (higher steel fy -> higher My).
+    let mut strong = InelasticMaterialDef::from_fibre("STRONG", &s.fibre);
+    strong.fy_mpa = 600.0;
+    strong.fck_mpa = 50.0;
+    s.inelastic_materials = vec![strong];
+    s.fibre.material_set = "STRONG".into();
+    let eff = s.effective_fibre().unwrap();
+    assert_eq!((eff.fy_mpa, eff.fck_mpa), (600.0, 50.0));
+    assert_eq!(eff.depth_mm, s.fibre.depth_mm, "geometry untouched");
+    let p = fibre_preview(&s).unwrap();
+    assert!(
+        p.mphi_yield.unwrap()[1] > base.mphi_yield.unwrap()[1],
+        "stronger set raises My: {:?} vs {:?}",
+        p.mphi_yield,
+        base.mphi_yield
+    );
+    // Empty reference = embedded parameters, unchanged preview.
+    s.fibre.material_set.clear();
+    let p2 = fibre_preview(&s).unwrap();
+    assert_eq!(p2.mphi_yield, base.mphi_yield);
+    // Fibre run on the demo frame through the named set.
+    let m = nonlinear_demo();
+    let mut s = m.loads().nonlinear.clone();
+    s.fibre.assign_mode = 1;
+    s.gaps.clear();
+    s.inelastic_materials = vec![InelasticMaterialDef {
+        name: "RC40".into(),
+        fck_mpa: 40.0,
+        ..Default::default()
+    }];
+    s.fibre.material_set = "RC40".into();
+    let out = run_nonlinear_settings(&m, &s).unwrap();
+    assert_eq!(out.fibres.len(), m.members().len());
+    assert!(out.peak_lambda > 0.0);
+}
+
+#[test]
+fn nl_plastic_material_run_and_conflicts() {
+    let m = nonlinear_demo();
+    let mut s = m.loads().nonlinear.clone();
+    // Plastic axial on both columns with a low fy so they yield
+    // under the gravity preload + sway (axial force from the
+    // 20 kN roof loads; section area of the demo columns makes
+    // Ny = fy*A small at fy = 5 MPa).
+    let cols: Vec<u32> = [0usize, 2].iter().map(|&mi| m.members()[mi].id.0).collect();
+    s.plastic_materials = vec![PlasticMaterialDef {
+        name: "SOFT".into(),
+        fy_mpa: 5.0,
+        hardening_ratio: 0.05,
+        model: 0,
+        member_ids: cols.clone(),
+    }];
+    let out = run_nonlinear_settings(&m, &s).unwrap();
+    assert_eq!(out.plastics.len(), 2);
+    assert!(out.plastics.iter().all(|p| p.material == "SOFT"));
+    assert!(
+        out.plastics.iter().all(|p| p.yield_kn > 0.0),
+        "Ny = fy*A reported: {:?}",
+        out.plastics
+    );
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.contains("P-M") || w.contains("plastic")),
+        "plastic partial warning present: {:?}",
+        out.warnings
+    );
+    let csv = nonlinear_csv(&out);
+    assert!(csv.contains("plastic,member_id,material"), "{csv}");
+    let report = nonlinear_report(&s, &out);
+    assert!(report.contains("SOFT"), "{report}");
+    // Dangling plastic member refuses by name.
+    s.plastic_materials[0].member_ids = vec![999_999];
+    let e = run_nonlinear_settings(&m, &s).err().unwrap();
+    assert!(e.contains("999999") && e.contains("SOFT"), "{e}");
+    // Fibre + plastic on one member refuses by name.
+    s.plastic_materials[0].member_ids = cols;
+    s.fibre.assign_mode = 1;
+    let e = run_nonlinear_settings(&m, &s).err().unwrap();
+    assert!(
+        e.contains("SOFT") && (e.contains("fibre") || e.contains("纤维")),
+        "{e}"
+    );
+}
+
+#[test]
+fn nl_libraries_serde_old_file_compat() {
+    // Pre-NL settings: no libraries, assignment without
+    // property, fibre without material_set.
+    let old: NonlinearSettings = serde_json::from_str(
+        r#"{"control":1,"assignments":[{"member_id":3,"end":0,"axis":2,"my_knm":10.0}],"fibre":{"assign_mode":2,"member_ids":[1]}}"#,
+    )
+    .unwrap();
+    assert!(old.hinge_properties.is_empty());
+    assert!(old.inelastic_materials.is_empty());
+    assert!(old.plastic_materials.is_empty());
+    assert_eq!(old.assignments[0].property, "");
+    assert_eq!(old.fibre.material_set, "");
+    old.validate_libraries().unwrap();
+    // Round-trip with all three libraries populated.
+    let mut s = NonlinearSettings::default();
+    s.hinge_properties = vec![HingePropertyDef {
+        name: "H1".into(),
+        ..Default::default()
+    }];
+    s.inelastic_materials = vec![InelasticMaterialDef {
+        name: "M1".into(),
+        ..Default::default()
+    }];
+    s.plastic_materials = vec![PlasticMaterialDef {
+        name: "P1".into(),
+        member_ids: vec![1, 2],
+        ..Default::default()
+    }];
+    s.assignments = vec![HingeAssignDef {
+        property: "H1".into(),
+        ..Default::default()
+    }];
+    s.fibre.material_set = "M1".into();
+    let json = serde_json::to_string(&s).unwrap();
+    let back: NonlinearSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(s, back);
+    back.validate_libraries().unwrap();
 }

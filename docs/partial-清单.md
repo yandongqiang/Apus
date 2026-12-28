@@ -1,6 +1,6 @@
 # partial 清单（用户版）
 
-命令注册表 575 项：160 已实现、365 部分实现（partial）、50 占位，命令 436 条、表格 119 种（2026-12-28 CSb 后：Tendon Location/Prestress Beam Loads/Pre-Composite 3 项占位转 partial、Composite 求解生效、Boundary 延后 4 类收口；CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
+命令注册表 575 项：160 已实现、368 部分实现（partial）、47 占位，命令 436 条、表格 119 种（2026-12-28 NL 后：Inelastic Hinge/Inelastic Material/Plastic Material 3 项占位转 partial、直接时程无质量 DOF 改 DAE 凝聚正解；CSb 后：Tendon Location/Prestress Beam Loads/Pre-Composite 3 项占位转 partial、Composite 求解生效、Boundary 延后 4 类收口；CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
 本页说明 partial 的含义与主要复核点；逐项状态以软件内注册表标注
 为准。
 
@@ -22,6 +22,26 @@
   不是软件错误，报告会给出所需配筋等修正量。
 
 ## 主要 partial 领域
+
+- **NL 非弹性/塑性命名库 + 无质量 DOF 凝聚（0.17.0
+  第一轮）**：Inelastic Hinge 命名铰特性库（My/Mu/θy/θu/
+  残余比，铰指定按名引用，My 覆盖优先、空引用走全局
+  骨架）；Inelastic Material 命名纤维材料集（混凝土+
+  钢筋参数集，纤维截面按名引用，空引用走内嵌参数）；
+  Plastic Material 命名塑性材料 + 构件指定（双线性
+  轴向弹簧 Ny=fy·A、硬化切线、卸载弹性带残余塑性
+  伸长，状态跨阶段/非线性时程接力）。三库 GUI 可编辑
+  带 Reset（对话框 Reset 清库恢复默认），悬空/重名/
+  非法参数具名拒绝，AI `set_analysis` 同步（预览确认），
+  MGT/JSON 不携带具名计数警告。直接时程无质量 DOF
+  改 DAE 一致格式：代数行 K·u+C·v=f 逐步强制、速度/
+  加速度梯形递推、初值由约束及其导数定（不一致具名
+  警告并投影/替换），不再报零值。**partial：铰骨架
+  默认值无 FEMA 356 表核实；塑性仅轴向、无 P-M 耦合
+  （与铰同构件警告）、与纤维同构件拒绝、变截面/刚性
+  偏置构件拒绝；非线性时程的无质量 DOF 仍为零口径
+  （partial 警告保留）；Civil NX 原生字段未核实；
+  Panel Zone 未动（占位保留）。**
 
 - **IFa 初始力几何刚度型**：逐构件轴向 N0（拉 +）仅进入
   几何刚度——屈曲常数项（默认不随 λ 缩放）、P-Delta

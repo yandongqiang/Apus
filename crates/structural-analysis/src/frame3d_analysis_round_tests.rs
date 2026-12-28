@@ -412,6 +412,310 @@ fn pushover_prescribed_displacement_enters_equilibrium() {
     );
 }
 
+/// X4b item 5 (X4c batch C anchor): prescribed rotation at the
+/// hinge node enters through `hinge_offset` — hand anchor on a
+/// guided column with one elastic base hinge in series.
+/// EI = 1.8e7, L = 3, kh = My/θy = 2.4e5/0.01 = 2.4e7 = 4EI/L.
+/// Element end rotation ψ and shear λ (slope-deflection, top
+/// rotation guided to 0, base node rotation φ0 prescribed):
+///   (4EI/L)ψ − 6EIΔ/L² = kh(φ0 − ψ)   (aug-DOF equilibrium)
+///   λ = 12EIΔ/L³ − 6EIψ/L²
+/// With φ0 = 0.004: ψ = φ0/2 + 3Δ/(4L); Δ = 0.01 → ψ = 0.0045,
+/// λ = 8e4 − 1.2e7·0.0045 = 26000; Δ = 0.03 → ψ = 0.0095,
+/// λ = 2.4e5 − 1.14e5 = 126000, hinge θ = φ0 − ψ = −0.0055
+/// (elastic, |θ| < θy), hinge moment kh·θ = −132000, base
+/// reactions Fx = −λ, My = hinge moment.  φ0 = 0 (continuity
+/// anchor): λ(0.03) = 150000, i.e. the prescribed rotation
+/// shifts λ by −(6EI/L²)(φ0/2) = −24000 exactly — dropping
+/// `hinge_offset` would reproduce the φ0 = 0 curve.
+#[test]
+fn pushover_hinge_offset_prescribed_rotation_hand_anchor() {
+    let (e, i, l) = (1.8e11, 1.0e-4, 3.0);
+    let run = |phi0: f64, target: f64| {
+        let mut model = FrameModel3D::new();
+        model.add_node(0.0, 0.0, 0.0).unwrap();
+        model.add_node(0.0, 0.0, l).unwrap();
+        model
+            .add_member(0, 1, section(e, i), [1.0, 0.0, 0.0])
+            .unwrap();
+        // Base fixed, prescribed Ry = phi0 (local z of the
+        // member is global Y, so hinge axis 2 sees phi0).
+        for dof in [Dof3D::Ux, Dof3D::Uy, Dof3D::Uz, Dof3D::Rx, Dof3D::Rz] {
+            model.fix_dof(0, dof, 0.0).unwrap();
+        }
+        model.fix_dof(0, Dof3D::Ry, phi0).unwrap();
+        // Guided top: ux free only.
+        for dof in [Dof3D::Uy, Dof3D::Uz, Dof3D::Rx, Dof3D::Ry, Dof3D::Rz] {
+            model.fix_dof(1, dof, 0.0).unwrap();
+        }
+        let mut pattern = vec![0.0; model.n_dof()];
+        pattern[6] = 1.0;
+        let opts = PushoverOptions {
+            pattern,
+            control_dof: 6,
+            target_disp: target,
+            steps: if target == 0.0 { 1 } else { 3 },
+            hinges: Some(vec![PushoverHingeSpec {
+                member: 0,
+                end: 0,
+                axis: 2,
+                my: 2.4e5,
+                mu: 2.4e5,
+                theta_y: 0.01,
+                theta_u: 0.05,
+            }]),
+            ..Default::default()
+        };
+        pushover(&model, &opts).unwrap()
+    };
+    let r = run(0.004, 0.03);
+    assert!(!r.mechanism, "warnings {:?}", r.warnings);
+    // Curve: initial point + 3 steps; first step Δ = 0.01.
+    assert_eq!(r.curve.len(), 4, "curve {:?}", r.curve);
+    assert!(
+        (r.curve[1][1] - 26_000.0).abs() < 1e-6 * 26_000.0,
+        "first-step lambda {} vs hand 26000",
+        r.curve[1][1]
+    );
+    assert!(
+        (r.curve[3][1] - 126_000.0).abs() < 1e-6 * 126_000.0,
+        "final lambda {} vs hand 126000",
+        r.curve[3][1]
+    );
+    // Reactions at the final step: Fx = −λ, My = hinge moment.
+    assert!(
+        (r.reactions[3][0] + 126_000.0).abs() < 1e-6 * 126_000.0,
+        "base Fx {} vs -126000",
+        r.reactions[3][0]
+    );
+    assert!(
+        (r.reactions[3][4] + 132_000.0).abs() < 1e-6 * 132_000.0,
+        "base My {} vs hinge moment -132000",
+        r.reactions[3][4]
+    );
+    let hs = &r.hinge_states[3][0];
+    assert!(
+        (hs.theta + 0.0055).abs() < 1e-9 && (hs.moment + 132_000.0).abs() < 1e-6 * 132_000.0,
+        "hinge theta/moment {hs:?} vs -0.0055 / -132000"
+    );
+    // Continuity anchor: phi0 = 0 reproduces the unprescribed
+    // series-spring curve, exactly 24000 above at Δ = 0.03.
+    let r0 = run(0.0, 0.03);
+    assert!(
+        (r0.curve[3][1] - 150_000.0).abs() < 1e-6 * 150_000.0,
+        "phi0=0 lambda {} vs hand 150000",
+        r0.curve[3][1]
+    );
+    assert!(
+        (r0.curve[3][1] - r.curve[3][1] - 24_000.0).abs() < 1e-6 * 24_000.0,
+        "hinge_offset shift {} vs hand 24000",
+        r0.curve[3][1] - r.curve[3][1]
+    );
+    // Step-0 snapshot closed form: u = 0, λ = 0, so the hinge
+    // spring sees the full prescribed rotation θ = φ0 and
+    // carries kh·φ0 = 96000 (the snapshot is the prescribed
+    // state, not yet equilibrated).
+    let hs0 = &r.hinge_states[0][0];
+    assert!(
+        (hs0.theta - 0.004).abs() < 1e-12 && (hs0.moment - 96_000.0).abs() < 1e-6 * 96_000.0,
+        "step-0 hinge theta/moment {hs0:?} vs 0.004 / 96000"
+    );
+    assert!(
+        (r.reactions[0][4] - 96_000.0).abs() < 1e-6 * 96_000.0,
+        "step-0 base My {} vs kh*phi0 96000",
+        r.reactions[0][4]
+    );
+    // Equilibrated settlement-only state (Δ = 0 target): hand
+    // ψ = φ0/2 = 0.002, λ = −6EIψ/L² = −24000, hinge
+    // θ = φ0 − ψ = 0.002, moment 48000; base Fx = −λ = 24000,
+    // base My = 48000, top My = 2EIψ/L = 24000.  Equilibrium
+    // residual zero: ΣFx = base Fx + λ = 0 and
+    // ΣMy = base My + top My + λ·L = 0.
+    let rs = run(0.004, 0.0);
+    assert!(!rs.mechanism, "warnings {:?}", rs.warnings);
+    let last = rs.curve.len() - 1;
+    assert!(
+        (rs.curve[last][1] + 24_000.0).abs() < 1e-6 * 24_000.0,
+        "settlement-only lambda {} vs hand -24000",
+        rs.curve[last][1]
+    );
+    let hss = &rs.hinge_states[last][0];
+    assert!(
+        (hss.theta - 0.002).abs() < 1e-9 && (hss.moment - 48_000.0).abs() < 1e-6 * 48_000.0,
+        "settlement-only hinge {hss:?} vs 0.002 / 48000"
+    );
+    let (fx, my_base, my_top) = (
+        rs.reactions[last][0],
+        rs.reactions[last][4],
+        rs.reactions[last][10],
+    );
+    assert!(
+        (fx - 24_000.0).abs() < 1e-6 * 24_000.0
+            && (my_base - 48_000.0).abs() < 1e-6 * 48_000.0
+            && (my_top - 24_000.0).abs() < 1e-6 * 24_000.0,
+        "settlement-only reactions Fx/My_base/My_top {fx}/{my_base}/{my_top} vs 24000/48000/24000"
+    );
+    assert!(
+        (fx + rs.curve[last][1]).abs() < 1e-6 * 24_000.0,
+        "equilibrium residual sum Fx = {}",
+        fx + rs.curve[last][1]
+    );
+    assert!(
+        (my_base + my_top + rs.curve[last][1] * l).abs() < 1e-6 * 48_000.0,
+        "equilibrium residual sum My = {}",
+        my_base + my_top + rs.curve[last][1] * l
+    );
+    // Unloading-model partial warning is always named.
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("unloading/reloading") && w.contains("partial")),
+        "unloading partial must be warned: {:?}",
+        r.warnings
+    );
+}
+
+/// X4d benchmark 2 (yield order under settlement): guided
+/// column, prescribed base rotation φ0 = 0.004, hinges at
+/// both ends with different yield moments — base kh = 2.4e7
+/// (My = 2.4e5, θy = 0.01), top kh = 1.2e7 (My = 1.2e5,
+/// θy = 0.01); EI = 1.8e7, L = 3 as in the hinge-offset
+/// anchor.  Slope-deflection with hinge springs (ψ = element
+/// end rotations, Δ = sway):
+///   4ψb + ψt = Δ + 0.008,  ψb + 3ψt = Δ
+///   ψb = (2Δ + 0.024)/11,  ψt = (3Δ − 0.008)/11
+/// Hinge rotations θb = φ0 − ψb = (0.02 − 2Δ)/11 and
+/// θt = −ψt = (0.008 − 3Δ)/11 reach θy = 0.01 at
+/// Δb = 0.065 and Δt = 0.118/3 ≈ 0.03933: the TOP hinge
+/// yields first, at λ = (28e6·Δ − 192000)/11 = 82666.7.
+/// Steps of 0.004 (target 0.12 / 30) bracket Δt between
+/// step 9 (Δ = 0.036, elastic λ = 74181.8) and step 10
+/// (Δ = 0.04, top hinge capped at −1.2e5, post-yield
+/// λ = (8e6·Δ + 264000)/7 = 83428.6, θt = −0.010286,
+/// θb = −0.005429 still elastic).
+#[test]
+fn x4d_pushover_settlement_yield_order_hand_anchor() {
+    let (e, i, l) = (1.8e11, 1.0e-4, 3.0);
+    let mut model = FrameModel3D::new();
+    model.add_node(0.0, 0.0, 0.0).unwrap();
+    model.add_node(0.0, 0.0, l).unwrap();
+    model
+        .add_member(0, 1, section(e, i), [1.0, 0.0, 0.0])
+        .unwrap();
+    for dof in [Dof3D::Ux, Dof3D::Uy, Dof3D::Uz, Dof3D::Rx, Dof3D::Rz] {
+        model.fix_dof(0, dof, 0.0).unwrap();
+    }
+    model.fix_dof(0, Dof3D::Ry, 0.004).unwrap();
+    for dof in [Dof3D::Uy, Dof3D::Uz, Dof3D::Rx, Dof3D::Ry, Dof3D::Rz] {
+        model.fix_dof(1, dof, 0.0).unwrap();
+    }
+    let mut pattern = vec![0.0; model.n_dof()];
+    pattern[6] = 1.0;
+    let spec = |end: usize, my: f64| PushoverHingeSpec {
+        member: 0,
+        end,
+        axis: 2,
+        my,
+        mu: my,
+        theta_y: 0.01,
+        theta_u: 0.05,
+    };
+    let opts = PushoverOptions {
+        pattern,
+        control_dof: 6,
+        target_disp: 0.12,
+        steps: 30,
+        hinges: Some(vec![spec(0, 2.4e5), spec(1, 1.2e5)]),
+        ..Default::default()
+    };
+    let r = pushover(&model, &opts).unwrap();
+    assert!(!r.mechanism, "warnings {:?}", r.warnings);
+    // hinge_states[k] = [base, top] in assignment order.
+    let yielded = |k: usize, h: usize| r.hinge_states[k][h].state >= 1;
+    // First step where any hinge has yielded: step 10
+    // (Δ = 0.04, just past Δt), top only; step 9 is elastic
+    // at the hand λ, bracketing the hand Δt.
+    let first = (0..r.hinge_states.len())
+        .find(|&k| yielded(k, 0) || yielded(k, 1))
+        .expect("a hinge must yield");
+    assert_eq!(
+        first,
+        10,
+        "first yield at curve index {first}, disp {} (hand Δt = {})",
+        r.curve[first][0],
+        0.118 / 3.0
+    );
+    assert!(
+        yielded(first, 1) && !yielded(first, 0),
+        "top hinge must yield first: {:?}",
+        r.hinge_states[first]
+    );
+    assert!(
+        !yielded(9, 0) && !yielded(9, 1),
+        "step 9 (Δ = 0.036 < Δt) must be elastic: {:?}",
+        r.hinge_states[9]
+    );
+    let lambda_9 = (28.0e6 * 0.036 - 192_000.0) / 11.0;
+    assert!(
+        (r.curve[9][1] - lambda_9).abs() < 1e-6 * lambda_9,
+        "step-9 lambda {} vs hand {lambda_9}",
+        r.curve[9][1]
+    );
+    // λ at the first yielded step and hinge rotations, hand
+    // post-yield values (top moment capped at −My).
+    let lambda_y = (8.0e6 * 0.04 + 264_000.0) / 7.0;
+    assert!(
+        (r.curve[first][1] - lambda_y).abs() < 1e-6 * lambda_y,
+        "lambda at first yielded step {} vs hand {lambda_y}",
+        r.curve[first][1]
+    );
+    let (hb, ht) = (r.hinge_states[first][0], r.hinge_states[first][1]);
+    assert!(
+        (ht.theta + 0.010_285_714_3).abs() < 1e-9 && (ht.moment + 1.2e5).abs() < 1e-6 * 1.2e5,
+        "top hinge past yield {ht:?} vs theta -0.010286 / moment -120000"
+    );
+    // Base hinge still elastic: θb = φ0 − (Δ + 0.026)/7.
+    let theta_b = 0.004 - (0.04 + 0.026) / 7.0;
+    assert!(
+        (hb.theta - theta_b).abs() < 1e-9,
+        "base hinge theta {} vs hand {theta_b}",
+        hb.theta
+    );
+    // Equilibrium residual zero at the yield step:
+    // ΣFx = base Fx + λ, ΣMy = base My + top My + λ·L.
+    let (fx, my_base, my_top) = (
+        r.reactions[first][0],
+        r.reactions[first][4],
+        r.reactions[first][10],
+    );
+    assert!(
+        (fx + r.curve[first][1]).abs() < 1e-6 * lambda_y,
+        "equilibrium residual sum Fx = {}",
+        fx + r.curve[first][1]
+    );
+    assert!(
+        (my_base + my_top + r.curve[first][1] * l).abs() < 1e-6 * lambda_y * l,
+        "equilibrium residual sum My = {}",
+        my_base + my_top + r.curve[first][1] * l
+    );
+    // The recorded hinge event names the top end (end = 1)
+    // first, at the hand λ.
+    assert!(!r.hinges.is_empty(), "hinge event must be recorded");
+    assert_eq!(
+        (r.hinges[0].member, r.hinges[0].end),
+        (0, 1),
+        "first hinge event must be the top end: {:?}",
+        r.hinges[0]
+    );
+    // Event λ is recorded at the first yielded step, within
+    // one step of the hand yield λ = 82666.7.
+    assert!(
+        (r.hinges[0].lambda - 82_666.666_7).abs() < 0.02 * 82_666.666_7,
+        "first event lambda {} vs hand yield lambda 82666.7",
+        r.hinges[0].lambda
+    );
+}
+
 /// X4b item 5: a yielded hinge unloads elastically with a
 /// residual plastic rotation instead of retracing the backbone
 /// (self-healing); monotonic loading still reproduces the
@@ -451,6 +755,67 @@ fn pushover_hinge_unloading_keeps_residual_rotation() {
     assert!((kt - kh).abs() < 1e-9, "unloading tangent {kt} vs kh {kh}");
     // Reloading retraces the elastic line back to the yield point.
     assert!((h.backbone(0.06).0 - 105.0).abs() < 1e-9);
+
+    // X4d benchmark 4: full symmetric cycle θ = +0.06 → −0.06
+    // → +0.06, pointwise hand values and loop area.  Kinematic
+    // hardening: kh = 10000, hardening slope 100, backstress
+    // α = ±5 at the extremes, so reverse yield at M = α − My
+    // = −95 (θ = 0.0495 − 95/kh = 0.04), then the plastic
+    // branch (slope 100) gives M(θ=0) = −99 (residual moment
+    // at zero rotation) and M(−0.06) = −105; reloading mirrors
+    // it (M = +95 at θ = −0.04, +99 at θ = 0, zero moment at
+    // the residual rotation θ = −0.0495).  Loop polygon
+    // (0.06,105) → (0.04,−95) → (−0.06,−105) → (−0.04,95):
+    // shoelace area 19.8 = 4·My·(θa − θy)·(1 − hard/kh).
+    let leg = |h: &mut Hinge, from: f64, to: f64| {
+        let n = 12_000usize;
+        let mut pts = Vec::with_capacity(n + 1);
+        let mut work = 0.0;
+        let mut prev: Option<(f64, f64)> = None;
+        for i in 0..=n {
+            let theta = from + (to - from) * i as f64 / n as f64;
+            let (moment, _) = h.backbone(theta);
+            h.commit(theta);
+            if let Some((pt, pm)) = prev {
+                work += 0.5 * (pm + moment) * (theta - pt);
+            }
+            prev = Some((theta, moment));
+            pts.push((theta, moment));
+        }
+        (pts, work)
+    };
+    let at = |pts: &[(f64, f64)], theta: f64| {
+        pts.iter()
+            .min_by(|a, b| {
+                (a.0 - theta)
+                    .abs()
+                    .partial_cmp(&(b.0 - theta).abs())
+                    .unwrap()
+            })
+            .map(|p| p.1)
+            .unwrap()
+    };
+    let (down, work_down) = leg(&mut h, 0.06, -0.06);
+    for (theta, want) in [(0.04, -95.0), (0.0, -99.0), (-0.06, -105.0)] {
+        let got = at(&down, theta);
+        assert!(
+            (got - want).abs() < 1e-6,
+            "reverse leg M(theta={theta}) {got} vs hand {want}"
+        );
+    }
+    let (up, work_up) = leg(&mut h, -0.06, 0.06);
+    for (theta, want) in [(-0.0495, 0.0), (-0.04, 95.0), (0.0, 99.0), (0.06, 105.0)] {
+        let got = at(&up, theta);
+        assert!(
+            (got - want).abs() < 1e-6,
+            "reload leg M(theta={theta}) {got} vs hand {want}"
+        );
+    }
+    let loop_area = work_down + work_up;
+    assert!(
+        (loop_area - 19.8).abs() < 1e-6,
+        "hysteresis loop area {loop_area} vs hand polygon 19.8"
+    );
 }
 
 #[test]
@@ -847,5 +1212,85 @@ fn th2b_harmonic_phase_cancellation_and_lead() {
         (r.phase[0][6] + std::f64::consts::FRAC_PI_2).abs() < 1e-6,
         "phase lag {} rad, expected -pi/2",
         r.phase[0][6]
+    );
+}
+
+/// X4c: lumped-mass cantilever under a constant tip moment
+/// from t = 0.  The tip rotation carries no mass, so its
+/// initial acceleration used to be moment / 1e-12
+/// (regularisation) — astronomical, sign-flipping every
+/// step.  Now a0 = 0 there and every reported acceleration
+/// stays at the physical scale: omega = sqrt(3EI/(L^3 m))
+/// ~= 47 rad/s, static tip ux = M L^2/(2EI) = 0.045 m and
+/// ry = M L/EI = 0.03 rad, so |a| ~ omega^2 * static
+/// ~= 1e2 (bound below is 10x that); the undamped step
+/// response peaks at twice the static displacement.
+#[test]
+fn direct_th_massless_dof_initial_acceleration_is_zero() {
+    let (e, i, l, m) = (2.0e11, 1.0e-4, 3.0, 1000.0);
+    let mut model = FrameModel3D::new();
+    model.add_node(0.0, 0.0, 0.0).unwrap();
+    model.add_node(0.0, 0.0, l).unwrap();
+    model
+        .add_member(0, 1, section(e, i), [1.0, 0.0, 0.0])
+        .unwrap();
+    model.fix_node(0).unwrap();
+    for dof in [Dof3D::Uy, Dof3D::Uz, Dof3D::Rx, Dof3D::Rz] {
+        model.fix_dof(1, dof, 0.0).unwrap();
+    }
+    let mass = MassInput {
+        density_mass_factor: 1.0,
+        member_line_mass: vec![0.0],
+        consistent: false,
+        directions: [true; 3],
+        nodal: vec![(1, [m, m, m, 0.0, 0.0, 0.0])],
+    };
+    let moment = 2.0e5;
+    let (dt, n) = (0.001, 400);
+    let mut pattern = vec![0.0; model.n_dof()];
+    pattern[6 + 4] = moment; // tip Ry moment
+    let exc = ThExcitation::force(pattern, vec![1.0; n]);
+    let opts = TimeHistoryOptions {
+        dt,
+        ..Default::default()
+    };
+    let r = time_history_direct(&model, &mass, &exc, &opts).unwrap();
+    assert_eq!(r.accel[0][6 + 4], 0.0, "massless a0 must be zero");
+    let a_max = r
+        .accel
+        .iter()
+        .flatten()
+        .map(|v| v.abs())
+        .fold(0.0, f64::max);
+    assert!(a_max < 1000.0, "accelerations must stay bounded: {a_max}");
+    assert!(
+        r.warnings.iter().any(|w| w.contains("massless")),
+        "massless caliber must be warned: {:?}",
+        r.warnings
+    );
+    let ux_static = moment * l * l / (2.0 * e * i);
+    let ry_static = moment * l / (e * i);
+    let ux_peak = r.disp.iter().map(|u| u[6].abs()).fold(0.0, f64::max);
+    let ry_peak = r.disp.iter().map(|u| u[10].abs()).fold(0.0, f64::max);
+    assert!(
+        ux_peak > 1.5 * ux_static && ux_peak < 2.05 * ux_static,
+        "ux peak {ux_peak} vs static {ux_static} (step load -> 2x)"
+    );
+    assert!(
+        ry_peak > 1.5 * ry_static && ry_peak < 2.05 * ry_static,
+        "ry peak {ry_peak} vs static {ry_static}"
+    );
+    // No moment: exactly no response (the moment is the only
+    // excitation, nothing spurious from the massless row).
+    let exc0 = ThExcitation::force(vec![0.0; model.n_dof()], vec![1.0; n]);
+    let r0 = time_history_direct(&model, &mass, &exc0, &opts).unwrap();
+    assert!(r0.disp.iter().flatten().all(|v| *v == 0.0));
+    assert!(r0.accel.iter().flatten().all(|v| *v == 0.0));
+    // Modal superposition agrees on the displacement peak.
+    let rm = time_history_modal(&model, &mass, &exc, 4, &opts).unwrap();
+    let ux_modal = rm.disp.iter().map(|u| u[6].abs()).fold(0.0, f64::max);
+    assert!(
+        (ux_modal - ux_peak).abs() < 0.1 * ux_peak,
+        "modal ux peak {ux_modal} vs direct {ux_peak}"
     );
 }

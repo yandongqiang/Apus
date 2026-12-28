@@ -707,14 +707,24 @@ impl StagedModel {
             if f == 0.0 || a.apply_stage >= sm.stages.len() || a.remove_stage >= sm.stages.len() {
                 continue;
             }
+            // X4c: name the adjustment packets so an
+            // inactive-node refusal can identify them.
+            let mut on = a.load.scaled(f);
+            let mut off = a.load.scaled(-f);
+            if on.name.is_empty() {
+                on.name.clone_from(&a.name);
+            }
+            if off.name.is_empty() {
+                off.name.clone_from(&a.name);
+            }
             sm.stages[a.apply_stage]
                 .activate_loads
                 .push(sm.packets.len());
-            sm.packets.push(a.load.scaled(f));
+            sm.packets.push(on);
             sm.stages[a.remove_stage]
                 .activate_loads
                 .push(sm.packets.len());
-            sm.packets.push(a.load.scaled(-f));
+            sm.packets.push(off);
         }
         sm
     }

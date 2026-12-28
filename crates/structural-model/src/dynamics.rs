@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 use structural_analysis::{
-    BucklingResult, EigenOptions, FrameAnalysisResult3D, FrameSolver3D, MassInput,
+    BucklingResult, EigenOptions, FrameAnalysisResult3D, FrameModel3D, FrameSolver3D, MassInput,
     ModalCombination, ModalResult, PDeltaOutcome, buckling_analysis, member_axial_forces,
     modal_analysis_with, p_delta_iterate_with_offset, response_spectrum,
     response_spectrum_per_mode,
@@ -998,6 +998,38 @@ pub struct SpectrumResult {
     pub per_mode: Vec<RsModeNodal>,
 }
 
+/// X4c: total mass per translational direction (kg, X/Y/Z)
+/// from the assembled mass matrix itself:
+/// `tot[d] = Σ_i Σ_j M[6i+d][6j+d]` (direction row sums).
+/// The old summary added member line masses + nodal masses
+/// only, silently omitting shell and solid density masses —
+/// a pure plate/solid model reported zero total mass while
+/// the modal analysis used the full matrix.  The direction
+/// mask is already inside `mass_matrix` for the distributed
+/// (member/shell/solid) masses, so a masked-off direction
+/// sums to 0 for those; nodal masses carry explicit
+/// per-direction values and are not masked (unchanged
+/// semantics).  Node-frame axes: the row sum is taken in the
+/// assembled (node-frame) DOF order, exact for unrotated
+/// node axes.
+fn mass_summary(base: &FrameModel3D, mass: &MassInput) -> Result<[f64; 3], String> {
+    let m = base.mass_matrix(mass).map_err(|e| format!("{e}"))?;
+    let (rp, cols, vals) = m.csr_data();
+    let mut tot = [0.0; 3];
+    for i in 0..m.n {
+        let d = i % 6;
+        if d >= 3 {
+            continue;
+        }
+        for idx in rp[i]..rp[i + 1] {
+            if cols[idx] % 6 == d {
+                tot[d] += vals[idx];
+            }
+        }
+    }
+    Ok(tot)
+}
+
 impl EditModel {
     /// P6 analysis control data.
     pub fn analysis_control(&self) -> &AnalysisControl {
@@ -1270,24 +1302,9 @@ impl EditModel {
         if need_modal {
             let e = ctl.eigen.unwrap_or_default();
             let mass = self.mass_input()?;
-            let mut tot = [0.0; 3];
-            for (mi, m) in self.members().iter().enumerate() {
-                let (Some(a), Some(b)) = (self.node(m.node_i), self.node(m.node_j)) else {
-                    continue;
-                };
-                let l = ((a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)).sqrt();
-                for d in 0..3 {
-                    if mass.directions[d] {
-                        tot[d] += mass.member_line_mass[mi] * l;
-                    }
-                }
-            }
-            for (_, v) in &mass.nodal {
-                for d in 0..3 {
-                    tot[d] += v[d];
-                }
-            }
-            out.mass_summary = tot;
+            // X4c: from the assembled matrix (shell/solid
+            // density masses included), not members+nodal only.
+            out.mass_summary = mass_summary(&base, &mass)?;
             let modal = modal_analysis_with(
                 &solver,
                 &mass,
@@ -2315,5 +2332,113 @@ mod demo_frame_tests {
         })
         .unwrap();
         assert!(m.mass_input().is_err());
+    }
+
+    /// X4c: mass_summary comes from the assembled mass matrix,
+    /// so shell and solid density masses count (a pure plate /
+    /// solid model used to report zero), the direction mask
+    /// zeroes the distributed part, and member + nodal masses
+    /// keep their old totals.
+    #[test]
+    fn mass_summary_counts_shell_and_solid() {
+        use structural_analysis::{
+            FrameSection3D, ShellElement3D, ShellFormulation, SolidElement3D,
+        };
+        let mi = |consistent: bool, directions: [bool; 3]| MassInput {
+            member_line_mass: Vec::new(),
+            consistent,
+            directions,
+            nodal: Vec::new(),
+            density_mass_factor: 1.0,
+        };
+        // Pure shell: 2 m x 1 m plate, t = 0.05, rho = 7850
+        // -> 785 kg in every direction, lumped or consistent.
+        let mut plate = FrameModel3D::new();
+        for (x, y) in [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)] {
+            plate.add_node(x, y, 0.0).unwrap();
+        }
+        plate
+            .add_shell(
+                ShellElement3D::quad(
+                    [0, 1, 2, 3],
+                    0.05,
+                    2.0e11,
+                    0.3,
+                    7850.0,
+                    ShellFormulation::Thick,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        for consistent in [false, true] {
+            let tot = mass_summary(&plate, &mi(consistent, [true; 3])).unwrap();
+            for d in 0..3 {
+                assert!(
+                    (tot[d] - 785.0).abs() < 1e-6 * 785.0,
+                    "shell consistent={consistent} dir {d}: {}",
+                    tot[d]
+                );
+            }
+        }
+        // Masked-off direction: distributed mass sums to 0.
+        let tot = mass_summary(&plate, &mi(false, [true, true, false])).unwrap();
+        assert!((tot[0] - 785.0).abs() < 1e-6 && (tot[1] - 785.0).abs() < 1e-6);
+        assert_eq!(tot[2], 0.0, "masked Z shell mass must vanish");
+        // Nodal masses are explicit per direction, not masked.
+        let mut with_nodal = mi(false, [true, true, false]);
+        with_nodal.nodal = vec![(0, [10.0, 20.0, 30.0, 0.0, 0.0, 0.0])];
+        let tot = mass_summary(&plate, &with_nodal).unwrap();
+        assert!((tot[2] - 30.0).abs() < 1e-9, "nodal Z {}", tot[2]);
+
+        // Pure solid: 1 m cube, rho = 2500 -> 2500 kg.
+        let mut block = FrameModel3D::new();
+        for (x, y, z) in [
+            (0.0, 0.0, 0.0),
+            (1.0, 0.0, 0.0),
+            (1.0, 1.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, 1.0),
+            (0.0, 1.0, 1.0),
+        ] {
+            block.add_node(x, y, z).unwrap();
+        }
+        block
+            .add_solid(SolidElement3D::hex8([0, 1, 2, 3, 4, 5, 6, 7], 3.0e10, 0.2, 2500.0).unwrap())
+            .unwrap();
+        for consistent in [false, true] {
+            let tot = mass_summary(&block, &mi(consistent, [true; 3])).unwrap();
+            for d in 0..3 {
+                assert!(
+                    (tot[d] - 2500.0).abs() < 1e-6 * 2500.0,
+                    "solid consistent={consistent} dir {d}: {}",
+                    tot[d]
+                );
+            }
+        }
+        let tot = mass_summary(&block, &mi(false, [false, false, true])).unwrap();
+        assert_eq!((tot[0], tot[1]), (0.0, 0.0), "masked X/Y solid mass");
+        assert!((tot[2] - 2500.0).abs() < 1e-6);
+
+        // Member line mass regression anchor: 10 m at 50 kg/m
+        // plus a 100 kg nodal mass -> 600 kg per direction.
+        let mut beam = FrameModel3D::new();
+        beam.add_node(0.0, 0.0, 0.0).unwrap();
+        beam.add_node(10.0, 0.0, 0.0).unwrap();
+        beam.add_member(
+            0,
+            1,
+            FrameSection3D::new(2.0e11, 7.7e10, 0.01, 1.0e-4, 1.0e-4, 2.0e-4).unwrap(),
+            [0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        let mut mass = mi(true, [true; 3]);
+        mass.member_line_mass = vec![50.0];
+        mass.nodal = vec![(1, [100.0, 100.0, 100.0, 0.0, 0.0, 0.0])];
+        let tot = mass_summary(&beam, &mass).unwrap();
+        for d in 0..3 {
+            assert!((tot[d] - 600.0).abs() < 1e-6, "beam dir {d}: {}", tot[d]);
+        }
     }
 }

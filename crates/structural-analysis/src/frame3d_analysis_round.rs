@@ -799,6 +799,22 @@ pub fn time_history_direct(
         .map(|i| f0[i] - dot(&c_mat[i], &v) - dot(&sys.k[i], &u))
         .collect();
     let mut acc = chol_solve(&l_m, &rhs0);
+    // X4c: massless DOFs (zero mass diagonal, e.g. lumped-mass
+    // rotations) have no inertial initial acceleration — the
+    // regularised solve above divides their residual force /
+    // moment by ~1e-12 and reports an astronomical a0 that
+    // then flips sign every Newmark step.  Zero a0 on rows
+    // whose diagonal is at/below the regularisation magnitude;
+    // later accelerations there are the bounded Newmark
+    // reconstruction from the displacement increments.  The
+    // displacement path is unchanged (M·a0 has no component
+    // on a massless row).
+    let massless: Vec<usize> = (0..n)
+        .filter(|&i| sys.m[i][i] <= 1e-12 * (1.0 + sys.m[i][i].abs()))
+        .collect();
+    for &i in &massless {
+        acc[i] = 0.0;
+    }
 
     let mut disp_r = vec![u.clone()];
     let mut vel_r = vec![v.clone()];
@@ -817,12 +833,26 @@ pub fn time_history_direct(
         let cm = matvec(&c_mat, &cu);
         let f_hat: Vec<f64> = (0..n).map(|i| f[i] + mm[i] + cm[i]).collect();
         let u_new = chol_solve(&l, &f_hat);
-        let acc_new: Vec<f64> = (0..n)
+        let mut acc_new: Vec<f64> = (0..n)
             .map(|i| a0 * (u_new[i] - u[i]) - a2 * v[i] - a3 * acc[i])
             .collect();
-        let v_new: Vec<f64> = (0..n)
+        let mut v_new: Vec<f64> = (0..n)
             .map(|i| v[i] + a6 * acc[i] + a7 * acc_new[i])
             .collect();
+        // X4c: a massless DOF is algebraic — under a force /
+        // moment applied directly to it, its displacement jumps
+        // to the quasi-static value within one step, so the
+        // Newmark reconstruction a = a0·Δu - ... reports
+        // O(u_static/dt^2) and amplifies step to step (and the
+        // garbage velocity then pollutes Rayleigh damping).
+        // Zero-caliber: acceleration 0 on massless rows every
+        // step, velocity the step-average reconstruction
+        // Δu/dt (bounded, warned partial below).  The
+        // displacement solve is untouched.
+        for &i in &massless {
+            acc_new[i] = 0.0;
+            v_new[i] = (u_new[i] - u[i]) / dt;
+        }
         u = u_new;
         v = v_new;
         acc = acc_new;
@@ -841,7 +871,7 @@ pub fn time_history_direct(
             .map(|(m, k)| alpha * m + beta_r * k)
             .collect()
     };
-    Ok(finish_result(
+    let mut out = finish_result(
         &sys,
         dt,
         disp_r,
@@ -855,7 +885,25 @@ pub fn time_history_direct(
             specs: &opts.force_channels,
             damping_force: &damping_force,
         }),
-    ))
+    );
+    if !massless.is_empty() {
+        const DOF: [&str; 6] = ["DX", "DY", "DZ", "RX", "RY", "RZ"];
+        let named: Vec<String> = massless
+            .iter()
+            .take(6)
+            .map(|&i| {
+                let g = sys.free[i];
+                format!("node {} {}", g / 6, DOF[g % 6])
+            })
+            .collect();
+        out.warnings.push(format!(
+            "direct time history: {} massless DOF(s) ({}{}) — acceleration there is reported as 0 (zero caliber, incl. the initial acceleration) and velocity as the step-average reconstruction du/dt, not an inertial M^-1 residual (partial); add rotational/nodal mass if those accelerations matter",
+            massless.len(),
+            named.join(", "),
+            if massless.len() > 6 { ", ..." } else { "" }
+        ));
+    }
+    Ok(out)
 }
 
 /// Modal-superposition time history: `n_modes` modes, uniform modal

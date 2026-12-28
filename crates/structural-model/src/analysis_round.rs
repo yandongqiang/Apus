@@ -1856,17 +1856,27 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
         *v /= total;
     }
     // Gravity preload from the chosen case's load vector.
-    let gravity =
-        if s.gravity_case != u32::MAX && model.load_case(LoadCaseId(s.gravity_case)).is_some() {
-            let gframe = model
-                .to_frame_model_increment_for_case(LoadCaseId(s.gravity_case))
-                .map_err(|e| e.message())?;
-            FrameSolver3D::from_model(&gframe)
-                .map_err(|e| format!("{e}"))?
-                .load_vector_global()
-        } else {
-            Vec::new()
-        };
+    // X4c: `u32::MAX` is the "none" sentinel and the default
+    // `0` names case 0 (the usual first/DL case) — both keep
+    // their meaning; any other id that no longer exists is a
+    // dangling reference and is refused by name instead of
+    // silently running without the gravity preload.
+    let gravity = if s.gravity_case == u32::MAX {
+        Vec::new()
+    } else if model.load_case(LoadCaseId(s.gravity_case)).is_some() {
+        let gframe = model
+            .to_frame_model_increment_for_case(LoadCaseId(s.gravity_case))
+            .map_err(|e| e.message())?;
+        FrameSolver3D::from_model(&gframe)
+            .map_err(|e| format!("{e}"))?
+            .load_vector_global()
+    } else {
+        return Err(trf!(
+            "pushover gravity load case {} not found — it was deleted after being selected; pick an existing case or None in the Pushover dialog (refusing to silently run without the gravity preload)",
+            "推覆重力工况 {} 未找到——它在被选定后已被删除；请在推覆对话框中改选现有工况或“无”（拒绝静默地不加重力预载运行）",
+            s.gravity_case
+        ));
+    };
     let control = node_index(model, s.control_node);
     if s.use_fibre {
         // F2 fibre pushover: displacement-controlled nonlinear run

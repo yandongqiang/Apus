@@ -165,3 +165,44 @@ fn validation_and_resolution() {
     assert!((par.l0x - 4320.0).abs() < 1e-9);
     assert!(par.av_s > 0.5);
 }
+
+#[test]
+fn rebar_overrides_validate_and_report_echo() {
+    let model = concrete_demo_frame();
+    let m = &model.members()[0];
+    let p = model.loads().concrete.param_for(m.id.0);
+    let mut data = model.loads().concrete.clone();
+    // Table defaults first (HRB400 fy/fy′ = 360, HPB300 fyv = 270).
+    let base = resolve_materials(&model, &data, m, &p).unwrap();
+    assert_eq!(base.mat.fy, 360.0);
+    data.rebar_fy = 400.0;
+    data.rebar_fy_c = 380.0;
+    data.stirrup_fyv = 300.0;
+    data.rebar_es = 190_000.0;
+    let res = resolve_materials(&model, &data, m, &p).unwrap();
+    assert_eq!(
+        (res.mat.fy, res.mat.fy_c, res.mat.fyv, res.mat.es),
+        (400.0, 380.0, 300.0, 190_000.0)
+    );
+    assert!(data.validate().is_ok());
+    data.coeff.gamma0 = 0.0;
+    assert!(data.validate().unwrap_err().contains("gamma0"));
+    data.coeff.gamma0 = 1.0;
+    data.rebar_fy = -1.0;
+    assert!(data.validate().unwrap_err().contains("rebar fy"));
+    data.rebar_fy = 400.0;
+    data.grades.push(GradeOverride {
+        material: 3,
+        fc: f64::NAN,
+        ..Default::default()
+    });
+    assert!(data.validate().unwrap_err().contains("fc"));
+    data.grades.clear();
+    // Report echoes overrides + the φ-table exception.
+    data.coeff.w_lim = 0.2;
+    let report = ConcreteResults::default().report_markdown(&data);
+    assert!(report.contains("Table 6.2.15 φ"), "{report}");
+    assert!(report.contains("not editable"), "{report}");
+    assert!(report.contains("rebar fy = 400"), "{report}");
+    assert!(report.contains("w_lim = 0.2"), "{report}");
+}

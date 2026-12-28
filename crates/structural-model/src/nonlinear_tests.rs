@@ -238,3 +238,115 @@ fn fibre_settings_serde_old_file() {
     let back: NonlinearSettings = serde_json::from_str(&json).unwrap();
     assert_eq!(s, back);
 }
+
+/// X4c: a dangling pattern/gravity case id (deleted after
+/// being selected) is refused by name instead of silently
+/// substituting the first case / no gravity; the u32::MAX
+/// sentinel keeps its "not set" meaning.
+#[test]
+fn dangling_pattern_and_gravity_cases_refused_by_name() {
+    let m = nonlinear_demo();
+    // Sentinel resolution (unit): MAX = not set, existing id
+    // resolves, dangling id errors naming id + role.
+    assert_eq!(resolve_case(&m, u32::MAX, "pattern", "模式").unwrap(), None);
+    let dl = m.load_cases()[0].id;
+    assert_eq!(resolve_case(&m, dl.0, "gravity", "重力").unwrap(), Some(dl));
+    let err = resolve_case(&m, 999_999, "gravity", "重力").unwrap_err();
+    assert!(err.contains("999999") && err.contains("gravity"), "{err}");
+
+    let mut s = m.loads().nonlinear.clone();
+    s.pattern_case = 999_999;
+    let err = run_nonlinear_settings(&m, &s).err().unwrap();
+    assert!(
+        err.contains("999999") && (err.contains("pattern") || err.contains("模式")),
+        "dangling pattern must be named: {err}"
+    );
+    let mut s = m.loads().nonlinear.clone();
+    s.gravity_case = 999_998;
+    let err = run_nonlinear_settings(&m, &s).err().unwrap();
+    assert!(
+        err.contains("999998") && (err.contains("gravity") || err.contains("重力")),
+        "dangling gravity must be named: {err}"
+    );
+    // Sentinel gravity = no preload: the demo still runs.
+    let mut s = m.loads().nonlinear.clone();
+    s.gravity_case = u32::MAX;
+    let out = run_nonlinear_settings(&m, &s).unwrap();
+    assert!(out.peak_lambda > 0.0);
+}
+
+/// X4c: the run-level mechanism flag is the OR over stages
+/// and names the first mechanism stage — an intermediate
+/// mechanism followed by a converging stage must not read
+/// as clean.  (Unit-level: every stage shares one control
+/// target in the model layer, so a real two-stage
+/// mechanism-then-converge run cannot be staged through the
+/// settings; the summary is the exact code the merge uses.)
+#[test]
+fn mechanism_flag_is_any_stage_and_names_first() {
+    let names = vec!["DL".to_string(), "PUSH".to_string(), "UNLOAD".to_string()];
+    assert_eq!(
+        mechanism_summary(&[false, true, false], &names),
+        (true, Some("PUSH".to_string()))
+    );
+    assert_eq!(
+        mechanism_summary(&[true, true, false], &names),
+        (true, Some("DL".to_string())),
+        "first mechanism stage is named"
+    );
+    assert_eq!(mechanism_summary(&[false, false], &names), (false, None));
+    // Non-stage mode (no names): flag still ORs, no name.
+    assert_eq!(mechanism_summary(&[true], &[]), (true, None));
+    assert_eq!(mechanism_summary(&[false], &[]), (false, None));
+}
+
+/// X4d benchmark 10c (mechanism marking, integration): a
+/// stage that stops as a mechanism (load control far past
+/// collapse) followed by another stage.  Current semantics:
+/// later stages DO still run from the stopped state and
+/// produce rows — so they must never read as a clean run:
+/// the run-level mechanism flag is true, the first mechanism
+/// stage is named in the warnings, its stage row is marked,
+/// and the summary says stopped/mechanism.
+#[test]
+fn x4d_mechanism_stage_marks_run_and_names_stage() {
+    let m = nonlinear_demo();
+    let mut s = m.loads().nonlinear.clone();
+    s.stage_mode = true;
+    s.stage_cases = vec![s.pattern_case, s.pattern_case];
+    s.control = 0; // load control
+    s.target_lambda = 5.0; // far past the portal collapse λ
+    s.steps = 20;
+    // No gap tie to carry the sway after hinge collapse and
+    // no residual hinge strength: a true sway mechanism.
+    s.gaps.clear();
+    s.residual_ratio = 0.0;
+    let out = run_nonlinear_settings(&m, &s).unwrap();
+    assert_eq!(out.stages.len(), 2, "later stage still produces a row");
+    // Independent truth: sway collapse V = 4·My/h = 4·15/3
+    // = 20 kN on a 50 kN pattern → λc ≈ 0.4; the stopped
+    // stage must sit at collapse, not at the λ = 5 target.
+    assert!(
+        (out.stages[0].final_lambda - 0.4).abs() < 0.05,
+        "stopped lambda {} vs hand collapse 0.4",
+        out.stages[0].final_lambda
+    );
+    assert!(
+        out.stages[0].mechanism,
+        "first stage must stop as mechanism: {:?}",
+        out.stages[0]
+    );
+    assert!(out.mechanism, "run-level flag must be set");
+    assert!(
+        out.warnings.iter().any(|w| w.contains("NL-PUSH")
+            && (w.contains("mechanism") || w.contains("机构"))
+            && w.contains("partial")),
+        "first mechanism stage must be named: {:?}",
+        out.warnings
+    );
+    let summary = out.summary();
+    assert!(
+        summary.contains("mechanism") || summary.contains("机构"),
+        "summary must not read clean: {summary}"
+    );
+}

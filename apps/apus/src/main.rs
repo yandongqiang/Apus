@@ -332,6 +332,7 @@ struct ViewportApp {
     w1: ui::nx::w1::W1State,
     gd: ui::nx::gd::GdState,
     if_state: ui::nx::initial_forces::IfState,
+    csps_state: ui::nx::csps::CsPsState,
     /// Update check (release D3): banner + About controls, prompt only.
     update: ui::update::UpdateUi,
     /// Snap, point picking, zoom window, view history, named views and
@@ -762,6 +763,7 @@ impl eframe::App for ViewportApp {
         ui::nx::w1::show_windows(self, ctx);
         ui::nx::gd::show_windows(self, ctx);
         ui::nx::initial_forces::show_windows(self, ctx);
+        ui::nx::csps::show_windows(self, ctx);
         ui::nx::snapview::show_windows(self, ctx);
         ui::nx::results_view::show_windows(self, ctx);
         ui::nx::capture::show_windows(self, ctx);

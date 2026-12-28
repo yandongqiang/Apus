@@ -1729,6 +1729,74 @@ pub struct AiLoadContributionEntry {
     pub factor: f64,
 }
 
+/// CSa one composite-section definition in `set_cs_ps`
+/// (recorded only — solver application is CSb).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiCompositeEntry {
+    pub name: String,
+    pub member: u32,
+    #[serde(default)]
+    pub part1_material: Option<u32>,
+    #[serde(default)]
+    pub part1_section: Option<u32>,
+    #[serde(default)]
+    pub part2_material: Option<u32>,
+    #[serde(default)]
+    pub part2_section: Option<u32>,
+    /// Effective construction stage name (absent = unassigned).
+    #[serde(default)]
+    pub effective_stage: Option<String>,
+    /// `steel_part` (default) / `composite_section`.
+    #[serde(default)]
+    pub wet_concrete_bearer: Option<String>,
+    #[serde(default)]
+    pub wet_concrete_factor: Option<f64>,
+}
+
+/// CSa one time-load age-offset entry in `set_cs_ps`
+/// (solver-interface shape: named structure group activated
+/// by a named stage after the members' activation stage).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiTimeLoadEntry {
+    pub name: String,
+    pub group: String,
+    pub stage: String,
+    pub age_offset_days: f64,
+}
+
+/// CSa one boundary-change set in `set_cs_ps` (`types` are
+/// boundary-type codes, e.g. `support`, `elastic_link`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiBoundaryChangeEntry {
+    pub name: String,
+    pub boundary_groups: Vec<String>,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default)]
+    pub stiffness_reduction_factor: Option<f64>,
+}
+
+/// CSa one boundary-change assignment in `set_cs_ps`
+/// (exactly one of `case` / `analysis`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiBoundaryAssignmentEntry {
+    pub set: String,
+    #[serde(default)]
+    pub case: Option<u32>,
+    #[serde(default)]
+    pub analysis: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// CSa one external-type pretension marker in `set_cs_ps`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AiExternalCaseEntry {
+    pub case: u32,
+    #[serde(default)]
+    pub external_pretension: Option<bool>,
+}
+
 /// MVa one selected channel in `surface_channels`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct AiSurfaceChannel {
@@ -3033,6 +3101,27 @@ pub enum AiCommand {
     /// IFa initial-force state query (auto-run, read-only):
     /// coverage, effective paths and warnings.
     QueryInitialForces {},
+    /// CSa CS/PS data (preview-confirm): composite-section
+    /// definitions (recorded only, CSb solver), time-load age
+    /// offsets, boundary-change sets/assignments and
+    /// external-type pretension markers.  Each given table
+    /// replaces that class whole; `clear: true` resets first.
+    SetCsPs {
+        #[serde(default)]
+        composite_sections: Option<Vec<AiCompositeEntry>>,
+        #[serde(default)]
+        time_loads: Option<Vec<AiTimeLoadEntry>>,
+        #[serde(default)]
+        boundary_changes: Option<Vec<AiBoundaryChangeEntry>>,
+        #[serde(default)]
+        boundary_assignments: Option<Vec<AiBoundaryAssignmentEntry>>,
+        #[serde(default)]
+        external_cases: Option<Vec<AiExternalCaseEntry>>,
+        #[serde(default)]
+        clear: Option<bool>,
+    },
+    /// CSa CS/PS state query (auto-run, read-only).
+    QueryCsPs {},
     /// Result sanity summary (PP4b, auto-run, read-only): equilibrium
     /// balance + magnitude outliers + adjacency jumps of the current
     /// result.  No paths / external data are accepted.
@@ -3055,6 +3144,7 @@ impl AiCommand {
                 | AiCommand::QuerySanity { .. }
                 | AiCommand::QueryMovingOptimization { .. }
                 | AiCommand::QueryInitialForces {}
+                | AiCommand::QueryCsPs {}
                 | AiCommand::ToolboxCheck { .. }
                 | AiCommand::ExportMgt {}
                 | AiCommand::ExportMidasJson {}
@@ -3138,6 +3228,8 @@ impl AiCommand {
             AiCommand::QueryMovingOptimization { .. } => "query_moving_optimization",
             AiCommand::SetInitialForces { .. } => "set_initial_forces",
             AiCommand::QueryInitialForces {} => "query_initial_forces",
+            AiCommand::SetCsPs { .. } => "set_cs_ps",
+            AiCommand::QueryCsPs {} => "query_cs_ps",
         }
     }
 }
@@ -3477,6 +3569,16 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "clear",
         ],
         "query_initial_forces" => &["op"],
+        "set_cs_ps" => &[
+            "op",
+            "composite_sections",
+            "time_loads",
+            "boundary_changes",
+            "boundary_assignments",
+            "external_cases",
+            "clear",
+        ],
+        "query_cs_ps" => &["op"],
         "model_summary" => &["op"],
         "query_sanity" => &["op", "top_n"],
         "create_section" => &[
@@ -4590,6 +4692,122 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
             Ok(())
         }
         AiCommand::QueryInitialForces {} => Ok(()),
+        AiCommand::SetCsPs {
+            composite_sections,
+            time_loads,
+            boundary_changes,
+            boundary_assignments,
+            external_cases,
+            clear,
+        } => {
+            if *clear != Some(true)
+                && composite_sections.is_none()
+                && time_loads.is_none()
+                && boundary_changes.is_none()
+                && boundary_assignments.is_none()
+                && external_cases.is_none()
+            {
+                return Err(tr("set_cs_ps needs a field to set").to_string());
+            }
+            let name_ok = |n: &str| !n.trim().is_empty() && n.len() <= 128;
+            if let Some(entries) = composite_sections {
+                if entries.len() > 100000 {
+                    return Err(tr("too many composite-section entries").to_string());
+                }
+                let mut seen = std::collections::HashSet::new();
+                for e in entries {
+                    if !name_ok(&e.name) || !seen.insert(e.member) {
+                        return Err(tr("composite-section entries need a name, one per element")
+                            .to_string());
+                    }
+                    if let Some(b) = &e.wet_concrete_bearer
+                        && structural_model::cs_ps::WetConcreteBearer::from_code(b).is_none()
+                    {
+                        return Err(tr(
+                            "wet_concrete_bearer must be steel_part or composite_section",
+                        )
+                        .to_string());
+                    }
+                    if e.wet_concrete_factor
+                        .is_some_and(|v| !v.is_finite() || v < 0.0)
+                    {
+                        return Err(tr("wet_concrete_factor must be finite and >= 0").to_string());
+                    }
+                }
+            }
+            if let Some(entries) = time_loads {
+                if entries.len() > 100000 {
+                    return Err(tr("too many time-load entries").to_string());
+                }
+                let mut seen = std::collections::HashSet::new();
+                for e in entries {
+                    if !name_ok(&e.name)
+                        || !seen.insert(e.name.as_str())
+                        || !name_ok(&e.group)
+                        || !name_ok(&e.stage)
+                        || !e.age_offset_days.is_finite()
+                        || !(0.0..=36500.0).contains(&e.age_offset_days)
+                    {
+                        return Err(tr(
+                            "time-load entries need a unique name, a structure group, an activating stage and age_offset_days in [0, 36500]",
+                        )
+                        .to_string());
+                    }
+                }
+            }
+            if let Some(entries) = boundary_changes {
+                if entries.len() > 10000 {
+                    return Err(tr("too many boundary-change sets").to_string());
+                }
+                let mut seen = std::collections::HashSet::new();
+                for e in entries {
+                    if !name_ok(&e.name) || !seen.insert(e.name.as_str()) {
+                        return Err(tr("boundary-change sets need unique names").to_string());
+                    }
+                    for t in &e.types {
+                        if structural_model::cs_ps::BoundaryChangeType::from_code(t).is_none() {
+                            return Err(trf!(
+                                "unknown boundary-change type '{t}'",
+                                "未知边界变更类型 '{t}'"
+                            ));
+                        }
+                    }
+                    if e.stiffness_reduction_factor
+                        .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 1.0)
+                    {
+                        return Err(tr("stiffness_reduction_factor must be in (0, 1]").to_string());
+                    }
+                }
+            }
+            if let Some(entries) = boundary_assignments {
+                if entries.len() > 100000 {
+                    return Err(tr("too many boundary-change assignments").to_string());
+                }
+                for e in entries {
+                    if !name_ok(&e.set) || e.case.is_some() == e.analysis.is_some() {
+                        return Err(tr(
+                            "boundary-change assignments need a set and exactly one of case/analysis",
+                        )
+                        .to_string());
+                    }
+                    if let Some(k) = &e.analysis
+                        && structural_model::cs_ps::analysis_kind_label(k).is_none()
+                    {
+                        return Err(trf!("unknown analysis kind '{k}'", "未知分析类型 '{k}'"));
+                    }
+                }
+            }
+            if let Some(entries) = external_cases {
+                let mut seen = std::collections::HashSet::new();
+                for e in entries {
+                    if !seen.insert(e.case) {
+                        return Err(tr("external-type markers: one per load case").to_string());
+                    }
+                }
+            }
+            Ok(())
+        }
+        AiCommand::QueryCsPs {} => Ok(()),
         AiCommand::SurfaceLane {
             name,
             plates,
@@ -8888,6 +9106,119 @@ pub fn apply_batch_with_mesh(
                 queries.push(cmd.clone());
                 lines.push(tr("Query: initial forces").to_string());
             }
+            AiCommand::SetCsPs {
+                composite_sections,
+                time_loads,
+                boundary_changes,
+                boundary_assignments,
+                external_cases,
+                clear,
+            } => {
+                use structural_model::cs_ps::{
+                    BoundaryChangeAssignment, BoundaryChangeSet, BoundaryChangeTarget,
+                    BoundaryChangeType, CompositeSectionDef, CsPsData, ExternalPretensionCase,
+                    TimeLoadEntry, WetConcreteBearer,
+                };
+                let mut data = if *clear == Some(true) {
+                    CsPsData::default()
+                } else {
+                    m.loads().cs_ps.clone()
+                };
+                if let Some(entries) = composite_sections {
+                    data.composite_sections = entries
+                        .iter()
+                        .map(|e| CompositeSectionDef {
+                            name: e.name.clone(),
+                            member: e.member,
+                            part1_material: e.part1_material,
+                            part1_section: e.part1_section,
+                            part2_material: e.part2_material,
+                            part2_section: e.part2_section,
+                            effective_stage: e.effective_stage.clone().unwrap_or_default(),
+                            wet_concrete_bearer: e
+                                .wet_concrete_bearer
+                                .as_deref()
+                                .and_then(WetConcreteBearer::from_code)
+                                .unwrap_or_default(),
+                            wet_concrete_factor: e.wet_concrete_factor.unwrap_or(1.0),
+                        })
+                        .collect();
+                }
+                if let Some(entries) = time_loads {
+                    data.time_loads = entries
+                        .iter()
+                        .map(|e| TimeLoadEntry {
+                            name: e.name.clone(),
+                            group: e.group.clone(),
+                            stage: e.stage.clone(),
+                            age_offset_days: e.age_offset_days,
+                        })
+                        .collect();
+                }
+                if let Some(entries) = boundary_changes {
+                    data.boundary_changes = entries
+                        .iter()
+                        .map(|e| BoundaryChangeSet {
+                            name: e.name.clone(),
+                            boundary_groups: e.boundary_groups.clone(),
+                            types: e
+                                .types
+                                .iter()
+                                .filter_map(|t| BoundaryChangeType::from_code(t))
+                                .collect(),
+                            stiffness_reduction_factor: e.stiffness_reduction_factor.unwrap_or(1.0),
+                        })
+                        .collect();
+                }
+                if let Some(entries) = boundary_assignments {
+                    data.boundary_assignments = entries
+                        .iter()
+                        .map(|e| BoundaryChangeAssignment {
+                            set: e.set.clone(),
+                            target: match (e.case, &e.analysis) {
+                                (Some(case), _) => BoundaryChangeTarget::LoadCase(case),
+                                (_, Some(kind)) => BoundaryChangeTarget::Analysis(kind.clone()),
+                                _ => BoundaryChangeTarget::LoadCase(0),
+                            },
+                            enabled: e.enabled.unwrap_or(true),
+                        })
+                        .collect();
+                }
+                if let Some(entries) = external_cases {
+                    data.external_cases = entries
+                        .iter()
+                        .map(|e| ExternalPretensionCase {
+                            case: e.case,
+                            external_pretension: e.external_pretension.unwrap_or(true),
+                        })
+                        .collect();
+                }
+                // Full validation on a candidate: dangling stage /
+                // group / case references refused by name, whole
+                // batch rejected (clone dry-run).
+                let mut candidate = m.clone();
+                candidate
+                    .edit_loads(|l| l.cs_ps = data.clone())
+                    .map_err(|e| step(e.message()))?;
+                let warnings = candidate.validate_cs_ps(candidate.loads()).map_err(step)?;
+                m = candidate;
+                lines.push(trf!(
+                    "Set CS/PS data: {} composite-section definition(s) (recorded only — NOT applied by the solver yet, CSb; relay that), {} time-load age offset(s), {} boundary-change set(s) / {} assignment(s), {} external-type case marker(s) (partial)",
+                    "设置施工阶段/预应力数据：组合截面定义 {} 条（仅记录——求解器尚未应用，CSb；请转述），时间荷载龄期偏置 {} 条，边界变更集 {} 个 / 指派 {} 条，体外型工况标记 {} 条（partial）",
+                    data.composite_sections.len(),
+                    data.time_loads.len(),
+                    data.boundary_changes.len(),
+                    data.boundary_assignments.len(),
+                    data.external_cases.len()
+                ));
+                for w in warnings {
+                    lines.push(w);
+                }
+            }
+            AiCommand::QueryCsPs {} => {
+                queries.push(cmd.clone());
+                lines.push(tr("Query: CS/PS data").to_string());
+            }
             AiCommand::SurfaceLane {
                 name,
                 plates,
@@ -11487,6 +11818,46 @@ pub fn model_summary(model: &EditModel) -> String {
         }
     }
     {
+        // CSa CS/PS state.
+        let d = &model.loads().cs_ps;
+        if d.is_empty() {
+            out.push_str("cs/ps data: none\n");
+        } else {
+            out.push_str(&format!(
+                "cs/ps data: {} composite-section definition(s) (recorded only, NOT applied by solver yet — CSb), {} time-load age offset(s), {} boundary-change set(s) / {} assignment(s), {} external-type case marker(s) (partial)\n",
+                d.composite_sections.len(),
+                d.time_loads.len(),
+                d.boundary_changes.len(),
+                d.boundary_assignments.len(),
+                d.external_cases.len()
+            ));
+            for c in d.composite_sections.iter().take(50) {
+                out.push_str(&format!(
+                    "  composite '{}' element {} effective stage '{}' wet-concrete bearer {} x{}\n",
+                    c.name,
+                    c.member,
+                    c.effective_stage,
+                    c.wet_concrete_bearer.code(),
+                    c.wet_concrete_factor
+                ));
+            }
+            for set in d.boundary_changes.iter().take(50) {
+                let non_core: Vec<&str> = set.non_core_types().iter().map(|t| t.code()).collect();
+                out.push_str(&format!(
+                    "  boundary change '{}' groups {:?} types {:?}{}\n",
+                    set.name,
+                    set.boundary_groups,
+                    set.types.iter().map(|t| t.code()).collect::<Vec<_>>(),
+                    if non_core.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (non-core, do not switch in CSa: {non_core:?})")
+                    }
+                ));
+            }
+        }
+    }
+    {
         // B3a end fixity counts + semi-rigid detail (capped).
         let mut pin_dofs = 0usize;
         let mut spring_dofs = 0usize;
@@ -12365,6 +12736,72 @@ pub fn run_query_with_moving(
             }
             out
         }
+        AiCommand::QueryCsPs {} => {
+            let d = &model.loads().cs_ps;
+            let mut out = trf!(
+                "CS/PS data: {} composite-section definition(s) (recorded only — NOT applied by the solver yet, CSb), {} time-load age offset(s), {} boundary-change set(s), {} assignment(s), {} external-type case marker(s) (partial).\n",
+                "施工阶段/预应力数据：组合截面定义 {} 条（仅记录——求解器尚未应用，CSb），时间荷载龄期偏置 {} 条，边界变更集 {} 个，指派 {} 条，体外型工况标记 {} 条（partial）。\n",
+                d.composite_sections.len(),
+                d.time_loads.len(),
+                d.boundary_changes.len(),
+                d.boundary_assignments.len(),
+                d.external_cases.len()
+            );
+            for c in d.composite_sections.iter().take(50) {
+                out.push_str(&format!(
+                    "  composite '{}' element {} part1 mat {:?}/sec {:?} part2 mat {:?}/sec {:?} effective stage '{}' wet-concrete bearer {} x{}\n",
+                    c.name,
+                    c.member,
+                    c.part1_material,
+                    c.part1_section,
+                    c.part2_material,
+                    c.part2_section,
+                    c.effective_stage,
+                    c.wet_concrete_bearer.code(),
+                    c.wet_concrete_factor
+                ));
+            }
+            for t in d.time_loads.iter().take(50) {
+                out.push_str(&format!(
+                    "  time load '{}' group '{}' stage '{}' age_offset_days {}\n",
+                    t.name, t.group, t.stage, t.age_offset_days
+                ));
+            }
+            for set in d.boundary_changes.iter().take(50) {
+                out.push_str(&format!(
+                    "  boundary change '{}' groups {:?} types {:?} stiffness_reduction_factor {}\n",
+                    set.name,
+                    set.boundary_groups,
+                    set.types.iter().map(|t| t.code()).collect::<Vec<_>>(),
+                    set.stiffness_reduction_factor
+                ));
+            }
+            for a in d.boundary_assignments.iter().take(50) {
+                out.push_str(&format!(
+                    "  assignment set '{}' target {:?} enabled {}\n",
+                    a.set, a.target, a.enabled
+                ));
+            }
+            for e in d.external_cases.iter().take(50) {
+                out.push_str(&format!(
+                    "  external type case {} external_pretension {}\n",
+                    e.case, e.external_pretension
+                ));
+            }
+            match model.validate_cs_ps(model.loads()) {
+                Ok(warnings) => {
+                    for w in warnings {
+                        out.push_str(&w);
+                        out.push('\n');
+                    }
+                }
+                Err(e) => {
+                    out.push_str(&e);
+                    out.push('\n');
+                }
+            }
+            out
+        }
         AiCommand::ToolboxCheck { .. } => toolbox_report(cmd).unwrap_or_else(|e| e),
         AiCommand::ExportMgt {} => export_mgt_summary(model),
         AiCommand::ExportMidasJson {} => export_midas_json_summary(model),
@@ -13185,6 +13622,8 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - set_group_damping {{enabled?, kind?: \"strain_energy\"|\"mass_stiffness\", entries?: [{{group: structure-group name, alpha?, beta?, zeta?}}] (replaces entry list), base_zeta?, base_alpha?, base_beta?, clear?: true}} (per-structure-group damping; when enabled it REPLACES uniform zeta/Rayleigh in RS/time-history/harmonic — mutual exclusion, never superposed; partial approximations, preview-confirm)\n\
 - set_initial_forces {{mode?: \"geometric_only\"(default)|\"equilibrium\", geometric?: [{{member: element id, n_kn: axial N0 kN, tension +}}] (replaces geometric table), element?: [{{member, f_kn?: [12 local end forces kN/kN*m] OR n_kn?/my_knm?/mz_knm? constant fill, stage?: construction stage name (absent = global baseline)}}] (replaces element table; unbalanced f0 and pin-released-end f0 rejected), global_factor?, p_delta_coupling?, p_delta_factor?, buckling?, buckling_factor?, modal_stress_stiffening?, modal_factor?, balance_force_tol?, balance_moment_tol?, equilibrium_modal_stiffening?: bool (default true), load_contribution?: [{{case, factor}}] (recorded, NOT applied — partial), clear?: true}} (geometric N0 enters geometric stiffness ONLY, NOT in design forces; equilibrium f0 is eigenstress f=k*u+f0 counted exactly once in cases/combinations/design, CS entries apply in their stage under the Initial source; partial — always relay whether results include initial forces and the design inclusion/exclusion; cable entries rejected when pretension stiffening is already counted; preview-confirm)\n\
 - query_initial_forces {{}} (auto-run query: coverage, baseline/CS entries, effective paths, warnings; relay no-effective-path and design inclusion/exclusion labelling)\n\
+- set_cs_ps {{composite_sections?: [{{name, member, part1_material?, part1_section?, part2_material?, part2_section?, effective_stage?: stage name, wet_concrete_bearer?: \"steel_part\"(default)|\"composite_section\", wet_concrete_factor?: default 1}}] (replaces table; recorded only — solver does NOT apply composite action yet, CSb; always relay that), time_loads?: [{{name, group: structure-group name, stage: activating stage name (must follow the members' activation stage; same stage rejected), age_offset_days: [0,36500]}}] (replaces; overlapping entries and creep-override overlap rejected — one creep path per member; stage durations stay the single elapsed-time source), boundary_changes?: [{{name, boundary_groups: [names], types?: [support|point_spring|general_spring|surface_spring|soil_spring|elastic_link|rigid_link|general_link|linear_constraint|seismic_device|node_axes|beam_end_release|plate_end_release|beam_end_offset|stiffness_reduction|gap_hook], stiffness_reduction_factor?: (0,1] default 1}}] (replaces; core types switch in CSa, stiffness-reduction/release/offset close in CSb, rest not in CSa — checked non-core types are named, relay them), boundary_assignments?: [{{set, case? XOR analysis?: construction_stage|p_delta|buckling|eigen|response_spectrum|time_history|pushover|moving_load|settlement|nonlinear, enabled?}}] (replaces; several enabled sets per target union; a set with no types checked switches nothing and is named; eigen/response_spectrum/moving_load hooks applied, other analysis assignments stored with named warning; PostCS final-stage baseline applies), external_cases?: [{{case, external_pretension?: bool default true}}] (replaces; external force pair, no stiffness redistribution; P-Delta/buckling/Gap-Hook refused at analysis), clear?: true}} (dangling stage/group/case references rejected by name; preview-confirm)\n\
+- query_cs_ps {{}} (auto-run query: composite/time-load/boundary-change/external-type state + warnings; relay composite not-applied and non-core boundary types)\n\
 - surface_lane {{name?, plates: [plate ids], heading_deg? (default 0 = +X), offset? (m, left +), width? (default 3.5), direction?: \"forward\"|\"backward\"|\"both\", distribution_width? (default 0 = point wheel), delete?: true with name}} (MVa plate-deck surface lane, define/update by name; influence surfaces cover selected channels only — unselected components unavailable, never zero; partial: discrete placement, mesh-dependent peaks; preview-confirm)\n\
 - surface_channels {{channels: [{{kind: \"displacement\"|\"reaction\"|\"member_force\"|\"plate_centroid\", id, component}}] (replaces list; component: displacement/reaction 0-5, member_force 0-11 I then J, plate_centroid 0-7 Nx Ny Nxy Mx My Mxy Qx Qy, Mx>0 top tension), clear?: true}} (selected influence-surface channels, cap in model summary; preview-confirm)\n\
 - user_surface_load {{name?, q_kn_m2, p_kn, wheel_track? (default 1.8 m)}} (user surface load vehicle for surface lanes only; NOT a JTG lane load divided by width; partial; preview-confirm)\n\
@@ -14305,6 +14744,92 @@ mod tests {
         assert!(
             parse_batch_json(
                 r#"{"commands":[{"op":"set_initial_forces","geometric":[{"member":1,"n_kn":1},{"member":1,"n_kn":2}]}]}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn csa_set_and_query_cs_ps() {
+        let mut model = fixture_model();
+        let member = model.members()[0].id.0;
+        let case = model.load_cases()[0].id.0;
+        let node = model.nodes()[0].id.0;
+        // Stage + groups the CS/PS data references by name.
+        model
+            .edit_loads(|l| {
+                l.stage.stages.push(structural_model::stage::StageDef {
+                    name: "S1".into(),
+                    duration: 10.0,
+                    elements_on: vec![structural_model::stage::GroupActivation {
+                        group: "SG".into(),
+                        age: 7.0,
+                    }],
+                    ..Default::default()
+                });
+                l.stage.stages.push(structural_model::stage::StageDef {
+                    name: "S2".into(),
+                    duration: 30.0,
+                    ..Default::default()
+                });
+                l.stage
+                    .structure_groups
+                    .push(structural_model::stage::NamedGroup {
+                        name: "SG".into(),
+                        ids: vec![member],
+                    });
+                l.stage
+                    .boundary_groups
+                    .push(structural_model::stage::NamedGroup {
+                        name: "BG".into(),
+                        ids: vec![node],
+                    });
+            })
+            .unwrap();
+        let batch = parse_batch_json(&format!(
+            r#"{{"commands":[{{"op":"set_cs_ps","composite_sections":[{{"name":"C1","member":{member},"effective_stage":"S1"}}],"time_loads":[{{"name":"TL1","group":"SG","stage":"S2","age_offset_days":7}}],"boundary_changes":[{{"name":"BC1","boundary_groups":["BG"],"types":["support","beam_end_release"]}}],"boundary_assignments":[{{"set":"BC1","case":{case}}}] ,"external_cases":[{{"case":{case}}}]}},{{"op":"query_cs_ps"}}]}}"#
+        ))
+        .unwrap();
+        assert!(batch.commands[0].is_mutating());
+        assert!(!batch.commands[1].is_mutating());
+        let (m2, out) = apply_batch(&model, &batch).unwrap();
+        let d = &m2.loads().cs_ps;
+        assert_eq!(d.composite_sections.len(), 1);
+        assert_eq!(
+            d.composite_sections[0].wet_concrete_bearer,
+            structural_model::cs_ps::WetConcreteBearer::SteelPart
+        );
+        assert_eq!(d.time_loads[0].age_offset_days, 7.0);
+        assert_eq!(d.boundary_changes[0].types.len(), 2);
+        assert!(d.is_external_case(case));
+        assert!(
+            out.lines
+                .iter()
+                .any(|l| l.contains("CS/PS") || l.contains("施工阶段"))
+        );
+        assert!(model_summary(&m2).contains("cs/ps data: 1 composite"));
+        // Dangling stage refused wholly; bad type/field rejected.
+        let bad = parse_batch_json(&format!(
+            r#"{{"commands":[{{"op":"set_cs_ps","composite_sections":[{{"name":"C","member":{member},"effective_stage":"GHOST"}}]}}]}}"#
+        ))
+        .unwrap();
+        assert!(apply_batch(&model, &bad).is_err());
+        assert!(
+            parse_batch_json(
+                r#"{"commands":[{"op":"set_cs_ps","boundary_changes":[{"name":"B","boundary_groups":["BG"],"types":["banana"]}]}]}"#
+            )
+            .is_err()
+        );
+        // Same-stage Time Load activation refused wholly.
+        let bad = parse_batch_json(
+            r#"{"commands":[{"op":"set_cs_ps","time_loads":[{"name":"TL1","group":"SG","stage":"S1","age_offset_days":7}]}]}"#,
+        )
+        .unwrap();
+        assert!(apply_batch(&model, &bad).is_err());
+        assert!(parse_batch_json(r#"{"commands":[{"op":"set_cs_ps","bogus":1}]}"#).is_err());
+        assert!(
+            parse_batch_json(
+                r#"{"commands":[{"op":"set_cs_ps","time_loads":[{"name":"T","group":"SG","age_offset_days":1}]}]}"#
             )
             .is_err()
         );

@@ -370,6 +370,8 @@ pub enum Command {
     Gd(super::nx::gd::GdTool),
     /// IFa geometric initial forces (ribbon + palette only).
     InitialForces(super::nx::initial_forces::IfTool),
+    /// CSa CS/PS data dialogs (ribbon + palette only).
+    CsPs(super::nx::csps::CsPsTool),
     /// View › Redraw: rebuild the scene and invalidate caches.
     Redraw,
 }
@@ -399,7 +401,7 @@ impl Command {
     }
 
     /// The single registry — every command the palette and menus can run.
-    pub const ALL: [Command; 429] = [
+    pub const ALL: [Command; 433] = [
         // File
         Command::New,
         Command::LoadPreset(PresetModel::Portal),
@@ -844,6 +846,11 @@ impl Command {
         Command::InitialForces(super::nx::initial_forces::IfTool::EquilibriumNodal),
         Command::InitialForces(super::nx::initial_forces::IfTool::ElementCs),
         Command::InitialForces(super::nx::initial_forces::IfTool::LoadContribution),
+        // CSa CS/PS data
+        Command::CsPs(super::nx::csps::CsPsTool::Composite),
+        Command::CsPs(super::nx::csps::CsPsTool::TimeLoads),
+        Command::CsPs(super::nx::csps::CsPsTool::BoundaryChange),
+        Command::CsPs(super::nx::csps::CsPsTool::ExternalType),
         Command::Redraw,
     ];
 
@@ -972,6 +979,7 @@ impl Command {
             Command::W1(t) => t.slug().into(),
             Command::Gd(t) => t.slug().into(),
             Command::InitialForces(t) => t.slug().into(),
+            Command::CsPs(t) => t.slug().into(),
             Command::Redraw => "view.redraw".into(),
         }
     }
@@ -1130,6 +1138,7 @@ impl Command {
             Command::W1(t) => t.label_en().into(),
             Command::Gd(t) => t.label_en().into(),
             Command::InitialForces(t) => t.label_en().into(),
+            Command::CsPs(t) => t.label_en().into(),
             Command::Redraw => "Redraw".into(),
         }
     }
@@ -1259,6 +1268,7 @@ impl Command {
             Command::W1(t) => t.category(),
             Command::Gd(t) => t.category(),
             Command::InitialForces(t) => t.category(),
+            Command::CsPs(t) => t.category(),
             Command::Redraw => CommandCategory::View,
         }
     }
@@ -1365,6 +1375,7 @@ impl Command {
             Command::W1(t) => t.stage(),
             Command::Gd(t) => t.stage(),
             Command::InitialForces(t) => t.stage(),
+            Command::CsPs(t) => t.stage(),
             Command::UnitSystem
             | Command::DefineUcs
             | Command::ToggleCoordSystem
@@ -1878,6 +1889,7 @@ impl ViewportApp {
             Command::W1(t) => self.open_w1_tool(t),
             Command::Gd(t) => self.open_gd_tool(t),
             Command::InitialForces(t) => self.open_if_tool(t),
+            Command::CsPs(t) => self.open_csps_tool(t),
             Command::Redraw => self.redraw(ctx),
         }
     }
@@ -2026,19 +2038,19 @@ mod tests {
     }
 
     /// GUI round G1: empty query opens with favourites then recent, every
-    /// command exactly once (429 reachable; IFa +2 / IFb +4 initial-force entries); unknown ids are skipped.
+    /// command exactly once (433 reachable; IFa +2 / IFb +4 initial-force entries, CSa +4 CS/PS entries); unknown ids are skipped.
     #[test]
     fn search_ranked_puts_favorites_then_recent_first() {
         let favorites = vec!["tools.palette".to_string(), "no.such.command".into()];
         let recent = vec!["analysis.run".to_string(), "tools.palette".into()];
         let out = search_ranked("", &favorites, &recent);
-        assert_eq!(out.len(), 429);
+        assert_eq!(out.len(), 433);
         assert_eq!(out[0], Command::TogglePalette);
         assert_eq!(out[1], Command::RunAnalysis);
         let mut ids: Vec<String> = out.iter().map(|c| c.id()).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 429, "no duplicates, none dropped");
+        assert_eq!(ids.len(), 433, "no duplicates, none dropped");
         // With a query, a favourite gets a bonus but matching still rules.
         let out = search_ranked("yxfx", &["analysis.run".to_string()], &[]);
         assert_eq!(out[0], Command::RunAnalysis);

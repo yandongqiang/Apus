@@ -14,6 +14,26 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "Custom values (E / G / A / Iy / Iz / J)",
         "自定义值（E / G / A / Iy / Iz / J）",
     ),
+    (
+        "CSb: named change sets (boundary groups + 16 boundary-type check bits) and assignment to load cases / analyses; intersection semantics — checked types keep only assigned groups that are active in the final stage, unchecked types follow the PostCS baseline, ungrouped always apply; 12 types switch (core 8 plus stiffness reduction, beam/plate end release, beam end offset), soil spring / seismic device / node axes / gap-hook named not switched; hooks for eigen/RS/moving/buckling/P-Delta/time-history/pushover/nonlinear, construction-stage and settlement assignments named unhooked; stiffness-reduction factor GUI-editable default 1.0, member-only (partial: Civil NX 16-type list unverified)",
+        "CSb：具名变更集（边界组 + 16 类勾选位）与按工况/分析指派；交集语义——勾选类型只保留指派组中最终阶段激活的组，未勾选类型按 PostCS 基线，无组恒施加；12 类切换（核心 8 类加刚度折减、梁/板端释放、梁端偏置），土弹簧/地震装置/节点轴/间隙钩具名不切换；特征值/反应谱/移动/屈曲/P-Delta/时程/推覆/非线性钩子接通，施工阶段与沉降指派具名未接；刚度折减系数 GUI 可编辑默认 1.0，仅构件（partial：Civil NX 16 类清单未核实）",
+    ),
+    (
+        "CSb: per load case/member parabolic tendon equivalent loads {P, e_end, e_mid} (eccentricity downward positive) via the shared tendon-packet path — upward uniform load 8P(e_mid-e_end)/L2, end moments and axial pair; a member already covered by a tendon profile is refused by name (double-count guard); GUI-editable (partial: native fields unverified)",
+        "CSb：逐工况/构件抛物线束等效荷载 {P, e_end, e_mid}（偏心向下为正），走共用 tendon-packet 路径——向上均布荷载 8P(e_mid-e_end)/L²、端弯矩与轴向力对；已被钢束线形覆盖的构件具名拒绝（防双计）；GUI 可编辑（partial：原生字段未核实）",
+    ),
+    (
+        "CSb: per tendon/member location record (part1/part2/composite eccentricity reference) in the CsPsData block; member must carry a composite or pre-composite definition and belong to the tendon chain (refused by name otherwise); stage warnings name the recorded reference when stressing at/after composite effectiveness — equivalent loads are not recomputed for the neutral-axis shift (partial)",
+        "CSb：CsPsData 块中逐钢束/构件位置记录（part1/part2/composite 偏心参照）；构件须有组合或预组合定义且在钢束链内（否则具名拒绝）；组合生效时或之后张拉时阶段警告指名记录参照——等效荷载不按中性轴偏移重算（partial）",
+    ),
+    (
+        "CSb: two material/section parts with effective stage by name; pre-effective increments on part 1, from the effective stage on the transformed section (part 2 scaled by E2/E1, J by G2/G1), history frozen; wet-concrete self weight applied once (bearer steel part default / composite section, factor GUI-editable default 1.0); incomplete or part-1-mismatched definitions refused by name at the stage run; coaxial parts assumed — centroid offset / neutral-axis shift not modelled, static/PostCS results exclude composite action (partial)",
+        "CSb：两部分材料/截面、生效阶段按名；生效前增量走部分 1，生效阶段起走换算截面（部分 2 按 E2/E1 缩放、J 按 G2/G1），历史冻结；湿混凝土自重只施加一次（承担方默认钢梁/组合截面，系数 GUI 可编辑默认 1.0）；定义不完整或部分 1 不一致在阶段运行时具名拒绝；假定两部分同轴——形心偏移/中性轴移动未建模，静力/PostCS 结果不含组合作用（partial）",
+    ),
+    (
+        "CSb: two-part section composite from the member activation stage (converted to a composite definition effective at activation, wet weight on the composite section); conflict with a composite definition on the same member refused by name; static cases warn composite action excluded (partial)",
+        "CSb：两部分截面自构件激活阶段起组合（转为激活阶段生效的组合定义，湿重由组合截面承担）；与同构件组合定义冲突具名拒绝；静力工况警告不含组合作用（partial）",
+    ),
     ("Description", "描述"),
     ("Display Option…", "显示选项…"),
     ("Eccentricity (end offsets)", "偏心（端部偏移）"),
@@ -4766,6 +4786,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Parabolic", "抛物线"),
     ("Parabolic (point triples)", "抛物线（三点一组）"),
     ("Part", "部分"),
+    ("Part 1", "部分 1"),
+    ("Part 2", "部分 2"),
     ("Partial prestress Type A", "部分预应力混凝土 A 类构件"),
     ("Partial prestress Type B", "部分预应力混凝土 B 类构件"),
     (

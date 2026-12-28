@@ -1687,10 +1687,12 @@ pub fn compute_analysis(
     let mut run_warnings: Vec<String> = edit.loads().cs_ps.solver_warnings();
     // Assignments to analyses without a solver hook yet warn once
     // here (their plan is never resolved by a solver entry).
+    // P-Delta is hooked but its entry has no warnings channel,
+    // so its plan warnings surface here too.
     for a in &edit.loads().cs_ps.boundary_assignments {
         if a.enabled
             && let crate::cs_ps::BoundaryChangeTarget::Analysis(code) = &a.target
-            && !crate::boundary_change::analysis_solver_hooked(code)
+            && (!crate::boundary_change::analysis_solver_hooked(code) || code == "p_delta")
         {
             for w in edit
                 .boundary_change_plan(&a.target)
@@ -1836,8 +1838,8 @@ pub fn compute_analysis(
                 || !soil_expansion.is_empty())
         {
             let w = trf!(
-                "case '{}': Boundary Change / PostCS removed {} boundar(ies) ({}) — one-way iteration and spring/link/surface/soil/rigid force reports are skipped for this case (partial; one-way springs/links are approximated as bidirectional)",
-                "工况“{}”：边界变更 / PostCS 移除了 {} 个边界（{}）——该工况跳过单向迭代与弹簧/连接/面弹簧/土弹簧/刚性约束力报告（partial；单向弹簧/连接按双向近似）",
+                "case '{}': Boundary Change / PostCS removed/changed {} boundary item(s) ({}) — one-way iteration and spring/link/surface/soil/rigid force reports are skipped for this case (partial; one-way springs/links are approximated as bidirectional)",
+                "工况“{}”：边界变更 / PostCS 移除/变更了 {} 个边界项（{}）——该工况跳过单向迭代与弹簧/连接/面弹簧/土弹簧/刚性约束力报告（partial；单向弹簧/连接按双向近似）",
                 case.name,
                 bc_plan.removed.len(),
                 bc_plan.removed.join(", ")

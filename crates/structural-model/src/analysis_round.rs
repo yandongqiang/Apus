@@ -1485,6 +1485,14 @@ pub fn run_time_history(
     model: &EditModel,
     record: Option<(f64, Vec<f64>)>,
 ) -> Result<AnalysisRoundOutput, String> {
+    // CSb Boundary Change: a time-history assignment governs
+    // (boundary-changed clone; load-case assignments are not
+    // composed on top).  Without one the original model — and
+    // its first case's assignment / PostCS baseline — applies
+    // as before.
+    let (bc_model, bc_plan) = model.boundary_change_analysis_model("time_history")?;
+    let bc_warnings = bc_plan.warnings.clone();
+    let model = bc_model.as_ref().unwrap_or(model);
     let s = model.loads().analysis_round.th.clone();
     let first = model
         .load_cases()
@@ -1519,6 +1527,11 @@ pub fn run_time_history(
                 if !output.warnings.contains(w) {
                     output.warnings.push(w.clone());
                 }
+            }
+        }
+        for w in &bc_warnings {
+            if !output.warnings.contains(w) {
+                output.warnings.push(w.clone());
             }
         }
         if let Some(w) = model
@@ -1577,6 +1590,7 @@ pub fn run_time_history(
     }
     .map_err(|e| format!("{e}"))?;
     result.summary = assembled.summary;
+    result.warnings.extend(bc_warnings.iter().cloned());
     result.warnings.extend(assembled.warnings);
     if let Some(w) = model
         .loads()
@@ -1811,6 +1825,14 @@ pub fn run_pushover_selected(
 }
 
 pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
+    // CSb Boundary Change: a pushover assignment governs
+    // (boundary-changed clone; load-case assignments are not
+    // composed on top).  Without one the original model — and
+    // its first / gravity case's assignment / PostCS baseline —
+    // applies as before.
+    let (bc_model, bc_plan) = model.boundary_change_analysis_model("pushover")?;
+    let bc_warnings = bc_plan.warnings.clone();
+    let model = bc_model.as_ref().unwrap_or(model);
     let s = model.loads().analysis_round.pushover.clone();
     if !(s.capacity_gamma_phi > 0.0) || !(s.capacity_alpha > 0.0) {
         return Err(trf!(
@@ -1935,6 +1957,7 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
         };
         let r = structural_analysis::nonlinear_frame(&frame, &opts).map_err(|e| format!("{e}"))?;
         let mut warnings = r.warnings.clone();
+        warnings.extend(bc_warnings.iter().cloned());
         warnings.push(trf!(
             "fibre pushover via the nonlinear solver (displacement-based fibre elements, partial); hinge sequence not reported",
             "纤维推覆经非线性求解器计算（位移型纤维单元，partial）；不报告铰序"
@@ -2087,6 +2110,7 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
     };
     let mut result = pushover(&frame, &opts).map_err(|e| format!("{e}"))?;
     result.warnings.splice(0..0, hinge_warnings);
+    result.warnings.splice(0..0, bc_warnings.iter().cloned());
     result.capacity_gamma_phi = s.capacity_gamma_phi;
     result.capacity_alpha = s.capacity_alpha;
     // Capacity spectrum with the GUI-editable coefficients (X2;

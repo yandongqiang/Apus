@@ -722,6 +722,29 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             ui.end_row();
                         });
                     }
+                    // X4a modal-truncation warning threshold
+                    // (RS + modal time history; denominator =
+                    // mobilised / free-DOF mass).
+                    egui::Grid::new("p6_mass_ratio_warn").num_columns(2).show(ui, |ui| {
+                        ui.label(trf!(
+                            "Modal mass-ratio warning threshold (0 = off)",
+                            "模态质量参与率警告阈值（0 = 关）"
+                        ));
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::DragValue::new(
+                                    &mut c.modal_mass_ratio_warn_threshold,
+                                )
+                                .range(0.0..=1.0)
+                                .speed(0.01),
+                            );
+                            if ui.button(trf!("Reset", "重置")).clicked() {
+                                c.modal_mass_ratio_warn_threshold =
+                                    apus::dynamics::DEFAULT_MODAL_MASS_RATIO_WARN;
+                            }
+                        });
+                        ui.end_row();
+                    });
                     ui.label(theme::small(tr("Mass: Structure Type (self weight), Nodal Masses, Loads to Masses. RS cases run it automatically. Sturm-sequence check after every run (missed modes are re-solved); Lanczos falls back to subspace if it does not converge.")));
                 }
                 DynTool::BucklingControl => {
@@ -950,7 +973,9 @@ pub(crate) fn result_rows(
                         format!("{:.4}", m.omega[i]),
                         format!("{:.4}", m.frequency[i]),
                         format!("{:.4}", m.period[i]),
-                        e(m.omega[i] * m.omega[i]),
+                        // X4a: raw eigenvalue lambda (older
+                        // results fall back to omega^2).
+                        e(m.lambda.get(i).copied().unwrap_or(m.omega[i] * m.omega[i])),
                         if m.converged {
                             s("converged")
                         } else {
@@ -971,6 +996,24 @@ pub(crate) fn result_rows(
             // IFa: initial-force caliber/warnings on the result surface.
             for w in &dy.initial_force_warnings {
                 let mut r = vec![s("Initial forces"), w.clone()];
+                r.resize(h.len(), String::new());
+                rows.push(r);
+            }
+            // X4a solver-gate warnings + rigid-body mode count.
+            for w in &dy.warnings {
+                let mut r = vec![trf!("Warning", "警告"), w.clone()];
+                r.resize(h.len(), String::new());
+                rows.push(r);
+            }
+            if m.rigid_mode_count > 0 {
+                let mut r = vec![
+                    trf!("Rigid-body modes", "刚体模态"),
+                    trf!(
+                        "{} mode(s) at zero frequency (rigid-body motion)",
+                        "{} 个零频振型（刚体运动）",
+                        m.rigid_mode_count
+                    ),
+                ];
                 r.resize(h.len(), String::new());
                 rows.push(r);
             }
@@ -1032,6 +1075,31 @@ pub(crate) fn result_rows(
                 }
             }
             rows.push(g);
+            // X4a dual caliber, labelled: table Γ / effective
+            // mass vs excitation Γ used by RS / modal TH /
+            // harmonic; denominator = mobilised (free-DOF) mass.
+            let mut cal = vec![
+                trf!("Caliber", "口径"),
+                trf!(
+                    "table Gamma = phi^T M_r r_free; % denominator = mobilised (free-DOF) mass; RS / modal time history / harmonic use excitation Gamma = phi^T C^T M r_full",
+                    "表内 Γ = φᵀM_r r_free；百分比的分母为可动员（自由度口径）质量；反应谱/模态时程/谐响应用激励 Γ = φᵀCᵀM r_full"
+                ),
+            ];
+            cal.resize(h.len(), String::new());
+            rows.push(cal);
+            if let Some(pf) = m.excitation_participation.first() {
+                let mut ge = vec![trf!("\u{393} exc. mode 1", "激励 Γ 振型 1")];
+                for v in pf {
+                    ge.push(e(*v));
+                    ge.push(String::new());
+                }
+                rows.push(ge);
+            }
+            for w in &dy.warnings {
+                let mut r = vec![trf!("Warning", "警告"), w.clone()];
+                r.resize(h.len(), String::new());
+                rows.push(r);
+            }
             (h, rows)
         }
         T::BucklingFactor => {
@@ -1059,6 +1127,9 @@ pub(crate) fn result_rows(
             // IFa: constant/variable caliber labelled on the surface.
             for w in &dy.initial_force_warnings {
                 rows.push(vec![s("Initial forces"), w.clone(), String::new()]);
+            }
+            for w in &dy.warnings {
+                rows.push(vec![trf!("Warning", "警告"), w.clone(), String::new()]);
             }
             (h, rows)
         }

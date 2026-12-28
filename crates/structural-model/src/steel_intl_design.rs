@@ -659,6 +659,7 @@ impl IntlResults {
 /// Run the AISC / EC3 steel design check.
 pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<IntlResults, String> {
     let data = &model.loads().steel_intl;
+    an.validate_design_combos(model.loads(), "steel_intl")?;
     data.validate()?;
     let code = data.intl_code();
     let method = data.aisc_method();

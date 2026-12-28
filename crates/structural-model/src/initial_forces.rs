@@ -1189,18 +1189,13 @@ mod tests {
             l.initial_forces.modal_stress_stiffening = true;
         })
         .unwrap();
-        // Either a warning on the result or an error naming the
-        // initial force — never a generic zero mode.
-        match m.run_dynamics(SolverSelection::Auto, None) {
-            Ok(out) => assert!(
-                out.initial_force_warnings
-                    .iter()
-                    .any(|w| w.contains("supercritical") || w.contains("超临界")),
-                "{:?}",
-                out.initial_force_warnings
-            ),
-            Err(e) => assert!(e.contains("supercritical") || e.contains("超临界"), "{e}"),
-        }
+        // X4a: negative eigenvalues are refused at the modal
+        // entry gate — an error naming supercritical, never a
+        // generic zero mode / warning-only result.
+        let e = m
+            .run_dynamics(SolverSelection::Auto, None)
+            .expect_err("supercritical modal analysis must error");
+        assert!(e.contains("supercritical") || e.contains("超临界"), "{e}");
     }
 
     // -- IFb benchmarks (locked scope) -------------------------------

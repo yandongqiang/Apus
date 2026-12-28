@@ -7,7 +7,12 @@
 //! format and how each quantity transforms).
 //!
 //! * `old_y_up_fixtures_convert_and_match` — committed fixtures
-//!   (`tests/fixtures/zup/*.json|res`), always run.
+//!   (`tests/fixtures/zup/*.json|res`), always run.  X4a note: the
+//!   fixtures' `rs[RS].*` lines were regenerated under the X4a
+//!   excitation-participation caliber (Γ_exc = φᵀCᵀM·r_full), which
+//!   intentionally changes response-spectrum results vs the old
+//!   build (misc worst Δ 2.3e-3); every other entry is still the
+//!   old Y-up build's output and the 1e-7 tolerance is unchanged.
 //! * `old_y_up_demo_files_convert_and_match` — every demo (P9 PSC, P7
 //!   moving load, P8 stages, P6 dynamics, cable-stayed + backward,
 //!   suspension, Scordelis–Lo), `#[ignore]`d; run with

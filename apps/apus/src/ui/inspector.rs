@@ -1632,10 +1632,22 @@ impl ViewportApp {
         let Some(model) = self.project.model.as_ref() else {
             return Err("No model loaded".into());
         };
+        // X4a: design selections keep the deleted id as an invalid
+        // marker (pruning could flip "empty = all"); report how
+        // many design entries now dangle.
+        let design_refs = model.loads().design_combo_ref_count(id.0);
         let mut candidate = model.clone();
         match candidate.delete_load_combination(id) {
             Ok(()) => {
                 self.commit_edit(candidate, "Delete load combination");
+                if design_refs > 0 {
+                    self.messages
+                        .push(apus::app_state::AppMessage::warning(trf!(
+                            "Deleted combination is still referenced by {} design selection(s); those designs will refuse to run until the selection is cleared or the combination restored",
+                            "已删除的组合仍被 {} 处设计选择引用；清除该选择或恢复该组合之前，相关设计将拒绝运行",
+                            design_refs
+                        )));
+                }
                 Ok(())
             }
             Err(e) => Err(e.message()),
@@ -1726,7 +1738,8 @@ fn show_load_cases(app: &mut ViewportApp, ui: &mut egui::Ui) {
             .unwrap_or_else(|| format!("#{}", id.0))
     };
 
-    //Combination being edited: (name, staged terms from the model, dangling).
+    //Combination being edited: (name, staged terms from the model,
+    //dangling, design-selection reference count).
     let editing = app.editing_combination.and_then(|id| {
         model.combination(id).map(|c| {
             (
@@ -1736,6 +1749,7 @@ fn show_load_cases(app: &mut ViewportApp, ui: &mut egui::Ui) {
                     .map(|t| (t.case, t.factor))
                     .collect::<Vec<_>>(),
                 model.dangling_combination_cases(id),
+                model.loads().design_combo_ref_count(id.0),
             )
         })
     });
@@ -1871,7 +1885,8 @@ fn show_load_cases(app: &mut ViewportApp, ui: &mut egui::Ui) {
     });
 
     // ──── Combination editor ————————————————————————————————————————————————————————————————————————————————————————
-    if let (Some(combo_id), Some((name, _, danglers))) = (app.editing_combination, editing.as_ref())
+    if let (Some(combo_id), Some((name, _, danglers, design_refs))) =
+        (app.editing_combination, editing.as_ref())
     {
         ui.separator();
         ui.label(theme::body(trf!("Terms of \u{201c}{name}\u{201d}", "“{name}”的组合项")).strong());
@@ -1947,6 +1962,16 @@ fn show_load_cases(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 app.combo_terms_buffer.clear();
             }
         });
+        if *design_refs > 0 {
+            ui.label(
+                egui::RichText::new(trf!(
+                    "Referenced by {} design selection(s) — deleting it leaves those selections dangling and the designs will refuse to run.",
+                    "被 {} 处设计选择引用 — 删除后这些选择将悬空，相关设计将拒绝运行。",
+                    design_refs
+                ))
+                .color(text.error),
+            );
+        }
         if !danglers.is_empty() {
             let ids: Vec<String> = danglers.iter().map(|d| format!("#{}", d.0)).collect();
             ui.label(
@@ -2602,6 +2627,31 @@ mod tests {
 
         //The referenced case survives its combination's deletion.
         assert!(app.project.model.as_ref().unwrap().load_case(ll).is_some());
+    }
+    #[test]
+    fn deleting_design_referenced_combination_warns_with_count() {
+        // X4a: the selection is kept as an invalid marker and the
+        // delete reports the dangling reference count.
+        let (mut app, _) = beam_app();
+        let combo = app.add_load_combination("ULS1").unwrap();
+        app.project
+            .model
+            .as_mut()
+            .unwrap()
+            .edit_loads(|l| {
+                l.steel.combos_uls = vec![combo.0];
+                l.steel.combos_sls = vec![combo.0];
+            })
+            .unwrap();
+        app.delete_load_combination(combo).unwrap();
+        let m = app.project.model.as_ref().unwrap();
+        assert_eq!(m.loads().design_combo_ref_count(combo.0), 2);
+        assert!(
+            app.messages.iter().any(|msg| msg.text.contains('2')
+                && (msg.text.contains("design selection") || msg.text.contains("设计选择"))),
+            "messages: {:?}",
+            app.messages.iter().map(|m| &m.text).collect::<Vec<_>>()
+        );
     }
     #[test]
     fn applying_combination_terms_names_the_missing_case() {

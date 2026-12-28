@@ -644,6 +644,7 @@ const CLAUSE: &str = "JTG/T D64-01 / GB 50917 style (partial)";
 /// Run the composite design check.
 pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<CompositeResults, String> {
     let data = &model.loads().composite;
+    an.validate_design_combos(model.loads(), "composite")?;
     data.validate()?;
     if data.sections.is_empty() {
         return Err(trf!(
@@ -661,6 +662,8 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<CompositeResults, S
     let mut out = CompositeResults::default();
 
     // Resolve the five stage roles; empty = no action (warned).
+    // A selected id with no result already errored at the entry
+    // gate (X4a), so every id below resolves.
     let roles: [(&str, &Vec<u32>); 5] = [
         ("erection", &data.combos_erection),
         ("wet deck", &data.combos_wet_deck),
@@ -680,13 +683,6 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<CompositeResults, S
             .iter()
             .filter(|x| ids.contains(&x.combination.0))
             .collect();
-        if !ids.is_empty() && found.len() < ids.len() {
-            out.warnings.push(format!(
-                "stage role '{name}': {} of {} combination(s) not in the analysis results",
-                ids.len() - found.len(),
-                ids.len()
-            ));
-        }
         role_combos.push(found);
     }
     let (erection, wet, superimposed, live, uls) = (

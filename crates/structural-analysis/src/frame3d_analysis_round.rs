@@ -276,6 +276,12 @@ pub struct TimeHistoryOptions {
     /// re-pointed after the run has no series and must rerun —
     /// never recovered on demand from the displacement history).
     pub force_channels: Vec<ForceChannelSpec>,
+    /// X4a modal-truncation warning threshold: in modal
+    /// superposition with ground excitation, warn when the
+    /// cumulative effective-mass ratio in the excitation
+    /// direction (denominator: mobilised / free-DOF mass) is
+    /// below this value.  0 disables; default 0.90.
+    pub modal_mass_ratio_warn: f64,
 }
 
 /// TH2a recorded-channel kind (indices are solver indices: member /
@@ -337,6 +343,7 @@ impl Default for TimeHistoryOptions {
             initial_disp: Vec::new(),
             initial_vel: Vec::new(),
             force_channels: Vec::new(),
+            modal_mass_ratio_warn: 0.90,
         }
     }
 }
@@ -880,8 +887,11 @@ pub fn time_history_modal(
             let nrm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
                 .sqrt()
                 .max(1e-300);
+            // X4a: excitation caliber Γ_exc = φᵀCᵀM·r_full, not
+            // the table Γ (they differ under constraints /
+            // consistent mass).
             modal
-                .participation
+                .excitation_participation
                 .iter()
                 .map(|p| -(p[0] * dir[0] + p[1] * dir[1] + p[2] * dir[2]) / nrm)
                 .collect()
@@ -977,7 +987,7 @@ pub fn time_history_modal(
         }
         out
     };
-    Ok(finish_result(
+    let mut result = finish_result(
         &sys,
         dt,
         disp_r,
@@ -991,7 +1001,33 @@ pub fn time_history_modal(
             specs: &opts.force_channels,
             damping_force: &damping_force,
         }),
-    ))
+    );
+    // X4a modal truncation: cumulative effective-mass ratio in
+    // each excited ground direction (denominator = mobilised /
+    // free-DOF mass, the table caliber) below the threshold
+    // warns by direction / percentage instead of silently
+    // truncating the response.
+    if opts.modal_mass_ratio_warn > 0.0
+        && let Some((dir, _)) = &exc.ground
+        && !modal.omega.is_empty()
+    {
+        let last = modal.omega.len() - 1;
+        for d in 0..3 {
+            if dir[d] == 0.0 {
+                continue;
+            }
+            let ratio = modal.cumulative_ratio(last, d);
+            if ratio < opts.modal_mass_ratio_warn {
+                result.warnings.push(format!(
+                    "modal time history: cumulative effective mass in {} is {:.1}% of the mobilised (free-DOF) mass, below the {:.0}% threshold — increase the number of modes",
+                    ["X", "Y", "Z"][d],
+                    ratio * 100.0,
+                    opts.modal_mass_ratio_warn * 100.0
+                ));
+            }
+        }
+    }
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -1078,7 +1114,8 @@ pub fn harmonic_response_per_mode(
         let nrm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
             .sqrt()
             .max(1e-300);
-        for (mi, p) in modal.participation.iter().enumerate() {
+        // X4a: excitation caliber (see modal time history).
+        for (mi, p) in modal.excitation_participation.iter().enumerate() {
             load_factor[mi] += -(p[0] * dir[0] + p[1] * dir[1] + p[2] * dir[2]) / nrm * amp;
         }
     }

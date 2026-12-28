@@ -682,6 +682,7 @@ impl SteelResults {
 /// Run the steel design check.
 pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<SteelResults, String> {
     let data = &model.loads().steel;
+    an.validate_design_combos(model.loads(), "steel")?;
     data.validate()?;
     let coeff = data.coeff.to_crate();
     let uls: Vec<_> = an

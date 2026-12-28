@@ -899,6 +899,7 @@ pub fn apply_required_as(
 /// Run the RC design check.
 pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<ConcreteResults, String> {
     let data = &model.loads().concrete;
+    an.validate_design_combos(model.loads(), "concrete")?;
     data.validate()?;
     let coeff = data.coeff.to_crate();
     let uls: Vec<_> = an

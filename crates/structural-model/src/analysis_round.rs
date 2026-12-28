@@ -1565,6 +1565,9 @@ pub fn run_time_history(
         zeta: s.zeta,
         zeta_per_mode,
         force_channels: assembled.force_channels.clone(),
+        // X4a: modal-truncation warning threshold (GUI setting
+        // in Eigenvalue Analysis Control; 0 = off).
+        modal_mass_ratio_warn: model.analysis_control().modal_mass_ratio_warn_threshold,
         ..Default::default()
     };
     let mut result = if s.method == 0 {

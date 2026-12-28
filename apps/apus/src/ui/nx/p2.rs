@@ -658,7 +658,8 @@ pub fn run_model_op(
                 "Renumbered nodes ({}) from {}",
                 "节点已重新编号（{}），起始号 {}",
                 apus::i18n::trs(st.order.label()),
-                st.start
+                // Actual start: node numbering clamps to ≥ 1.
+                st.start.max(1)
             )
         }
         ModelOp::RenumberElements => {
@@ -677,7 +678,8 @@ pub fn run_model_op(
             trf!(
                 "Compacted node numbers from {}",
                 "节点已紧凑编号，起始号 {}",
-                st.start
+                // Actual start: node numbering clamps to ≥ 1.
+                st.start.max(1)
             )
         }
         ModelOp::CompactElements => {
@@ -1888,9 +1890,18 @@ fn op_params(ui: &mut egui::Ui, st: &mut ModelOpState, lu: &str) {
                     }
                 });
             ui.end_row();
-            start_row(ui, &mut st.start);
+            // X4a: node numbers start at 1 (0 is the "highest
+            // node / auto" sentinel); element numbers may start
+            // at 0.
+            let min = if st.op == ModelOp::RenumberNodes {
+                1
+            } else {
+                0
+            };
+            start_row(ui, &mut st.start, min);
         }
-        ModelOp::CompactNodes | ModelOp::CompactElements => start_row(ui, &mut st.start),
+        ModelOp::CompactNodes => start_row(ui, &mut st.start, 1),
+        ModelOp::CompactElements => start_row(ui, &mut st.start, 0),
         ModelOp::MergeElements => {
             ui.label(tr("Collinearity tolerance (°)"));
             ui.add(
@@ -2173,9 +2184,12 @@ fn axis_row(ui: &mut egui::Ui, label: &str, axis: &mut Axis, plane: bool) {
     ui.end_row();
 }
 
-fn start_row(ui: &mut egui::Ui, start: &mut u32) {
+fn start_row(ui: &mut egui::Ui, start: &mut u32, min: u32) {
+    // A start left at 0 by an element op must not stick when the
+    // window switches to a node op.
+    *start = (*start).max(min);
     ui.label(tr("Start number"));
-    ui.add(egui::DragValue::new(start).range(0..=1_000_000));
+    ui.add(egui::DragValue::new(start).range(min..=1_000_000));
     ui.end_row();
 }
 
@@ -2766,6 +2780,39 @@ mod tests {
         let out = run_model_op(&m, &st, &SelectionSet::default()).unwrap();
         let ids: Vec<u32> = out.model.nodes().iter().map(|n| n.id.0).collect();
         assert_eq!(ids, vec![1, 2]);
+        // X4a: start 0 (left over from an element op) clamps to 1
+        // for nodes, and the message names the actual start.
+        for op in [ModelOp::CompactNodes, ModelOp::RenumberNodes] {
+            let st = ModelOpState {
+                op,
+                start: 0,
+                ..Default::default()
+            };
+            let out = run_model_op(&m, &st, &SelectionSet::default()).unwrap();
+            let ids: Vec<u32> = out.model.nodes().iter().map(|n| n.id.0).collect();
+            assert_eq!(ids, vec![1, 2], "{op:?}");
+            assert!(
+                out.message.contains("from 1") || out.message.contains("起始号 1"),
+                "{op:?} message: {}",
+                out.message
+            );
+        }
+        // Elements keep start 0 (move off 0 first: the beam's
+        // member already has id 0, so compacting to 0 is a no-op).
+        let st = ModelOpState {
+            op: ModelOp::CompactElements,
+            start: 5,
+            ..Default::default()
+        };
+        let out = run_model_op(&m, &st, &SelectionSet::default()).unwrap();
+        let st = ModelOpState {
+            op: ModelOp::CompactElements,
+            start: 0,
+            ..Default::default()
+        };
+        let out = run_model_op(&out.model, &st, &SelectionSet::default()).unwrap();
+        let ids: Vec<u32> = out.model.members().iter().map(|x| x.id.0).collect();
+        assert_eq!(ids, vec![0]);
     }
 
     #[test]

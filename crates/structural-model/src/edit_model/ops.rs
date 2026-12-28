@@ -1546,8 +1546,12 @@ impl EditModel {
     }
 
     /// *Renumbering* (nodes): reassign IDs `start, start+1, …` in coordinate
-    /// order.  Returns the old → new map.
+    /// order.  Returns the old → new map.  `start` is clamped to at
+    /// least 1: node 0 cannot exist because 0 is the sentinel for
+    /// "highest node / auto" in several settings (X4a; making those
+    /// settings `Option` is the root fix, still partial).
     pub fn renumber_nodes(&mut self, order: NumberingOrder, start: u32) -> HashMap<NodeId, NodeId> {
+        let start = start.max(1);
         let mut v: Vec<(NodeId, [f64; 3])> = self
             .nodes
             .iter()
@@ -1599,7 +1603,9 @@ impl EditModel {
     }
 
     /// *Compact Node Numbers*: close gaps, keeping relative order.
+    /// `start` is clamped to at least 1 (see [`Self::renumber_nodes`]).
     pub fn compact_node_ids(&mut self, start: u32) -> HashMap<NodeId, NodeId> {
+        let start = start.max(1);
         let mut ids: Vec<NodeId> = self.nodes.iter().map(|n| n.id).collect();
         ids.sort_by_key(|n| n.0);
         let map = ids
@@ -2979,6 +2985,29 @@ mod tests {
         assert!(m.member(MemberId(1)).is_some());
         m.renumber_members(NumberingOrder::Yxz, 10);
         assert!(m.member(MemberId(10)).is_some());
+    }
+
+    /// X4a: node renumber/compact with start 0 clamp to 1 — node 0
+    /// would collide with the "highest node / auto" sentinel.
+    /// Element numbering keeps start 0.
+    #[test]
+    fn node_numbering_start_zero_clamps_to_one() {
+        let mut m = EditModel::new();
+        let a = m.add_node(5.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let e = m.add_member(a, b).unwrap();
+        let map = m.renumber_nodes(NumberingOrder::Xyz, 0);
+        assert_eq!(map[&b], NodeId(1), "x = 0 first, clamped start");
+        assert_eq!(map[&a], NodeId(2));
+        assert!(m.nodes().iter().all(|n| n.id.0 >= 1));
+        let map = m.compact_node_ids(0);
+        assert_eq!(map[&NodeId(1)], NodeId(1));
+        assert_eq!(map[&NodeId(2)], NodeId(2));
+        assert_eq!(m.next_node_id(), 3);
+        // Elements may still start at 0.
+        let mm = m.compact_member_ids(0);
+        assert_eq!(mm[&e], MemberId(0));
+        assert!(m.member(MemberId(0)).is_some());
     }
 
     #[test]

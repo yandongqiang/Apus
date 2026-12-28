@@ -561,6 +561,7 @@ impl TimberResults {
 /// Run the timber design check.
 pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<TimberResults, String> {
     let data = &model.loads().timber;
+    an.validate_design_combos(model.loads(), "timber")?;
     data.validate()?;
     let code = data.timber_code();
     let gb_c = data.gb_coeff.to_crate();

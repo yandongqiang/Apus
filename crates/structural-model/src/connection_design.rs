@@ -363,6 +363,7 @@ fn steel_fu(name: &str) -> f64 {
 /// Run the connection design check.
 pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<ConnResults, String> {
     let data = &model.loads().connections;
+    an.validate_design_combos(model.loads(), "connections")?;
     data.validate()?;
     let code = data.conn_code();
     let gb_c = data.gb_coeff.to_crate();

@@ -713,16 +713,82 @@ impl LoadsData {
         }
     }
 
+    /// X4a registry of every design combination-selection table:
+    /// `(design, role, selected combination ids)`.  Deleting a
+    /// combination deliberately does **not** prune these lists —
+    /// empty means "all combinations" for the primary roles, so
+    /// pruning the last selected id would silently flip the design
+    /// to every combination.  The dangling id stays as an invalid
+    /// marker and each design `run()` refuses it by name through
+    /// `AnalysisResult::validate_design_combos`; the GUI counts
+    /// references through [`Self::design_combo_ref_count`] when a
+    /// combination is deleted.  Adding a selection table means
+    /// adding a row here (the registry test pins the count).
+    pub fn design_combo_selections(&self) -> Vec<(&'static str, &'static str, &[u32])> {
+        vec![
+            ("steel", "ULS", &self.steel.combos_uls),
+            ("steel", "SLS", &self.steel.combos_sls),
+            ("concrete", "ULS", &self.concrete.combos_uls),
+            ("concrete", "quasi-permanent", &self.concrete.combos_quasi),
+            ("concrete", "standard", &self.concrete.combos_std),
+            ("timber", "ULS", &self.timber.combos_uls),
+            ("timber", "SLS", &self.timber.combos_sls),
+            ("connections", "ULS", &self.connections.combos_uls),
+            ("seismic", "seismic", &self.seismic.combos),
+            ("building", "ULS", &self.building.combos_uls),
+            ("building", "quasi-permanent", &self.building.combos_quasi),
+            ("steel_intl", "ULS (AISC)", &self.steel_intl.combos_uls),
+            ("steel_intl", "ULS (EC3)", &self.steel_intl.combos_uls_ec3),
+            ("steel_intl", "SLS", &self.steel_intl.combos_sls),
+            ("psc", "ULS", &self.psc.uls),
+            ("psc", "frequent", &self.psc.frequent),
+            ("psc", "quasi-permanent", &self.psc.quasi),
+            ("psc", "characteristic", &self.psc.characteristic),
+            ("psc", "deflection", &self.psc.deflection),
+            ("composite", "erection", &self.composite.combos_erection),
+            ("composite", "wet deck", &self.composite.combos_wet_deck),
+            (
+                "composite",
+                "superimposed dead",
+                &self.composite.combos_superimposed,
+            ),
+            ("composite", "live", &self.composite.combos_live),
+            ("composite", "ULS", &self.composite.combos_uls),
+            ("bridge", "fatigue", &self.bridge_design.combos_fatigue),
+            ("bridge", "ULS", &self.bridge_design.combos_uls),
+        ]
+    }
+
+    /// How many design selection entries reference combination
+    /// `combo` (one per role table containing it, duplicates in a
+    /// table counted per entry).  For the delete-combination
+    /// prompt; the references themselves are kept (see
+    /// [`Self::design_combo_selections`]).
+    pub fn design_combo_ref_count(&self, combo: u32) -> usize {
+        self.design_combo_selections()
+            .iter()
+            .flat_map(|(_, _, ids)| ids.iter())
+            .filter(|id| **id == combo)
+            .count()
+    }
+
     /// Drop every reference to node `n` (X3a registry: the loads-side
     /// classes of `edit_model::id_refs::NODE_ID_REF_CLASSES`).
     pub fn remove_node(&mut self, n: u32) {
         self.storey.remove_node(n);
         self.settlements.retain(|s| s.node != n);
         self.nodal_temps.retain(|s| s.node != n);
-        for b in &mut self.body_forces {
+        // X4a: an originally empty node list is the global scope
+        // (all nodal masses), not a record emptied by this deletion
+        // — only drop records that were non-empty and lost their
+        // last node here (dropping a global record would silently
+        // delete the load; keeping an emptied one would silently
+        // widen it to global).
+        self.body_forces.retain_mut(|b| {
+            let was_scoped = !b.nodes.is_empty();
             b.nodes.retain(|x| *x != n);
-        }
-        self.body_forces.retain(|b| !b.nodes.is_empty());
+            !was_scoped || !b.nodes.is_empty()
+        });
         self.masses.retain(|s| s.node != n);
         for line in &mut self.bridge.girder_lines {
             line.retain(|x| *x != n);
@@ -1132,6 +1198,43 @@ impl LoadsData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// X4a: the design-selection registry covers every selection
+    /// table (26) and the reference count sees across designs.
+    #[test]
+    fn design_combo_registry_covers_all_selection_tables() {
+        let mut d = LoadsData::default();
+        let sels = d.design_combo_selections();
+        assert_eq!(sels.len(), 26, "selection tables: {sels:?}");
+        let mut keys: Vec<&str> = sels.iter().map(|(k, _, _)| *k).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(
+            keys,
+            [
+                "bridge",
+                "building",
+                "composite",
+                "concrete",
+                "connections",
+                "psc",
+                "seismic",
+                "steel",
+                "steel_intl",
+                "timber"
+            ]
+        );
+        assert_eq!(d.design_combo_ref_count(5), 0);
+        d.steel.combos_uls = vec![5];
+        d.steel.combos_sls = vec![5, 6];
+        d.psc.deflection = vec![5];
+        assert_eq!(d.design_combo_ref_count(5), 3);
+        assert_eq!(d.design_combo_ref_count(6), 1);
+        // Deleting the combination does not prune the selections
+        // (empty = all would flip the design scope).
+        d.remove_combo(5);
+        assert_eq!(d.design_combo_ref_count(5), 3);
+    }
 
     #[test]
     fn combo_kinds_fold() {

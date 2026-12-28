@@ -33,6 +33,26 @@
 //! skipped-metadata / skipped-unsupported, with record counts and
 //! reasons — nothing is dropped silently.
 //!
+//! Import validation (X4b): dangling core references (constraint /
+//! support-value / nodal-load nodes, beam-load / end-release member
+//! elements, pressure / plate-release plate elements, plate nodes
+//! and material), duplicate material / section / element ids
+//! (member-plate collisions included) and negative ids are hard
+//! errors naming the record; shell-append duplicates (node /
+//! support / nodal load / thickness / release) keep later-wins
+//! semantics with counted warnings; load cases referenced by
+//! `*USE-STLD` / `*LOADCOMB` without a `*STLDCASE` declaration are
+//! auto-created with a warning and coverage partial.  The JSON
+//! importer merges the inner MGT coverage and its own transcription
+//! partials into the per-key table, required fields error by key /
+//! record / field, and defaultable fields take their default with a
+//! counted partial note.  Names are cleaned of `,` / `;` / control
+//! characters on export and JSON transcription so a name cannot
+//! inject extra MGT records; a member whose own values no longer
+//! match its linked library material / section (decoupled) exports
+//! its member values via a synthesised MAT-AUTO / SEC-AUTO entry,
+//! counted in the warnings.
+//!
 //! Remaining partials (honest list): material ν/α/density are not in
 //! the type-1 record and come from our material DB by grade (or kind
 //! defaults); section offsets / shear-deformation / warping flags are
@@ -421,11 +441,21 @@ fn reject_non_finite_mgt(text: &str) -> Result<(), String> {
     ))
 }
 
-/// Names must not break the comma/semicolon record layout.
+/// Names must not break the comma/semicolon record layout, nor
+/// inject extra records: control characters (newline, carriage
+/// return, tab, …) are replaced too, so a name coming from the
+/// model or from a JSON string can never split a synthesised MGT
+/// record into two (X4b).
 fn clean_name(name: &str, fallback: &str) -> String {
     let n: String = name
         .chars()
-        .map(|c| if c == ',' || c == ';' { '_' } else { c })
+        .map(|c| {
+            if c == ',' || c == ';' || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let n = n.trim().to_string();
     if n.is_empty() {
@@ -994,6 +1024,14 @@ impl PreparedExport {
     }
 }
 
+/// Relative closeness for the decoupled-member check in
+/// `prepare_export` (X4b): linked members are synced from the
+/// library exactly, so anything beyond float noise means the
+/// member's own solver values no longer match its link.
+fn export_value_close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
+}
+
 fn prepare_export(model: &EditModel) -> Result<PreparedExport, String> {
     // X4a reference census: core dangling references refuse the
     // export by name; extension-class dangling references are
@@ -1013,6 +1051,24 @@ fn prepare_export(model: &EditModel) -> Result<PreparedExport, String> {
         ));
     }
     let mut warnings: Vec<String> = Vec::new();
+    // X4b: names carrying `,` / `;` / control characters are
+    // replaced on export (injection guard) — count and warn
+    // instead of silently renaming.  Entry points refuse control
+    // characters; this covers persistence-bypass names.
+    let cleaned_names = model
+        .materials()
+        .iter()
+        .map(|m| m.name.as_str())
+        .chain(model.sections().iter().map(|x| x.name.as_str()))
+        .chain(model.load_cases().iter().map(|c| c.name.as_str()))
+        .chain(model.combinations().iter().map(|c| c.name.as_str()))
+        .filter(|n| n.chars().any(|c| c == ',' || c == ';' || c.is_control()))
+        .count();
+    if cleaned_names > 0 {
+        warnings.push(format!(
+            "{cleaned_names} material/section/load-case/combination name(s) contain ',', ';' or control characters; those characters are replaced with '_' on export — rename them to keep the exported names identical"
+        ));
+    }
     let shear_on = model.loads().analysis.structure.shear_deformation;
     // ── Materials: library entries + synthesised ones for unlinked
     // members.  A link to a material that is not in the library is
@@ -1023,13 +1079,29 @@ fn prepare_export(model: &EditModel) -> Result<PreparedExport, String> {
     let mut auto_mat: HashMap<(u64, u64, u64), MaterialId> = HashMap::new();
     let mut member_mat: HashMap<MemberId, MaterialId> = HashMap::new();
     let mut dangling_member_mats = 0usize;
+    let mut decoupled_member_mats = 0usize;
     for m in model.members() {
         if let Some(id) = m.material {
-            if materials.iter().any(|x| x.id == id) {
-                member_mat.insert(m.id, id);
-                continue;
+            if let Some(lib) = model.materials().iter().find(|x| x.id == id) {
+                // X4b: a linked member whose own E/G/density no
+                // longer match the library (decoupled, e.g. via a
+                // persistence bypass) must not silently export the
+                // library values — the solver runs on the member
+                // values, so fall through to the MAT-AUTO synthesis
+                // from those values and count it below.  Shear
+                // areas are not compared: `sync_member` never
+                // copies them into the member.
+                if export_value_close(m.section.E(), lib.e)
+                    && export_value_close(m.section.G(), lib.g)
+                    && export_value_close(m.density, lib.density)
+                {
+                    member_mat.insert(m.id, id);
+                    continue;
+                }
+                decoupled_member_mats += 1;
+            } else {
+                dangling_member_mats += 1;
             }
-            dangling_member_mats += 1;
         }
         let key = (
             m.section.E().to_bits(),
@@ -1055,6 +1127,11 @@ fn prepare_export(model: &EditModel) -> Result<PreparedExport, String> {
     if dangling_member_mats > 0 {
         warnings.push(format!(
             "{dangling_member_mats} member(s) link to a material that is not in the library; exported with a synthesised MAT-AUTO material from the member values"
+        ));
+    }
+    if decoupled_member_mats > 0 {
+        warnings.push(format!(
+            "{decoupled_member_mats} member(s) link to a material whose library E/G/density differ from the member's own values (decoupled link); exported with a synthesised MAT-AUTO material from the member values, not the library values"
         ));
     }
     // Plates without a usable material link get one synthesised
@@ -1133,13 +1210,33 @@ fn prepare_export(model: &EditModel) -> Result<PreparedExport, String> {
     let mut auto_sec: HashMap<[u64; 6], SectionId> = HashMap::new();
     let mut member_sec: HashMap<MemberId, SectionId> = HashMap::new();
     let mut dangling_member_secs = 0usize;
+    let mut decoupled_member_secs = 0usize;
     for m in model.members() {
         if let Some(id) = m.section_id {
-            if sections.iter().any(|x| x.0 == id) {
-                member_sec.insert(m.id, id);
-                continue;
+            if let Some(lib) = model
+                .sections()
+                .iter()
+                .find(|x| x.id == id)
+                .map(|x| &x.values)
+            {
+                // X4b decoupled-section twin of the material check
+                // above: area/iy/iz/j are the fields `sync_member`
+                // copies, so a mismatch means the member's own
+                // values are what the solver uses — export those
+                // via SEC-AUTO instead of the library values.
+                let s = m.section;
+                if export_value_close(s.area(), lib.area)
+                    && export_value_close(s.iy(), lib.iy)
+                    && export_value_close(s.iz(), lib.iz)
+                    && export_value_close(s.j(), lib.j)
+                {
+                    member_sec.insert(m.id, id);
+                    continue;
+                }
+                decoupled_member_secs += 1;
+            } else {
+                dangling_member_secs += 1;
             }
-            dangling_member_secs += 1;
         }
         let s = m.section;
         let [asy, asz] = s.shear_areas();
@@ -1177,6 +1274,11 @@ fn prepare_export(model: &EditModel) -> Result<PreparedExport, String> {
     if dangling_member_secs > 0 {
         warnings.push(format!(
             "{dangling_member_secs} member(s) link to a section that is not in the library; exported with a synthesised SEC-AUTO section from the member values"
+        ));
+    }
+    if decoupled_member_secs > 0 {
+        warnings.push(format!(
+            "{decoupled_member_secs} member(s) link to a section whose library area/iy/iz/j differ from the member's own values (decoupled link); exported with a synthesised SEC-AUTO section from the member values, not the library values"
         ));
     }
     // Shear notes, referenced library sections only (EXT2 audit
@@ -1980,10 +2082,18 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
         if !labelled.is_empty() {
             out.push_str("*APUS-CONSTRAINT-LABEL    ; constraint_id, dx, dy, dz, label\n");
             for c in labelled {
+                // Same injection guard as `clean_name` (X4b):
+                // control characters would split the record.
                 let label: String = c
                     .label
                     .chars()
-                    .map(|ch| if ch == ',' || ch == ';' { ' ' } else { ch })
+                    .map(|ch| {
+                        if ch == ',' || ch == ';' || ch.is_control() {
+                            ' '
+                        } else {
+                            ch
+                        }
+                    })
                     .collect();
                 out.push_str(&format!(
                     "   {}, {}, {}, {}, {}\n",
@@ -3181,6 +3291,12 @@ fn inum(f: &[String], i: usize) -> Option<i64> {
     f.get(i).and_then(|s| s.parse::<i64>().ok())
 }
 
+/// A record id as `u32`: negative (or > u32::MAX) ids are
+/// malformed, never wrapped by an `as u32` cast (X4b).
+fn uid(v: i64) -> Option<u32> {
+    u32::try_from(v).ok()
+}
+
 /// Map Civil `FLAG_I`/`FLAG_J` masks (Fx Fy Fz Mx My Mz [warping])
 /// plus the two-line record's values to member rotational fixity
 /// `[rx_i, ry_i, rz_i, rx_j, ry_j, rz_j]` (X1b).
@@ -3371,9 +3487,34 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
     let mut section_skip_rest = false;
     let mut current_case: Option<LoadCaseId> = None;
     let mut section = String::new();
-    let mut pending_section: Option<(u32, String)> = None; // (id, name) awaiting values
+    let mut pending_section: Option<(u32, String, usize)> = None; // (id, name, header line) awaiting values
     let mut pending_combo: Option<usize> = None; // index into combos
     let mut unknown_sections: Vec<String> = Vec::new();
+    // X4b import validation state.  Sections may arrive in any
+    // order, so reference / declaration checks run after the
+    // parse loop against the complete tables: `ref_checks` logs
+    // every core reference (section, kind, id, line) that must
+    // resolve, `declared_cases` / `case_refs` track *STLDCASE
+    // declarations vs *USE-STLD / *LOADCOMB references, and the
+    // duplicate counters feed counted later-wins warnings.
+    #[derive(Clone, Copy)]
+    enum RefKind {
+        Node,
+        MemberElem,
+        PlateElem,
+    }
+    struct RefCheck {
+        section: &'static str,
+        kind: RefKind,
+        id: u32,
+        line: usize,
+    }
+    let mut ref_checks: Vec<RefCheck> = Vec::new();
+    let mut declared_cases: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut case_refs: Vec<(&'static str, String, usize)> = Vec::new();
+    let mut dup_thickness_ids: Vec<u32> = Vec::new();
+    let mut dup_release_records = 0usize;
+    let mut dup_plate_ext_records = 0usize;
 
     let ensure_case = |name: &str,
                        cases: &mut Vec<EditLoadCase>,
@@ -3434,6 +3575,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
             match kw.as_str() {
                 "USE-STLD" => {
                     let name = if arg.is_empty() { "DL" } else { &arg };
+                    case_refs.push(("USE-STLD", name.to_string(), line_no));
                     current_case = Some(ensure_case(name, &mut cases, &mut case_by_name));
                 }
                 "VERSION"
@@ -3537,18 +3679,18 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     fnum(&f, 2).ok_or_else(|| err("*NODE"))?,
                     fnum(&f, 3).unwrap_or(0.0),
                 );
-                if id < 0 {
-                    return Err(err("*NODE (negative id)"));
-                }
+                let id = uid(id).ok_or_else(|| err("*NODE (negative id)"))?;
                 nodes.push(EditNode {
-                    id: NodeId(id as u32),
+                    id: NodeId(id),
                     x: x * scales.length,
                     y: y * scales.length,
                     z: z * scales.length,
                 });
             }
             "MATERIAL" => {
-                let id = inum(&f, 0).ok_or_else(|| err("*MATERIAL"))?;
+                let id = inum(&f, 0)
+                    .and_then(uid)
+                    .ok_or_else(|| err("*MATERIAL (negative id)"))?;
                 let ty = f.get(1).map(|s| s.to_ascii_uppercase()).unwrap_or_default();
                 let name = f
                     .get(2)
@@ -3694,8 +3836,13 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 if g <= 0.0 {
                     g = e / (2.0 * (1.0 + nu));
                 }
+                if materials.iter().any(|m| m.id.0 == id) {
+                    return Err(format!(
+                        "line {line_no}: duplicate material id {id} ('{name}'); material ids must be unique"
+                    ));
+                }
                 materials.push(MaterialProp {
-                    id: MaterialId(id as u32),
+                    id: MaterialId(id),
                     name,
                     kind,
                     standard,
@@ -3710,7 +3857,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 });
             }
             "SECTION" => {
-                if let Some((id, name)) = pending_section.take() {
+                if let Some((id, name, header_line)) = pending_section.take() {
                     let l2 = scales.length.powi(2);
                     let l4 = scales.length.powi(4);
                     let v = ValueSection {
@@ -3740,9 +3887,16 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     if v.width > 0.0 {
                         prop.values.width = v.width;
                     }
+                    if sections.iter().any(|x| x.id.0 == id) {
+                        return Err(format!(
+                            "line {header_line}: duplicate section id {id} ('{name}'); section ids must be unique"
+                        ));
+                    }
                     sections.push(prop);
                 } else {
-                    let id = inum(&f, 0).ok_or_else(|| err("*SECTION"))?;
+                    let id = inum(&f, 0)
+                        .and_then(uid)
+                        .ok_or_else(|| err("*SECTION (negative id)"))?;
                     let ty = f.get(1).map(|s| s.to_ascii_uppercase()).unwrap_or_default();
                     let name = f
                         .get(2)
@@ -3750,7 +3904,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| format!("SEC-{id}"));
                     match ty.as_str() {
-                        "VALUE" | "" => pending_section = Some((id as u32, name)),
+                        "VALUE" | "" => pending_section = Some((id, name, line_no)),
                         "DBUSER" | "DB" => {
                             // Real record: id, DBUSER, name, OFFSET...,
                             // bSD, bWE, SHAPE, 1, DB_NAME, DB_SECT_NAME.
@@ -3761,7 +3915,12 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                                 .or_else(|| db_name.as_deref().and_then(resolve_db_section));
                             match shape {
                                 Some(shape) => {
-                                    let prop = SectionProp::new(SectionId(id as u32), &name, shape)
+                                    if sections.iter().any(|x| x.id.0 == id) {
+                                        return Err(format!(
+                                            "line {line_no}: duplicate section id {id} ('{name}'); section ids must be unique"
+                                        ));
+                                    }
+                                    let prop = SectionProp::new(SectionId(id), &name, shape)
                                         .map_err(|e| {
                                             format!("line {line_no}: section '{name}': {e}")
                                         })?;
@@ -3801,7 +3960,9 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 }
             }
             "THICKNESS" => {
-                let id = inum(&f, 0).ok_or_else(|| err("*THICKNESS"))?;
+                let id = inum(&f, 0)
+                    .and_then(uid)
+                    .ok_or_else(|| err("*THICKNESS (negative id)"))?;
                 // Real: id, VALUE, name, YES/NO, t_in, t_out, ...;
                 // subset: id, VALUE, name, t.
                 let real = matches!(
@@ -3814,37 +3975,65 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     fnum(&f, 3).or_else(|| fnum(&f, 2))
                 }
                 .ok_or_else(|| err("*THICKNESS"))?;
-                thicknesses.insert(id as u32, t * scales.length);
+                if thicknesses.insert(id, t * scales.length).is_some() {
+                    // Shell-append semantics: later record wins,
+                    // counted in a warning after the parse loop.
+                    dup_thickness_ids.push(id);
+                }
             }
             "ELEMENT" => {
-                let id = inum(&f, 0).ok_or_else(|| err("*ELEMENT"))?;
+                let id = inum(&f, 0)
+                    .and_then(uid)
+                    .ok_or_else(|| err("*ELEMENT (negative id)"))?;
                 let kind = f.get(1).map(|s| s.to_ascii_uppercase()).unwrap_or_default();
-                let mat = inum(&f, 2).unwrap_or(0) as u32;
-                let pro = inum(&f, 3).unwrap_or(0) as u32;
+                // Material / property numbers: empty means none
+                // (0); a present negative or non-numeric value is
+                // malformed, never wrapped / silently zeroed.
+                let mat = match f.get(2).map(|t| t.trim()) {
+                    None | Some("") => 0,
+                    Some(_) => inum(&f, 2)
+                        .and_then(uid)
+                        .ok_or_else(|| err("*ELEMENT material (negative id)"))?,
+                };
+                let pro = match f.get(3).map(|t| t.trim()) {
+                    None | Some("") => 0,
+                    Some(_) => inum(&f, 3)
+                        .and_then(uid)
+                        .ok_or_else(|| err("*ELEMENT property (negative id)"))?,
+                };
                 // Nodes by kind: frame elements carry 2 nodes then
                 // ANGLE, iSUB (never nodes); plates carry 4 nodes
-                // (0 = triangle corner) then type fields.
+                // (0 = triangle corner) then type fields.  A
+                // present negative / non-numeric node field is an
+                // error (X4b: it used to be silently dropped,
+                // turning a quad into a triangle); 0 / empty is
+                // the triangle-corner sentinel.
+                let elem_nodes = |range: std::ops::Range<usize>| -> Result<Vec<u32>, String> {
+                    let mut ns = Vec::new();
+                    for i in range {
+                        match f.get(i).map(|t| t.trim()) {
+                            None | Some("") | Some("0") => {}
+                            Some(_) => {
+                                let n = inum(&f, i)
+                                    .and_then(uid)
+                                    .ok_or_else(|| err("*ELEMENT node (negative id)"))?;
+                                if n > 0 {
+                                    ns.push(n);
+                                }
+                            }
+                        }
+                    }
+                    Ok(ns)
+                };
                 let (ns, beta): (Vec<u32>, f64) = match kind.as_str() {
-                    "PLATE" | "WALL" => (
-                        (4..8)
-                            .filter_map(|i| inum(&f, i))
-                            .filter(|n| *n > 0)
-                            .map(|n| n as u32)
-                            .collect(),
-                        0.0,
-                    ),
-                    "BEAM" | "TRUSS" | "TENSTR" | "COMPTR" => (
-                        (4..6)
-                            .filter_map(|i| inum(&f, i))
-                            .filter(|n| *n > 0)
-                            .map(|n| n as u32)
-                            .collect(),
-                        fnum(&f, 6).unwrap_or(0.0),
-                    ),
+                    "PLATE" | "WALL" => (elem_nodes(4..8)?, 0.0),
+                    "BEAM" | "TRUSS" | "TENSTR" | "COMPTR" => {
+                        (elem_nodes(4..6)?, fnum(&f, 6).unwrap_or(0.0))
+                    }
                     _ => (Vec::new(), 0.0),
                 };
                 elems.push(RawElem {
-                    id: id as u32,
+                    id,
                     kind,
                     mat,
                     pro,
@@ -3881,7 +4070,14 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 let mut any = false;
                 for tok in nodes_field.split_whitespace() {
                     let node: i64 = tok.parse().map_err(|_| err("*CONSTRAINT"))?;
-                    supports.push((NodeId(node as u32), SupportSpec::custom(dofs)));
+                    let node = uid(node).ok_or_else(|| err("*CONSTRAINT (negative node id)"))?;
+                    ref_checks.push(RefCheck {
+                        section: "CONSTRAINT",
+                        kind: RefKind::Node,
+                        id: node,
+                        line: line_no,
+                    });
+                    supports.push((NodeId(node), SupportSpec::custom(dofs)));
                     any = true;
                 }
                 if !any {
@@ -3909,9 +4105,19 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                         &mut report,
                         &mut warned,
                     );
-                    releases.insert(elem, rel);
+                    if releases.insert(elem, rel).is_some() {
+                        dup_release_records += 1;
+                    }
                 } else {
-                    let elem = inum(&f, 0).ok_or_else(|| err("*FRAME-RLS"))?;
+                    let elem = inum(&f, 0)
+                        .and_then(uid)
+                        .ok_or_else(|| err("*FRAME-RLS (negative element id)"))?;
+                    ref_checks.push(RefCheck {
+                        section: "FRAME-RLS",
+                        kind: RefKind::MemberElem,
+                        id: elem,
+                        line: line_no,
+                    });
                     let f1 = f
                         .get(1)
                         .map(|s| s.trim().to_ascii_uppercase())
@@ -3928,7 +4134,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                             *v = fnum(&f, 3 + k).unwrap_or(0.0);
                         }
                         pending_release =
-                            Some((elem as u32, f[2].trim().to_string(), vals_i, f1 == "YES"));
+                            Some((elem, f[2].trim().to_string(), vals_i, f1 == "YES"));
                     } else {
                         // Export subset: elem, mask6, group.
                         let mask = f.get(1).cloned().unwrap_or_default();
@@ -3936,13 +4142,16 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                         for (i, c) in mask.chars().take(6).enumerate() {
                             rel[i] = EndFixity::from_bool(c == '1');
                         }
-                        releases.insert(elem as u32, rel);
+                        if releases.insert(elem, rel).is_some() {
+                            dup_release_records += 1;
+                        }
                     }
                 }
             }
             "STLDCASE" => {
                 let name = f.first().cloned().unwrap_or_default();
                 if !name.is_empty() {
+                    declared_cases.insert(name.to_ascii_uppercase());
                     ensure_case(&name, &mut cases, &mut case_by_name);
                 }
             }
@@ -3972,7 +4181,15 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 }
             }
             "CONLOAD" => {
-                let node = inum(&f, 0).ok_or_else(|| err("*CONLOAD"))?;
+                let node = inum(&f, 0)
+                    .and_then(uid)
+                    .ok_or_else(|| err("*CONLOAD (negative node id)"))?;
+                ref_checks.push(RefCheck {
+                    section: "CONLOAD",
+                    kind: RefKind::Node,
+                    id: node,
+                    line: line_no,
+                });
                 let case = match current_case {
                     Some(c) => c,
                     None => ensure_case("DL", &mut cases, &mut case_by_name),
@@ -3980,7 +4197,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 let fv = scales.force;
                 let mv = scales.force * scales.length;
                 nodal.push((
-                    NodeId(node as u32),
+                    NodeId(node),
                     NodalLoadSpec::new(
                         fnum(&f, 1).unwrap_or(0.0) * fv,
                         fnum(&f, 2).unwrap_or(0.0) * fv,
@@ -3993,7 +4210,9 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 ));
             }
             "BEAMLOAD" => {
-                let elem = inum(&f, 0).ok_or_else(|| err("*BEAMLOAD"))? as u32;
+                let elem = inum(&f, 0)
+                    .and_then(uid)
+                    .ok_or_else(|| err("*BEAMLOAD (negative element id)"))?;
                 let case = match current_case {
                     Some(c) => c,
                     None => ensure_case("DL", &mut cases, &mut case_by_name),
@@ -4037,6 +4256,14 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                         "BEAMLOAD",
                         "global direction mapped to local axis",
                     );
+                }
+                if matches!(ty.as_str(), "UNILOAD" | "CONLOAD") {
+                    ref_checks.push(RefCheck {
+                        section: "BEAMLOAD",
+                        kind: RefKind::MemberElem,
+                        id: elem,
+                        line: line_no,
+                    });
                 }
                 match ty.as_str() {
                     "UNILOAD" => {
@@ -4147,7 +4374,15 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
             }
             "PRESSURE" => {
                 // Real: elem, PRES, PLATE, FACE, DIR, ..., PU at 9.
-                let elem = inum(&f, 0).ok_or_else(|| err("*PRESSURE"))? as u32;
+                let elem = inum(&f, 0)
+                    .and_then(uid)
+                    .ok_or_else(|| err("*PRESSURE (negative element id)"))?;
+                ref_checks.push(RefCheck {
+                    section: "PRESSURE",
+                    kind: RefKind::PlateElem,
+                    id: elem,
+                    line: line_no,
+                });
                 let case = match current_case {
                     Some(c) => c,
                     None => ensure_case("DL", &mut cases, &mut case_by_name),
@@ -4211,6 +4446,7 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                         } else {
                             match pending_combo {
                                 Some(idx) => {
+                                    case_refs.push(("LOADCOMB", name.clone(), line_no));
                                     let case = ensure_case(&name, &mut cases, &mut case_by_name);
                                     combos[idx].terms.push(ComboTerm { case, factor });
                                 }
@@ -4652,7 +4888,18 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     Some("THICK") => PlateKind::Thick,
                     _ => return Err(err("*APUS-PLATE-RELEASE kind")),
                 };
-                plate_ext.insert(plate as u32, (edge_releases, kind));
+                ref_checks.push(RefCheck {
+                    section: "APUS-PLATE-RELEASE",
+                    kind: RefKind::PlateElem,
+                    id: plate as u32,
+                    line: line_no,
+                });
+                if plate_ext
+                    .insert(plate as u32, (edge_releases, kind))
+                    .is_some()
+                {
+                    dup_plate_ext_records += 1;
+                }
             }
             "APUS-SUPPORT-VALUE" => {
                 let node = inum(&f, 0)
@@ -4670,6 +4917,12 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     *v = fnum(&f, 2 + i).ok_or_else(|| err("*APUS-SUPPORT-VALUE"))?
                         * if i < 3 { scales.length } else { 1.0 };
                 }
+                ref_checks.push(RefCheck {
+                    section: "APUS-SUPPORT-VALUE",
+                    kind: RefKind::Node,
+                    id: node as u32,
+                    line: line_no,
+                });
                 support_values.push((node as u32, mask, vals));
             }
             "APUS-END-OFFSET" => {
@@ -5112,24 +5365,152 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
         ensure_case("DL", &mut cases, &mut case_by_name);
     }
 
+    // ── X4b reference validation (whole-file, order-free).
+    // Duplicate element ids — including a member and a plate
+    // sharing one number — are ambiguous (find-first would pick
+    // silently), so they are hard errors naming both records.
+    {
+        let mut elem_seen: HashMap<u32, (usize, &str)> = HashMap::new();
+        for e in &elems {
+            if let Some((line, kind)) = elem_seen.insert(e.id, (e.line, e.kind.as_str())) {
+                return Err(format!(
+                    "line {}: duplicate element id {} ({} element at line {line}, {} element here); element ids must be unique across members and plates",
+                    e.line, e.id, kind, e.kind
+                ));
+            }
+        }
+    }
+    // Dangling core references: a constraint / support value /
+    // nodal load on a nonexistent node, a beam load / end release
+    // on a nonexistent member element, or a pressure / plate
+    // release on a nonexistent plate element would enter the
+    // model pointing nowhere (or be dropped) — refuse by name
+    // with line numbers instead.
+    {
+        let node_ids: std::collections::HashSet<u32> = nodes.iter().map(|n| n.id.0).collect();
+        let member_elem_ids: std::collections::HashSet<u32> = elems
+            .iter()
+            .filter(|e| matches!(e.kind.as_str(), "BEAM" | "TRUSS" | "TENSTR" | "COMPTR"))
+            .map(|e| e.id)
+            .collect();
+        let plate_elem_ids: std::collections::HashSet<u32> = elems
+            .iter()
+            .filter(|e| matches!(e.kind.as_str(), "PLATE" | "WALL"))
+            .map(|e| e.id)
+            .collect();
+        let mut dangling: Vec<String> = Vec::new();
+        for r in &ref_checks {
+            let (ok, what) = match r.kind {
+                RefKind::Node => (node_ids.contains(&r.id), "node"),
+                RefKind::MemberElem => (member_elem_ids.contains(&r.id), "member element"),
+                RefKind::PlateElem => (plate_elem_ids.contains(&r.id), "plate element"),
+            };
+            if !ok {
+                dangling.push(format!(
+                    "line {}: *{} references nonexistent {what} {}",
+                    r.line, r.section, r.id
+                ));
+            }
+        }
+        if !dangling.is_empty() {
+            let shown: Vec<&str> = dangling.iter().take(8).map(String::as_str).collect();
+            return Err(format!(
+                "{} dangling reference(s): {}{}",
+                dangling.len(),
+                shown.join("; "),
+                if dangling.len() > shown.len() {
+                    "; ..."
+                } else {
+                    ""
+                }
+            ));
+        }
+    }
+    // Load cases referenced by *USE-STLD / *LOADCOMB but never
+    // declared in *STLDCASE are auto-created (shell-append files
+    // rely on it), but named: one warning per case + coverage
+    // partial on the referencing section.
+    {
+        let mut reported: std::collections::HashSet<(&str, String)> =
+            std::collections::HashSet::new();
+        for (section, name, line) in &case_refs {
+            let key = name.to_ascii_uppercase();
+            if declared_cases.contains(&key) || !reported.insert((section, key)) {
+                continue;
+            }
+            report.warnings.push(format!(
+                "line {line}: *{section} references load case '{name}' that is not declared in *STLDCASE; auto-created (partial)"
+            ));
+            coverage_partial(
+                &mut report.coverage,
+                section,
+                &format!("undeclared load case '{name}' auto-created"),
+            );
+        }
+    }
+    if !dup_thickness_ids.is_empty() {
+        let shown: Vec<String> = dup_thickness_ids
+            .iter()
+            .take(6)
+            .map(|id| id.to_string())
+            .collect();
+        report.warnings.push(format!(
+            "{} duplicate *THICKNESS record(s) (id {}); the later record wins (shell-append semantics)",
+            dup_thickness_ids.len(),
+            shown.join(", ")
+        ));
+    }
+    if dup_release_records > 0 {
+        report.warnings.push(format!(
+            "{dup_release_records} duplicate *FRAME-RLS record(s); the later record wins (shell-append semantics)"
+        ));
+    }
+    if dup_plate_ext_records > 0 {
+        report.warnings.push(format!(
+            "{dup_plate_ext_records} duplicate *APUS-PLATE-RELEASE record(s); the later record wins (shell-append semantics)"
+        ));
+    }
+
     // Later records win on duplicate ids (the MCT shell appends
-    // commands to an exported model and re-imports).
+    // commands to an exported model and re-imports) — kept, but
+    // counted in warnings, never silent (X4b).
+    let nodes_before = nodes.len();
     let mut seen = std::collections::HashSet::new();
     nodes.reverse();
     nodes.retain(|n| seen.insert(n.id.0));
     nodes.reverse();
+    if nodes.len() < nodes_before {
+        report.warnings.push(format!(
+            "{} duplicate *NODE record(s); the later record wins (shell-append semantics)",
+            nodes_before - nodes.len()
+        ));
+    }
+    let supports_before = supports.len();
     let mut sup_seen = std::collections::HashSet::new();
     supports.reverse();
     supports.retain(|(id, _)| sup_seen.insert(id.0));
     supports.reverse();
+    if supports.len() < supports_before {
+        report.warnings.push(format!(
+            "{} duplicate *CONSTRAINT record(s); the later record wins (shell-append semantics)",
+            supports_before - supports.len()
+        ));
+    }
     // X1b prescribed support values: later records win per node;
     // masked DOFs take the value, unmasked keep the *CONSTRAINT
     // state (a value record alone also constrains its masked DOFs).
     {
+        let values_before = support_values.len();
         let mut seen = std::collections::HashSet::new();
         support_values.reverse();
         support_values.retain(|(n, _, _)| seen.insert(*n));
         support_values.reverse();
+        if support_values.len() < values_before {
+            report.warnings.push(format!(
+                "{} duplicate *APUS-SUPPORT-VALUE record(s); the later record wins (shell-append semantics)",
+                values_before - support_values.len()
+            ));
+        }
         for (node, mask, vals) in &support_values {
             let entry = supports.iter_mut().find(|(id, _)| id.0 == *node);
             match entry {
@@ -5154,10 +5535,17 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
             }
         }
     }
+    let nodal_before = nodal.len();
     let mut load_seen = std::collections::HashSet::new();
     nodal.reverse();
     nodal.retain(|(id, _, c)| load_seen.insert((id.0, c.0)));
     nodal.reverse();
+    if nodal.len() < nodal_before {
+        report.warnings.push(format!(
+            "{} duplicate *CONLOAD record(s) for the same node and load case; the later record wins (shell-append semantics)",
+            nodal_before - nodal.len()
+        ));
+    }
 
     // ── Resolve elements against materials / sections / nodes.
     let node_by_id: HashMap<u32, &EditNode> = nodes.iter().map(|n| (n.id.0, n)).collect();
@@ -5173,8 +5561,9 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                 let (a, b) = match (node_by_id.get(&ni), node_by_id.get(&nj)) {
                     (Some(a), Some(b)) => (*a, *b),
                     _ => {
+                        let missing = if node_by_id.contains_key(&ni) { nj } else { ni };
                         return Err(format!(
-                            "line {}: element {} references unknown node",
+                            "line {}: element {} references nonexistent node {missing}",
                             e.line, e.id
                         ));
                     }
@@ -5235,6 +5624,23 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
             "PLATE" | "WALL" => {
                 if e.nodes.len() < 3 {
                     return Err(format!("line {}: plate {} needs 3-4 nodes", e.line, e.id));
+                }
+                // X4b: plate nodes / material were not validated
+                // (a dangling node entered the model, a dangling
+                // material silently fell back to solver defaults).
+                for n in &e.nodes {
+                    if !node_by_id.contains_key(n) {
+                        return Err(format!(
+                            "line {}: plate {} references nonexistent node {n}",
+                            e.line, e.id
+                        ));
+                    }
+                }
+                if e.mat != 0 && !materials.iter().any(|m| m.id.0 == e.mat) {
+                    return Err(format!(
+                        "line {}: plate {} references undefined material {}",
+                        e.line, e.id, e.mat
+                    ));
                 }
                 let thickness = thicknesses.get(&e.pro).copied().unwrap_or_else(|| {
                     report.warnings.push(format!(
@@ -5468,13 +5874,59 @@ const JSON_PARTIAL: &[(&str, &str)] = &[
     ("ACTL", "analysis control settings"),
 ];
 
-fn json_f64(v: &serde_json::Value, keys: &[&str]) -> f64 {
-    for k in keys {
-        if let Some(x) = v.get(k).and_then(|x| x.as_f64()) {
-            return x;
+/// First numeric value among `keys`, `None` when every key is
+/// missing or non-numeric.  (X4b: the old `json_f64` silently
+/// read missing / non-numeric fields as 0 — a missing node
+/// coordinate became 0, a missing combination FACTOR became 0
+/// instead of 1, a missing POISN became 0.)
+fn json_num(v: &serde_json::Value, keys: &[&str]) -> Option<f64> {
+    keys.iter()
+        .find_map(|k| v.get(k).and_then(|x| x.as_f64()))
+        .filter(|x| x.is_finite())
+}
+
+/// Required numeric field: missing / non-numeric is a hard error
+/// naming the JSON key, record and field.
+fn json_req(v: &serde_json::Value, keys: &[&str], ctx: &str) -> Result<f64, String> {
+    json_num(v, keys).ok_or_else(|| {
+        format!(
+            "JSON {ctx}: missing or non-numeric required field {}",
+            keys.join("/")
+        )
+    })
+}
+
+/// Counted transcription-layer partial notes `(JSON key, note,
+/// count)`: approximations / dropped sub-fields found while
+/// converting JSON to MGT text.  They become coverage-partial
+/// entries plus one counted warning each — never silent (X4b).
+type JsonNotes = Vec<(String, String, usize)>;
+
+fn json_note(notes: &mut JsonNotes, key: &str, note: &str) {
+    if let Some((_, _, n)) = notes.iter_mut().find(|(k, t, _)| k == key && t == note) {
+        *n += 1;
+    } else {
+        notes.push((key.to_string(), note.to_string(), 1));
+    }
+}
+
+/// Defaultable numeric field: missing / non-numeric takes
+/// `default` and records a counted partial note.
+fn json_opt(
+    v: &serde_json::Value,
+    keys: &[&str],
+    default: f64,
+    notes: &mut JsonNotes,
+    key: &str,
+    note: &str,
+) -> f64 {
+    match json_num(v, keys) {
+        Some(x) => x,
+        None => {
+            json_note(notes, key, note);
+            default
         }
     }
-    0.0
 }
 
 fn json_str<'a>(v: &'a serde_json::Value, keys: &[&str]) -> &'a str {
@@ -5516,28 +5968,42 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
         },
     };
     let mut out = String::new();
-    // UNIT
+    let mut notes: JsonNotes = Vec::new();
+    // UNIT (tokens go through clean_name: a JSON string must not
+    // inject extra MGT records into the synthesised text, X4b)
     let unit = json_table(&dbg, "UNIT")
         .first()
         .map(|(_, v)| (*v).clone())
         .unwrap_or(serde_json::Value::Null);
     let force = {
         let f = json_str(&unit, &["FORCE"]);
-        if f.is_empty() { "N" } else { f }
+        if f.is_empty() {
+            json_note(&mut notes, "UNIT", "FORCE missing, read as N");
+            "N".to_string()
+        } else {
+            clean_name(f, "N")
+        }
     };
     let dist = {
         let d = json_str(&unit, &["DIST"]);
-        if d.is_empty() { "M" } else { d }
+        if d.is_empty() {
+            json_note(&mut notes, "UNIT", "DIST missing, read as M");
+            "M".to_string()
+        } else {
+            clean_name(d, "M")
+        }
     };
     out.push_str(&format!("*UNIT\n   {force}, {dist}, KJ, C\n"));
-    // NODE
+    // NODE (coordinates are required: missing/non-numeric is an
+    // error, not a silent 0)
     out.push_str("*NODE\n");
     for (id, v) in json_table(&dbg, "NODE") {
+        let ctx = format!("NODE record {id}");
         out.push_str(&format!(
             "   {id}, {}, {}, {}\n",
-            num(json_f64(v, &["X"])),
-            num(json_f64(v, &["Y"])),
-            num(json_f64(v, &["Z"]))
+            num(json_req(v, &["X"], &ctx)?),
+            num(json_req(v, &["Y"], &ctx)?),
+            num(json_req(v, &["Z"], &ctx)?)
         ));
     }
     // MATL (emit the real DATA1 record shape)
@@ -5545,32 +6011,84 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
     for (id, v) in json_table(&dbg, "MATL") {
         let ty = {
             let t = json_str(v, &["TYPE"]);
-            if t.is_empty() { "USER" } else { t }
+            if t.is_empty() {
+                "USER".to_string()
+            } else {
+                clean_name(t, "USER")
+            }
         };
         let name = clean_name(json_str(v, &["NAME"]), "MAT");
         let param = v
             .get("PARAM")
             .and_then(|p| p.as_array())
             .and_then(|a| a.first())
+            .filter(|p| p.is_object())
             .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        let p_type = json_f64(&param, &["P_TYPE"]) as i64;
-        if p_type == 2 {
+            .ok_or_else(|| format!("JSON MATL record {id}: missing PARAM array"))?;
+        // P_TYPE 2 = isotropic values, 1 = DB grade.  Anything
+        // else (or missing) used to be silently read as 1.
+        let p_type = json_num(&param, &["P_TYPE"]).map(|x| x as i64);
+        if !matches!(p_type, Some(1 | 2)) {
+            json_note(
+                &mut notes,
+                "MATL",
+                "P_TYPE missing or not 1/2, read as 1 (DB grade)",
+            );
+        }
+        if p_type == Some(2) {
+            let ctx = format!("MATL record {id}");
+            let elast = json_req(&param, &["ELAST"], &ctx)?;
+            let poisn = json_opt(
+                &param,
+                &["POISN", "POISSON"],
+                0.3,
+                &mut notes,
+                "MATL",
+                "POISN missing, read as 0.3",
+            );
+            let thermal = json_opt(
+                &param,
+                &["THERMAL"],
+                1.2e-5,
+                &mut notes,
+                "MATL",
+                "THERMAL missing, read as 1.2e-5",
+            );
+            let den = json_num(&param, &["DEN", "DENSITY"]);
+            let mass = json_num(&param, &["MASS"]);
+            if den.is_none() && mass.is_none() {
+                json_note(
+                    &mut notes,
+                    "MATL",
+                    "DEN and MASS missing, density read as 7850 kg/m3",
+                );
+            }
             out.push_str(&format!(
                 "   {id}, {ty}, {name}, 0, 0, , C, NO, 0, 2, {}, {}, {}, {}, {}\n",
-                num(json_f64(&param, &["ELAST"])),
-                num(json_f64(&param, &["POISN", "POISSON"])),
-                num(json_f64(&param, &["THERMAL"])),
-                num(json_f64(&param, &["DEN", "DENSITY"])),
-                num(json_f64(&param, &["MASS"]))
+                num(elast),
+                num(poisn),
+                num(thermal),
+                num(den.unwrap_or(0.0)),
+                num(mass.unwrap_or(0.0))
             ));
         } else {
+            let elast = match json_num(&param, &["ELAST"]) {
+                Some(x) => x,
+                None => {
+                    json_note(
+                        &mut notes,
+                        "MATL",
+                        "ELAST missing, taken from the material DB grade (error if unknown)",
+                    );
+                    0.0
+                }
+            };
             out.push_str(&format!(
                 "   {id}, {ty}, {name}, 0, 0, , C, NO, 0, 1, {}, {}, {}, NO, {}\n",
                 clean_name(json_str(&param, &["STANDARD"]), "User"),
                 clean_name(json_str(&param, &["CODE"]), ""),
                 clean_name(json_str(&param, &["DB"]), &name),
-                num(json_f64(&param, &["ELAST"]))
+                num(elast)
             ));
         }
     }
@@ -5595,11 +6113,19 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
         };
         let shape = {
             let sh = json_str(&before, &["SHAPE"]);
-            if sh.is_empty() { "H" } else { sh }
+            if sh.is_empty() {
+                "H".to_string()
+            } else {
+                clean_name(sh, "H")
+            }
         };
         let db = {
             let d = json_str(&sect_i, &["DB_NAME"]);
-            if d.is_empty() { "GB-YB05" } else { d }
+            if d.is_empty() {
+                "GB-YB05".to_string()
+            } else {
+                clean_name(d, "GB-YB05")
+            }
         };
         // EXT2: VALUE sections (official manual shape) carry
         // SECT_I.STIFF + vSIZE; transcribe to the subset VALUE
@@ -5608,27 +6134,70 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
         if secttype.eq_ignore_ascii_case("VALUE") {
             let stiff = sect_i
                 .get("STIFF")
+                .filter(|x| x.is_object())
                 .cloned()
-                .unwrap_or(serde_json::Value::Null);
-            let vsize: Vec<f64> = sect_i
-                .get("vSIZE")
-                .and_then(|a| a.as_array())
-                .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
-                .unwrap_or_default();
-            let g = |i: usize| vsize.get(i).copied().unwrap_or(0.0);
+                .ok_or_else(|| {
+                    format!("JSON SECT record {id}: VALUE section missing SECT_I.STIFF")
+                })?;
+            let ctx = format!("SECT record {id} STIFF");
+            let area = json_req(&stiff, &["AREA"], &ctx)?;
+            let rxx = json_req(&stiff, &["RXX"], &ctx)?;
+            let ryy = json_req(&stiff, &["RYY"], &ctx)?;
+            let rzz = json_req(&stiff, &["RZZ"], &ctx)?;
+            let asy = json_opt(
+                &stiff,
+                &["ASY"],
+                0.0,
+                &mut notes,
+                "SECT",
+                "VALUE section ASY missing, read as 0",
+            );
+            let asz = json_opt(
+                &stiff,
+                &["ASZ"],
+                0.0,
+                &mut notes,
+                "SECT",
+                "VALUE section ASZ missing, read as 0",
+            );
+            // vSIZE carries depth/width only here; a missing or
+            // short/non-numeric array loses that geometry.
+            let vsize = sect_i.get("vSIZE").and_then(|a| a.as_array());
+            let g = |i: usize| {
+                vsize
+                    .and_then(|a| a.get(i))
+                    .and_then(|x| x.as_f64())
+                    .filter(|x| x.is_finite())
+            };
+            if g(0).is_none() || g(1).is_none() {
+                json_note(
+                    &mut notes,
+                    "SECT",
+                    "VALUE section vSIZE depth/width missing, read as 0",
+                );
+            }
             out.push_str(&format!(
                 "   {id}, VALUE, {}\n   {}, {}, {}, {}, {}, {}, {}, {}\n",
                 clean_name(name, "SEC"),
-                num(json_f64(&stiff, &["AREA"])),
-                num(json_f64(&stiff, &["ASY"])),
-                num(json_f64(&stiff, &["ASZ"])),
-                num(json_f64(&stiff, &["RXX"])),
-                num(json_f64(&stiff, &["RYY"])),
-                num(json_f64(&stiff, &["RZZ"])),
-                num(g(0)),
-                num(g(1))
+                num(area),
+                num(asy),
+                num(asz),
+                num(rxx),
+                num(ryy),
+                num(rzz),
+                num(g(0).unwrap_or(0.0)),
+                num(g(1).unwrap_or(0.0))
             ));
         } else {
+            // DBUSER/DB keep the DB-name path; any other (or
+            // missing) SECTTYPE used to fall into it silently.
+            if !secttype.eq_ignore_ascii_case("DBUSER") && !secttype.eq_ignore_ascii_case("DB") {
+                json_note(
+                    &mut notes,
+                    "SECT",
+                    "SECTTYPE missing or not VALUE/DBUSER/DB, read as DBUSER by name",
+                );
+            }
             out.push_str(&format!(
                 "   {id}, DBUSER, {}, CC, 0, 0, 0, 0, 0, 0, YES, NO, {shape}, 1, {db}, {}\n",
                 clean_name(name, "SEC"),
@@ -5639,11 +6208,31 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
     // THIK
     out.push_str("*THICKNESS\n");
     for (id, v) in json_table(&dbg, "THIK") {
+        let ctx = format!("THIK record {id}");
+        let t_in = json_req(v, &["T_IN"], &ctx)?;
+        // Only T_IN is modelled; a differing T_OUT (in/out
+        // thickness) used to be dropped silently.
+        match v.get("T_OUT") {
+            None => {}
+            Some(x) => match x.as_f64().filter(|t| t.is_finite()) {
+                Some(t_out) if t_out != 0.0 && t_out != t_in => {
+                    json_note(
+                        &mut notes,
+                        "THIK",
+                        "T_OUT differs from T_IN and is not modelled, T_IN used",
+                    );
+                }
+                Some(_) => {}
+                None => {
+                    json_note(&mut notes, "THIK", "T_OUT non-numeric, ignored");
+                }
+            },
+        }
         out.push_str(&format!(
             "   {id}, VALUE, {}, YES, {}, {}, NO, 0, 0\n",
             clean_name(json_str(v, &["NAME"]), "THK"),
-            num(json_f64(v, &["T_IN"])),
-            num(json_f64(v, &["T_OUT"]))
+            num(t_in),
+            num(json_num(v, &["T_OUT"]).unwrap_or(0.0))
         ));
     }
     // ELEM
@@ -5651,15 +6240,27 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
     for (id, v) in json_table(&dbg, "ELEM") {
         let ty = {
             let t = json_str(v, &["TYPE"]);
-            if t.is_empty() { "BEAM" } else { t }
+            if t.is_empty() {
+                json_note(&mut notes, "ELEM", "TYPE missing, read as BEAM");
+                "BEAM".to_string()
+            } else {
+                clean_name(t, "BEAM")
+            }
         };
-        let mat = json_f64(v, &["MATL"]) as i64;
-        let pro = json_f64(v, &["SECT"]) as i64;
-        let nodes: Vec<i64> = v
+        let ctx = format!("ELEM record {id}");
+        let mat = json_req(v, &["MATL"], &ctx)? as i64;
+        let pro = json_req(v, &["SECT"], &ctx)? as i64;
+        let node_arr = v
             .get("NODE")
             .and_then(|n| n.as_array())
-            .map(|a| a.iter().map(|x| x.as_i64().unwrap_or(0)).collect())
-            .unwrap_or_default();
+            .ok_or_else(|| format!("JSON ELEM record {id}: missing NODE array"))?;
+        let mut nodes: Vec<i64> = Vec::new();
+        for x in node_arr {
+            nodes.push(
+                x.as_i64()
+                    .ok_or_else(|| format!("JSON ELEM record {id}: non-integer NODE entry"))?,
+            );
+        }
         let node = |i: usize| nodes.get(i).copied().unwrap_or(0);
         if ty.eq_ignore_ascii_case("PLATE") || ty.eq_ignore_ascii_case("WALL") {
             out.push_str(&format!(
@@ -5674,20 +6275,40 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
                 "   {id}, {ty}, {mat}, {pro}, {}, {}, {}, 0\n",
                 node(0),
                 node(1),
-                num(json_f64(v, &["ANGLE"]))
+                num(json_opt(
+                    v,
+                    &["ANGLE"],
+                    0.0,
+                    &mut notes,
+                    "ELEM",
+                    "ANGLE missing, read as 0",
+                ))
             ));
         }
     }
     // CONS: key = node, ITEMS[].CONSTRAINT is a 7-char mask.
     out.push_str("*CONSTRAINT\n");
     for (node, v) in json_table(&dbg, "CONS") {
-        if let Some(items) = v.get("ITEMS").and_then(|i| i.as_array()) {
-            for item in items {
-                let mask = json_str(item, &["CONSTRAINT"]);
-                if !mask.is_empty() {
-                    out.push_str(&format!("   {node}, {mask},\n"));
+        match v.get("ITEMS").and_then(|i| i.as_array()) {
+            Some(items) if !items.is_empty() => {
+                for item in items {
+                    let mask = json_str(item, &["CONSTRAINT"]);
+                    if mask.is_empty() {
+                        json_note(
+                            &mut notes,
+                            "CONS",
+                            "ITEMS entry without CONSTRAINT mask dropped",
+                        );
+                    } else {
+                        out.push_str(&format!("   {node}, {},\n", clean_name(mask, "000000")));
+                    }
                 }
             }
+            _ => json_note(
+                &mut notes,
+                "CONS",
+                "record without ITEMS dropped (constraint not imported)",
+            ),
         }
     }
     // FRLS: key = element, ITEMS[].FLAG_I / FLAG_J (7-char masks)
@@ -5696,12 +6317,30 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
     // into the two-line record and share its partial semantics).
     out.push_str("*FRAME-RLS\n");
     for (elem, v) in json_table(&dbg, "FRLS") {
-        if let Some(items) = v.get("ITEMS").and_then(|i| i.as_array()) {
-            for item in items {
-                let flag_i = json_str(item, &["FLAG_I"]);
-                let flag_j = json_str(item, &["FLAG_J"]);
-                let flag_i = if flag_i.is_empty() { "0000000" } else { flag_i };
-                let flag_j = if flag_j.is_empty() { "0000000" } else { flag_j };
+        let items = match v.get("ITEMS").and_then(|i| i.as_array()) {
+            Some(items) if !items.is_empty() => items.clone(),
+            _ => {
+                json_note(
+                    &mut notes,
+                    "FRLS",
+                    "record without ITEMS dropped (end release not imported)",
+                );
+                continue;
+            }
+        };
+        {
+            for item in &items {
+                let flag_i_raw = json_str(item, &["FLAG_I"]);
+                let flag_j_raw = json_str(item, &["FLAG_J"]);
+                if flag_i_raw.is_empty() || flag_j_raw.is_empty() {
+                    json_note(
+                        &mut notes,
+                        "FRLS",
+                        "FLAG_I/FLAG_J missing, read as unreleased (0000000)",
+                    );
+                }
+                let flag_i = clean_name(flag_i_raw, "0000000");
+                let flag_j = clean_name(flag_j_raw, "0000000");
                 let bvalue = item
                     .get("bVALUE")
                     .and_then(|b| b.as_bool())
@@ -5733,11 +6372,20 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
     for (_, v) in json_table(&dbg, "STLD") {
         let name = json_str(v, &["NAME"]).to_string();
         if name.is_empty() {
+            json_note(
+                &mut notes,
+                "STLD",
+                "record without NAME dropped (load case not declared)",
+            );
             continue;
         }
         let ty = {
             let t = json_str(v, &["TYPE"]);
-            if t.is_empty() { "USER" } else { t }
+            if t.is_empty() {
+                "USER".to_string()
+            } else {
+                clean_name(t, "USER")
+            }
         };
         out.push_str(&format!("   {}, {ty}, \n", clean_name(&name, "CASE")));
         cases.push(name);
@@ -5752,13 +6400,24 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
             None => per_case.push((case.to_string(), text)),
         }
     };
-    for (_, v) in json_table(&dbg, "BODF") {
-        let fv: Vec<f64> = v
+    for (id, v) in json_table(&dbg, "BODF") {
+        let fv_arr = v
             .get("FV")
             .and_then(|a| a.as_array())
-            .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
-            .unwrap_or_default();
+            .filter(|a| a.len() >= 3)
+            .ok_or_else(|| format!("JSON BODF record {id}: missing FV array (3 components)"))?;
+        let mut fv: Vec<f64> = Vec::new();
+        for x in fv_arr.iter().take(3) {
+            fv.push(
+                x.as_f64()
+                    .filter(|t| t.is_finite())
+                    .ok_or_else(|| format!("JSON BODF record {id}: non-numeric FV component"))?,
+            );
+        }
         let g = |i: usize| fv.get(i).copied().unwrap_or(0.0);
+        if json_str(v, &["LCNAME"]).is_empty() {
+            json_note(&mut notes, "BODF", "LCNAME missing, load put in case DL");
+        }
         push_case(
             &mut per_case,
             json_str(v, &["LCNAME"]),
@@ -5771,78 +6430,199 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
         );
     }
     for (node, v) in json_table(&dbg, "CNLD") {
-        if let Some(items) = v.get("ITEMS").and_then(|i| i.as_array()) {
-            for item in items {
-                push_case(
-                    &mut per_case,
-                    json_str(item, &["LCNAME"]),
-                    format!(
-                        "*CONLOAD\n   {node}, {}, {}, {}, {}, {}, {}, ,\n",
-                        num(json_f64(item, &["FX"])),
-                        num(json_f64(item, &["FY"])),
-                        num(json_f64(item, &["FZ"])),
-                        num(json_f64(item, &["MX"])),
-                        num(json_f64(item, &["MY"])),
-                        num(json_f64(item, &["MZ"]))
-                    ),
+        let items = match v.get("ITEMS").and_then(|i| i.as_array()) {
+            Some(items) if !items.is_empty() => items.clone(),
+            _ => {
+                json_note(
+                    &mut notes,
+                    "CNLD",
+                    "record without ITEMS dropped (nodal load not imported)",
                 );
+                continue;
             }
+        };
+        for item in &items {
+            if json_str(item, &["LCNAME"]).is_empty() {
+                json_note(&mut notes, "CNLD", "LCNAME missing, load put in case DL");
+            }
+            let comp = |key: &str, notes: &mut JsonNotes| {
+                json_opt(
+                    item,
+                    &[key],
+                    0.0,
+                    notes,
+                    "CNLD",
+                    "load component (FX/FY/FZ/MX/MY/MZ) missing, read as 0",
+                )
+            };
+            let (fx, fy, fz) = (
+                comp("FX", &mut notes),
+                comp("FY", &mut notes),
+                comp("FZ", &mut notes),
+            );
+            let (mx, my, mz) = (
+                comp("MX", &mut notes),
+                comp("MY", &mut notes),
+                comp("MZ", &mut notes),
+            );
+            push_case(
+                &mut per_case,
+                json_str(item, &["LCNAME"]),
+                format!(
+                    "*CONLOAD\n   {node}, {}, {}, {}, {}, {}, {}, ,\n",
+                    num(fx),
+                    num(fy),
+                    num(fz),
+                    num(mx),
+                    num(my),
+                    num(mz)
+                ),
+            );
         }
     }
     for (elem, v) in json_table(&dbg, "BMLD") {
-        if let Some(items) = v.get("ITEMS").and_then(|i| i.as_array()) {
-            for item in items {
-                let arr = |key: &str| -> Vec<f64> {
-                    item.get(key)
-                        .and_then(|a| a.as_array())
-                        .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
-                        .unwrap_or_default()
-                };
-                let (d, p) = (arr("D"), arr("P"));
-                let g = |a: &[f64], i: usize| a.get(i).copied().unwrap_or(0.0);
-                let ty = {
-                    let t = json_str(item, &["TYPE"]);
-                    if t.is_empty() { "UNILOAD" } else { t }
-                };
-                let dir = {
-                    let t = json_str(item, &["DIRECTION"]);
-                    if t.is_empty() { "GZ" } else { t }
-                };
-                push_case(
-                    &mut per_case,
-                    json_str(item, &["LCNAME"]),
-                    format!(
-                        "*BEAMLOAD\n   {elem}, BEAM, {ty}, {dir}, NO, NO, LY, , , , {}, {}, {}, {}, 0, 0, 0, 0, , NO, 0, 0, NO,\n",
-                        num(g(&d, 0)),
-                        num(g(&p, 0)),
-                        num(g(&d, 1)),
-                        num(g(&p, 1))
-                    ),
+        let items = match v.get("ITEMS").and_then(|i| i.as_array()) {
+            Some(items) if !items.is_empty() => items.clone(),
+            _ => {
+                json_note(
+                    &mut notes,
+                    "BMLD",
+                    "record without ITEMS dropped (beam load not imported)",
                 );
+                continue;
             }
+        };
+        for item in &items {
+            if json_str(item, &["LCNAME"]).is_empty() {
+                json_note(&mut notes, "BMLD", "LCNAME missing, load put in case DL");
+            }
+            // D/P position+intensity pairs; missing arrays or
+            // entries used to default silently (D2 became 0 in
+            // the record, read back as a partial span).
+            let arr = |key: &str, notes: &mut JsonNotes| -> Vec<Option<f64>> {
+                match item.get(key).and_then(|a| a.as_array()) {
+                    Some(a) => a
+                        .iter()
+                        .map(|x| x.as_f64().filter(|t| t.is_finite()))
+                        .collect(),
+                    None => {
+                        json_note(
+                            notes,
+                            "BMLD",
+                            "D/P array missing, positions/intensities defaulted",
+                        );
+                        Vec::new()
+                    }
+                }
+            };
+            let (d, p) = (arr("D", &mut notes), arr("P", &mut notes));
+            let mut g = |a: &[Option<f64>], i: usize, default: f64| -> f64 {
+                match a.get(i).copied().flatten() {
+                    Some(x) => x,
+                    None => {
+                        json_note(
+                            &mut notes,
+                            "BMLD",
+                            "D/P entry missing or non-numeric, defaulted",
+                        );
+                        default
+                    }
+                }
+            };
+            let (d1, p1, d2, p2) = (g(&d, 0, 0.0), g(&p, 0, 0.0), g(&d, 1, 1.0), g(&p, 1, 0.0));
+            let ty = {
+                let t = json_str(item, &["TYPE"]);
+                if t.is_empty() {
+                    json_note(&mut notes, "BMLD", "TYPE missing, read as UNILOAD");
+                    "UNILOAD".to_string()
+                } else {
+                    clean_name(t, "UNILOAD")
+                }
+            };
+            let dir = {
+                let t = json_str(item, &["DIRECTION"]);
+                if t.is_empty() {
+                    json_note(&mut notes, "BMLD", "DIRECTION missing, read as GZ");
+                    "GZ".to_string()
+                } else {
+                    clean_name(t, "GZ")
+                }
+            };
+            push_case(
+                &mut per_case,
+                json_str(item, &["LCNAME"]),
+                format!(
+                    "*BEAMLOAD\n   {elem}, BEAM, {ty}, {dir}, NO, NO, LY, , , , {}, {}, {}, {}, 0, 0, 0, 0, , NO, 0, 0, NO,\n",
+                    num(d1),
+                    num(p1),
+                    num(d2),
+                    num(p2)
+                ),
+            );
         }
     }
     for (elem, v) in json_table(&dbg, "PRES") {
-        if let Some(items) = v.get("ITEMS").and_then(|i| i.as_array()) {
-            for item in items {
-                let forces: Vec<f64> = item
-                    .get("FORCES")
-                    .and_then(|a| a.as_array())
-                    .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
-                    .unwrap_or_default();
-                let dir = {
-                    let t = json_str(item, &["DIRECTION"]);
-                    if t.is_empty() { "GZ" } else { t }
-                };
-                push_case(
-                    &mut per_case,
-                    json_str(item, &["LCNAME"]),
-                    format!(
-                        "*PRESSURE\n   {elem}, PRES, PLATE, FACE, {dir}, 0, 0, 0, NO, {}, 0, 0, 0, 0, ,0\n",
-                        num(forces.first().copied().unwrap_or(0.0))
-                    ),
+        let items = match v.get("ITEMS").and_then(|i| i.as_array()) {
+            Some(items) if !items.is_empty() => items.clone(),
+            _ => {
+                json_note(
+                    &mut notes,
+                    "PRES",
+                    "record without ITEMS dropped (pressure load not imported)",
+                );
+                continue;
+            }
+        };
+        for item in &items {
+            if json_str(item, &["LCNAME"]).is_empty() {
+                json_note(&mut notes, "PRES", "LCNAME missing, load put in case DL");
+            }
+            let forces: Vec<Option<f64>> = match item.get("FORCES").and_then(|a| a.as_array()) {
+                Some(a) => a
+                    .iter()
+                    .map(|x| x.as_f64().filter(|t| t.is_finite()))
+                    .collect(),
+                None => Vec::new(),
+            };
+            let p = match forces.first().copied().flatten() {
+                Some(x) => x,
+                None => {
+                    json_note(
+                        &mut notes,
+                        "PRES",
+                        "FORCES missing or non-numeric, pressure read as 0",
+                    );
+                    0.0
+                }
+            };
+            if forces
+                .iter()
+                .skip(1)
+                .any(|x| matches!(x, Some(v) if *v != 0.0))
+            {
+                json_note(
+                    &mut notes,
+                    "PRES",
+                    "FORCES entries beyond the first are not modelled, dropped",
                 );
             }
+            let dir = {
+                let t = json_str(item, &["DIRECTION"]);
+                if t.is_empty() {
+                    json_note(&mut notes, "PRES", "DIRECTION missing, read as GZ");
+                    "GZ".to_string()
+                } else {
+                    clean_name(t, "GZ")
+                }
+            };
+            push_case(
+                &mut per_case,
+                json_str(item, &["LCNAME"]),
+                format!(
+                    "*PRESSURE\n   {elem}, PRES, PLATE, FACE, {dir}, 0, 0, 0, NO, {}, 0, 0, 0, 0, ,0\n",
+                    num(p)
+                ),
+            );
         }
     }
     // Emit cases in STLD order first, then load-only cases.
@@ -5860,33 +6640,101 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
     // LCOM-GEN
     out.push_str("*LOADCOMB\n");
     for (_, v) in json_table(&dbg, "LCOM-GEN") {
+        if json_str(v, &["NAME"]).is_empty() {
+            json_note(&mut notes, "LCOM-GEN", "NAME missing, read as COMB");
+        }
         let name = clean_name(json_str(v, &["NAME"]), "COMB");
         out.push_str(&format!(
             "   NAME={name}, GEN, ACTIVE, 0, 0, , 0, 0, 0, 1\n"
         ));
-        if let Some(terms) = v.get("vCOMB").and_then(|t| t.as_array()) {
-            let parts: Vec<String> = terms
-                .iter()
-                .map(|t| {
-                    format!(
-                        "{}, {}, {}",
-                        {
-                            let a = json_str(t, &["ANAL"]);
-                            if a.is_empty() { "ST" } else { a }
-                        },
+        match v.get("vCOMB").and_then(|t| t.as_array()) {
+            Some(terms) if !terms.is_empty() => {
+                let mut parts: Vec<String> = Vec::new();
+                for t in terms {
+                    let anal = {
+                        let a = json_str(t, &["ANAL"]);
+                        if a.is_empty() {
+                            json_note(&mut notes, "LCOM-GEN", "ANAL missing, read as ST");
+                            "ST".to_string()
+                        } else {
+                            clean_name(a, "ST")
+                        }
+                    };
+                    if json_str(t, &["LCNAME"]).is_empty() {
+                        json_note(
+                            &mut notes,
+                            "LCOM-GEN",
+                            "term LCNAME missing, read as CASE (undeclared)",
+                        );
+                    }
+                    // X4b disposition: a missing combination
+                    // coefficient is neither 0 nor 1 — refuse by
+                    // name (combination + load case + field).
+                    let factor = json_req(
+                        t,
+                        &["FACTOR"],
+                        &format!(
+                            "LCOM-GEN combination '{name}' term '{}'",
+                            json_str(t, &["LCNAME"])
+                        ),
+                    )?;
+                    parts.push(format!(
+                        "{anal}, {}, {}",
                         clean_name(json_str(t, &["LCNAME"]), "CASE"),
-                        num(json_f64(t, &["FACTOR"]))
-                    )
-                })
-                .collect();
-            if !parts.is_empty() {
+                        num(factor)
+                    ));
+                }
                 out.push_str(&format!("   {}\n", parts.join(", ")));
             }
+            _ => json_note(
+                &mut notes,
+                "LCOM-GEN",
+                "record without vCOMB terms imported as an empty combination",
+            ),
         }
     }
     out.push_str("*ENDDATA\n");
 
     let (model, mut report) = import_mgt(&out)?;
+    // X4b: merge the inner MGT coverage and the transcription
+    // notes into the per-key table below instead of discarding
+    // them (the 14 imported keys used to report Imported
+    // unconditionally, hiding every inner partial).  Inner
+    // section -> JSON key; *USE-STLD partials (undeclared case)
+    // belong to STLD, where the declaration is missing.
+    fn json_key_for_section(section: &str) -> Option<&'static str> {
+        Some(match section {
+            "UNIT" => "UNIT",
+            "NODE" => "NODE",
+            "MATERIAL" => "MATL",
+            "SECTION" => "SECT",
+            "THICKNESS" => "THIK",
+            "ELEMENT" => "ELEM",
+            "CONSTRAINT" => "CONS",
+            "FRAME-RLS" => "FRLS",
+            "STLDCASE" | "USE-STLD" => "STLD",
+            "SELFWEIGHT" => "BODF",
+            "CONLOAD" => "CNLD",
+            "BEAMLOAD" => "BMLD",
+            "PRESSURE" => "PRES",
+            "LOADCOMB" => "LCOM-GEN",
+            _ => return None,
+        })
+    }
+    let mut merged_notes: Vec<(String, String)> = Vec::new();
+    for c in &report.coverage {
+        if c.status == CoverageStatus::Partial {
+            if let Some(key) = json_key_for_section(&c.section) {
+                merged_notes.push((key.to_string(), c.note.clone()));
+            }
+        }
+    }
+    for (key, note, count) in &notes {
+        merged_notes.push((key.clone(), note.clone()));
+        report
+            .warnings
+            .push(format!("JSON {key}: {note} ({count} record(s), partial)"));
+    }
     // Rebuild coverage per JSON key: every key present is classified.
     let mut coverage: Vec<SectionCoverage> = Vec::new();
     for (key, value) in &dbg {
@@ -5923,6 +6771,28 @@ pub fn import_civil_json(text: &str) -> Result<(EditModel, ImportReport), String
             status,
             note,
         });
+    }
+    // Apply merged partial notes: an imported key with any
+    // inner/transcription partial becomes Partial with the
+    // reasons appended (deduplicated).
+    for (key, note) in merged_notes {
+        if note.is_empty() {
+            continue;
+        }
+        // The key may be absent from the DBG object (e.g. loads
+        // referencing an undeclared case with no STLD table):
+        // synthesise its entry so the partial is not lost.
+        let i = coverage_touch(&mut coverage, &key);
+        let c = &mut coverage[i];
+        if c.status == CoverageStatus::Imported {
+            c.status = CoverageStatus::Partial;
+        }
+        if !c.note.contains(&note) {
+            if !c.note.is_empty() {
+                c.note.push_str("; ");
+            }
+            c.note.push_str(&note);
+        }
     }
     coverage.sort_by(|a, b| a.section.cmp(&b.section));
     report.coverage = coverage;
@@ -9246,5 +10116,503 @@ mod tests {
                 .any(|x| x.contains("load-contribution") && x.contains("dropped")),
             "{jw:?}"
         );
+    }
+    // ── X4b import validation ─────────────────────────────────────
+    const X4B_BASE: &str = "*UNIT\nN, M, KJ, C\n*NODE\n1, 0, 0, 0\n2, 4, 0, 0\n3, 4, 4, 0\n4, 0, 4, 0\n\
+        *MATERIAL\n1, USER, M1, 2e11, 0.3, 1.2e-5, 7850, 7.7e10, 0\n\
+        *SECTION\n1, VALUE, S1\n0.02, 0.016, 0.012, 3e-6, 2e-4, 1e-4, 0.4, 0.2\n\
+        *THICKNESS\n1, VALUE, T1, 0.2\n\
+        *ELEMENT\n1, BEAM, 1, 1, 1, 2, 0\n2, PLATE, 1, 1, 1, 2, 3, 4\n\
+        *STLDCASE\nDL, DEAD,\n";
+
+    #[test]
+    fn x4b_dangling_references_are_errors() {
+        // Regression anchor: the clean base imports warning-free.
+        let (_m, report) = import_mgt(X4B_BASE).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        for (extra, needle) in [
+            (
+                "*CONSTRAINT\n99, 111000,\n",
+                "*CONSTRAINT references nonexistent node 99",
+            ),
+            (
+                "*APUS-SUPPORT-VALUE\n99, 100000, 0.01, 0, 0, 0, 0, 0\n",
+                "*APUS-SUPPORT-VALUE references nonexistent node 99",
+            ),
+            (
+                "*USE-STLD, DL\n*CONLOAD\n99, 0, 0, -1, 0, 0, 0,\n",
+                "*CONLOAD references nonexistent node 99",
+            ),
+            (
+                "*USE-STLD, DL\n*BEAMLOAD\n99, UNILOAD, LZ, 0, 1, -1, -1\n",
+                "*BEAMLOAD references nonexistent member element 99",
+            ),
+            // Beam load on the plate element is dangling as a member.
+            (
+                "*USE-STLD, DL\n*BEAMLOAD\n2, UNILOAD, LZ, 0, 1, -1, -1\n",
+                "*BEAMLOAD references nonexistent member element 2",
+            ),
+            (
+                "*USE-STLD, DL\n*PRESSURE\n99, PRES, PLATE, FACE, GZ, 0, 0, 0, NO, -1, 0, 0, 0, 0, ,0\n",
+                "*PRESSURE references nonexistent plate element 99",
+            ),
+            // Pressure on the beam element is dangling as a plate.
+            (
+                "*USE-STLD, DL\n*PRESSURE\n1, PRES, PLATE, FACE, GZ, 0, 0, 0, NO, -1, 0, 0, 0, 0, ,0\n",
+                "*PRESSURE references nonexistent plate element 1",
+            ),
+            (
+                "*FRAME-RLS\n99, 010010,\n",
+                "*FRAME-RLS references nonexistent member element 99",
+            ),
+            (
+                "*FRAME-RLS\n2, 010010,\n",
+                "*FRAME-RLS references nonexistent member element 2",
+            ),
+            (
+                "*APUS-PLATE-RELEASE\n99, 1000, THIN\n",
+                "*APUS-PLATE-RELEASE references nonexistent plate element 99",
+            ),
+            (
+                "*APUS-PLATE-RELEASE\n1, 1000, THIN\n",
+                "*APUS-PLATE-RELEASE references nonexistent plate element 1",
+            ),
+        ] {
+            let err = import_mgt(&format!("{X4B_BASE}{extra}")).unwrap_err();
+            assert!(err.contains(needle), "{needle} not in: {err}");
+            assert!(err.contains("line "), "line number missing: {err}");
+        }
+        // Plate nodes / material.
+        let bad_node =
+            X4B_BASE.replace("2, PLATE, 1, 1, 1, 2, 3, 4", "2, PLATE, 1, 1, 1, 2, 3, 99");
+        let err = import_mgt(&bad_node).unwrap_err();
+        assert!(
+            err.contains("plate 2 references nonexistent node 99"),
+            "{err}"
+        );
+        let bad_mat = X4B_BASE.replace("2, PLATE, 1, 1,", "2, PLATE, 9, 1,");
+        let err = import_mgt(&bad_mat).unwrap_err();
+        assert!(
+            err.contains("plate 2 references undefined material 9"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn x4b_duplicate_and_negative_ids() {
+        for (extra, needle) in [
+            (
+                "*MATERIAL\n1, USER, M2, 2e11, 0.3, 1.2e-5, 7850, 7.7e10, 0\n",
+                "duplicate material id 1",
+            ),
+            (
+                "*SECTION\n1, VALUE, S2\n0.03, 0.016, 0.012, 3e-6, 2e-4, 1e-4, 0.4, 0.2\n",
+                "duplicate section id 1",
+            ),
+            (
+                "*SECTION\n1, DBUSER, HW 100x100x6/8, CC, 0, 0, 0, 0, 0, 0, YES, NO, H, 1, GB-YB05, HW 100x100x6/8\n",
+                "duplicate section id 1",
+            ),
+            (
+                "*ELEMENT\n1, BEAM, 1, 1, 2, 3, 0\n",
+                "duplicate element id 1",
+            ),
+            // Member/plate cross-class collision.
+            (
+                "*ELEMENT\n1, PLATE, 1, 1, 1, 2, 3, 4\n",
+                "duplicate element id 1",
+            ),
+            (
+                "*ELEMENT\n2, BEAM, 1, 1, 2, 3, 0\n",
+                "duplicate element id 2",
+            ),
+        ] {
+            let err = import_mgt(&format!("{X4B_BASE}{extra}")).unwrap_err();
+            assert!(err.contains(needle), "{needle} not in: {err}");
+        }
+        for extra in [
+            "*MATERIAL\n-1, USER, M2, 2e11, 0.3, 1.2e-5, 7850, 7.7e10, 0\n",
+            "*SECTION\n-1, VALUE, S2\n0.03, 0.016, 0.012, 3e-6, 2e-4, 1e-4, 0.4, 0.2\n",
+            "*THICKNESS\n-1, VALUE, T2, 0.3\n",
+            "*ELEMENT\n-3, BEAM, 1, 1, 1, 2, 0\n",
+            "*ELEMENT\n3, BEAM, -1, 1, 1, 2, 0\n",
+            "*ELEMENT\n3, BEAM, 1, -1, 1, 2, 0\n",
+            "*ELEMENT\n3, BEAM, 1, 1, 1, -2, 0\n",
+            "*ELEMENT\n3, PLATE, 1, 1, 1, 2, 3, -4\n",
+            "*CONSTRAINT\n-1, 111000,\n",
+            "*USE-STLD, DL\n*CONLOAD\n-1, 0, 0, -1, 0, 0, 0,\n",
+            "*USE-STLD, DL\n*BEAMLOAD\n-1, UNILOAD, LZ, 0, 1, -1, -1\n",
+            "*USE-STLD, DL\n*PRESSURE\n-2, PRES, PLATE, FACE, GZ, 0, 0, 0, NO, -1, 0, 0, 0, 0, ,0\n",
+            "*FRAME-RLS\n-1, 010010,\n",
+        ] {
+            let err = import_mgt(&format!("{X4B_BASE}{extra}")).unwrap_err();
+            assert!(err.contains("negative"), "{extra} -> {err}");
+        }
+        // Shell-append later-wins stays, with counted warnings:
+        // thickness, node, support, nodal load, release, plate ext.
+        let text = format!(
+            "{X4B_BASE}*THICKNESS\n1, VALUE, T2, 0.3\n*NODE\n2, 9, 0, 0\n\
+             *CONSTRAINT\n1, 111000,\n1, 000111,\n\
+             *FRAME-RLS\n1, 010000,\n1, 000010,\n\
+             *APUS-PLATE-RELEASE\n2, 1000, THIN\n2, 0100, THICK\n\
+             *USE-STLD, DL\n*CONLOAD\n2, 0, 0, -1, 0, 0, 0,\n2, 0, 0, -2, 0, 0, 0,\n"
+        );
+        let (m, report) = import_mgt(&text).unwrap();
+        assert!(close(m.plates().plates[0].thickness, 0.3));
+        assert!(close(m.node(NodeId(2)).unwrap().x, 9.0));
+        assert!(
+            m.nodal_loads_all()
+                .iter()
+                .any(|(_, l, _)| close(l.fz, -2.0))
+        );
+        for needle in [
+            "duplicate *THICKNESS",
+            "duplicate *NODE",
+            "duplicate *CONSTRAINT",
+            "duplicate *FRAME-RLS",
+            "duplicate *APUS-PLATE-RELEASE",
+            "duplicate *CONLOAD",
+        ] {
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains(needle) && w.contains("later record wins")),
+                "missing {needle}: {:?}",
+                report.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn x4b_undeclared_load_case_warns_partial() {
+        // Declared anchor: no warning, coverage stays imported.
+        let text = format!("{X4B_BASE}*USE-STLD, DL\n*CONLOAD\n2, 0, 0, -1, 0, 0, 0,\n");
+        let (_m, report) = import_mgt(&text).unwrap();
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("undeclared")),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(
+            coverage_of(&report, "USE-STLD").status,
+            CoverageStatus::Imported
+        );
+        // Undeclared via USE-STLD: auto-created, warned, partial.
+        let text = format!("{X4B_BASE}*USE-STLD, LL\n*CONLOAD\n2, 0, 0, -1, 0, 0, 0,\n");
+        let (m, report) = import_mgt(&text).unwrap();
+        assert!(m.load_cases().iter().any(|c| c.name == "LL"));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("'LL'") && w.contains("not declared")),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(
+            coverage_of(&report, "USE-STLD").status,
+            CoverageStatus::Partial
+        );
+        // Undeclared via LOADCOMB term.
+        let text = format!("{X4B_BASE}*LOADCOMB\nULS, GEN, ACTIVE, 0,\nST, DL, 1.2, ST, XX, 1.5\n");
+        let (m, report) = import_mgt(&text).unwrap();
+        assert!(m.load_cases().iter().any(|c| c.name == "XX"));
+        assert_eq!(m.combinations()[0].terms.len(), 2);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("'XX'") && w.contains("not declared")),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(
+            coverage_of(&report, "LOADCOMB").status,
+            CoverageStatus::Partial
+        );
+        // Declaration after use (section order is free) is fine.
+        let text = format!(
+            "{X4B_BASE}*USE-STLD, LL\n*CONLOAD\n2, 0, 0, -1, 0, 0, 0,\n*STLDCASE\nLL, USER,\n"
+        );
+        let (_m, report) = import_mgt(&text).unwrap();
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("not declared")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn x4b_clean_name_control_characters() {
+        assert_eq!(clean_name("A\nB\rC\tD,E;F", "X"), "A_B_C_D_E_F");
+        assert_eq!(clean_name("plain-name_1", "X"), "plain-name_1");
+        // Export injection: a load-case name carrying a fake record
+        // must not create nodes on re-import.
+        let mut m = EditModel::new();
+        let n0 = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let n1 = m.add_node(4.0, 0.0, 0.0).unwrap();
+        m.add_member(n0, n1).unwrap();
+        // Entry refusal (X4b): control characters never enter.
+        assert!(m.add_load_case("LL\n*NODE\n99, 0, 0, 0").is_err());
+        // A comma name enters but is replaced + warned on export.
+        m.add_load_case("LL,99").unwrap();
+        let (text, w) = export_mgt(&m).unwrap();
+        assert!(!text.contains("\n99, 0, 0, 0"), "{text}");
+        assert!(w.iter().any(|x| x.contains("replaced with '_'")), "{w:?}");
+        let (back, report) = import_mgt(&text).unwrap();
+        assert_eq!(report.nodes, 2);
+        assert!(back.load_cases().iter().all(|c| !c.name.contains('\n')));
+        // Constraint-label injection, same guard.
+        let mut boundary = m.boundary().clone();
+        boundary.linear_constraints.push(LinearConstraint {
+            id: 1,
+            slave_node: n1.0,
+            slave_dof: 2,
+            terms: vec![LinearConstraintTerm {
+                node: n0.0,
+                dof: 2,
+                coeff: 1.0,
+            }],
+            label: "tag\n*ELEMENT\n77, BEAM, 1, 1, 1, 2, 0".into(),
+            label_dir: [0.0, 0.0, 1.0],
+        });
+        m.set_boundary_parts(boundary);
+        let (text, _w) = export_mgt(&m).unwrap();
+        assert!(!text.contains("\n77, BEAM"), "{text}");
+        let (back, report) = import_mgt(&text).unwrap();
+        assert_eq!(report.members, 1);
+        assert!(
+            back.boundary().linear_constraints[0]
+                .label
+                .chars()
+                .all(|c| !c.is_control()),
+            "{:?}",
+            back.boundary().linear_constraints[0].label
+        );
+    }
+
+    const X4B_JSON: &str = r#"{"DBG":{
+        "UNIT":{"1":{"FORCE":"N","DIST":"M"}},
+        "NODE":{"1":{"X":0,"Y":0,"Z":0},"2":{"X":4,"Y":0,"Z":0},"3":{"X":4,"Y":4,"Z":0},"4":{"X":0,"Y":4,"Z":0}},
+        "MATL":{"1":{"TYPE":"USER","NAME":"M1","PARAM":[{"P_TYPE":2,"ELAST":2e11,"POISN":0.3,"THERMAL":1.2e-5,"DEN":0,"MASS":7850}]}},
+        "SECT":{"1":{"SECTTYPE":"VALUE","SECT_NAME":"S1","SECT_BEFORE":{"SHAPE":"H","SECT_I":{"SECT_NAME":"S1","vSIZE":[0.4,0.2],"STIFF":{"AREA":0.02,"ASY":0.016,"ASZ":0.012,"RXX":3e-6,"RYY":2e-4,"RZZ":1e-4}}}}},
+        "THIK":{"1":{"NAME":"T1","T_IN":0.2,"T_OUT":0}},
+        "ELEM":{"1":{"TYPE":"BEAM","MATL":1,"SECT":1,"NODE":[1,2],"ANGLE":0},"2":{"TYPE":"PLATE","MATL":1,"SECT":1,"NODE":[1,2,3,4],"ANGLE":0}},
+        "STLD":{"1":{"NAME":"DL","TYPE":"D"}}}}"#;
+
+    #[test]
+    fn x4b_json_clean_anchor_and_required_fields() {
+        // Regression anchor: a complete fixture is all-imported,
+        // warning-free (correct-path values/text unchanged).
+        let (m, report) = import_civil_json(X4B_JSON).unwrap();
+        assert_eq!((report.nodes, report.members, report.plates), (4, 1, 1));
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert!(
+            report
+                .coverage
+                .iter()
+                .all(|c| c.status == CoverageStatus::Imported),
+            "{:?}",
+            report.summary_lines()
+        );
+        assert!(close(m.members()[0].section.E(), 2e11));
+        for (text, needle) in [
+            (X4B_JSON.replace(r#","Z":0},"2""#, r#"},"2""#), "NODE record 1: missing or non-numeric required field Z"),
+            (X4B_JSON.replace(r#""X":0,"Y":0,"Z":0"#, r#""X":"0","Y":0,"Z":0"#), "required field X"),
+            (X4B_JSON.replace(r#""PARAM":[{"P_TYPE":2,"ELAST":2e11,"POISN":0.3,"THERMAL":1.2e-5,"DEN":0,"MASS":7850}]"#, r#""PARAM":[]"#), "MATL record 1: missing PARAM"),
+            (X4B_JSON.replace(r#""ELAST":2e11,"#, ""), "MATL record 1: missing or non-numeric required field ELAST"),
+            (X4B_JSON.replace(r#""STIFF":{"AREA":0.02,"ASY":0.016,"ASZ":0.012,"RXX":3e-6,"RYY":2e-4,"RZZ":1e-4}"#, r#""STIFF":null"#), "SECT record 1: VALUE section missing SECT_I.STIFF"),
+            (X4B_JSON.replace(r#""AREA":0.02,"#, ""), "SECT record 1 STIFF: missing or non-numeric required field AREA"),
+            (X4B_JSON.replace(r#""T_IN":0.2,"#, ""), "THIK record 1: missing or non-numeric required field T_IN"),
+            (X4B_JSON.replace(r#""TYPE":"BEAM","MATL":1,"#, r#""TYPE":"BEAM","#), "ELEM record 1: missing or non-numeric required field MATL"),
+            (X4B_JSON.replace(r#""NODE":[1,2],"ANGLE":0"#, r#""ANGLE":0"#), "ELEM record 1: missing NODE array"),
+            (X4B_JSON.replace(r#""NODE":[1,2]"#, r#""NODE":[1,"x"]"#), "ELEM record 1: non-integer NODE entry"),
+        ] {
+            let err = import_civil_json(&text).unwrap_err();
+            assert!(err.contains(needle), "{needle} not in: {err}");
+        }
+        // BODF FV is required.
+        let text = X4B_JSON.replace(
+            r#""STLD":{"1":{"NAME":"DL","TYPE":"D"}}"#,
+            r#""STLD":{"1":{"NAME":"DL","TYPE":"D"}},"BODF":{"1":{"LCNAME":"DL"}}"#,
+        );
+        let err = import_civil_json(&text).unwrap_err();
+        assert!(err.contains("BODF record 1: missing FV"), "{err}");
+        // Defaultable: POISN missing -> 0.3 + counted partial,
+        // never the old silent 0.
+        let text = X4B_JSON.replace(r#""POISN":0.3,"#, "");
+        let (m, report) = import_civil_json(&text).unwrap();
+        assert!(close(m.materials()[0].nu, 0.3), "{}", m.materials()[0].nu);
+        assert_eq!(coverage_of(&report, "MATL").status, CoverageStatus::Partial);
+        assert!(coverage_of(&report, "MATL").note.contains("POISN missing"));
+        assert!(
+            report.warnings.iter().any(|w| w.contains("POISN missing")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
+    #[test]
+    fn x4b_json_coverage_merge_and_transcription_partials() {
+        // Inner partials (MATL type-1 DB defaults, SECT DBUSER
+        // flags, FRLS spring semantics) merge into their JSON keys;
+        // transcription partials (P_TYPE, SECTTYPE, T_OUT, ITEMS,
+        // undeclared LCNAME) are counted, not silent.
+        let text = r#"{"DBG":{
+            "UNIT":{"1":{"FORCE":"KN","DIST":"M"}},
+            "NODE":{"1":{"X":0,"Y":0,"Z":0},"2":{"X":4,"Y":0,"Z":0},"3":{"X":4,"Y":4,"Z":0},"4":{"X":0,"Y":4,"Z":0}},
+            "MATL":{"1":{"TYPE":"STEEL","NAME":"Q235","PARAM":[{"P_TYPE":3,"STANDARD":"GB50017-17(S)","CODE":"","DB":"Q235","ELAST":206000000.0}]}},
+            "SECT":{"1":{"SECTTYPE":"SRC","SECT_NAME":"HW 100x100x6/8","SECT_BEFORE":{"SHAPE":"H","SECT_I":{"DB_NAME":"GB-YB05","SECT_NAME":"HW 100x100x6/8"}}}},
+            "THIK":{"1":{"NAME":"T1","T_IN":0.12,"T_OUT":0.3}},
+            "ELEM":{"1":{"TYPE":"BEAM","MATL":1,"SECT":1,"NODE":[1,2],"ANGLE":0},"2":{"TYPE":"PLATE","MATL":1,"SECT":1,"NODE":[1,2,3,4],"ANGLE":0}},
+            "CONS":{"1":{"ITEMS":[{"CONSTRAINT":"1110000"}]},"2":{}},
+            "FRLS":{"1":{"ITEMS":[{"bVALUE":true,"FLAG_I":"0000100","VALUE_I":[0,0,0,0,3000,0,0],"FLAG_J":"0000000","VALUE_J":[0,0,0,0,0,0,0]}]}},
+            "STLD":{"1":{"NAME":"DL","TYPE":"D"}},
+            "CNLD":{"3":{"ITEMS":[{"LCNAME":"XX","FX":0,"FY":0,"FZ":-5,"MX":0,"MY":0,"MZ":0}]},"4":{}},
+            "BMLD":{"1":{}},
+            "PRES":{"2":{}},
+            "LCOM-GEN":{"2":{"NAME":"ULS","vCOMB":[{"ANAL":"ST","LCNAME":"ZZ","FACTOR":1.0}]}}}}"#;
+        let (m, report) = import_civil_json(text).unwrap();
+        assert!(close(m.plates().plates[0].thickness, 0.12));
+        // Undeclared LCNAME term is named partial, factor kept.
+        assert!(close(m.combinations()[0].terms[0].factor, 1.0));
+        for (key, needle) in [
+            ("MATL", "P_TYPE missing or not 1/2"),
+            ("MATL", "from material DB or kind defaults"),
+            ("SECT", "SECTTYPE missing or not VALUE/DBUSER/DB"),
+            ("SECT", "DB sections resolved by name"),
+            ("THIK", "T_OUT differs from T_IN"),
+            ("CONS", "record without ITEMS dropped"),
+            ("FRLS", "spring value semantics uncalibrated"),
+            ("CNLD", "record without ITEMS dropped"),
+            ("BMLD", "record without ITEMS dropped"),
+            ("PRES", "record without ITEMS dropped"),
+            ("LCOM-GEN", "undeclared load case 'ZZ'"),
+            ("STLD", "undeclared load case 'XX'"),
+        ] {
+            let c = coverage_of(&report, key);
+            assert_eq!(
+                c.status,
+                CoverageStatus::Partial,
+                "{key}: {:?}",
+                report.summary_lines()
+            );
+            assert!(
+                c.note.contains(needle),
+                "{key} note {:?} missing {needle}",
+                c.note
+            );
+        }
+        assert_eq!(
+            coverage_of(&report, "NODE").status,
+            CoverageStatus::Imported
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("JSON THIK: T_OUT differs")),
+            "{:?}",
+            report.warnings
+        );
+        // JSON name injection into the synthesised MGT is cleaned.
+        let text = X4B_JSON.replace(r#""NAME":"M1""#, r#""NAME":"M1\n*NODE\n99,0,0,0""#);
+        let (m, report) = import_civil_json(&text).unwrap();
+        assert_eq!(report.nodes, 4);
+        assert!(
+            !m.materials()[0].name.contains('\n'),
+            "{:?}",
+            m.materials()[0].name
+        );
+    }
+
+    #[test]
+    fn x4b_json_missing_combination_factor_refused() {
+        // Coefficient missing: neither 0 nor 1 — named refusal.
+        let text =
+            r#"{"DBG":{"LCOM-GEN":{"2":{"NAME":"ULS","vCOMB":[{"ANAL":"ST","LCNAME":"DL"}]}}}}"#;
+        let err = import_civil_json(text).unwrap_err();
+        assert!(err.contains("FACTOR") && err.contains("ULS"), "{err}");
+    }
+
+    #[test]
+    fn x4b_decoupled_member_exports_member_values() {
+        let mut m = EditModel::new();
+        let n0 = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let n1 = m.add_node(4.0, 0.0, 0.0).unwrap();
+        let beam = m.add_member(n0, n1).unwrap();
+        let mat = m
+            .add_material(MaterialProp::user(
+                MaterialId(0),
+                "LIB-MAT",
+                2.0e11,
+                0.3,
+                7850.0,
+            ))
+            .unwrap();
+        let sec = m
+            .add_section(
+                "LIB-SEC",
+                SectionShape::Value(ValueSection {
+                    area: 0.02,
+                    iy: 2.0e-4,
+                    iz: 1.0e-4,
+                    j: 3.0e-6,
+                    depth: 0.4,
+                    width: 0.2,
+                    asy: 0.016,
+                    asz: 0.012,
+                }),
+            )
+            .unwrap();
+        m.assign_properties(&[beam], Some(mat), Some(sec)).unwrap();
+        // Anchor: synced link exports the library entries, no
+        // decoupled warning.
+        let (text, warnings) = export_mgt(&m).unwrap();
+        assert!(
+            text.contains("LIB-MAT") && text.contains("LIB-SEC"),
+            "{text}"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("decoupled")),
+            "{warnings:?}"
+        );
+        // Decouple (persistence-bypass shape): library values move,
+        // member solver values stay.  Export must carry the member
+        // values via MAT-AUTO / SEC-AUTO, counted — both formats.
+        let mut mats = m.materials().to_vec();
+        mats[0].e = 1.0e11;
+        mats[0].g = 3.8e10;
+        mats[0].density = 2500.0;
+        let mut secs = m.sections().to_vec();
+        secs[0].values.area = 0.05;
+        secs[0].values.iy = 9.0e-4;
+        m.set_property_parts(mats, secs, Vec::new());
+        for (text, warnings) in [export_mgt(&m).unwrap(), export_midas_json(&m).unwrap()] {
+            assert!(text.contains("MAT-AUTO"), "{text}");
+            assert!(text.contains("SEC-AUTO"), "{text}");
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.contains("decoupled link") && w.contains("material")),
+                "{warnings:?}"
+            );
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.contains("decoupled link") && w.contains("section")),
+                "{warnings:?}"
+            );
+        }
+        let (text, _w) = export_mgt(&m).unwrap();
+        let (back, _report) = import_mgt(&text).unwrap();
+        assert!(
+            close(back.members()[0].section.E(), 2.0e11),
+            "{}",
+            back.members()[0].section.E()
+        );
+        assert!(close(back.members()[0].section.area(), 0.02));
+        assert!(close(back.members()[0].density, 7850.0));
     }
 }

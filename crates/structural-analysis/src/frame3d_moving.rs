@@ -775,6 +775,13 @@ pub struct MovingCase<'a> {
     pub lane_factors: Vec<f64>,
     /// Global multiplier.
     pub multiplier: f64,
+    /// Per-lane travel directions (X4c: each lane's own direction;
+    /// missing entries fall back to the vehicle model's `dirs`).
+    pub lane_dirs: Vec<TravelDirection>,
+    /// Apply `p_shear` (the 1.2·Pk rule) to support reactions too
+    /// (member shear always uses it).  Envelope, tracer and
+    /// optimization share this caliber (X4b).
+    pub shear_reactions: bool,
 }
 
 /// Critical arrangement of a component extreme.
@@ -810,11 +817,12 @@ impl MovingCase<'_> {
         let t = self.lanes[l];
         let s = t.s();
         let eta = t.line(c);
-        self.lane_extreme_line(&s, &eta, c, t.n_nodes, maximize)
+        self.lane_extreme_line(l, &s, &eta, c, t.n_nodes, maximize)
     }
 
     fn lane_extreme_line(
         &self,
+        lane: usize,
         s: &[f64],
         eta: &[f64],
         c: usize,
@@ -823,11 +831,13 @@ impl MovingCase<'_> {
     ) -> (f64, Option<LaneArrangement>) {
         match &self.model {
             MovingLoadModel::Lane { q, p, p_shear } => {
-                let pk = if ResponseComponent::from_index(c, n_nodes).is_shear() {
-                    *p_shear
-                } else {
-                    *p
+                let comp = ResponseComponent::from_index(c, n_nodes);
+                let shear_pk = match comp {
+                    ResponseComponent::MemberForce { .. } => comp.is_shear(),
+                    ResponseComponent::Reaction { .. } => comp.is_shear() && self.shear_reactions,
+                    ResponseComponent::Displacement { .. } => false,
                 };
+                let pk = if shear_pk { *p_shear } else { *p };
                 let (v, pat) = lane_load_extreme(s, eta, *q, pk, maximize);
                 if v == 0.0 {
                     (0.0, None)
@@ -836,7 +846,8 @@ impl MovingCase<'_> {
                 }
             }
             MovingLoadModel::Vehicle { train, dirs } => {
-                let (v, pat) = train.extreme(s, eta, *dirs, maximize);
+                let dirs = self.lane_dirs.get(lane).copied().unwrap_or(*dirs);
+                let (v, pat) = train.extreme(s, eta, dirs, maximize);
                 (v, pat.map(LaneArrangement::Vehicle))
             }
         }
@@ -885,11 +896,22 @@ impl MovingCase<'_> {
                         let eta = self.lanes[l].line(c);
                         (
                             l,
-                            self.lane_extreme_line(&ss[l], &eta, c, n_nodes, maximize).0,
+                            self.lane_extreme_line(
+                                l,
+                                &ss[l],
+                                &eta,
+                                c,
+                                n_nodes,
+                                // X4b: a negative multiplier (negative
+                                // case scale) swaps max/min — search
+                                // the raw extreme of the opposite sign.
+                                maximize != (self.multiplier < 0.0),
+                            )
+                            .0,
                         )
                     })
                     .collect();
-                let (v, _, _) = self.combine(&mut per, maximize);
+                let (v, _, _) = self.combine(&mut per, maximize != (self.multiplier < 0.0));
                 slot[c] = v * self.multiplier;
             }
         }
@@ -898,6 +920,8 @@ impl MovingCase<'_> {
 
     /// Moving tracer: critical arrangement of component `c`.
     pub fn critical(&self, c: usize, maximize: bool) -> CriticalArrangement {
+        // X4b: negative multiplier swaps the raw extreme searched.
+        let maximize = maximize != (self.multiplier < 0.0);
         let mut per = Vec::new();
         let mut arr = Vec::new();
         for l in 0..self.lanes.len() {

@@ -724,6 +724,19 @@ impl Default for EditModel {
     }
 }
 
+/// X4b: names that reach MGT/JSON records must not carry control
+/// characters (newline injection would split records on export).
+/// Entry points refuse them by name; export still replaces +
+/// warns for names that arrived via persistence bypasses.
+pub(crate) fn validate_entry_name(kind: &str, name: &str) -> Result<(), EditError> {
+    if name.chars().any(|c| c.is_control()) {
+        return Err(EditError::InvalidOperation(format!(
+            "{kind} name contains control characters (newline / carriage return); rename it without them"
+        )));
+    }
+    Ok(())
+}
+
 impl EditModel {
     /// Create an empty model with a single default load case (`DL`).
     pub fn new() -> Self {
@@ -1668,6 +1681,7 @@ impl EditModel {
     /// The name must be non-empty and finite-length; MIDAS-style short codes
     /// ("DL", "LL", "WX") are conventional.  The new case starts empty.
     pub fn add_load_case(&mut self, name: &str) -> Result<LoadCaseId, EditError> {
+        validate_entry_name("load case", name)?;
         let name = name.trim();
         if name.is_empty() {
             return Err(EditError::InvalidSection(
@@ -1690,6 +1704,7 @@ impl EditModel {
 
     /// Rename an existing load case.
     pub fn rename_load_case(&mut self, id: LoadCaseId, name: &str) -> Result<(), EditError> {
+        validate_entry_name("load case", name)?;
         let name = name.trim();
         if name.is_empty() {
             return Err(EditError::InvalidSection(
@@ -1959,6 +1974,7 @@ impl EditModel {
 
     /// Add a new (empty) load combination.
     pub fn add_load_combination(&mut self, name: &str) -> Result<LoadCaseId, EditError> {
+        validate_entry_name("load combination", name)?;
         let name = name.trim();
         if name.is_empty() {
             return Err(EditError::InvalidSection(
@@ -1978,6 +1994,7 @@ impl EditModel {
 
     /// Rename a load combination.
     pub fn rename_load_combination(&mut self, id: LoadCaseId, name: &str) -> Result<(), EditError> {
+        validate_entry_name("load combination", name)?;
         let name = name.trim();
         if name.is_empty() {
             return Err(EditError::InvalidSection(
@@ -4125,6 +4142,18 @@ mod tests {
             m.delete_load_case(LoadCaseId(9)),
             Err(EditError::LoadCaseNotFound(_))
         ));
+    }
+
+    #[test]
+    fn entry_names_with_control_characters_refused() {
+        // X4b: newline in a name would inject records on MGT export.
+        let mut m = EditModel::new();
+        assert!(m.add_load_case("DL\n*NODE").is_err());
+        assert!(m.rename_load_case(LoadCaseId(0), "DL\rX").is_err());
+        assert!(m.add_load_combination("C1\n*NODE").is_err());
+        let c = m.add_load_combination("C1").unwrap();
+        assert!(m.rename_load_combination(c, "C\u{7}").is_err());
+        assert!(m.add_load_case("DL").is_ok());
     }
 
     #[test]

@@ -942,8 +942,17 @@ impl EditModel {
         let mut stages = Vec::new();
         let mut active = vec![false; nm];
         let mut lg_active: HashMap<&str, bool> = HashMap::new();
-        // Self-weight packets currently applied per load group.
-        let mut sw_packets: HashMap<&str, Vec<usize>> = HashMap::new();
+        // X4b (item 8): members whose self weight is currently
+        // acting, per load group.  The old bookkeeping tracked
+        // applied self-weight *packets* and deactivated them all
+        // at loads-off; a member removed (release removes its
+        // self-weight effect) and reinstalled while the group
+        // stayed on got a second self-weight packet, so loads-off
+        // subtracted its self weight twice.  Tracking the acting
+        // set instead: removal clears the member, reinstallation
+        // reapplies once, loads-off subtracts exactly the acting
+        // set.
+        let mut sw_on: HashMap<&str, Vec<bool>> = HashMap::new();
         for (si, s) in cs.stages.iter().enumerate() {
             let mut st = ConstructionStage {
                 name: s.name.clone(),
@@ -971,6 +980,11 @@ impl EditModel {
                     if active[m] {
                         st.deactivate_members.push(m);
                         active[m] = false;
+                        // The removal release removes the member's
+                        // self-weight effect with it (X4b).
+                        for on in sw_on.values_mut() {
+                            on[m] = false;
+                        }
                     }
                 }
             }
@@ -991,14 +1005,7 @@ impl EditModel {
             for g in &s.boundaries_on {
                 st.activate_boundaries.extend(group_bnd(g));
             }
-            for g in &s.loads_off {
-                if lg_active.insert(g.as_str(), false) == Some(true) {
-                    st.deactivate_loads.push(lg_packet[g.as_str()]);
-                    st.deactivate_loads
-                        .extend(sw_packets.remove(g.as_str()).unwrap_or_default());
-                }
-            }
-            // Self weight of newly activated members for already active groups.
+            // Self-weight packet of the given members.
             let sw_of = |members: &[usize]| -> LoadPacket {
                 LoadPacket {
                     nodal: Vec::new(),
@@ -1009,27 +1016,56 @@ impl EditModel {
                     initial: Vec::new(),
                 }
             };
-            for (g, on) in lg_active.iter() {
-                if *on && lg_sw[g] && !newly.is_empty() {
-                    let pk = sw_of(&newly);
+            for g in &s.loads_off {
+                if lg_active.insert(g.as_str(), false) == Some(true) {
+                    st.deactivate_loads.push(lg_packet[g.as_str()]);
+                    // Subtract exactly the self weight still
+                    // acting (X4b), as an explicit negative
+                    // packet — never the historical packet list.
+                    let acting: Vec<usize> = sw_on
+                        .get(g.as_str())
+                        .map(|on| (0..nm).filter(|&m| on[m]).collect())
+                        .unwrap_or_default();
+                    if let Some(on) = sw_on.get_mut(g.as_str()) {
+                        on.iter_mut().for_each(|v| *v = false);
+                    }
+                    let pk = sw_of(&acting).scaled(-1.0);
                     if !pk.member.is_empty() {
-                        sw_packets.entry(g).or_default().push(packets.len());
                         st.activate_loads.push(packets.len());
                         packets.push(pk);
                     }
+                }
+            }
+            // Self weight of newly activated members for already
+            // active groups (only members not already acting).
+            let active_groups: Vec<&str> = lg_active
+                .iter()
+                .filter(|(g, on)| **on && lg_sw[*g])
+                .map(|(g, _)| *g)
+                .collect();
+            for g in active_groups {
+                let on = sw_on.entry(g).or_insert_with(|| vec![false; nm]);
+                let todo: Vec<usize> = newly.iter().copied().filter(|&m| !on[m]).collect();
+                for &m in &todo {
+                    on[m] = true;
+                }
+                let pk = sw_of(&todo);
+                if !pk.member.is_empty() {
+                    st.activate_loads.push(packets.len());
+                    packets.push(pk);
                 }
             }
             for g in &s.loads_on {
                 if lg_active.insert(g.as_str(), true) != Some(true) {
                     st.activate_loads.push(lg_packet[g.as_str()]);
                     if lg_sw[g.as_str()] {
-                        let on: Vec<usize> = (0..nm).filter(|&m| active[m]).collect();
-                        let pk = sw_of(&on);
+                        let on = sw_on.entry(g.as_str()).or_insert_with(|| vec![false; nm]);
+                        let todo: Vec<usize> = (0..nm).filter(|&m| active[m] && !on[m]).collect();
+                        for &m in &todo {
+                            on[m] = true;
+                        }
+                        let pk = sw_of(&todo);
                         if !pk.member.is_empty() {
-                            sw_packets
-                                .entry(g.as_str())
-                                .or_default()
-                                .push(packets.len());
                             st.activate_loads.push(packets.len());
                             packets.push(pk);
                         }
@@ -1184,6 +1220,7 @@ impl EditModel {
             .iter()
             .map(|e| e.active_members.clone())
             .collect();
+        let solver_warnings = result.warnings.clone();
         Ok(Some(StageResults {
             stage_names: self
                 .construction()
@@ -1197,7 +1234,10 @@ impl EditModel {
             active,
             birth,
             warnings: {
-                let mut w = Vec::new();
+                // X4b: solver warnings (dropped load-group /
+                // tendon loads, spring/link release skips,
+                // reactivation) surface on the result face.
+                let mut w: Vec<String> = Vec::new();
                 if !self.boundary().linear_constraints.is_empty() {
                     w.push(trf!(
                         "{} linear constraint(s) ignored in construction stages (partial: stages activate boundary groups only)",
@@ -1241,6 +1281,7 @@ impl EditModel {
                         w.push(warn);
                     }
                 }
+                w.extend(solver_warnings);
                 w
             },
         }))
@@ -1710,6 +1751,89 @@ mod tests {
         assert!(
             data.change_group_preview(ChangeGroupKind::Load, &[], "L1", ChangeGroupMode::Exclusive)
                 .is_err()
+        );
+    }
+
+    /// X4b item 8: member removed and reinstalled while its
+    /// self-weight load group stays on, then the group is
+    /// switched off — self weight must be subtracted exactly
+    /// once (the old packet bookkeeping subtracted it twice,
+    /// leaving a phantom upward load).
+    #[test]
+    fn self_weight_remove_reinstall_then_off_subtracts_once() {
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(10.0, 0.0, 0.0).unwrap();
+        let mem = m.add_member(a, b).unwrap();
+        m.fix_node(a).unwrap();
+        let case = m.active_case();
+        m.set_case_self_weight(case, true).unwrap();
+        assert!(m.member_self_weight(mem).unwrap() > 0.0);
+        let stage = |name: &str| StageDef {
+            name: name.into(),
+            ..Default::default()
+        };
+        m.edit_loads(|l| {
+            let c = &mut l.stage;
+            c.structure_groups.push(NamedGroup {
+                name: "G".into(),
+                ids: vec![mem.0],
+            });
+            c.load_groups.push(LoadGroup {
+                name: "SW".into(),
+                cases: vec![case.0],
+            });
+            let mut cs1 = stage("CS1");
+            cs1.elements_on.push(GroupActivation {
+                group: "G".into(),
+                age: 28.0,
+            });
+            cs1.loads_on.push("SW".into());
+            let mut cs2 = stage("CS2");
+            cs2.elements_off.push("G".into());
+            let mut cs3 = stage("CS3");
+            cs3.elements_on.push(GroupActivation {
+                group: "G".into(),
+                age: 28.0,
+            });
+            let mut cs4 = stage("CS4");
+            cs4.loads_off.push("SW".into());
+            c.stages = vec![cs1, cs2, cs3, cs4];
+            c.control.creep = false;
+            c.control.shrinkage = false;
+        })
+        .unwrap();
+        let st = m.run_stages().unwrap().unwrap();
+        // CS1: self weight acts (root moment non-zero).
+        let f1 = st.result.stage_total(0).unwrap().f[0];
+        assert!(f1.iter().any(|v| v.abs() > 1.0), "CS1 forces {f1:?}");
+        // CS3: reinstalled, self weight acting once again —
+        // same forces as CS1 (regression anchor).
+        let f3 = st.result.stage_total(2).unwrap().f[0];
+        for k in 0..12 {
+            assert!(
+                (f3[k] - f1[k]).abs() < 1e-6 * f1[k].abs().max(1.0),
+                "CS3[{k}] {} vs CS1 {}",
+                f3[k],
+                f1[k]
+            );
+        }
+        // CS4: group off — everything back to zero, no phantom.
+        let t4 = st.result.stage_total(3).unwrap();
+        assert!(
+            t4.f[0].iter().all(|v| v.abs() < 1e-6),
+            "CS4 forces must vanish: {:?}",
+            t4.f[0]
+        );
+        assert!(
+            t4.r.iter().all(|v| v.abs() < 1e-6),
+            "CS4 reactions must vanish: {:?}",
+            t4.r
+        );
+        assert!(
+            st.warnings.is_empty(),
+            "no warnings expected: {:?}",
+            st.warnings
         );
     }
 }

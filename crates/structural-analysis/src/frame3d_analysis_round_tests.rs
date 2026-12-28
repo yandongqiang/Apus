@@ -345,6 +345,114 @@ fn pushover_explicit_hinge_assignment() {
     assert!(pushover(&model, &opts).is_err());
 }
 
+/// X4b item 5: prescribed support displacement enters the
+/// pushover equilibrium residual (it used to be dropped, so the
+/// curve was that of the unsettled structure), the initial
+/// snapshot carries the prescribed value, and the missing
+/// P-Δ is warned by name.
+#[test]
+fn pushover_prescribed_displacement_enters_equilibrium() {
+    let (e, i, l) = (2.0e11, 1.0e-4, 3.0);
+    let build = |settlement: f64| {
+        let mut model = FrameModel3D::new();
+        model.add_node(0.0, 0.0, 0.0).unwrap();
+        model.add_node(0.0, 0.0, l).unwrap();
+        model
+            .add_member(0, 1, section(e, i), [1.0, 0.0, 0.0])
+            .unwrap();
+        // Base fixed, with prescribed ux = settlement.
+        model.fix_dof(0, Dof3D::Ux, settlement).unwrap();
+        for dof in [Dof3D::Uy, Dof3D::Uz, Dof3D::Rx, Dof3D::Ry, Dof3D::Rz] {
+            model.fix_dof(0, dof, 0.0).unwrap();
+        }
+        // Guided top: ux free only.
+        for dof in [Dof3D::Uy, Dof3D::Uz, Dof3D::Rx, Dof3D::Ry, Dof3D::Rz] {
+            model.fix_dof(1, dof, 0.0).unwrap();
+        }
+        model
+    };
+    let k = 12.0 * e * i / (l * l * l);
+    let run = |settlement: f64| {
+        let model = build(settlement);
+        let mut pattern = vec![0.0; model.n_dof()];
+        pattern[6] = 1.0; // top ux, pattern shear = λ
+        let opts = PushoverOptions {
+            pattern,
+            control_dof: 6,
+            target_disp: 0.03,
+            steps: 3,
+            hinges: Some(Vec::new()), // purely elastic: analytic
+            ..Default::default()
+        };
+        pushover(&model, &opts).unwrap()
+    };
+    // Regression anchor: no settlement, λ = k·Δ.
+    let r0 = run(0.0);
+    assert!(
+        (r0.curve.last().unwrap()[1] - k * 0.03).abs() < 1e-6 * k,
+        "anchor shear {} vs {}",
+        r0.curve.last().unwrap()[1],
+        k * 0.03
+    );
+    // Settlement d0 shifts the equilibrium: λ = k·(Δ − d0).
+    let d0 = 0.01;
+    let r = run(d0);
+    let expect = k * (0.03 - d0);
+    assert!(
+        (r.curve.last().unwrap()[1] - expect).abs() < 1e-6 * k,
+        "settled shear {} vs analytic {expect} (unsettled would be {})",
+        r.curve.last().unwrap()[1],
+        k * 0.03
+    );
+    assert_eq!(r.displacements[0][0], d0, "initial snapshot");
+    assert!(
+        r.warnings.iter().any(|w| w.contains("P-delta")),
+        "P-delta must be warned: {:?}",
+        r.warnings
+    );
+}
+
+/// X4b item 5: a yielded hinge unloads elastically with a
+/// residual plastic rotation instead of retracing the backbone
+/// (self-healing); monotonic loading still reproduces the
+/// bilinear backbone exactly.
+#[test]
+fn pushover_hinge_unloading_keeps_residual_rotation() {
+    let mut h = Hinge {
+        member: 0,
+        end: 0,
+        axis: 1,
+        node: 0,
+        row: [0.0, 1.0, 0.0],
+        aug: 0,
+        my: 100.0,
+        mu: 110.0,
+        theta_y: 0.01,
+        theta_u: 0.11,
+        yielded: false,
+        theta_p: 0.0,
+        alpha: 0.0,
+    };
+    // Monotonic backbone anchors.
+    assert!((h.backbone(0.01).0 - 100.0).abs() < 1e-9);
+    assert!((h.backbone(0.06).0 - 105.0).abs() < 1e-9);
+    assert!((h.backbone(0.11).0 - 110.0).abs() < 1e-9);
+    assert!((h.backbone(0.20).0 - 110.0).abs() < 1e-9);
+    // Yield to θ = 0.06 and commit, then unload: the moment
+    // reaches zero at the residual rotation θp = 0.06 − 105/kh,
+    // not back along the backbone (which would still carry
+    // ≈104 at that rotation).
+    h.commit(0.06);
+    assert!(h.yielded);
+    let kh = 100.0 / 0.01;
+    let theta_residual = 0.06 - 105.0 / kh;
+    let (m_unloaded, kt) = h.backbone(theta_residual);
+    assert!(m_unloaded.abs() < 1e-9, "unloaded moment {m_unloaded}");
+    assert!((kt - kh).abs() < 1e-9, "unloading tangent {kt} vs kh {kh}");
+    // Reloading retraces the elastic line back to the yield point.
+    assert!((h.backbone(0.06).0 - 105.0).abs() < 1e-9);
+}
+
 #[test]
 fn capacity_spectrum_and_performance_point() {
     let curve = vec![[0.0, 0.0], [0.1, 1000.0], [0.3, 1200.0]];

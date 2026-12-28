@@ -1445,6 +1445,22 @@ impl EditModel {
                     dir_res.push(res);
                 }
                 let result = combine_directions(&dir_res, r.dir_combination);
+                // X4b: shell/solid results now combine over
+                // directions; only an element-count mismatch
+                // between directions clears them, and that is
+                // named here instead of silent.
+                if dir_res.len() > 1
+                    && ((dir_res.iter().any(|d| !d.shell_results.is_empty())
+                        && result.shell_results.is_empty())
+                        || (dir_res.iter().any(|d| !d.solid_results.is_empty())
+                            && result.solid_results.is_empty()))
+                {
+                    out.warnings.push(trf!(
+                        "response spectrum '{}': shell/solid results could not be combined over directions (element counts differ between directions) — they are unavailable for this case (partial)",
+                        "反应谱“{}”：壳/实体结果无法按方向组合（各方向单元数不一致）——本工况该结果不可用（partial）",
+                        r.name
+                    ));
+                }
                 out.spectrum.push(SpectrumResult {
                     id: r.id,
                     name: r.name.clone(),
@@ -1617,9 +1633,115 @@ pub fn combine_directions(
             out.member_end_forces[m][k] = comb(&buf);
         }
     }
-    // Plate results are not combined over directions (SRSS / 100-30).
-    out.shell_results.clear();
-    out.solid_results.clear();
+    // X4b: shell / solid results combine over directions with
+    // the same rule, component by component — they used to be
+    // silently cleared here, so a multi-direction RS case lost
+    // every plate/solid result a single-direction case kept.
+    // Derived quantities (shell face stresses / von Mises, solid
+    // von Mises / principal / mean stress) are recomputed from
+    // the combined components, as in the modal combination.
+    // Inputs that do not describe the same elements are cleared;
+    // the caller warns by name in that case.
+    if res
+        .iter()
+        .all(|r| r.shell_results.len() == out.shell_results.len())
+    {
+        for e in 0..out.shell_results.len() {
+            let thickness = out.shell_results[e].thickness;
+            let n_nodes = out.shell_results[e].at_nodes.len();
+            if res
+                .iter()
+                .any(|r| r.shell_results[e].at_nodes.len() != n_nodes)
+            {
+                out.shell_results.clear();
+                break;
+            }
+            let fold_point = |get: &dyn Fn(&FrameAnalysisResult3D) -> [f64; 8],
+                              buf: &mut Vec<f64>| {
+                let mut comps = [0.0; 8];
+                for (k, c) in comps.iter_mut().enumerate() {
+                    for (b, r) in buf.iter_mut().zip(res) {
+                        *b = get(r)[k];
+                    }
+                    *c = comb(buf);
+                }
+                structural_analysis::ShellPointResult::from_resultants(
+                    structural_analysis::ShellStressResultants {
+                        nx: comps[0],
+                        ny: comps[1],
+                        nxy: comps[2],
+                        mx: comps[3],
+                        my: comps[4],
+                        mxy: comps[5],
+                        qx: comps[6],
+                        qy: comps[7],
+                    },
+                    thickness,
+                )
+            };
+            let res8 = |p: &structural_analysis::ShellPointResult| {
+                let r = &p.resultants;
+                [r.nx, r.ny, r.nxy, r.mx, r.my, r.mxy, r.qx, r.qy]
+            };
+            out.shell_results[e].at_centroid =
+                fold_point(&|r| res8(&r.shell_results[e].at_centroid), &mut buf);
+            for n in 0..n_nodes {
+                out.shell_results[e].at_nodes[n] =
+                    fold_point(&|r| res8(&r.shell_results[e].at_nodes[n]), &mut buf);
+            }
+        }
+    } else {
+        out.shell_results.clear();
+    }
+    if res
+        .iter()
+        .all(|r| r.solid_results.len() == out.solid_results.len())
+    {
+        for e in 0..out.solid_results.len() {
+            let n_nodes = out.solid_results[e].at_nodes.len();
+            if res
+                .iter()
+                .any(|r| r.solid_results[e].at_nodes.len() != n_nodes)
+            {
+                out.solid_results.clear();
+                break;
+            }
+            let fold_point = |get: &dyn Fn(&FrameAnalysisResult3D) -> ([f64; 6], [f64; 6]),
+                              buf: &mut Vec<f64>| {
+                let mut stress = [0.0; 6];
+                let mut strain = [0.0; 6];
+                for k in 0..6 {
+                    for (b, r) in buf.iter_mut().zip(res) {
+                        *b = get(r).0[k];
+                    }
+                    stress[k] = comb(buf);
+                    for (b, r) in buf.iter_mut().zip(res) {
+                        *b = get(r).1[k];
+                    }
+                    strain[k] = comb(buf);
+                }
+                structural_analysis::SolidPointResult::from_stress_strain(stress, strain)
+            };
+            out.solid_results[e].at_centroid = fold_point(
+                &|r| {
+                    let p = &r.solid_results[e].at_centroid;
+                    (p.stress, p.strain)
+                },
+                &mut buf,
+            );
+            for n in 0..n_nodes {
+                out.solid_results[e].at_nodes[n] = fold_point(
+                    &|r| {
+                        let p = &r.solid_results[e].at_nodes[n];
+                        (p.stress, p.strain)
+                    },
+                    &mut buf,
+                );
+            }
+        }
+    } else {
+        out.solid_results.clear();
+    }
     out
 }
 
@@ -1760,6 +1882,82 @@ mod tests {
         assert!((r.displacements[0] - 5.0).abs() < 1e-12);
         let r = combine_directions(&[mk(3.0), mk(4.0)], DirCombination::Percent30);
         assert!((r.displacements[0] - 4.9).abs() < 1e-12);
+    }
+
+    /// X4b item 6: multi-direction RS keeps shell/solid results,
+    /// combined component-wise with the same rule (they used to
+    /// be silently cleared); derived von Mises is recomputed
+    /// from the combined components.
+    #[test]
+    fn direction_combination_keeps_shell_and_solid_results() {
+        let mk = |v: f64| {
+            let shell = structural_analysis::ShellResult {
+                thickness: 0.2,
+                at_centroid: structural_analysis::ShellPointResult::from_resultants(
+                    structural_analysis::ShellStressResultants {
+                        nx: v,
+                        mx: v,
+                        ..Default::default()
+                    },
+                    0.2,
+                ),
+                at_nodes: vec![structural_analysis::ShellPointResult::from_resultants(
+                    structural_analysis::ShellStressResultants {
+                        ny: v,
+                        ..Default::default()
+                    },
+                    0.2,
+                )],
+                ..Default::default()
+            };
+            let solid = structural_analysis::SolidResult {
+                at_centroid: structural_analysis::SolidPointResult::from_stress_strain(
+                    [v, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    [v * 1e-6, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ),
+                at_nodes: vec![structural_analysis::SolidPointResult::from_stress_strain(
+                    [0.0, v, 0.0, 0.0, 0.0, 0.0],
+                    [0.0; 6],
+                )],
+                ..Default::default()
+            };
+            FrameAnalysisResult3D {
+                displacements: vec![v],
+                reactions: vec![v],
+                member_end_forces: vec![[v; 12]],
+                shell_results: vec![shell],
+                solid_results: vec![solid],
+                ..empty()
+            }
+        };
+        let r = combine_directions(&[mk(3.0), mk(4.0)], DirCombination::Srss);
+        assert_eq!(r.shell_results.len(), 1, "shell results must survive");
+        assert_eq!(r.solid_results.len(), 1, "solid results must survive");
+        let c = &r.shell_results[0].at_centroid;
+        assert!(
+            (c.resultants.nx - 5.0).abs() < 1e-12,
+            "nx {}",
+            c.resultants.nx
+        );
+        assert!(
+            (c.resultants.mx - 5.0).abs() < 1e-12,
+            "mx {}",
+            c.resultants.mx
+        );
+        // Face stress recomputed: sx = nx/t + 6mx/t² = 25 + 750.
+        assert!((c.top.sx - 775.0).abs() < 1e-9, "top sx {}", c.top.sx);
+        assert!((r.shell_results[0].at_nodes[0].resultants.ny - 5.0).abs() < 1e-12);
+        let s = &r.solid_results[0].at_centroid;
+        assert!((s.stress[0] - 5.0).abs() < 1e-12, "sxx {}", s.stress[0]);
+        assert!((s.von_mises - 5.0).abs() < 1e-12, "vm {}", s.von_mises);
+        assert!((r.solid_results[0].at_nodes[0].stress[1] - 5.0).abs() < 1e-12);
+        // 100-30 rule applies to shell/solid too.
+        let r = combine_directions(&[mk(3.0), mk(4.0)], DirCombination::Percent30);
+        assert!((r.shell_results[0].at_centroid.resultants.nx - 4.9).abs() < 1e-12);
+        assert!((r.solid_results[0].at_centroid.stress[0] - 4.9).abs() < 1e-12);
+        // Single direction is untouched (regression anchor).
+        let r = combine_directions(&[mk(3.0)], DirCombination::Srss);
+        assert!((r.shell_results[0].at_centroid.resultants.nx - 3.0).abs() < 1e-12);
     }
 
     fn empty() -> FrameAnalysisResult3D {

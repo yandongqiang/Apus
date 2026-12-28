@@ -541,9 +541,27 @@ impl CableData {
         }
     }
 
+    /// First member carrying more than one cable definition
+    /// (X4b: duplicates double-counted in the nonlinear cable
+    /// list and the linear cable report).
+    pub fn duplicate_member(&self) -> Option<u32> {
+        let mut seen = std::collections::HashSet::new();
+        self.elements
+            .iter()
+            .map(|c| c.member)
+            .find(|m| !seen.insert(*m))
+    }
+
     /// Validate values and references.
     pub fn validate(&self, nodes: &[u32], members: &[u32], cases: &[u32]) -> Result<(), String> {
         self.linear.validate()?;
+        if let Some(m) = self.duplicate_member() {
+            return Err(trf!(
+                "cable element {} is defined more than once — remove the duplicate definition",
+                "索单元 {} 重复定义——请删除重复定义",
+                m
+            ));
+        }
         for c in &self.elements {
             if !members.contains(&c.member) {
                 return Err(trf!(
@@ -874,6 +892,13 @@ impl EditModel {
     /// Geometric nonlinear analysis of the listed cases (`None` without).
     pub fn run_cable_nonlinear(&self) -> Result<Option<CableResults>, String> {
         let c = self.cable();
+        if let Some(m) = c.duplicate_member() {
+            return Err(trf!(
+                "cable element {} is defined more than once — refusing to double-count it in the nonlinear analysis",
+                "索单元 {} 重复定义——拒绝在非线性分析中双算",
+                m
+            ));
+        }
         if c.control.cases.is_empty() {
             return Ok(None);
         }
@@ -969,6 +994,7 @@ impl EditModel {
                 beam_axial_fixed: ifd.p_delta_coupling
                     == crate::initial_forces::PDeltaCoupling::Fixed,
                 beam_axial_offset,
+                beam_geometric_passes: 8,
             };
             let r = solve_cable_nonlinear(&fm, &cables, &opts)
                 .map_err(|e| trf!("nonlinear case '{name}': {e}", "非线性工况“{name}”：{e}"))?;
@@ -1001,6 +1027,33 @@ impl EditModel {
             res.member_end_forces = forces;
             res.member_nodes = nodes;
             res.member_ref_vecs = refs;
+            // X4b: rigid end offsets of the full model (the beam
+            // sub-model result carries only its own members').
+            res.member_offsets = {
+                let offs: Vec<[[f64; 3]; 2]> = self
+                    .members()
+                    .iter()
+                    .map(|m| {
+                        self.boundary()
+                            .end_offsets
+                            .iter()
+                            .find(|o| o.member == m.id.0)
+                            .map(|o| {
+                                let (a, b) = (
+                                    self.node(m.node_i).map_or([0.0; 3], |n| [n.x, n.y, n.z]),
+                                    self.node(m.node_j).map_or([0.0; 3], |n| [n.x, n.y, n.z]),
+                                );
+                                o.global_vectors(a, b)
+                            })
+                            .unwrap_or([[0.0; 3]; 2])
+                    })
+                    .collect();
+                if offs.iter().all(|o| o.iter().flatten().all(|v| *v == 0.0)) {
+                    Vec::new()
+                } else {
+                    offs
+                }
+            };
             res.n_members = self.members().len();
             out.nonlinear.push(NonlinearCase {
                 case,

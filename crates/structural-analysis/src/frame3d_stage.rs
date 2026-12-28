@@ -58,9 +58,12 @@ pub trait TimeDependentLaw: std::fmt::Debug + Send + Sync {
 pub enum StageBoundary {
     /// Restrained DOFs `[ux, uy, uz, rx, ry, rz]` of a node (value 0).
     Fix { node: usize, dofs: [bool; 6] },
-    /// Node spring (no force release on removal).
+    /// Node spring (its current force `K·u` is released onto the
+    /// node on removal, X4b).
     Spring(NodeSpring3D),
-    /// Elastic / rigid link (no force release on removal).
+    /// Elastic link (its current internal force is released onto
+    /// both nodes on removal, X4b); rigid link removal is
+    /// refused (constraint force is not tracked, partial).
     Link(Link3D),
 }
 
@@ -81,7 +84,9 @@ impl LoadPacket {
         self.nodal.is_empty() && self.member.is_empty() && self.initial.is_empty()
     }
 
-    fn scaled(&self, s: f64) -> LoadPacket {
+    /// Packet with every load scaled by `s` (X4b: the model
+    /// layer builds explicit negative self-weight packets).
+    pub fn scaled(&self, s: f64) -> LoadPacket {
         let member = self
             .member
             .iter()
@@ -482,6 +487,11 @@ pub struct StagedResult {
     pub stage_ends: Vec<StageEnd>,
     /// Geometry template (coordinates, connectivity, axes).
     pub template: FrameAnalysisResult3D,
+    /// X4b: named partial-scope warnings (e.g. load-group /
+    /// tendon loads dropped because their member/node was not
+    /// active when applied).  Empty in older result files.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 impl StagedResult {
@@ -647,6 +657,179 @@ impl StagedModel {
         }
     }
 
+    /// X4b (item 7): name every load-group / tendon load that
+    /// `solve_step` is about to drop because its member is not
+    /// active or its node carries no active member.  Such loads
+    /// used to vanish silently — a load group or tendon applied
+    /// before its elements were erected simply never acted, and
+    /// a later deactivation subtracted a load that was never
+    /// applied.  Erection release loads are exempt (releasing
+    /// onto a node with no remaining structure is correct), as
+    /// are creep/shrinkage imposed strains (active members
+    /// only by construction) and initial forces (they error).
+    fn warn_dropped(
+        &self,
+        stage_name: &str,
+        src: &[LoadPacket; 6],
+        st: &[MemberState],
+        warnings: &mut Vec<String>,
+    ) {
+        let mut node_on = vec![false; self.base.n_nodes()];
+        for (i, el) in self.base.members.iter().enumerate() {
+            if st[i].active {
+                node_on[el.node_i] = true;
+                node_on[el.node_j] = true;
+            }
+        }
+        for (k, p) in src.iter().enumerate() {
+            if k != StageSource::Load as usize && k != StageSource::Tendon as usize {
+                continue;
+            }
+            let mut dropped_members: Vec<usize> = Vec::new();
+            for l in &p.member {
+                let m = l.member_idx();
+                if member_load_nonzero(l)
+                    && !st.get(m).is_some_and(|s| s.active)
+                    && !dropped_members.contains(&m)
+                {
+                    dropped_members.push(m);
+                }
+            }
+            let mut dropped_nodes: Vec<usize> = Vec::new();
+            for (n, f) in &p.nodal {
+                if f.iter().any(|v| *v != 0.0)
+                    && !node_on.get(*n).copied().unwrap_or(false)
+                    && !dropped_nodes.contains(n)
+                {
+                    dropped_nodes.push(*n);
+                }
+            }
+            if dropped_members.is_empty() && dropped_nodes.is_empty() {
+                continue;
+            }
+            let source = StageSource::ALL[k].label();
+            let mut parts = Vec::new();
+            if !dropped_members.is_empty() {
+                parts.push(format!(
+                    "member load(s) on inactive member(s) {dropped_members:?}"
+                ));
+            }
+            if !dropped_nodes.is_empty() {
+                parts.push(format!(
+                    "nodal load(s) on node(s) {dropped_nodes:?} with no active member"
+                ));
+            }
+            push_warning(
+                warnings,
+                format!(
+                    "construction stage '{stage_name}': {source} {} dropped — the load group / tendon was applied while its member/node was not active, so that part never acts (partial); activate the elements first or split the load group",
+                    parts.join(" and ")
+                ),
+            );
+        }
+    }
+
+    /// X4b (item 8): internal-force vector `K_link·u_total` of an
+    /// elastic link as nodal loads (node frames) for the
+    /// erection source — removing the link applies this vector
+    /// to the remaining structure, exactly as removing a member
+    /// releases its end forces.  Kinematics mirror
+    /// `elastic_link_deformation` (rigid arms to the midpoint).
+    fn elastic_link_release(
+        &self,
+        link: &Link3D,
+        total_u: &[f64],
+    ) -> Option<Vec<(usize, [f64; 6])>> {
+        let Link3D::Elastic {
+            node_i,
+            node_j,
+            k,
+            ref_vec,
+            ..
+        } = *link
+        else {
+            return None;
+        };
+        let pi = self.base.nodes[node_i].coords();
+        let pj = self.base.nodes[node_j].coords();
+        let r = crate::frame3d::link_axes(pi, pj, ref_vec);
+        // Deformation δ (link axes) from the total displacement,
+        // mirroring `elastic_link_deformation`.
+        let half0 = [
+            (pj.0 - pi.0) / 2.0,
+            (pj.1 - pi.1) / 2.0,
+            (pj.2 - pi.2) / 2.0,
+        ];
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let get = |n: usize| -> ([f64; 3], [f64; 3]) {
+            let b = n * 6;
+            (
+                [total_u[b], total_u[b + 1], total_u[b + 2]],
+                [total_u[b + 3], total_u[b + 4], total_u[b + 5]],
+            )
+        };
+        let (ui, ti) = get(node_i);
+        let (uj, tj) = get(node_j);
+        let ai = cross(ti, half0);
+        let aj = cross(tj, [-half0[0], -half0[1], -half0[2]]);
+        let du = [
+            uj[0] + aj[0] - ui[0] - ai[0],
+            uj[1] + aj[1] - ui[1] - ai[1],
+            uj[2] + aj[2] - ui[2] - ai[2],
+        ];
+        let dt = [tj[0] - ti[0], tj[1] - ti[1], tj[2] - ti[2]];
+        let mut delta = [0.0; 6];
+        for a in 0..3 {
+            delta[a] = r[a][0] * du[0] + r[a][1] * du[1] + r[a][2] * du[2];
+            delta[3 + a] = r[a][0] * dt[0] + r[a][1] * dt[1] + r[a][2] * dt[2];
+        }
+        let q: [f64; 6] = std::array::from_fn(|i| k[i] * delta[i]);
+        // Local force/moment to global: Q = Rᵀ·q.
+        let rot = |v: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|a| (0..3).map(|b| r[b][a] * v[b]).sum())
+        };
+        let force = rot([q[0], q[1], q[2]]);
+        let moment = rot([q[3], q[4], q[5]]);
+        let half = [
+            (pj.0 - pi.0) / 2.0,
+            (pj.1 - pi.1) / 2.0,
+            (pj.2 - pi.2) / 2.0,
+        ];
+        // Rigid-arm moment: both ends take −half × F (see the
+        // deformation definition), plus ∓ the link moment.
+        let arm = [
+            -(half[1] * force[2] - half[2] * force[1]),
+            -(half[2] * force[0] - half[0] * force[2]),
+            -(half[0] * force[1] - half[1] * force[0]),
+        ];
+        let gi = [
+            -force[0],
+            -force[1],
+            -force[2],
+            arm[0] - moment[0],
+            arm[1] - moment[1],
+            arm[2] - moment[2],
+        ];
+        let gj = [
+            force[0],
+            force[1],
+            force[2],
+            arm[0] + moment[0],
+            arm[1] + moment[1],
+            arm[2] + moment[2],
+        ];
+        Some(vec![
+            (node_i, self.to_node_frame(node_i, gi)),
+            (node_j, self.to_node_frame(node_j, gj)),
+        ])
+    }
+
     /// Run the staged analysis.
     ///
     /// # Errors
@@ -674,6 +857,10 @@ impl StagedModel {
             (0..6).map(|_| StageResponse::zero(n_dof, nm)).collect();
         let mut steps = Vec::new();
         let mut ends = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
+        // Members that were active in an earlier stage (X4b
+        // reactivation check below).
+        let mut ever_active = vec![false; nm];
         let mut template: Option<FrameAnalysisResult3D> = None;
         let mut time = 0.0;
         for (si, s) in self.stages.iter().enumerate() {
@@ -708,6 +895,52 @@ impl StagedModel {
             }
             for &(m, age) in &s.activate_members {
                 if !st[m].active {
+                    // X4b: a member removed and reinstalled while a
+                    // load packet / tendon carrying member loads on
+                    // it stayed active: the removal released those
+                    // loads, reinstallation does not reapply them
+                    // (self-weight packets are the caller's
+                    // exception — they arrive as a fresh packet in
+                    // this same stage, checked below), and a later
+                    // packet deactivation would subtract a load
+                    // that is not acting.  Name it, never silent.
+                    if ever_active[m] {
+                        let reapplied = s.activate_loads.iter().any(|&p| {
+                            self.packets[p]
+                                .member
+                                .iter()
+                                .any(|l| l.member_idx() == m && member_load_nonzero(l))
+                        });
+                        let stale_packet = pk_active.iter().enumerate().any(|(p, &on)| {
+                            on && self.packets[p]
+                                .member
+                                .iter()
+                                .any(|l| l.member_idx() == m && member_load_nonzero(l))
+                        });
+                        let stale_tendon = tendon_state.iter().enumerate().any(|(t, ts)| {
+                            ts.is_some()
+                                && (self.tendons[t]
+                                    .loads
+                                    .member
+                                    .iter()
+                                    .any(|l| l.member_idx() == m && member_load_nonzero(l))
+                                    || self.tendons[t].span_loads.iter().any(|sp| {
+                                        sp.member
+                                            .iter()
+                                            .any(|l| l.member_idx() == m && member_load_nonzero(l))
+                                    }))
+                        });
+                        if (stale_packet && !reapplied) || stale_tendon {
+                            push_warning(
+                                &mut warnings,
+                                format!(
+                                    "construction stage '{}': member {m} reactivated after removal while a load group / tendon with member loads on it stayed active — those member loads were released on removal and are not reapplied on reinstallation, and deactivating the load group later would subtract a load that is not acting (partial); toggle the load group off/on around the reinstallation",
+                                    s.name
+                                ),
+                            );
+                        }
+                    }
+                    ever_active[m] = true;
                     st[m] = MemberState {
                         active: true,
                         cast: time - age,
@@ -755,23 +988,97 @@ impl StagedModel {
                     curv_y: 0.0,
                 });
             }
+            // Nodes carrying an active member right now (spring /
+            // link release eligibility, X4b).
+            let node_on_now = |st: &[MemberState]| -> Vec<bool> {
+                let mut on = vec![false; nn];
+                for (i, el) in self.base.members.iter().enumerate() {
+                    if st[i].active {
+                        on[el.node_i] = true;
+                        on[el.node_j] = true;
+                    }
+                }
+                on
+            };
             for &b in &s.deactivate_boundaries {
                 if bnd_active[b] {
                     bnd_active[b] = false;
-                    if let StageBoundary::Fix { node, dofs } = self.boundaries[b] {
-                        let mut f = [0.0; 6];
-                        for d in 0..6 {
-                            if dofs[d] && !self.restrained_by_other(&bnd_active, node, d) {
-                                f[d] = -total.r[node * 6 + d];
-                                total.r[node * 6 + d] = 0.0;
-                                for r in &mut by_src {
-                                    r.r[node * 6 + d] = 0.0;
+                    match &self.boundaries[b] {
+                        StageBoundary::Fix { node, dofs } => {
+                            let (node, dofs) = (*node, *dofs);
+                            let mut f = [0.0; 6];
+                            for d in 0..6 {
+                                if dofs[d] && !self.restrained_by_other(&bnd_active, node, d) {
+                                    f[d] = -total.r[node * 6 + d];
+                                    total.r[node * 6 + d] = 0.0;
+                                    for r in &mut by_src {
+                                        r.r[node * 6 + d] = 0.0;
+                                    }
                                 }
                             }
+                            if f.iter().any(|v| *v != 0.0) {
+                                src[4].nodal.push((node, f));
+                            }
                         }
-                        if f.iter().any(|v| *v != 0.0) {
-                            src[4].nodal.push((node, f));
+                        // X4b (item 8): removing a spring/link used
+                        // to drop its current force silently — the
+                        // remaining structure never felt the loss,
+                        // unlike a removed member / released
+                        // support.  Release K·u as an erection load.
+                        StageBoundary::Spring(spring) => {
+                            let on = node_on_now(&st);
+                            if on.get(spring.node).copied().unwrap_or(false) {
+                                let u_node = self.to_node_frame(
+                                    spring.node,
+                                    std::array::from_fn(|d| total.u[spring.node * 6 + d]),
+                                );
+                                let f: [f64; 6] = std::array::from_fn(|a| {
+                                    (0..6).map(|c| spring.k[a][c] * u_node[c]).sum()
+                                });
+                                if f.iter().any(|v| *v != 0.0) {
+                                    src[4].nodal.push((spring.node, f));
+                                }
+                            } else {
+                                push_warning(
+                                    &mut warnings,
+                                    format!(
+                                        "construction stage '{}': spring at node {} removed while the node carries no active member — its force release is skipped (the spring was not part of the active structure) (partial)",
+                                        s.name, spring.node
+                                    ),
+                                );
+                            }
                         }
+                        StageBoundary::Link(link) => match *link {
+                            Link3D::Rigid { master, slave, .. } => {
+                                return Err(FemError::InvalidInput(format!(
+                                    "construction stage '{}': removing rigid link {master}–{slave} is not supported — its constraint force is not tracked, so the release cannot be computed (partial); keep the link active or model it as an elastic link",
+                                    s.name
+                                )));
+                            }
+                            Link3D::Elastic { node_i, node_j, .. } => {
+                                let on = node_on_now(&st);
+                                if on.get(node_i).copied().unwrap_or(false)
+                                    && on.get(node_j).copied().unwrap_or(false)
+                                {
+                                    if let Some(release) = self.elastic_link_release(link, &total.u)
+                                    {
+                                        for (n, f) in release {
+                                            if f.iter().any(|v| *v != 0.0) {
+                                                src[4].nodal.push((n, f));
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    push_warning(
+                                        &mut warnings,
+                                        format!(
+                                            "construction stage '{}': elastic link {node_i}–{node_j} removed while an end node carries no active member — its force release is skipped (the link was not part of the active structure) (partial)",
+                                            s.name
+                                        ),
+                                    );
+                                }
+                            }
+                        },
                     }
                 }
             }
@@ -849,6 +1156,7 @@ impl StagedModel {
                     });
                 }
             }
+            self.warn_dropped(&s.name, &src, &st, &mut warnings);
             let inc = self.solve_step(&st, &bnd_active, &mods, &src, &mut template)?;
             self.record(&mut st, &taus, &inc, &src, &mut total, &mut by_src);
             steps.push(StageStep {
@@ -946,6 +1254,7 @@ impl StagedModel {
                         }
                     }
                 }
+                self.warn_dropped(&s.name, &src, &st, &mut warnings);
                 let inc = self.solve_step(&st, &bnd_active, &mods, &src, &mut template)?;
                 self.record(&mut st, &taus, &inc, &src, &mut total, &mut by_src);
                 steps.push(StageStep {
@@ -972,6 +1281,7 @@ impl StagedModel {
             steps,
             stage_ends: ends,
             template,
+            warnings,
         })
     }
 
@@ -1270,6 +1580,14 @@ impl StagedModel {
                     .map(|e| (e.node_i, e.node_j))
                     .collect();
                 t.member_ref_vecs = self.base.members.iter().map(|e| e.ref_vec).collect();
+                // X4b: full-model rigid end offsets for result axes.
+                let offs: Vec<[[f64; 3]; 2]> =
+                    self.base.members.iter().map(|e| e.offsets()).collect();
+                t.member_offsets = if offs.iter().all(|o| o.iter().flatten().all(|v| *v == 0.0)) {
+                    Vec::new()
+                } else {
+                    offs
+                };
                 t.member_end_forces = vec![[0.0; 12]; nm];
                 *template = Some(t);
                 if p.is_empty() {
@@ -1360,6 +1678,60 @@ impl StagedModel {
                 st[i].hist.push(Hist { tau: taus[i], d });
             }
         }
+        // X4b (item 8): a node with no active member has no
+        // force path, so its accumulated reaction must be zero.
+        // Removing the last member at a support left the old
+        // reaction in the totals (the release load is dropped
+        // at the now-inactive node, and an empty structure
+        // solves no increment), so reinstallation counted the
+        // reaction twice.  Zero it in the total and every
+        // source (the support-release precedent above).
+        let mut node_on = vec![false; self.base.n_nodes()];
+        for (i, el) in self.base.members.iter().enumerate() {
+            if st[i].active {
+                node_on[el.node_i] = true;
+                node_on[el.node_j] = true;
+            }
+        }
+        for (n, &on) in node_on.iter().enumerate() {
+            if !on {
+                for d in 0..6 {
+                    total.r[n * 6 + d] = 0.0;
+                    for r in by_src.iter_mut() {
+                        r.r[n * 6 + d] = 0.0;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// X4b: whether a member load carries any non-zero magnitude.
+fn member_load_nonzero(l: &FrameMemberLoad) -> bool {
+    use FrameMemberLoad as L;
+    match *l {
+        L::UniformAxial { q_x, .. } => q_x != 0.0,
+        L::UniformY { q_y, .. } => q_y != 0.0,
+        L::UniformZ { q_z, .. } => q_z != 0.0,
+        L::LinearY { q_i, q_j, .. } | L::LinearZ { q_i, q_j, .. } => q_i != 0.0 || q_j != 0.0,
+        L::PointLoad { f_x, f_y, f_z, .. } => f_x != 0.0 || f_y != 0.0 || f_z != 0.0,
+        L::Trapezoid { q1, q2, .. } => q1 != 0.0 || q2 != 0.0,
+        L::MomentTrapezoid { m1, m2, .. } => m1 != 0.0 || m2 != 0.0,
+        L::PointMoment { m_x, m_y, m_z, .. } => m_x != 0.0 || m_y != 0.0 || m_z != 0.0,
+        L::Thermal {
+            strain,
+            curv_z,
+            curv_y,
+            ..
+        } => strain != 0.0 || curv_z != 0.0 || curv_y != 0.0,
+    }
+}
+
+/// Push a warning once (exact-string dedupe: time steps repeat
+/// the same dropped tendon increment many times).
+fn push_warning(warnings: &mut Vec<String>, w: String) {
+    if !warnings.contains(&w) {
+        warnings.push(w);
     }
 }
 

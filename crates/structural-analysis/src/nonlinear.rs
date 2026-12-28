@@ -627,6 +627,77 @@ pub struct NonlinearState {
     /// Committed device hysteresis states (F4), aligned with the
     /// device links.  Empty = virgin.
     pub device_hysteresis: Vec<HysteresisState>,
+    /// X4c: fibre internal subdivision-node displacements, aligned
+    /// with the fibre assignments (per internal node, 6 DOFs).
+    /// Without these the relay restarted the internal nodes at
+    /// zero while the member ends carried their displacement — a
+    /// spurious sub-element deformation.  Empty = not carried
+    /// (states stored before X4c; restart interpolates between the
+    /// member ends and warns, partial).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fibre_internal_displacement: Vec<Vec<[f64; 6]>>,
+}
+
+/// Collect fibre internal-node displacements from the free-DOF
+/// vector `u` (augmented layout: model DOFs, hinge springs, then
+/// fibre internal nodes in assignment order).
+fn collect_fibre_internal(
+    u: &[f64],
+    g2f: &[Option<usize>],
+    n_dof: usize,
+    n_hinges: usize,
+    fibres: &[FibreAssignment],
+) -> Vec<Vec<[f64; 6]>> {
+    let mut base = n_dof + n_hinges;
+    let mut out = Vec::with_capacity(fibres.len());
+    for f in fibres {
+        let mut nodes = Vec::new();
+        for k in 1..f.sub_elements {
+            let mut d = [0.0; 6];
+            for (comp, v) in d.iter_mut().enumerate() {
+                if let Some(fi) = g2f.get(base + (k - 1) * 6 + comp).copied().flatten() {
+                    *v = u[fi];
+                }
+            }
+            nodes.push(d);
+        }
+        base += (f.sub_elements - 1) * 6;
+        out.push(nodes);
+    }
+    out
+}
+
+/// Restore fibre internal-node displacements into `u` from a
+/// carried state.  Returns `false` when the carried data does not
+/// match the assignments (caller falls back to interpolation).
+fn restore_fibre_internal(
+    u: &mut [f64],
+    g2f: &[Option<usize>],
+    n_dof: usize,
+    n_hinges: usize,
+    fibres: &[FibreAssignment],
+    carried: &[Vec<[f64; 6]>],
+) -> bool {
+    if carried.len() != fibres.len()
+        || carried
+            .iter()
+            .zip(fibres)
+            .any(|(c, f)| c.len() != f.sub_elements.saturating_sub(1))
+    {
+        return false;
+    }
+    let mut base = n_dof + n_hinges;
+    for (f, nodes) in fibres.iter().zip(carried) {
+        for (k, d) in nodes.iter().enumerate() {
+            for comp in 0..6 {
+                if let Some(fi) = g2f.get(base + k * 6 + comp).copied().flatten() {
+                    u[fi] = d[comp];
+                }
+            }
+        }
+        base += (f.sub_elements - 1) * 6;
+    }
+    true
 }
 
 /// Nonlinear solver input.  `pattern` is the nodal-force pattern
@@ -1867,6 +1938,50 @@ pub fn nonlinear_frame(
                 "initial_state carries no hinge rotations — hinge theta assumed 0 (partial)".into(),
             );
         }
+        // X4c: fibre internal subdivision nodes carry their exact
+        // displacement; a state stored before X4c has none — then
+        // interpolate between the member ends (never reset to
+        // zero) and warn by name.
+        if opts.fibres.iter().any(|f| f.sub_elements > 1)
+            && !restore_fibre_internal(
+                &mut u,
+                &g2f,
+                n_dof,
+                opts.hinges.len(),
+                &opts.fibres,
+                &init.fibre_internal_displacement,
+            )
+        {
+            let mut base = n_dof + opts.hinges.len();
+            for f in &opts.fibres {
+                let m = &model.members[f.member];
+                for k in 1..f.sub_elements {
+                    let w = k as f64 / f.sub_elements as f64;
+                    for comp in 0..6 {
+                        if let Some(fi) = g2f[base + (k - 1) * 6 + comp] {
+                            let di = init
+                                .displacement
+                                .get(6 * m.node_i + comp)
+                                .copied()
+                                .unwrap_or(prescribed[6 * m.node_i + comp]);
+                            let dj = init
+                                .displacement
+                                .get(6 * m.node_j + comp)
+                                .copied()
+                                .unwrap_or(prescribed[6 * m.node_j + comp]);
+                            u[fi] = (1.0 - w) * di + w * dj;
+                        }
+                    }
+                }
+                base += (f.sub_elements - 1) * 6;
+            }
+            if init.displacement.iter().any(|v| *v != 0.0) {
+                result.warnings.push(
+                    "initial_state carries no fibre internal-node displacements — interpolated between member ends (partial)"
+                        .into(),
+                );
+            }
+        }
         for (hi, h) in solver.hinges.iter_mut().enumerate() {
             h.yielded = init.hinge_yielded.get(hi).copied().unwrap_or(false);
             if let Some(st) = init.hinge_hysteresis.get(hi) {
@@ -2385,6 +2500,13 @@ pub fn nonlinear_frame(
             .map(|f| f.subs.iter().map(|sub| sub.states.clone()).collect())
             .collect(),
         device_hysteresis: solver.devices.iter().map(|d| d.state).collect(),
+        fibre_internal_displacement: collect_fibre_internal(
+            &u,
+            &g2f,
+            n_dof,
+            solver.hinges.len(),
+            &opts.fibres,
+        ),
     };
     Ok(result)
 }
@@ -3171,7 +3293,17 @@ pub fn nonlinear_time_history(
             u[fi] = rot - theta;
         }
     }
-    {
+    // X4c: exact carried internal-node displacements when present;
+    // interpolation between the member ends only as the fallback
+    // for states stored before X4c.
+    if !restore_fibre_internal(
+        &mut u,
+        &g2f,
+        n_dof,
+        nl.hinges.len(),
+        &nl.fibres,
+        &init.fibre_internal_displacement,
+    ) {
         let mut base = n_dof + nl.hinges.len();
         for f in &nl.fibres {
             let m = &model.members[f.member];
@@ -3727,6 +3859,13 @@ pub fn nonlinear_time_history(
             .map(|f| f.subs.iter().map(|sub| sub.states.clone()).collect())
             .collect(),
         device_hysteresis: solver.devices.iter().map(|d| d.state).collect(),
+        fibre_internal_displacement: collect_fibre_internal(
+            &u,
+            &g2f,
+            n_dof,
+            solver.hinges.len(),
+            &nl.fibres,
+        ),
     };
     Ok(result)
 }
@@ -4964,5 +5103,64 @@ mod tests {
         );
         assert_eq!(rf.fibre_status.len(), 1);
         assert!(rf.fibre_status[0].total_fibres > 0);
+    }
+
+    #[test]
+    fn x4b_fibre_relay_keeps_internal_node_displacements() {
+        // X4c #10: relaying a converged fibre state must restore
+        // the internal subdivision nodes exactly — re-running to
+        // the same target then needs no Newton iteration and keeps
+        // lambda (a zero reset / interpolation would leave a large
+        // residual at the carried point).
+        let model = cantilever();
+        let mk = |target: f64, init: Option<NonlinearState>| NonlinearOptions {
+            pattern: tip_pattern(&model, 2, -1.0),
+            control_dof: 8,
+            target_disp: target,
+            steps: 10,
+            fibres: vec![FibreAssignment {
+                member: 0,
+                section: steel_rect_fibre(),
+                ip_count: 3,
+                sub_elements: 4,
+            }],
+            initial_state: init,
+            ..Default::default()
+        };
+        let r1 = nonlinear_frame(&model, &mk(-0.01, None)).unwrap();
+        assert!(!r1.mechanism, "{:?}", r1.warnings);
+        let internal = &r1.final_state.fibre_internal_displacement;
+        assert_eq!(internal.len(), 1);
+        assert_eq!(internal[0].len(), 3);
+        assert!(
+            internal[0].iter().any(|d| d[2].abs() > 1e-4),
+            "internal nodes displaced: {internal:?}"
+        );
+        let r2 = nonlinear_frame(&model, &mk(-0.01, Some(r1.final_state.clone()))).unwrap();
+        assert_eq!(
+            r2.iterations_total, 0,
+            "exact relay is already converged (lambda {} -> {})",
+            r1.final_lambda, r2.final_lambda
+        );
+        assert!((r2.final_lambda - r1.final_lambda).abs() < 1e-6 * r1.final_lambda.abs());
+        assert!(
+            !r2.warnings
+                .iter()
+                .any(|w| w.contains("internal-node displacements")),
+            "{:?}",
+            r2.warnings
+        );
+        // A pre-X4c state (no internal displacements) interpolates
+        // and warns by name instead of resetting to zero.
+        let mut legacy = r1.final_state.clone();
+        legacy.fibre_internal_displacement.clear();
+        let r3 = nonlinear_frame(&model, &mk(-0.01, Some(legacy))).unwrap();
+        assert!(
+            r3.warnings
+                .iter()
+                .any(|w| w.contains("internal-node displacements")),
+            "{:?}",
+            r3.warnings
+        );
     }
 }

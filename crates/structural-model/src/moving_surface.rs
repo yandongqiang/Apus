@@ -496,7 +496,14 @@ pub(crate) fn combine_extremes(
     multiplier: f64,
     maximize: bool,
 ) -> SurfaceArrangement {
-    let sg = if maximize { 1.0 } else { -1.0 };
+    // X4b: per-lane values are raw extremes searched for
+    // `maximize != (multiplier < 0)` (a negative case scale swaps
+    // max/min); sort / select / clamp in that raw sign, scale last.
+    let sg = if maximize != (multiplier < 0.0) {
+        1.0
+    } else {
+        -1.0
+    };
     let mut per_lane = per_lane;
     per_lane.sort_by(|a, b| {
         (sg * b.1)
@@ -521,13 +528,14 @@ pub(crate) fn combine_extremes(
             continue;
         }
         let f = factor(k);
-        let v = sum * f * multiplier;
+        let v = sum * f;
         if best.is_none_or(|(bv, _, _)| sg * v > sg * bv) {
             best = Some((v, k, f));
         }
     }
-    let (value, k, f) = best.unwrap_or((0.0, 0, 1.0));
-    if sg * value <= 0.0 {
+    let (raw, k, f) = best.unwrap_or((0.0, 0, 1.0));
+    let value = raw * multiplier;
+    if sg * raw <= 0.0 {
         return SurfaceArrangement {
             lanes: Vec::new(),
             lane_factor: f,

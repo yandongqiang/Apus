@@ -260,6 +260,10 @@ pub struct ViewportScene {
     pub member_ids: Vec<MemberId>,
     /// Member reference vectors (one per member).
     pub member_ref_vecs: Vec<Vec3>,
+    /// Rigid end offsets per member (global `[e_i, e_j]`; X4b:
+    /// local axes follow the flexible part).  May be empty
+    /// (= no offsets).
+    pub member_offsets: Vec<[[f64; 3]; 2]>,
     /// Support spec for each node (parallel to `node_positions`).
     /// `None` means no support (free).
     pub node_supports: Vec<Option<SupportSpec>>,
@@ -306,6 +310,22 @@ impl ViewportScene {
             .collect();
         let member_ids: Vec<MemberId> = model.members().iter().map(|m| m.id).collect();
         let member_ref_vecs: Vec<Vec3> = model.members().iter().map(|m| m.ref_vec).collect();
+        let member_offsets: Vec<[[f64; 3]; 2]> = model
+            .members()
+            .iter()
+            .map(|m| {
+                model
+                    .boundary()
+                    .end_offsets
+                    .iter()
+                    .find(|o| o.member == m.id.0)
+                    .map(|o| {
+                        let pt = |id| model.node(id).map_or([0.0; 3], |n| [n.x, n.y, n.z]);
+                        o.global_vectors(pt(m.node_i), pt(m.node_j))
+                    })
+                    .unwrap_or([[0.0; 3]; 2])
+            })
+            .collect();
 
         let node_supports: Vec<Option<SupportSpec>> = model
             .nodes()
@@ -382,6 +402,7 @@ impl ViewportScene {
             member_nodes,
             member_ids,
             member_ref_vecs,
+            member_offsets,
             node_supports,
             node_loads,
             member_loads,
@@ -530,6 +551,14 @@ impl ViewportScene {
         let (ni, nj) = *self.member_nodes.get(member_idx)?;
         let pi = *self.node_positions.get(ni)?;
         let pj = *self.node_positions.get(nj)?;
+        // X4b: flexible ends define the axis (rigid end offsets).
+        let (pi, pj) = match self.member_offsets.get(member_idx) {
+            Some([ei, ej]) => (
+                [pi[0] + ei[0], pi[1] + ei[1], pi[2] + ei[2]],
+                [pj[0] + ej[0], pj[1] + ej[1], pj[2] + ej[2]],
+            ),
+            None => (pi, pj),
+        };
         let ref_vec = *self.member_ref_vecs.get(member_idx)?;
 
         let dx = pj[0] - pi[0];
@@ -864,6 +893,7 @@ mod tests {
             member_nodes: vec![(0, 1), (0, 2)],
             member_ids: vec![MemberId(0), MemberId(1)],
             member_ref_vecs: vec![[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+            member_offsets: vec![],
             node_supports: vec![None, None, None],
             node_loads: vec![None, None, None],
             member_loads: vec![None, None],
@@ -891,6 +921,7 @@ mod tests {
             member_nodes: vec![],
             member_ids: vec![],
             member_ref_vecs: vec![],
+            member_offsets: vec![],
             node_supports: vec![],
             node_loads: vec![],
             member_loads: vec![],
@@ -926,6 +957,7 @@ mod tests {
             member_nodes: vec![],
             member_ids: vec![],
             member_ref_vecs: vec![],
+            member_offsets: vec![],
             node_supports: vec![],
             node_loads: vec![],
             member_loads: vec![],

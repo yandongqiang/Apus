@@ -646,3 +646,105 @@ fn stayed_wizard_ulf_is_robust_to_round_off_perturbation() {
         }
     }
 }
+
+#[test]
+fn x4b_duplicate_cable_definition_rejected() {
+    // X4b #9: a duplicated cable definition double-counted in the
+    // nonlinear cable list and the linear report — rejected at
+    // edit time and by validate().
+    let (mut m, e) = two_point_cable(0, 1.0e6);
+    let err = m
+        .edit_loads(|l| {
+            l.cable.elements.push(CableDef {
+                member: e.0,
+                kind: 0,
+                value: 2.0e6,
+                ernst: true,
+            })
+        })
+        .unwrap_err();
+    assert!(
+        err.message().contains("more than once") || err.message().contains("重复"),
+        "{}",
+        err.message()
+    );
+    assert_eq!(m.cable().elements.len(), 1, "edit rolled back");
+    let mut data = m.cable().clone();
+    data.elements.push(data.elements[0].clone());
+    assert_eq!(data.duplicate_member(), Some(e.0));
+    assert!(data.validate(&[0, 1], &[e.0], &[0]).is_err());
+}
+
+#[test]
+fn x4b_tension_only_converged_requires_consistent_slack_set() {
+    // X4c #9: displacement-norm acceptance must not claim
+    // convergence while the slack set is inconsistent.  Both
+    // cables start in compression (A by a negative pretension /
+    // expansion strain, B by the shift it causes); slackening
+    // both lets the node spring back left, putting B in tension
+    // — the set {A, B} is inconsistent and iteration must
+    // continue to {A} even with a huge displacement tolerance
+    // (the pre-X4c code stopped at iteration 1, converged=true).
+    let mut m = EditModel::new();
+    let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+    let c = m.add_node(10.0, 0.0, 0.0).unwrap();
+    let b = m.add_node(20.0, 0.0, 0.0).unwrap();
+    let d = m.add_node(10.0, 0.0, -10.0).unwrap();
+    let ea = m.add_member(a, c).unwrap();
+    let eb = m.add_member(c, b).unwrap();
+    let beam = m.add_member(c, d).unwrap();
+    for e in [ea, eb] {
+        m.set_member_section(e, 1.95e11, 7.5e10, 5.0e-3, 1e-9, 1e-9, 1e-9)
+            .unwrap();
+    }
+    m.set_member_section(beam, 2.0e11, 8.0e10, 1.0e-2, 1e-4, 1e-4, 1e-4)
+        .unwrap();
+    for n in [a, b, d] {
+        m.set_support(n, SupportSpec::fixed()).unwrap();
+    }
+    m.set_nodal_load(
+        c,
+        crate::edit_model::NodalLoadSpec {
+            fx: -1.0e4,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    m.edit_loads(|l| {
+        for e in [ea, eb] {
+            l.cable.elements.push(CableDef {
+                member: e.0,
+                kind: 0,
+                value: 1.0e5,
+                ernst: false,
+            });
+        }
+        // Expansion strain 0.001 on A: T = -EA * 0.001.
+        l.cable.pretensions.push(PretensionLoad {
+            case: 0,
+            member: ea.0,
+            force: -9.75e5,
+        });
+        l.cable.linear.tension_only = true;
+        l.cable.linear.tolerance = 10.0;
+    })
+    .unwrap();
+    let mut p = Project::empty();
+    p.load_model("x4b".into(), m);
+    p.solve().unwrap();
+    let an = p.analysis.as_ref().unwrap();
+    let t = &an.cable_linear.tension_only[0];
+    assert!(
+        t.converged && t.iterations >= 2 && t.slack == vec![ea.0],
+        "{t:?}"
+    );
+    let n: Vec<f64> = p
+        .model
+        .as_ref()
+        .unwrap()
+        .cable_axial(&an.cases[0].result)
+        .iter()
+        .map(|x| x.2)
+        .collect();
+    assert!(n[1] > 0.0, "B back in tension: {n:?}");
+}

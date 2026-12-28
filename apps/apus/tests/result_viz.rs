@@ -58,6 +58,7 @@ fn deformation_amplification_scales_linearly() {
         member_nodes: vec![(0, 1)],
         member_ids: vec![apus::edit_model::MemberId(0)],
         member_ref_vecs: vec![[0.0, 0.0, 1.0]],
+        member_offsets: vec![],
         node_supports: vec![None, None],
         node_loads: vec![None, None],
         member_loads: vec![None],

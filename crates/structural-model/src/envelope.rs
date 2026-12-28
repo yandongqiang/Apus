@@ -824,6 +824,7 @@ mod tests {
             governing_vehicle: None,
             class_variants: Vec::new(),
             class_mode: None,
+            pk_shear_reactions: true,
         });
         an.moving = Some(mv);
 

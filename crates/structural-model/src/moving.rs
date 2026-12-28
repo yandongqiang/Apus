@@ -1083,10 +1083,22 @@ impl MovingLoadData {
                     c.name
                 ));
             }
-            if !c.scale.is_finite() || !c.span.is_finite() || c.span < 0.0 {
+            if !c.scale.is_finite() || c.scale < 0.0 {
+                // X4b: a negative scale would swap the max/min
+                // envelopes; reject it by name instead of silently
+                // reporting swapped extremes.
                 return Err(trf!(
-                    "moving load case '{}': scale / span must be finite (span ≥ 0)",
-                    "移动荷载工况“{}”：比例系数 / 跨径必须为有限值（跨径 ≥ 0）",
+                    "moving load case #{} '{}': scale {} must be \u{2265} 0 (negative scale rejected; use a positive scale and take the sign in the load combination)",
+                    "移动荷载工况 #{}“{}”：比例系数 {} 必须 \u{2265} 0（负比例系数已拒绝；请用正比例系数，符号放到荷载组合中）",
+                    c.id,
+                    c.name,
+                    c.scale
+                ));
+            }
+            if !c.span.is_finite() || c.span < 0.0 {
+                return Err(trf!(
+                    "moving load case '{}': span must be finite and \u{2265} 0",
+                    "移动荷载工况“{}”：跨径必须为有限值且 \u{2265} 0",
                     c.name
                 ));
             }
@@ -1434,6 +1446,11 @@ pub struct LaneInfluence {
     pub table: InfluenceTable,
     pub eccentricity: f64,
     pub width: f64,
+    /// X4c: this lane's own travel direction (previously only the
+    /// first lane's direction reached the solver).  Default `Both`
+    /// for results stored before X4c.
+    #[serde(default)]
+    pub direction: LaneDirection,
 }
 
 /// One load point of a surface lane (a plate node inside the lane
@@ -1569,6 +1586,12 @@ pub struct MovingCaseResult {
     pub class_variants: Vec<MovingCaseResult>,
     /// MVb class combination mode (when `class_name` is set).
     pub class_mode: Option<VehicleClassMode>,
+    /// X4b: 1.2·Pk applied to support reactions in this case
+    /// (member shear always).  Stored so envelope, tracer and
+    /// optimization share one caliber.  Default `true` (the
+    /// control default) for results stored before X4b.
+    #[serde(default = "yes")]
+    pub pk_shear_reactions: bool,
 }
 
 /// Load model of a surface-lane case (MVa).
@@ -1649,6 +1672,12 @@ impl MovingResults {
             max_lanes: c.max_lanes,
             lane_factors: c.factors.clone(),
             multiplier: c.multiplier,
+            lane_dirs: c
+                .lane_idx
+                .iter()
+                .map(|&i| self.lanes[i].direction.to_solver())
+                .collect(),
+            shear_reactions: c.pk_shear_reactions,
         }
     }
 
@@ -1806,8 +1835,12 @@ impl MovingResults {
             .surface_lane_idx
             .iter()
             .map(|&li| {
-                let (value, loads, desc) =
-                    surf::lane_extreme(&self.surface_lanes[li], ci, load, maximize);
+                let (value, loads, desc) = surf::lane_extreme(
+                    &self.surface_lanes[li],
+                    ci,
+                    load,
+                    maximize != (c.multiplier < 0.0),
+                );
                 (li, value, loads, desc)
             })
             .collect();
@@ -1986,8 +2019,12 @@ impl MovingResults {
                     .surface_lane_idx
                     .iter()
                     .map(|&li| {
-                        let (value, loads, desc) =
-                            surf::lane_extreme(&self.surface_lanes[li], ci, load, maximize);
+                        let (value, loads, desc) = surf::lane_extreme(
+                            &self.surface_lanes[li],
+                            ci,
+                            load,
+                            maximize != (c.multiplier < 0.0),
+                        );
                         (li, value, loads, desc)
                     })
                     .collect();
@@ -2039,8 +2076,9 @@ impl MovingResults {
     /// * Vehicle: the front axle is sampled across the first lane
     ///   (entering at its start, leaving past its end by the train
     ///   length; a backward-only lane is traversed in reverse, `Both`
-    ///   animates forward).  The same front position is applied to
-    ///   **all** lanes of the case simultaneously.
+    ///   animates forward).  Every lane of the case is loaded
+    ///   simultaneously, each traversing in its own direction
+    ///   (X4c; frame metadata reports the first lane).
     /// * Lane load (**partial** — an animation convention, not the
     ///   code placement): uniform `q` over the full length of every
     ///   lane plus the concentrated `p` (not `p_shear`) traversing
@@ -2112,17 +2150,38 @@ impl MovingResults {
                     let table = &self.lanes[li].table;
                     let s = table.s();
                     let w = match &c.model {
-                        MovingLoadModel::Vehicle { train, .. } => train.weights(
-                            &s,
-                            VehiclePattern {
-                                front: pos,
-                                backward,
-                                // Right limit forward (axle leaving at
-                                // the lane end drops off), left limit
-                                // backward — both end frames unload.
-                                right: !backward,
-                            },
-                        ),
+                        MovingLoadModel::Vehicle { train, .. } => {
+                            // X4c: each lane traverses in its own
+                            // direction (`Both` follows the case
+                            // model direction, the pre-X4c behaviour
+                            // for stored results).
+                            let lane_back = match self.lanes[li].direction {
+                                LaneDirection::Backward => true,
+                                LaneDirection::Forward => false,
+                                LaneDirection::Both => backward,
+                            };
+                            let len = train.axles.last().map_or(0.0, |a| a.0);
+                            let (a, b) = (
+                                s.first().copied().unwrap_or(0.0),
+                                s.last().copied().unwrap_or(0.0),
+                            );
+                            let front = if lane_back {
+                                b - t * (b - a + len)
+                            } else {
+                                a + t * (b - a + len)
+                            };
+                            train.weights(
+                                &s,
+                                VehiclePattern {
+                                    front,
+                                    backward: lane_back,
+                                    // Right limit forward (axle leaving at
+                                    // the lane end drops off), left limit
+                                    // backward — both end frames unload.
+                                    right: !lane_back,
+                                },
+                            )
+                        }
                         MovingLoadModel::Lane { q, p, .. } => {
                             let lane_s0 = s.first().copied().unwrap_or(0.0);
                             let lane_s1 = s.last().copied().unwrap_or(0.0);
@@ -2373,35 +2432,62 @@ fn combine_class_case(
                 };
             }
         }
-        // Plate centroid resultants follow the same rule; the
+        // Plate resultants follow the same rule at the centroid
+        // AND at the nodes (X4b: at_nodes previously kept the
+        // first variant's values — a silent residual); the
         // availability mask (AND below) decides what is readable.
-        for (si, sr) in dst.shell_results.iter_mut().enumerate() {
-            let get = |v: &MovingCaseResult| -> [f64; 8] {
-                let r = if maximize { &v.max } else { &v.min };
-                r.shell_results
-                    .get(si)
-                    .map(|x| {
-                        let q = x.at_centroid.resultants;
-                        [q.nx, q.ny, q.nxy, q.mx, q.my, q.mxy, q.qx, q.qy]
+        // Weighted sum is a true superposition via the shared
+        // combine helpers (shell + solid); envelope combines
+        // component-wise and clears solid results (no component
+        // envelope exists for them — never the first variant's).
+        match mode {
+            VehicleClassMode::WeightedSum => {
+                let shell_items: Vec<(&[structural_analysis::ShellResult], f64)> = variants
+                    .iter()
+                    .map(|v| {
+                        (
+                            if maximize {
+                                v.max.shell_results.as_slice()
+                            } else {
+                                v.min.shell_results.as_slice()
+                            },
+                            1.0,
+                        )
                     })
-                    .unwrap_or([0.0; 8])
-            };
-            let mut vals = [0.0; 8];
-            for (k, val) in vals.iter_mut().enumerate() {
-                *val = match mode {
-                    VehicleClassMode::WeightedSum => variants.iter().map(|v| get(v)[k]).sum(),
-                    VehicleClassMode::Envelope => variants.iter().map(|v| get(v)[k]).fold(
-                        if maximize {
-                            f64::NEG_INFINITY
-                        } else {
-                            f64::INFINITY
-                        },
-                        if maximize { f64::max } else { f64::min },
-                    ),
-                };
+                    .collect();
+                dst.shell_results = structural_analysis::combine_shell_results(&shell_items);
+                let solid_items: Vec<(&[structural_analysis::SolidResult], f64)> = variants
+                    .iter()
+                    .map(|v| {
+                        (
+                            if maximize {
+                                v.max.solid_results.as_slice()
+                            } else {
+                                v.min.solid_results.as_slice()
+                            },
+                            1.0,
+                        )
+                    })
+                    .collect();
+                dst.solid_results = structural_analysis::combine_solid_results(&solid_items);
             }
-            sr.at_centroid = structural_analysis::ShellPointResult::from_resultants(
-                structural_analysis::ShellStressResultants {
+            VehicleClassMode::Envelope => {
+                dst.solid_results.clear();
+                let combine8 = |vals: &dyn Fn(&MovingCaseResult) -> [f64; 8]| -> [f64; 8] {
+                    let mut out = [0.0; 8];
+                    for (k, o) in out.iter_mut().enumerate() {
+                        *o = variants.iter().map(|v| vals(v)[k]).fold(
+                            if maximize {
+                                f64::NEG_INFINITY
+                            } else {
+                                f64::INFINITY
+                            },
+                            if maximize { f64::max } else { f64::min },
+                        );
+                    }
+                    out
+                };
+                let to_resultants = |vals: [f64; 8]| structural_analysis::ShellStressResultants {
                     nx: vals[0],
                     ny: vals[1],
                     nxy: vals[2],
@@ -2410,9 +2496,41 @@ fn combine_class_case(
                     mxy: vals[5],
                     qx: vals[6],
                     qy: vals[7],
-                },
-                sr.thickness,
-            );
+                };
+                for (si, sr) in dst.shell_results.iter_mut().enumerate() {
+                    let vals = combine8(&|v| {
+                        let r = if maximize { &v.max } else { &v.min };
+                        r.shell_results
+                            .get(si)
+                            .map(|x| {
+                                let q = x.at_centroid.resultants;
+                                [q.nx, q.ny, q.nxy, q.mx, q.my, q.mxy, q.qx, q.qy]
+                            })
+                            .unwrap_or([0.0; 8])
+                    });
+                    sr.at_centroid = structural_analysis::ShellPointResult::from_resultants(
+                        to_resultants(vals),
+                        sr.thickness,
+                    );
+                    for (ni, pn) in sr.at_nodes.iter_mut().enumerate() {
+                        let vals = combine8(&|v| {
+                            let r = if maximize { &v.max } else { &v.min };
+                            r.shell_results
+                                .get(si)
+                                .and_then(|x| x.at_nodes.get(ni))
+                                .map(|p| {
+                                    let q = p.resultants;
+                                    [q.nx, q.ny, q.nxy, q.mx, q.my, q.mxy, q.qx, q.qy]
+                                })
+                                .unwrap_or([0.0; 8])
+                        });
+                        *pn = structural_analysis::ShellPointResult::from_resultants(
+                            to_resultants(vals),
+                            sr.thickness,
+                        );
+                    }
+                }
+            }
         }
         dst.applied_resultant = None;
     }
@@ -2538,22 +2656,17 @@ fn add_results(a: &FrameAnalysisResult3D, b: &FrameAnalysisResult3D) -> FrameAna
             *p += q;
         }
     }
-    for (x, y) in o.shell_results.iter_mut().zip(&b.shell_results) {
-        let (p, q) = (x.at_centroid.resultants, y.at_centroid.resultants);
-        x.at_centroid = structural_analysis::ShellPointResult::from_resultants(
-            structural_analysis::ShellStressResultants {
-                nx: p.nx + q.nx,
-                ny: p.ny + q.ny,
-                nxy: p.nxy + q.nxy,
-                mx: p.mx + q.mx,
-                my: p.my + q.my,
-                mxy: p.mxy + q.mxy,
-                qx: p.qx + q.qx,
-                qy: p.qy + q.qy,
-            },
-            x.thickness,
-        );
-    }
+    // X4b: true superposition of shell (centroid + nodes) and
+    // solid results — previously only the centroid was summed
+    // and at_nodes / solids kept the first variant's values.
+    o.shell_results = structural_analysis::combine_shell_results(&[
+        (o.shell_results.as_slice(), 1.0),
+        (b.shell_results.as_slice(), 1.0),
+    ]);
+    o.solid_results = structural_analysis::combine_solid_results(&[
+        (o.solid_results.as_slice(), 1.0),
+        (b.solid_results.as_slice(), 1.0),
+    ]);
     o.applied_resultant = None;
     o
 }
@@ -2650,6 +2763,20 @@ impl EditModel {
         let data = self.moving();
         if data.cases.is_empty() && data.reaction_positions.is_empty() {
             return Ok(None);
+        }
+        // X4b: reject a negative case scale by name even when the
+        // model bypassed edit-time validation (import / direct
+        // construction); see MovingLoadData::validate.
+        for c in &data.cases {
+            if !c.scale.is_finite() || c.scale < 0.0 {
+                return Err(trf!(
+                    "moving load case #{} '{}': scale {} must be \u{2265} 0 (negative scale rejected; use a positive scale and take the sign in the load combination)",
+                    "移动荷载工况 #{}“{}”：比例系数 {} 必须 \u{2265} 0（负比例系数已拒绝；请用正比例系数，符号放到荷载组合中）",
+                    c.id,
+                    c.name,
+                    c.scale
+                ));
+            }
         }
         // First class case, if any: expand it vehicle by vehicle.
         if let Some(case) = data.cases.iter().find(|c| c.vehicle_class.is_some()) {
@@ -3071,6 +3198,20 @@ impl EditModel {
         if data.cases.is_empty() && data.reaction_positions.is_empty() {
             return Ok(None);
         }
+        // X4b: reject a negative case scale by name even when the
+        // model bypassed edit-time validation (import / direct
+        // construction); see MovingLoadData::validate.
+        for c in &data.cases {
+            if !c.scale.is_finite() || c.scale < 0.0 {
+                return Err(trf!(
+                    "moving load case #{} '{}': scale {} must be \u{2265} 0 (negative scale rejected; use a positive scale and take the sign in the load combination)",
+                    "移动荷载工况 #{}“{}”：比例系数 {} 必须 \u{2265} 0（负比例系数已拒绝；请用正比例系数，符号放到荷载组合中）",
+                    c.id,
+                    c.name,
+                    c.scale
+                ));
+            }
+        }
         let first_case = self
             .load_cases()
             .first()
@@ -3145,6 +3286,7 @@ impl EditModel {
                 table,
                 eccentricity: lane.eccentricity,
                 width: lane.width,
+                direction: lane.direction,
             });
         }
         // ── MVa surface lanes: adjoint influence surfaces ──────────
@@ -3418,7 +3560,7 @@ impl EditModel {
                                     &out.surface_lanes[li],
                                     ci,
                                     &surface_load,
-                                    maximize,
+                                    maximize != (multiplier < 0.0),
                                 );
                                 (li, value, loads, desc)
                             })
@@ -3524,6 +3666,7 @@ impl EditModel {
                     governing_vehicle: None,
                     class_variants: Vec::new(),
                     class_mode: None,
+                    pk_shear_reactions: ctl.pk_shear_reactions,
                 });
                 continue;
             }
@@ -3607,29 +3750,14 @@ impl EditModel {
                 governing_vehicle: None,
                 class_variants: Vec::new(),
                 class_mode: None,
+                pk_shear_reactions: ctl.pk_shear_reactions,
             };
+            // X4b: 1.2·Pk caliber (member shear always, reactions
+            // per control) lives in the solver case, so envelope /
+            // tracer / optimization agree — no envelope-only
+            // reaction recompute.
             let sc = out.solver_case(&res);
-            let mut env = sc.envelope();
-            // 1.2·Pk applies to member shear always; to reactions only if
-            // enabled — recompute reactions with the plain Pk otherwise.
-            if !ctl.pk_shear_reactions
-                && let MovingLoadModel::Lane { q, p, .. } = &res.model
-            {
-                let plain = SolverCase {
-                    model: MovingLoadModel::Lane {
-                        q: *q,
-                        p: *p,
-                        p_shear: *p,
-                    },
-                    ..sc.clone()
-                };
-                let e2 = plain.envelope();
-                let n6 = 6 * base.n_nodes();
-                for i in n6..2 * n6 {
-                    env.max[i] = e2.max[i];
-                    env.min[i] = e2.min[i];
-                }
-            }
+            let env = sc.envelope();
             let t0 = &out.lanes[res.lane_idx[0]].table;
             res.max = t0.to_result(&env.max, &template);
             res.min = t0.to_result(&env.min, &template);
@@ -3937,6 +4065,7 @@ mod tests {
             },
             eccentricity: 0.0,
             width: 3.5,
+            direction: LaneDirection::Both,
         };
         let case = |model: MovingLoadModel, factors: Vec<f64>, multiplier: f64| MovingCaseResult {
             id: 7,
@@ -3965,6 +4094,7 @@ mod tests {
             governing_vehicle: None,
             class_variants: Vec::new(),
             class_mode: None,
+            pk_shear_reactions: true,
         };
         // Vehicle: one 100 N axle, factor 2, multiplier 3.
         let mut res = MovingResults {
@@ -4039,6 +4169,7 @@ mod tests {
             },
             eccentricity: 0.0,
             width: 3.5,
+            direction: LaneDirection::Both,
         };
         let comp = ResponseComponent::Displacement { node: 0, dof: 2 };
         assert_eq!(
@@ -4077,6 +4208,7 @@ mod tests {
             governing_vehicle: None,
             class_variants: Vec::new(),
             class_mode: None,
+            pk_shear_reactions: true,
         };
         // Vehicle: axles 100 N at front, 50 N 2 m behind; multiplier 2.
         let res = MovingResults {
@@ -4886,5 +5018,154 @@ mod tests {
         // equals the class channel bound.
         let tr = mv.trace_surface(3, 0, false).unwrap();
         assert!((tr.value - class.channels[0].min).abs() < 1e-6 * tr.value.abs().max(1.0));
+    }
+
+    #[test]
+    fn x4b_negative_moving_scale_rejected_by_name() {
+        // X4b #11: a negative case scale is illegal input (it would
+        // swap max/min envelopes) and is rejected by name at edit
+        // time and in validate(), not silently swapped.
+        let mut m = p7_demo_bridge();
+        let err = m
+            .edit_loads(|l| l.moving.cases[0].scale = -2.0)
+            .unwrap_err()
+            .message();
+        assert!(err.contains("MV-Lane") && err.contains("-2"), "{err}");
+        assert_eq!(m.moving().cases[0].scale, 1.0, "edit must roll back");
+        // Bypass path: data mutated directly still fails validate().
+        let mut data = m.moving().clone();
+        data.cases[0].scale = -2.0;
+        let members: Vec<u32> = m.members().iter().map(|x| x.id.0).collect();
+        let nodes: Vec<u32> = m.nodes().iter().map(|x| x.id.0).collect();
+        let err = data.validate(&members, &nodes, &[]).unwrap_err();
+        assert!(err.contains("MV-Lane") && err.contains("-2"), "{err}");
+        // Zero scale stays legal (case contributes nothing).
+        data.cases[0].scale = 0.0;
+        assert!(data.validate(&members, &nodes, &[]).is_ok());
+    }
+
+    #[test]
+    fn x4b_vehicle_class_shell_and_solid_not_first_variant_residual() {
+        // X4b #12: class combination must combine shell at_nodes
+        // (and solids) too — previously they kept variant 1's
+        // values while the centroid was combined.
+        use structural_analysis::{
+            ShellPointResult, ShellResult, ShellStressResultants, SolidPointResult, SolidResult,
+        };
+        let shell = |centroid: f64, node: f64| ShellResult {
+            nodes: vec![0, 1, 2, 3],
+            local_axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            centroid: [0.0; 3],
+            thickness: 0.2,
+            warpage: 0.0,
+            at_centroid: ShellPointResult::from_resultants(
+                ShellStressResultants {
+                    mx: centroid,
+                    ..Default::default()
+                },
+                0.2,
+            ),
+            at_nodes: (0..4)
+                .map(|_| {
+                    ShellPointResult::from_resultants(
+                        ShellStressResultants {
+                            mx: node,
+                            ..Default::default()
+                        },
+                        0.2,
+                    )
+                })
+                .collect(),
+        };
+        let solid = |v: f64| SolidResult {
+            nodes: vec![0, 1, 2, 3],
+            kind: None,
+            centroid: [0.0; 3],
+            volume: 1.0,
+            at_centroid: SolidPointResult {
+                stress: [v, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ..Default::default()
+            },
+            at_nodes: vec![SolidPointResult::default(); 4],
+        };
+        let variant = |mx: f64, node_mx: f64, solid_v: f64| {
+            let mut r = FrameAnalysisResult3D {
+                displacements: vec![0.0; 6],
+                reactions: vec![0.0; 6],
+                shell_results: vec![shell(mx, node_mx)],
+                solid_results: vec![solid(solid_v)],
+                ..Default::default()
+            };
+            r.n_nodes = 1;
+            MovingCaseResult {
+                id: 3,
+                name: "MV".into(),
+                max: r.clone(),
+                min: r,
+                mu: 0.0,
+                frequency: None,
+                l0: 10.0,
+                lane_load: None,
+                longitudinal: 1.0,
+                lane_idx: vec![],
+                model: MovingLoadModel::Lane {
+                    q: 0.0,
+                    p: 0.0,
+                    p_shear: 0.0,
+                },
+                min_lanes: 1,
+                max_lanes: 1,
+                factors: vec![1.0],
+                multiplier: 1.0,
+                surface: true,
+                surface_lane_idx: vec![],
+                channels: vec![],
+                availability: None,
+                warnings: vec![],
+                surface_load: None,
+                channel_components: vec![],
+                class_name: None,
+                governing_vehicle: None,
+                class_variants: vec![],
+                class_mode: None,
+                pk_shear_reactions: true,
+            }
+        };
+        let names = vec!["A".to_string(), "B".to_string()];
+        // Envelope: max at_nodes from B, min from A; solids cleared.
+        let class = VehicleClass {
+            id: 1,
+            name: "C".into(),
+            mode: VehicleClassMode::Envelope,
+            entries: vec![],
+        };
+        let out = combine_class_case(
+            &class,
+            &names,
+            vec![variant(10.0, 1.0, 5.0), variant(20.0, 7.0, 9.0)],
+        );
+        assert_eq!(out.max.shell_results[0].at_centroid.resultants.mx, 20.0);
+        assert_eq!(out.max.shell_results[0].at_nodes[0].resultants.mx, 7.0);
+        assert_eq!(out.min.shell_results[0].at_nodes[0].resultants.mx, 1.0);
+        assert!(out.max.solid_results.is_empty() && out.min.solid_results.is_empty());
+        // Weighted sum: true superposition incl. at_nodes + solid.
+        let class = VehicleClass {
+            mode: VehicleClassMode::WeightedSum,
+            ..class
+        };
+        let out = combine_class_case(
+            &class,
+            &names,
+            vec![variant(10.0, 1.0, 5.0), variant(20.0, 7.0, 9.0)],
+        );
+        assert_eq!(out.max.shell_results[0].at_centroid.resultants.mx, 30.0);
+        assert_eq!(out.max.shell_results[0].at_nodes[0].resultants.mx, 8.0);
+        assert_eq!(out.max.solid_results[0].at_centroid.stress[0], 14.0);
+        // Tracer weighted-sum add_results: same superposition.
+        let a = variant(10.0, 1.0, 5.0).max;
+        let b = variant(20.0, 7.0, 9.0).max;
+        let sum = add_results(&a, &b);
+        assert_eq!(sum.shell_results[0].at_nodes[0].resultants.mx, 8.0);
+        assert_eq!(sum.solid_results[0].at_centroid.stress[0], 14.0);
     }
 }

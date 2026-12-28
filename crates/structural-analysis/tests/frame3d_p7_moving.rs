@@ -161,6 +161,8 @@ fn jtg_d60_lane_load_matches_hand_calculation() {
         max_lanes: 1,
         lane_factors: vec![1.0],
         multiplier: 1.0,
+        lane_dirs: Vec::new(),
+        shear_reactions: true,
     };
     let env = case.envelope();
     // Midspan sagging moment = qL²/8 + PL/4 = 525 + 1500 (i-end Mz = −M).
@@ -211,6 +213,8 @@ fn truck_envelope_matches_brute_force_stepping() {
         max_lanes: 1,
         lane_factors: vec![1.0],
         multiplier: 1.0,
+        lane_dirs: Vec::new(),
+        shear_reactions: true,
     };
     let env = case.envelope();
     let comps = [
@@ -280,6 +284,8 @@ fn multi_lane_factors_and_eccentric_torsion() {
         max_lanes: max_l,
         lane_factors: jtg_d60::LANE_FACTORS.to_vec(),
         multiplier: 1.0,
+        lane_dirs: Vec::new(),
+        shear_reactions: true,
     };
     let c = moment_i(&t1, 5);
     // One lane ×1.20 = 2430 beats two lanes ×1.00 = 4050? No: 2·2025·1.0 = 4050 > 2430.
@@ -441,4 +447,141 @@ fn jtg_params_defaults_and_overrides() {
     assert_eq!(u.impact_factor(1.0), 0.0);
     u.pk_span_hi = 2.0;
     assert!(!u.validate().is_empty());
+}
+
+#[test]
+fn x4b_negative_multiplier_swaps_max_min_and_tracer() {
+    // X4b #11: scale < 0 must swap the envelope bounds (and the
+    // tracer arrangement), not just negate each bound in place.
+    let l = 20.0;
+    let m = beam(&[l], 20, true);
+    let t = table(&m, 1, 0.0);
+    let mk = |multiplier: f64| MovingCase {
+        lanes: vec![&t],
+        model: MovingLoadModel::Lane {
+            q: 10.5,
+            p: 300.0,
+            p_shear: 360.0,
+        },
+        min_lanes: 1,
+        max_lanes: 1,
+        lane_factors: vec![1.0],
+        multiplier,
+        lane_dirs: Vec::new(),
+        shear_reactions: true,
+    };
+    let (pos, neg) = (mk(1.0).envelope(), mk(-2.0).envelope());
+    for c in 0..pos.max.len() {
+        assert!(
+            (neg.max[c] + 2.0 * pos.min[c]).abs() < 1e-9,
+            "c {c}: neg max {} vs -2*pos min {}",
+            neg.max[c],
+            pos.min[c]
+        );
+        assert!((neg.min[c] + 2.0 * pos.max[c]).abs() < 1e-9, "c {c}");
+        assert!(neg.max[c] >= neg.min[c], "c {c} bounds inverted");
+    }
+    // Midspan moment anchor: pos min -2025 -> neg max +4050.
+    let c = moment_i(&t, 10);
+    assert!((neg.max[c] - 4050.0).abs() < 1e-6, "{}", neg.max[c]);
+    let arr = mk(-2.0).critical(c, true);
+    assert!((arr.value - neg.max[c]).abs() < 1e-9);
+    let conc = mk(-2.0).concurrent(&arr);
+    assert!((conc[c] - neg.max[c]).abs() < 1e-6);
+}
+
+#[test]
+fn x4b_per_lane_direction_and_shear_reaction_caliber() {
+    // X4c #11: lane 2 backward-only must not inherit lane 1's
+    // forward direction; shear_reactions=false keeps reactions at
+    // plain Pk in envelope AND tracer (member shear keeps 1.2 Pk).
+    let l = 20.0;
+    let m = beam(&[l], 20, true);
+    let t = table(&m, 1, 0.0);
+    // Asymmetric train: heavy front axle.
+    let train = AxleTrain {
+        axles: vec![(0.0, 300.0), (4.0, 50.0)],
+    };
+    let mk = |dirs: Vec<TravelDirection>| MovingCase {
+        lanes: vec![&t, &t],
+        model: MovingLoadModel::Vehicle {
+            train: train.clone(),
+            dirs: TravelDirection::Forward,
+        },
+        min_lanes: 2,
+        max_lanes: 2,
+        lane_factors: vec![1.0, 1.0],
+        multiplier: 1.0,
+        lane_dirs: dirs,
+        shear_reactions: true,
+    };
+    // Reaction at the right support: forward train puts the heavy
+    // axle nearest the support last; backward on lane 2 mirrors it.
+    let r = reaction_y(&t, 20);
+    let both_fwd = mk(vec![TravelDirection::Forward, TravelDirection::Forward])
+        .envelope()
+        .max[r];
+    let mixed = mk(vec![TravelDirection::Forward, TravelDirection::Backward])
+        .envelope()
+        .max[r];
+    let both_back = mk(vec![TravelDirection::Backward, TravelDirection::Backward])
+        .envelope()
+        .max[r];
+    // By symmetry of the span, forward and backward single-lane
+    // extremes at opposite supports coincide; the mixed case must
+    // equal forward+backward, which here equals both_fwd only if
+    // directions were ignored per-lane in a symmetric way — use the
+    // left support instead, where they differ.
+    let rl = reaction_y(&t, 0);
+    let fwd_l = mk(vec![TravelDirection::Forward, TravelDirection::Forward])
+        .envelope()
+        .max[rl];
+    let mix_l = mk(vec![TravelDirection::Forward, TravelDirection::Backward])
+        .envelope()
+        .max[rl];
+    assert!(
+        (mix_l - fwd_l).abs() > 1.0,
+        "per-lane direction ignored: mixed {mix_l} vs both-forward {fwd_l}"
+    );
+    let _ = (both_fwd, mixed, both_back);
+    // 1.2 Pk caliber: reactions plain, member shear factored.
+    let case = MovingCase {
+        lanes: vec![&t],
+        model: MovingLoadModel::Lane {
+            q: 10.5,
+            p: 300.0,
+            p_shear: 360.0,
+        },
+        min_lanes: 1,
+        max_lanes: 1,
+        lane_factors: vec![1.0],
+        multiplier: 1.0,
+        lane_dirs: Vec::new(),
+        shear_reactions: false,
+    };
+    let env = case.envelope();
+    let r0 = reaction_y(&t, 0);
+    assert!(
+        (env.max[r0] - 405.0).abs() < 1e-6,
+        "reaction {}",
+        env.max[r0]
+    );
+    let arr = case.critical(r0, true);
+    assert!(
+        (arr.value - env.max[r0]).abs() < 1e-9,
+        "tracer {} vs envelope {}",
+        arr.value,
+        env.max[r0]
+    );
+    let v = ResponseComponent::MemberForce {
+        member: 10,
+        index: 1,
+    }
+    .index(t.n_nodes);
+    assert!(
+        (env.max[v] - 206.25).abs() < 1e-6,
+        "member shear {}",
+        env.max[v]
+    );
+    assert!((case.critical(v, true).value - env.max[v]).abs() < 1e-9);
 }

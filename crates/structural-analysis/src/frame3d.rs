@@ -3112,6 +3112,16 @@ impl FrameSolver3D {
             .map(|m| (m.node_i, m.node_j))
             .collect();
         let member_ref_vecs: Vec<[f64; 3]> = self.model.members.iter().map(|m| m.ref_vec).collect();
+        let member_offsets: Vec<[[f64; 3]; 2]> =
+            self.model.members.iter().map(|m| m.offsets()).collect();
+        let member_offsets = if member_offsets
+            .iter()
+            .all(|o| o.iter().flatten().all(|v| *v == 0.0))
+        {
+            Vec::new()
+        } else {
+            member_offsets
+        };
         let shell_results = self.model.shell_results(&u_global)?;
         let solid_results = self.model.solid_results(&u_global)?;
 
@@ -3122,6 +3132,7 @@ impl FrameSolver3D {
             node_coords,
             member_nodes,
             member_ref_vecs,
+            member_offsets,
             constrained_dofs,
             n_nodes: self.model.nodes.len(),
             n_members: self.model.members.len(),
@@ -3316,6 +3327,13 @@ pub struct FrameAnalysisResult3D {
     pub member_nodes: Vec<(usize, usize)>,
     /// Member reference orientation vectors (one per member).
     pub member_ref_vecs: Vec<[f64; 3]>,
+    /// Rigid end offsets per member (global `[e_i, e_j]`; X4b:
+    /// end forces are in the flexible part's local axes, so the
+    /// result axes must be rebuilt from the flexible ends, not the
+    /// node chord).  Empty in results stored before X4b (= no
+    /// offsets assumed, the pre-X4b behaviour).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_offsets: Vec<[[f64; 3]; 2]>,
     /// Constrained DOFs as `(node_idx, dof)`.
     pub constrained_dofs: Vec<(usize, usize)>,
     /// Number of nodes.
@@ -3422,6 +3440,15 @@ impl FrameAnalysisResult3D {
         let (ni, nj) = self.member_nodes[member_idx];
         let pi = self.node_coords[ni];
         let pj = self.node_coords[nj];
+        // X4b: flexible ends (rigid end offsets) define the axis
+        // the end forces were recovered in.
+        let (pi, pj) = match self.member_offsets.get(member_idx) {
+            Some([ei, ej]) => (
+                (pi.0 + ei[0], pi.1 + ei[1], pi.2 + ei[2]),
+                (pj.0 + ej[0], pj.1 + ej[1], pj.2 + ej[2]),
+            ),
+            None => (pi, pj),
+        };
         let ref_vec = self.member_ref_vecs[member_idx];
 
         let dx = pj.0 - pi.0;
@@ -4246,7 +4273,11 @@ pub struct LinearConstraint3D {
     pub terms: Vec<(usize, usize, f64)>,
 }
 
-fn link_axes(pi: (f64, f64, f64), pj: (f64, f64, f64), ref_vec: [f64; 3]) -> [[f64; 3]; 3] {
+pub(crate) fn link_axes(
+    pi: (f64, f64, f64),
+    pj: (f64, f64, f64),
+    ref_vec: [f64; 3],
+) -> [[f64; 3]; 3] {
     let d = [pj.0 - pi.0, pj.1 - pi.1, pj.2 - pi.2];
     let l = d[0].hypot(d[1]).hypot(d[2]);
     if l < 1e-12 {

@@ -11,8 +11,12 @@
 //!   fixtures' `rs[RS].*` lines were regenerated under the X4a
 //!   excitation-participation caliber (Γ_exc = φᵀCᵀM·r_full), which
 //!   intentionally changes response-spectrum results vs the old
-//!   build (misc worst Δ 2.3e-3); every other entry is still the
-//!   old Y-up build's output and the 1e-7 tolerance is unchanged.
+//!   build (misc worst Δ 2.3e-3); X4b note: `case[DL].*` and
+//!   `buckling` lines were regenerated under the X4b rigid-offset
+//!   flexible-axis caliber (member load conversion now uses the
+//!   flexible segment's axes, misc worst Δ 2.1e-2); every other
+//!   entry is still the old Y-up build's output and the 1e-7
+//!   tolerance is unchanged.
 //! * `old_y_up_demo_files_convert_and_match` — every demo (P9 PSC, P7
 //!   moving load, P8 stages, P6 dynamics, cable-stayed + backward,
 //!   suspension, Scordelis–Lo), `#[ignore]`d; run with
@@ -239,4 +243,17 @@ fn z_up_builders_match_old_y_up_results() {
     std::fs::write(base.join("compare-builders.txt"), &report).unwrap();
     eprintln!("{report}");
     assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// X4b fixture regeneration helper (ignored): prints the current
+/// dump for `misc` so changed-caliber lines can be spliced into
+/// `misc.res` (transformed back to old coordinates).
+#[test]
+#[ignore]
+fn regen_misc_dump() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/zup");
+    let json = std::fs::read_to_string(dir.join("misc.json")).unwrap();
+    let loaded = structural_model::persistence::deserialize_loaded_project(&json).unwrap();
+    let p = solve("misc", loaded.model);
+    println!("DUMP_BEGIN\n{}DUMP_END", dump(&p, false, false));
 }

@@ -18,8 +18,9 @@
 //! verified / verified-secondary; several table bodies could only be
 //! obtained from secondary sources or memory and are marked **partial**
 //! in [`Coefficients::provenance`] — Table 4.4.1 (Q420 band 2),
-//! Table 3.5.1 (compression-bending web S1/S2/S4 functions, pipe
-//! classes), Table 7.2.1-1/-2 (buckling-curve classification body),
+//! Table 3.5.1 (compression-bending web S1/S2/S4 functions — the
+//! fitted `(a+b·α0^n)·εk` coefficients are GUI-editable in
+//! [`Coefficients`] (`web_s1_*` … `web_s4_*`), pipe classes), Table 7.2.1-1/-2 (buckling-curve classification body),
 //! Table D.0.5 (c/d coefficients, back-checked against φ table values),
 //! Table C.0.1 (βb), C.0.5 coefficient, §6.2.4 limit form, §8.2.1
 //! βmx/βtx sub-cases, Tables 7.4.6/7.4.7 and B.1.1 bodies.  Every such
@@ -219,6 +220,30 @@ pub struct Coefficients {
     /// is computed from end moments; this caps/floors nothing, it is the
     /// value used for a member checked at midspan only).
     pub beta_m_default: f64,
+    /// Web class S1 limit `(a + b·α0^n)·εk` (Table 3.5.1, fitted): a.
+    pub web_s1_a: f64,
+    /// Web class S1 limit coefficient b.
+    pub web_s1_b: f64,
+    /// Web class S1 limit exponent n.
+    pub web_s1_n: f64,
+    /// Web class S2 limit `(a + b·α0^n)·εk` (Table 3.5.1, fitted): a.
+    pub web_s2_a: f64,
+    /// Web class S2 limit coefficient b.
+    pub web_s2_b: f64,
+    /// Web class S2 limit exponent n.
+    pub web_s2_n: f64,
+    /// Web class S3 limit `(a + b·α0^n)·εk` (Table 3.5.1): a.
+    pub web_s3_a: f64,
+    /// Web class S3 limit coefficient b.
+    pub web_s3_b: f64,
+    /// Web class S3 limit exponent n.
+    pub web_s3_n: f64,
+    /// Web class S4 limit `(a + b·α0^n)·εk` (Table 3.5.1, fitted): a.
+    pub web_s4_a: f64,
+    /// Web class S4 limit coefficient b.
+    pub web_s4_b: f64,
+    /// Web class S4 limit exponent n.
+    pub web_s4_n: f64,
 }
 
 impl Default for Coefficients {
@@ -241,6 +266,18 @@ impl Default for Coefficients {
             defl_limit_den: 400.0,
             beta_b_default: 1.0,
             beta_m_default: 1.0,
+            web_s1_a: 33.0,
+            web_s1_b: 13.0,
+            web_s1_n: 1.3,
+            web_s2_a: 38.0,
+            web_s2_b: 13.5,
+            web_s2_n: 1.35,
+            web_s3_a: 40.0,
+            web_s3_b: 18.0,
+            web_s3_n: 1.5,
+            web_s4_a: 55.0,
+            web_s4_b: 24.5,
+            web_s4_n: 1.5,
         }
     }
 }
@@ -394,7 +431,154 @@ impl Coefficients {
                 Partial,
                 "GB 50017-2017 §8.2.1 (sub-cases partial)",
             ),
+            p(
+                "web_s1_a",
+                "腹板 S1 限值 a ((a+b·α0^n)·εk)",
+                "",
+                d.web_s1_a,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 S1 web limit fitted through the α0=2 bending-row limit (partial; re-check against the printed standard)",
+            ),
+            p(
+                "web_s1_b",
+                "腹板 S1 限值 b ((a+b·α0^n)·εk)",
+                "",
+                d.web_s1_b,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 S1 web limit fitted through the α0=2 bending-row limit (partial; re-check against the printed standard)",
+            ),
+            p(
+                "web_s1_n",
+                "腹板 S1 限值 n ((a+b·α0^n)·εk)",
+                "",
+                d.web_s1_n,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 S1 web limit fitted through the α0=2 bending-row limit (partial; re-check against the printed standard)",
+            ),
+            p(
+                "web_s2_a",
+                "腹板 S2 限值 a ((a+b·α0^n)·εk)",
+                "",
+                d.web_s2_a,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 S2 web limit fitted through the α0=2 bending-row limit (partial; re-check against the printed standard)",
+            ),
+            p(
+                "web_s2_b",
+                "腹板 S2 限值 b ((a+b·α0^n)·εk)",
+                "",
+                d.web_s2_b,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 S2 web limit fitted through the α0=2 bending-row limit (partial; re-check against the printed standard)",
+            ),
+            p(
+                "web_s2_n",
+                "腹板 S2 限值 n ((a+b·α0^n)·εk)",
+                "",
+                d.web_s2_n,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 S2 web limit fitted through the α0=2 bending-row limit (partial; re-check against the printed standard)",
+            ),
+            p(
+                "web_s3_a",
+                "腹板 S3 限值 a ((a+b·α0^n)·εk)",
+                "",
+                d.web_s3_a,
+                VerifiedSecondary,
+                "GB 50017-2017 Table 3.5.1 S3 web limit (40+18α0^1.5)εk (verified-secondary)",
+            ),
+            p(
+                "web_s3_b",
+                "腹板 S3 限值 b ((a+b·α0^n)·εk)",
+                "",
+                d.web_s3_b,
+                VerifiedSecondary,
+                "GB 50017-2017 Table 3.5.1 S3 web limit (40+18α0^1.5)εk (verified-secondary)",
+            ),
+            p(
+                "web_s3_n",
+                "腹板 S3 限值 n ((a+b·α0^n)·εk)",
+                "",
+                d.web_s3_n,
+                VerifiedSecondary,
+                "GB 50017-2017 Table 3.5.1 S3 web limit (40+18α0^1.5)εk (verified-secondary)",
+            ),
+            p(
+                "web_s4_a",
+                "腹板 S4 限值 a ((a+b·α0^n)·εk)",
+                "",
+                d.web_s4_a,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 S4 web limit fitted through the α0=2 bending-row limit (partial; re-check against the printed standard)",
+            ),
+            p(
+                "web_s4_b",
+                "腹板 S4 限值 b ((a+b·α0^n)·εk)",
+                "",
+                d.web_s4_b,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 S4 web limit fitted through the α0=2 bending-row limit (partial; re-check against the printed standard)",
+            ),
+            p(
+                "web_s4_n",
+                "腹板 S4 限值 n ((a+b·α0^n)·εk)",
+                "",
+                d.web_s4_n,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 S4 web limit fitted through the α0=2 bending-row limit (partial; re-check against the printed standard)",
+            ),
         ]
+    }
+
+    /// Web width-to-thickness limits S1–S4 `(a + b·α0^n)·εk`
+    /// (Table 3.5.1).  At α0 = 2 (pure bending) the defaults give
+    /// ≈65/72/93/124 εk (the Table 3.5.1 bending row); S3 =
+    /// (40+18α0^1.5)εk is the verified-secondary form, the others are
+    /// fitted through the bending row (partial, GUI-editable).
+    pub fn web_limits(&self, alpha0: f64, eps_k: f64) -> [f64; 4] {
+        let a0 = alpha0.clamp(0.0, 2.0);
+        [
+            (self.web_s1_a + self.web_s1_b * a0.powf(self.web_s1_n)) * eps_k,
+            (self.web_s2_a + self.web_s2_b * a0.powf(self.web_s2_n)) * eps_k,
+            (self.web_s3_a + self.web_s3_b * a0.powf(self.web_s3_n)) * eps_k,
+            (self.web_s4_a + self.web_s4_b * a0.powf(self.web_s4_n)) * eps_k,
+        ]
+    }
+
+    /// Named refusal for unusable web-limit coefficients: every
+    /// a/b/n finite and positive, and S1 < S2 < S3 < S4 at both
+    /// α0 = 0 and α0 = 2 (εk cancels).
+    pub fn validate_web_limits(&self) -> Result<(), String> {
+        for (key, v) in [
+            ("web_s1_a", self.web_s1_a),
+            ("web_s1_b", self.web_s1_b),
+            ("web_s1_n", self.web_s1_n),
+            ("web_s2_a", self.web_s2_a),
+            ("web_s2_b", self.web_s2_b),
+            ("web_s2_n", self.web_s2_n),
+            ("web_s3_a", self.web_s3_a),
+            ("web_s3_b", self.web_s3_b),
+            ("web_s3_n", self.web_s3_n),
+            ("web_s4_a", self.web_s4_a),
+            ("web_s4_b", self.web_s4_b),
+            ("web_s4_n", self.web_s4_n),
+        ] {
+            if !v.is_finite() || v <= 0.0 {
+                return Err(format!(
+                    "GB 50017 web class coefficient {key} must be finite and positive (got {v})"
+                ));
+            }
+        }
+        for alpha0 in [0.0, 2.0] {
+            let w = self.web_limits(alpha0, 1.0);
+            if !(w[0] < w[1] && w[1] < w[2] && w[2] < w[3]) {
+                return Err(format!(
+                    "GB 50017 web class limits must satisfy S1 < S2 < S3 < S4 at α0 = {alpha0} (got {:.3} / {:.3} / {:.3} / {:.3})",
+                    w[0], w[1], w[2], w[3]
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -522,8 +706,15 @@ fn class_of(ratio: f64, limits: [f64; 4]) -> SectionClass {
 /// gradient (σmax−σmin)/σmax, compression positive, clamped to [0, 2];
 /// 2 = pure bending, 0 = uniform compression.  Flange limits and the S3
 /// web function are verified-secondary; S1/S2/S4 web functions and pipe
-/// limits are partial (see module docs).
-pub fn classify(kind: ShapeKind, d: &PlateDims, alpha0: f64, eps_k: f64) -> Classification {
+/// limits are partial (see module docs).  The web-limit coefficients
+/// come from `c` (`web_s1_*` … `web_s4_*`, GUI-editable).
+pub fn classify(
+    kind: ShapeKind,
+    d: &PlateDims,
+    alpha0: f64,
+    eps_k: f64,
+    c: &Coefficients,
+) -> Classification {
     let a0 = alpha0.clamp(0.0, 2.0);
     let nan = f64::NAN;
     match kind {
@@ -538,16 +729,8 @@ pub fn classify(kind: ShapeKind, d: &PlateDims, alpha0: f64, eps_k: f64) -> Clas
             let h0 = (d.h - 2.0 * d.tf).max(0.0);
             let wr = if d.tw > 0.0 { h0 / d.tw } else { nan };
             let fl = [9.0, 11.0, 13.0, 15.0].map(|v| v * eps_k);
-            // Web limits as functions of α0.  At α0 = 2 (pure bending)
-            // these give 65/72/93/124 εk (Table 3.5.1 bending row);
-            // S3 = (40+18α0^1.5)εk is the verified-secondary form, the
-            // others are fitted through the bending row (partial).
-            let wl = [
-                (33.0 + 13.0 * a0.powf(1.3)) * eps_k,
-                (38.0 + 13.5 * a0.powf(1.35)) * eps_k,
-                (40.0 + 18.0 * a0.powf(1.5)) * eps_k,
-                (55.0 + 24.5 * a0.powf(1.5)) * eps_k,
-            ];
+            // Web limits (a+b·α0^n)·εk from the editable coefficients.
+            let wl = c.web_limits(a0, eps_k);
             let fc = if fr.is_nan() {
                 SectionClass::S4
             } else {
@@ -574,12 +757,7 @@ pub fn classify(kind: ShapeKind, d: &PlateDims, alpha0: f64, eps_k: f64) -> Clas
             let fr = if d.tf > 0.0 { b0 / d.tf } else { nan };
             let wr = if d.tw > 0.0 { h0 / d.tw } else { nan };
             let fl = [30.0, 35.0, 40.0, 45.0].map(|v| v * eps_k);
-            let wl = [
-                (33.0 + 13.0 * a0.powf(1.3)) * eps_k,
-                (38.0 + 13.5 * a0.powf(1.35)) * eps_k,
-                (40.0 + 18.0 * a0.powf(1.5)) * eps_k,
-                (55.0 + 24.5 * a0.powf(1.5)) * eps_k,
-            ];
+            let wl = c.web_limits(a0, eps_k);
             let fc = if fr.is_nan() {
                 SectionClass::S4
             } else {
@@ -1035,7 +1213,7 @@ pub fn check_member(
     } else {
         2.0
     };
-    let classification = classify(sec.kind, &sec.dims, alpha0, eps_k);
+    let classification = classify(sec.kind, &sec.dims, alpha0, eps_k, c);
     let class = par.class_override.unwrap_or(classification.class);
     if class == SectionClass::S5 {
         warnings.push("S5 section: effective-section / post-buckling strength (§7.3/§6.4/§8.4) not modelled; checked elastically");

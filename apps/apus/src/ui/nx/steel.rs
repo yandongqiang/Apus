@@ -116,6 +116,18 @@ fn en_label(key: &str) -> &str {
         "defl_limit_den" => "Deflection limit L/n (Appendix B, floor main beam)",
         "beta_b_default" => "βb default, pure bending (Table C.0.1)",
         "beta_m_default" => "βmx/βtx default (§8.2.1)",
+        "web_s1_a" => "Web S1 limit a: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s1_b" => "Web S1 limit b: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s1_n" => "Web S1 limit n: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s2_a" => "Web S2 limit a: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s2_b" => "Web S2 limit b: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s2_n" => "Web S2 limit n: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s3_a" => "Web S3 limit a: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s3_b" => "Web S3 limit b: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s3_n" => "Web S3 limit n: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s4_a" => "Web S4 limit a: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s4_b" => "Web S4 limit b: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s4_n" => "Web S4 limit n: (a+b·α0^n)·εk (Table 3.5.1)",
         k => k,
     }
 }
@@ -362,6 +374,11 @@ fn material_ui(ui: &mut egui::Ui, d: &mut SteelDraft, model: &EditModel) {
         ("f override (MPa, 0 = table)", &mut ov.f),
         ("fv override (MPa, 0 = table)", &mut ov.fv),
         ("fy override (MPa, 0 = table)", &mut ov.fy),
+        ("fu override (MPa, 0 = table)", &mut ov.fu),
+        (
+            "fy nominal override for εk (MPa, 0 = table)",
+            &mut ov.fy_nominal,
+        ),
     ] {
         theme::form_row(ui, lw, tr(label), |ui| {
             ui.add(egui::DragValue::new(v).speed(1.0).range(0.0..=1000.0));
@@ -391,8 +408,10 @@ fn material_ui(ui: &mut egui::Ui, d: &mut SteelDraft, model: &EditModel) {
             }
         });
     ui.label(theme::small(tr(
-        "Thickness band by the thickest plate of the member. Q420/Q460 \
-         values are partial — re-check against the printed standard.",
+        "Thickness band by the thickest plate of the member. The Table \
+         4.4.1 body is a constant (Q420/Q460 partial — re-check against \
+         the printed standard); effective f/fv/fy/fu/fy nominal values \
+         are editable per material above (0 = table).",
     )));
 }
 
@@ -472,7 +491,7 @@ fn member_ui(ui: &mut egui::Ui, d: &mut SteelDraft, model: &EditModel, sel: &[u3
                     .map(|g| (g.grade_name.clone(), g.f, g.fv))
                     .unwrap_or_else(|| ("—".into(), 0.0, 0.0));
                 let class = gr.as_ref().map(|g| {
-                    gb::classify(sec.kind, &sec.dims, 2.0, g.eps_k)
+                    gb::classify(sec.kind, &sec.dims, 2.0, g.eps_k, &d.data.coeff.to_crate())
                         .class
                         .label()
                 });
@@ -902,7 +921,7 @@ pub(crate) fn model_rows(model: &EditModel) -> (Vec<String>, Vec<Vec<String>>) {
                                 .map_or("auto", |c| c.label())
                                 .to_string()
                         } else {
-                            gb::classify(sec.kind, &sec.dims, 2.0, g.eps_k)
+                            gb::classify(sec.kind, &sec.dims, 2.0, g.eps_k, &data.coeff.to_crate())
                                 .class
                                 .label()
                                 .to_string()
@@ -1070,6 +1089,11 @@ mod tests {
         assert!(rows.iter().all(|r| r[2] == "Q345"));
         for r in Coefficients::provenance() {
             assert_ne!(en_label(r.key), r.key, "no English label for {}", r.key);
+            assert!(
+                apus::i18n::zh(en_label(r.key)).is_some(),
+                "no Chinese label for {}",
+                r.key
+            );
         }
     }
 }

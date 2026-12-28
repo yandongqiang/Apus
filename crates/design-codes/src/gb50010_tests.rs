@@ -72,6 +72,32 @@ fn material_tables_and_block_factors() {
     close(phi_stability(69.0), 0.75, 1e-12);
     close(phi_stability(31.177), 0.9909, 1e-3);
     close(phi_stability(500.0), 0.19, 1e-12);
+    // l0/i > 174 clamps φ at 0.19 and check_member names the clamp.
+    let sec = Section::rect(300.0, 500.0);
+    let mut slender = par(1000.0, 1000.0);
+    slender.l0x = 40_000.0;
+    slender.l0y = 40_000.0;
+    let f = Forces {
+        n: -500e3,
+        m: 0.0,
+        v: 0.0,
+        t: 0.0,
+    };
+    let r = check_member(&sec, &mat_c30(), &slender, &f, None, None, &c);
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("clamped") && w.contains("0.19")),
+        "{:?}",
+        r.warnings
+    );
+    let axial = r
+        .checks
+        .iter()
+        .find(|k| k.kind == CheckKind::AxialCompression)
+        .unwrap();
+    let phi = axial.detail.iter().find(|(s, _)| *s == "φ").unwrap().1;
+    close(phi, 0.19, 1e-12);
     // ea (§6.2.5).
     close(ea(400.0, &c), 20.0, 1e-12);
     close(ea(900.0, &c), 30.0, 1e-12);

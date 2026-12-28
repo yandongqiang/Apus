@@ -63,16 +63,16 @@ fn classification_boundaries() {
         tw: 8.0,
         tf: 13.0,
     };
-    let c2 = classify(ShapeKind::I, &d, 2.0, eps);
+    let c2 = classify(ShapeKind::I, &d, 2.0, eps, &Coefficients::default());
     approx(c2.flange_ratio, 7.3846, 1e-3);
     approx(c2.web_ratio, 46.75, 1e-9);
     assert_eq!(c2.class, SectionClass::S1);
-    let c0 = classify(ShapeKind::I, &d, 0.0, eps);
+    let c0 = classify(ShapeKind::I, &d, 0.0, eps, &Coefficients::default());
     assert_eq!(c0.class, SectionClass::S4); // uniform compression: web capped at S4 (§7.3 not modelled)
     // Thin flange → S5; box flange limit 40εk at S3.
     let thin = PlateDims { tf: 4.0, ..d };
     assert_eq!(
-        classify(ShapeKind::I, &thin, 2.0, eps).class,
+        classify(ShapeKind::I, &thin, 2.0, eps, &Coefficients::default()).class,
         SectionClass::S5
     );
     let bx = PlateDims {
@@ -81,9 +81,72 @@ fn classification_boundaries() {
         tw: 10.0,
         tf: 10.0,
     };
-    let cb = classify(ShapeKind::Box, &bx, 2.0, eps);
+    let cb = classify(ShapeKind::Box, &bx, 2.0, eps, &Coefficients::default());
     approx(cb.flange_ratio, 38.0, 1e-9);
     assert_eq!(cb.class, SectionClass::S5); // 38 > 45εk = 37.1
+}
+
+#[test]
+fn web_limit_defaults_reproduce_fitted_formulas_bitwise() {
+    // Regression anchor (X4c batch B): the GUI-editable web_s* defaults
+    // must reproduce the former hard-coded fitted limits exactly.
+    let c = Coefficients::default();
+    for alpha0 in [0.0f64, 0.5, 1.0, 1.5, 2.0] {
+        for eps in [1.0f64, (235.0f64 / 345.0).sqrt(), (235.0f64 / 460.0).sqrt()] {
+            let old = [
+                (33.0 + 13.0 * alpha0.powf(1.3)) * eps,
+                (38.0 + 13.5 * alpha0.powf(1.35)) * eps,
+                (40.0 + 18.0 * alpha0.powf(1.5)) * eps,
+                (55.0 + 24.5 * alpha0.powf(1.5)) * eps,
+            ];
+            assert_eq!(c.web_limits(alpha0, eps), old, "α0={alpha0} εk={eps}");
+        }
+    }
+    // Classification anchors at several α0 (web ratio 80, flange stocky).
+    let d = PlateDims {
+        h: 824.0,
+        b: 200.0,
+        tw: 10.0,
+        tf: 12.0,
+    };
+    let eps = grade("Q345").unwrap().eps_k();
+    // Web ratio (824-24)/10 = 80: S3 limit at α0=2 is 93εk≈76.8, so S4.
+    assert_eq!(
+        classify(ShapeKind::I, &d, 2.0, eps, &c).class,
+        SectionClass::S4
+    );
+    assert_eq!(
+        classify(ShapeKind::Box, &d, 2.0, eps, &c).web_limit_s3,
+        (40.0 + 18.0 * 2.0f64.powf(1.5)) * eps
+    );
+    // Provenance carries the 12 web coefficients with S3 verified-secondary.
+    let prov = Coefficients::provenance();
+    let web: Vec<_> = prov.iter().filter(|r| r.key.starts_with("web_s")).collect();
+    assert_eq!(web.len(), 12);
+    assert!(
+        web.iter()
+            .filter(|r| r.key.starts_with("web_s3"))
+            .all(|r| r.status == VerificationStatus::VerifiedSecondary)
+    );
+    assert!(
+        web.iter()
+            .filter(|r| !r.key.starts_with("web_s3"))
+            .all(|r| r.status == VerificationStatus::Partial)
+    );
+    // Validation: defaults pass; non-positive / non-monotonic refused by name.
+    assert!(c.validate_web_limits().is_ok());
+    let bad = Coefficients { web_s2_a: 0.0, ..c };
+    assert!(bad.validate_web_limits().unwrap_err().contains("web_s2_a"));
+    let bad = Coefficients {
+        web_s1_a: 50.0,
+        ..c
+    };
+    assert!(bad.validate_web_limits().unwrap_err().contains("S1 < S2"));
+    let bad = Coefficients {
+        web_s4_b: f64::NAN,
+        ..c
+    };
+    assert!(bad.validate_web_limits().unwrap_err().contains("web_s4_b"));
 }
 
 fn h400() -> SectionProps {

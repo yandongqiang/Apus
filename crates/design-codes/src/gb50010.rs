@@ -216,7 +216,9 @@ pub fn ea(h: f64, c: &Coefficients) -> f64 {
 
 // ── Stability coefficient φ (Table 6.2.15) ───────────────────────────────
 
-/// (l0/i, φ) rows of Table 6.2.15 (verified-secondary).
+/// (l0/i, φ) rows of Table 6.2.15 (verified-secondary constant, not
+/// GUI-editable — the stated exception to the editable-coefficient
+/// rule; see module docs).
 pub const PHI_TABLE: &[(f64, f64)] = &[
     (28.0, 1.00),
     (35.0, 0.98),
@@ -242,7 +244,9 @@ pub const PHI_TABLE: &[(f64, f64)] = &[
     (174.0, 0.19),
 ];
 
-/// φ by linear interpolation on l0/i; beyond the table the last value.
+/// φ by linear interpolation on l0/i.  Beyond the table (l0/i > 174)
+/// φ is clamped at the last table value 0.19; [`check_member`] names
+/// that clamp in its warnings when it applies.
 pub fn phi_stability(l0_over_i: f64) -> f64 {
     if l0_over_i <= PHI_TABLE[0].0 {
         return 1.0;
@@ -1716,6 +1720,11 @@ pub fn check_member(
         };
         let lam_y = if i_weak > 0.0 { par.l0y / i_weak } else { 0.0 };
         let phi = phi_stability(lam_x).min(phi_stability(lam_y));
+        if lam_x > 174.0 || lam_y > 174.0 {
+            warnings.push(
+                "axial compression φ clamped at Table 6.2.15 end value 0.19 (l0/i > 174, beyond the table; φ table is a verified-secondary constant)",
+            );
+        }
         let as_tot = par.as_bot + par.as_top;
         let a_conc = if as_tot / area > 0.03 {
             area - as_tot

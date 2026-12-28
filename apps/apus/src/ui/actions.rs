@@ -2105,6 +2105,18 @@ impl ViewportApp {
                     AppMessage::info(msg)
                 });
             }
+            // X4c: nonlinear cable non-convergence as a Problems
+            // warning line (same caliber as tension-only above),
+            // not only the result-name suffix.
+            if let Some(cable) = &a.cable {
+                for (warn, msg) in cable.messages() {
+                    self.messages.push(if warn {
+                        AppMessage::warning(msg)
+                    } else {
+                        AppMessage::info(msg)
+                    });
+                }
+            }
             // B1b: soil-spring (m-method) report.
             for (warn, msg) in a.soil_springs.messages() {
                 self.messages.push(if warn {

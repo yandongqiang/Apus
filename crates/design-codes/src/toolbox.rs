@@ -824,6 +824,7 @@ impl Default for SteelInput {
 }
 
 pub fn check_steel(input: &SteelInput) -> Result<ToolboxResult, String> {
+    input.coeff.validate_web_limits()?;
     let grade = gb50017::grade(&input.grade)
         .ok_or_else(|| format!("unknown steel grade {:?}", input.grade))?;
     let (a, ix, iy, wx, wy, s_auto) = if input.a > 0.0

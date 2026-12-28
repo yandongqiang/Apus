@@ -3523,3 +3523,49 @@ fn pp4b_applied_resultant_member_uniform_load() {
         );
     }
 }
+
+#[test]
+fn x4b_rigid_offset_result_axes_follow_flexible_part() {
+    // X4b #12: with a transverse rigid end offset the end forces
+    // are recovered in the flexible part's axes; the result axes
+    // (and global-force transform) must use the same axis, not
+    // the node chord.
+    let mut m = FrameModel3D::new();
+    let n0 = m.add_node(0.0, 0.0, 0.0).unwrap();
+    let n1 = m.add_node(4.0, 0.0, 0.0).unwrap();
+    let mem = m
+        .add_member(n0, n1, steel_section(), [0.0, 0.0, 1.0])
+        .unwrap();
+    // Flexible part from (0, 1, 0) to (4, 0, 0): axis tilted in XY.
+    m.set_member_offsets(mem, [[0.0, 1.0, 0.0], [0.0, 0.0, 0.0]])
+        .unwrap();
+    m.fix_node(n0).unwrap();
+    m.add_nodal_load(n1, 0.0, -1000.0, 0.0, 0.0, 0.0, 0.0)
+        .unwrap();
+    let r = m.solve().unwrap();
+    assert_eq!(r.member_offsets.len(), 1);
+    let (x, _y, _z) = r.member_local_axes(0).unwrap();
+    let l = 17.0f64.sqrt();
+    assert!(
+        (x[0] - 4.0 / l).abs() < 1e-12 && (x[1] + 1.0 / l).abs() < 1e-12 && x[2].abs() < 1e-12,
+        "flexible axis {x:?}"
+    );
+    // Global end forces balance the applied load at the free end
+    // (force part; the moment part carries the rigid-arm couple).
+    let fg = r.member_end_forces_global(0).unwrap();
+    assert!((fg[6]).abs() < 1e-6, "Fx_j {}", fg[6]);
+    assert!((fg[7] + 1000.0).abs() < 1e-6, "Fy_j {}", fg[7]);
+    assert!((fg[0]).abs() < 1e-6 && (fg[1] - 1000.0).abs() < 1e-6);
+    // No-offset anchor: axes unchanged, offsets not stored.
+    let mut m2 = FrameModel3D::new();
+    let a = m2.add_node(0.0, 0.0, 0.0).unwrap();
+    let b = m2.add_node(4.0, 0.0, 0.0).unwrap();
+    m2.add_member(a, b, steel_section(), [0.0, 0.0, 1.0])
+        .unwrap();
+    m2.fix_node(a).unwrap();
+    m2.add_nodal_load(b, 0.0, -1000.0, 0.0, 0.0, 0.0, 0.0)
+        .unwrap();
+    let r2 = m2.solve().unwrap();
+    assert!(r2.member_offsets.is_empty());
+    assert_eq!(r2.member_local_axes(0).unwrap().0, [1.0, 0.0, 0.0]);
+}

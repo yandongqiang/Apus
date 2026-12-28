@@ -1661,6 +1661,17 @@ pub fn compute_analysis(
     // P6: a P-Δ combination makes every static case use K + K_G(N),
     // N from the converged P-Δ iteration (identical K for all cases, so
     // combinations stay exact superpositions).
+    // X4b: a duplicated cable definition double-counts (nonlinear
+    // cable list, linear cable report) — refuse by name even when
+    // the model bypassed edit-time validation (import / direct
+    // construction).
+    if let Some(m) = edit.cable().duplicate_member() {
+        return Err(trf!(
+            "cable element {} is defined more than once — remove the duplicate definition before analysis",
+            "索单元 {} 重复定义——分析前请删除重复定义",
+            m
+        ));
+    }
     crate::progress::step(0.02, "P-Delta")?;
     // IFb: unbalanced / released-end / dangling-stage initial
     // forces fail the run up front, never silently absorbed.
@@ -1936,37 +1947,47 @@ pub fn compute_analysis(
                 result = r;
                 constraint_forces = cf;
                 // Displacement error norm (Civil NX convergence
-                // measure).  Cable-only keeps the legacy acceptance;
-                // with face springs / one-way entries the sets must
-                // also be consistent (or differ only inside the
-                // hysteresis band).
+                // measure) plus active-set consistency (X4c: the
+                // cable slack set too, not only face springs /
+                // one-way entries inside their hysteresis band).
                 if uu > 0.0 && (du / uu).sqrt() < tol {
                     if !face_iter && !gen_iter {
-                        converged = true;
-                        break;
-                    }
-                    let next = next_sets(&result, &lifted, &released);
-                    let face_band = next
-                        .1
-                        .iter()
-                        .filter(|i| !lifted.contains(i))
-                        .chain(lifted.iter().filter(|i| !next.1.contains(i)))
-                        .all(|&i| {
-                            expansion[i].n_dot_u(&result.displacements).abs() <= sctl.disp_band
-                        });
-                    let gen_band = next
-                        .2
-                        .iter()
-                        .filter(|x| !released.contains(x))
-                        .chain(released.iter().filter(|x| !next.2.contains(x)))
-                        .all(|&(ei, a)| {
-                            registry[ei].measures(&frame_model, &result.displacements)[a].abs()
-                                <= sctl.disp_band
-                        });
-                    let band_only = next.0 == slack && face_band && gen_band;
-                    if (next.0 == slack && next.1 == lifted && next.2 == released) || band_only {
-                        converged = true;
-                        break;
+                        // X4c: displacement-norm acceptance alone
+                        // must not claim convergence while the
+                        // slack set is still inconsistent (a cable
+                        // in compression still active, or a slack
+                        // cable back in tension) — keep iterating;
+                        // exhausting the cap then reports NOT
+                        // converged by name.
+                        if next_sets(&result, &lifted, &released).0 == slack {
+                            converged = true;
+                            break;
+                        }
+                    } else {
+                        let next = next_sets(&result, &lifted, &released);
+                        let face_band = next
+                            .1
+                            .iter()
+                            .filter(|i| !lifted.contains(i))
+                            .chain(lifted.iter().filter(|i| !next.1.contains(i)))
+                            .all(|&i| {
+                                expansion[i].n_dot_u(&result.displacements).abs() <= sctl.disp_band
+                            });
+                        let gen_band = next
+                            .2
+                            .iter()
+                            .filter(|x| !released.contains(x))
+                            .chain(released.iter().filter(|x| !next.2.contains(x)))
+                            .all(|&(ei, a)| {
+                                registry[ei].measures(&frame_model, &result.displacements)[a].abs()
+                                    <= sctl.disp_band
+                            });
+                        let band_only = next.0 == slack && face_band && gen_band;
+                        if (next.0 == slack && next.1 == lifted && next.2 == released) || band_only
+                        {
+                            converged = true;
+                            break;
+                        }
                     }
                 }
             }

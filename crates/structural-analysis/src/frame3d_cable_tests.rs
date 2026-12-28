@@ -452,3 +452,46 @@ fn z_up_vertical_axis_matches_rotated_y_up_model() {
         }
     }
 }
+
+#[test]
+fn x4b_outer_geometric_pass_exhaustion_is_not_converged() {
+    // X4c #9: Newton convergence alone must not report converged
+    // when the outer beam-geometric axial iteration never settled
+    // (here: a single pass allowed, so the axial forces from the
+    // first pass are never confirmed by a second).
+    let mut m = FrameModel3D::new();
+    let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+    let b = m.add_node(0.0, -5.0, 0.0).unwrap();
+    let c = m.add_node(0.0, -10.0, 0.0).unwrap();
+    m.fix_node(a).unwrap();
+    m.fix_node(c).unwrap();
+    m.fix_dof(b, Dof3D::Ux, 0.0).unwrap();
+    m.fix_dof(b, Dof3D::Uz, 0.0).unwrap();
+    let s = FrameSection3D::new(2.0e11, 8.0e10, 1.0e-2, 1e-6, 1e-6, 1e-6).unwrap();
+    m.add_member(b, c, s, [0.0, 0.0, 1.0]).unwrap();
+    m.add_nodal_load(b, 0.0, -1.0e4, 0.0, 0.0, 0.0, 0.0)
+        .unwrap();
+    let cab = CableElement3D {
+        node_i: a,
+        node_j: b,
+        ea: 1.0e8,
+        w: 0.0,
+        l0: 4.99,
+        formulation: CableFormulation::Truss,
+    };
+    let one = solve_cable_nonlinear(
+        &m,
+        &[cab],
+        &CableNlOptions {
+            beam_geometric_passes: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !one.converged,
+        "single outer pass must not claim convergence"
+    );
+    let full = solve_cable_nonlinear(&m, &[cab], &CableNlOptions::default()).unwrap();
+    assert!(full.converged, "default passes settle: {:?}", full.history);
+}

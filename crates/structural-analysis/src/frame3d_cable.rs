@@ -386,6 +386,9 @@ pub struct CableNlOptions {
     /// model member count.
     pub beam_axial_offset: Option<Vec<f64>>,
     pub beam_axial_fixed: bool,
+    /// Outer beam-geometric passes allowed before the result is
+    /// reported not converged (X4c; default 8, the pre-X4c cap).
+    pub beam_geometric_passes: usize,
 }
 
 impl Default for CableNlOptions {
@@ -398,6 +401,7 @@ impl Default for CableNlOptions {
             vertical_axis: 1,
             beam_axial_offset: None,
             beam_axial_fixed: false,
+            beam_geometric_passes: 8,
         }
     }
 }
@@ -629,7 +633,7 @@ pub fn solve_cable_nonlinear(
     let mut u: Vec<f64> = vec![0.0; model.n_dof()];
     let mut states: Vec<Option<(f64, f64)>> = vec![None; cables.len()];
     let outer = if opts.beam_geometric && n_mem > 0 {
-        8
+        opts.beam_geometric_passes.max(1)
     } else {
         1
     };
@@ -830,13 +834,6 @@ pub fn solve_cable_nonlinear(
                 None => member_axial_forces(&res),
             }
         };
-        let out = CableNlResult {
-            result: res,
-            cables: evals.iter().map(|e| e.force).collect(),
-            iterations,
-            history: history.clone(),
-            converged,
-        };
         let done = match &axial {
             None => !opts.beam_geometric || n_mem == 0,
             Some(_) if opts.beam_axial_fixed => true,
@@ -850,6 +847,17 @@ pub fn solve_cable_nonlinear(
                 let den: f64 = new_axial.iter().map(|y| y * y).sum::<f64>().sqrt().max(1.0);
                 num / den < 1e-8
             }
+        };
+        // X4c: exhausting the outer beam-geometric (P-Delta) passes
+        // without the axial forces settling is NOT convergence —
+        // the flag must say so instead of reporting the Newton
+        // convergence alone.
+        let out = CableNlResult {
+            result: res,
+            cables: evals.iter().map(|e| e.force).collect(),
+            iterations,
+            history: history.clone(),
+            converged: converged && (done || pass + 1 < outer),
         };
         last = Some(out);
         if done || pass + 1 == outer {

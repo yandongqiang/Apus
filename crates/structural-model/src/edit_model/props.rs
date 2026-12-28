@@ -8,7 +8,7 @@
 //! linked member; a direct value edit on a member clears the link.  Every
 //! mutation bumps the revision once, so the GUI commits it as one undo step.
 
-use super::{EditError, EditMember, EditModel, MemberId};
+use super::{EditError, EditMember, EditModel, MemberId, validate_entry_name};
 use crate::project::{length, sub};
 use crate::properties::{
     self, JMethod, MaterialId, MaterialProp, SectionId, SectionProp, SectionShape, TaperedGroup,
@@ -198,6 +198,7 @@ impl EditModel {
 
     /// Add a material; a zero or taken ID gets the next free number.
     pub fn add_material(&mut self, mut mat: MaterialProp) -> Result<MaterialId, EditError> {
+        validate_entry_name("material", &mat.name)?;
         mat.validate().map_err(op)?;
         if mat.id.0 == 0 || self.material(mat.id).is_some() {
             mat.id = self.next_material_id();
@@ -211,6 +212,7 @@ impl EditModel {
 
     /// Replace a material (same ID) and re-apply it to its members.
     pub fn update_material(&mut self, mat: MaterialProp) -> Result<(), EditError> {
+        validate_entry_name("material", &mat.name)?;
         mat.validate().map_err(op)?;
         let slot = self
             .materials
@@ -257,6 +259,7 @@ impl EditModel {
 
     /// Add a section (computed now).  Returns its number.
     pub fn add_section(&mut self, name: &str, shape: SectionShape) -> Result<SectionId, EditError> {
+        validate_entry_name("section", name)?;
         let id = self.next_section_id();
         let s = SectionProp::new(id, name, shape).map_err(op)?;
         self.sections.push(s);
@@ -271,6 +274,7 @@ impl EditModel {
         name: &str,
         shape: SectionShape,
     ) -> Result<(), EditError> {
+        validate_entry_name("section", name)?;
         let slot = self
             .sections
             .iter_mut()

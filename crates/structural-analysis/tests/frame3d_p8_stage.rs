@@ -742,3 +742,288 @@ fn tendon_span_remaining_fractions_act_per_span() {
         spanned[1][0]
     );
 }
+
+/// X4b item 7: load-group / tendon loads applied while their
+/// member/node is not active are named in the result warnings
+/// instead of silently vanishing.
+#[test]
+fn load_and_tendon_on_inactive_member_warn_by_name() {
+    let (base, nodes, mems, mut bnd) = ss_beam(2);
+    // Clamp the root rotation: with only member 0 erected it is
+    // a cantilever.
+    bnd.push(fix(nodes[0], false, false, true));
+    let mut packet = udl(&mems, Q);
+    packet
+        .nodal
+        .push((nodes[2], [0.0, 0.0, -50.0, 0.0, 0.0, 0.0]));
+    let sm = StagedModel {
+        member_law: vec![None; mems.len()],
+        packets: vec![packet],
+        tendons: vec![StageTendon {
+            loads: udl(&mems[1..], -Q),
+            remaining: vec![],
+            ..Default::default()
+        }],
+        stages: vec![ConstructionStage {
+            name: "CS1".into(),
+            // Only the first member is erected; the packet and
+            // the tendon also load the second.
+            activate_members: vec![(mems[0], 7.0)],
+            activate_boundaries: (0..bnd.len()).collect(),
+            activate_loads: vec![0],
+            activate_tendons: vec![0],
+            ..Default::default()
+        }],
+        boundaries: bnd,
+        base,
+        ..Default::default()
+    };
+    let r = sm.analyze().unwrap();
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("Dead Load") && w.contains("dropped") && w.contains("CS1")),
+        "load-group drop must be named: {:?}",
+        r.warnings
+    );
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("Tendon") && w.contains("dropped")),
+        "tendon drop must be named: {:?}",
+        r.warnings
+    );
+    // The active part still acted (cantilever root moment from
+    // the first member's UDL alone: q·L²/2 with L = 10).
+    let t = r.stage_total(0).unwrap();
+    assert!(
+        (t.f[mems[0]][5].abs() - 500.0).abs() < 1e-6,
+        "root moment {:?}",
+        t.f[mems[0]]
+    );
+    assert!(t.f[mems[1]].iter().all(|v| *v == 0.0));
+}
+
+/// X4b item 8: removing a spring releases its current force —
+/// a propped beam returns to the simple-span state, exactly as
+/// with a released rigid prop.
+#[test]
+fn spring_removal_releases_its_force() {
+    let (base, nodes, mems, mut bnd) = ss_beam(4);
+    let mut k = [[0.0; 6]; 6];
+    k[2][2] = 1.0e6; // stiff vertical spring at midspan
+    bnd.push(StageBoundary::Spring(structural_analysis::NodeSpring3D {
+        node: nodes[2],
+        k,
+        only: Default::default(),
+    }));
+    let spring_b = bnd.len() - 1;
+    let sm = StagedModel {
+        member_law: vec![None; mems.len()],
+        packets: vec![udl(&mems, Q)],
+        stages: vec![
+            ConstructionStage {
+                name: "CS1".into(),
+                activate_members: mems.iter().map(|&m| (m, 7.0)).collect(),
+                activate_boundaries: (0..bnd.len()).collect(),
+                activate_loads: vec![0],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS2".into(),
+                deactivate_boundaries: vec![spring_b],
+                ..Default::default()
+            },
+        ],
+        boundaries: bnd,
+        base,
+        ..Default::default()
+    };
+    let r = sm.analyze().unwrap();
+    // Stage 1: propped, midspan moment well below simple span.
+    let s1 = r.stage_total(0).unwrap();
+    assert!(
+        mz_j(&s1.f[mems[1]]).abs() < 400.0,
+        "propped moment {:?}",
+        s1.f[mems[1]]
+    );
+    // Stage 2: spring gone, simple span qL²/8 = 500, end
+    // reactions qL/2 = 100 — the release did the work.
+    let s2 = r.stage_total(1).unwrap();
+    assert!(
+        (mz_j(&s2.f[mems[1]]).abs() - 500.0).abs() < 1e-4,
+        "released moment {:?}",
+        s2.f[mems[1]]
+    );
+    assert!((s2.r[nodes[0] * 6 + 2] - 100.0).abs() < 1e-4);
+    assert!((s2.r[nodes[4] * 6 + 2] - 100.0).abs() < 1e-4);
+    let ex = &r.stage_ends[1].by_source[StageSource::Erection as usize];
+    assert!(
+        ex.f[mems[1]][11].abs() > 1.0,
+        "erection source carries the release"
+    );
+}
+
+/// X4b item 8: removing an elastic link releases its internal
+/// force — two linked beams, load on one, link removed: the
+/// loaded beam returns to simple-span, the other to zero.
+#[test]
+fn elastic_link_removal_releases_its_force() {
+    let mut base = FrameModel3D::new();
+    let (na, ma) = chain(&mut base, &lin(0.0, 20.0, 4), sec());
+    // Second beam offset in +Y (chain builds along X at y = 0;
+    // add its nodes manually).
+    let nb: Vec<usize> = lin(0.0, 20.0, 4)
+        .iter()
+        .map(|&x| base.add_node(x, 5.0, 0.0).unwrap())
+        .collect();
+    let mb: Vec<usize> = nb
+        .windows(2)
+        .map(|w| base.add_member(w[0], w[1], sec(), [0.0, 0.0, 1.0]).unwrap())
+        .collect();
+    let mut bnd = planar(base.n_nodes());
+    for n in [na[0], nb[0]] {
+        bnd.push(fix(n, true, true, false));
+    }
+    for n in [na[4], nb[4]] {
+        bnd.push(fix(n, false, true, false));
+    }
+    // Vertical link at midspan (local z = −global Z here).
+    bnd.push(StageBoundary::Link(structural_analysis::Link3D::Elastic {
+        node_i: na[2],
+        node_j: nb[2],
+        k: [0.0, 0.0, 1.0e7, 0.0, 0.0, 0.0],
+        ref_vec: [1.0, 0.0, 0.0],
+        only: Default::default(),
+    }));
+    let link_b = bnd.len() - 1;
+    let all: Vec<usize> = ma.iter().chain(&mb).copied().collect();
+    let sm = StagedModel {
+        member_law: vec![None; all.len()],
+        packets: vec![udl(&ma, Q)],
+        stages: vec![
+            ConstructionStage {
+                name: "CS1".into(),
+                activate_members: all.iter().map(|&m| (m, 7.0)).collect(),
+                activate_boundaries: (0..bnd.len()).collect(),
+                activate_loads: vec![0],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS2".into(),
+                deactivate_boundaries: vec![link_b],
+                ..Default::default()
+            },
+        ],
+        boundaries: bnd,
+        base,
+        ..Default::default()
+    };
+    let r = sm.analyze().unwrap();
+    // Stage 1: the link shares the load with beam B.
+    let s1 = r.stage_total(0).unwrap();
+    assert!(
+        mz_j(&s1.f[mb[1]]).abs() > 50.0,
+        "beam B must carry load via the link: {:?}",
+        s1.f[mb[1]]
+    );
+    // Stage 2: link removed with release — beam A simple span
+    // (500), beam B back to zero.
+    let s2 = r.stage_total(1).unwrap();
+    assert!(
+        (mz_j(&s2.f[ma[1]]).abs() - 500.0).abs() < 1e-3,
+        "beam A moment {:?}",
+        s2.f[ma[1]]
+    );
+    assert!(
+        s2.f[mb[1]].iter().all(|v| v.abs() < 1e-3),
+        "beam B must unload fully: {:?}",
+        s2.f[mb[1]]
+    );
+}
+
+/// X4b item 8: rigid-link removal is refused by name (its
+/// constraint force is not tracked), never silently dropped.
+#[test]
+fn rigid_link_removal_is_refused() {
+    let (base, nodes, mems, mut bnd) = ss_beam(2);
+    bnd.push(StageBoundary::Link(structural_analysis::Link3D::Rigid {
+        master: nodes[0],
+        slave: nodes[2],
+        dofs: [false, false, true, false, false, false],
+    }));
+    let link_b = bnd.len() - 1;
+    let sm = StagedModel {
+        member_law: vec![None; mems.len()],
+        packets: vec![udl(&mems, Q)],
+        stages: vec![
+            ConstructionStage {
+                name: "CS1".into(),
+                activate_members: mems.iter().map(|&m| (m, 7.0)).collect(),
+                activate_boundaries: (0..bnd.len()).collect(),
+                activate_loads: vec![0],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS2".into(),
+                deactivate_boundaries: vec![link_b],
+                ..Default::default()
+            },
+        ],
+        boundaries: bnd,
+        base,
+        ..Default::default()
+    };
+    let err = sm.analyze().unwrap_err();
+    assert!(
+        format!("{err}").contains("rigid link"),
+        "error must name the rigid link: {err}"
+    );
+}
+
+/// X4b item 8 (residual): a member removed and reinstalled
+/// while its load packet stays active is named — the member
+/// loads are not reapplied and a later deactivation would
+/// subtract a load that is not acting.
+#[test]
+fn reactivation_under_active_packet_warns() {
+    let (base, nodes, mems, mut bnd) = ss_beam(4);
+    // Clamped ends: removing a middle member leaves two stable
+    // cantilevers.
+    bnd.push(fix(nodes[0], false, false, true));
+    bnd.push(fix(nodes[4], true, false, true));
+    let sm = StagedModel {
+        member_law: vec![None; mems.len()],
+        packets: vec![udl(&mems, Q)],
+        stages: vec![
+            ConstructionStage {
+                name: "CS1".into(),
+                activate_members: mems.iter().map(|&m| (m, 7.0)).collect(),
+                activate_boundaries: (0..bnd.len()).collect(),
+                activate_loads: vec![0],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS2".into(),
+                deactivate_members: vec![mems[1]],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS3".into(),
+                activate_members: vec![(mems[1], 7.0)],
+                ..Default::default()
+            },
+        ],
+        boundaries: bnd,
+        base,
+        ..Default::default()
+    };
+    let r = sm.analyze().unwrap();
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("reactivated after removal")),
+        "reactivation must be named: {:?}",
+        r.warnings
+    );
+}

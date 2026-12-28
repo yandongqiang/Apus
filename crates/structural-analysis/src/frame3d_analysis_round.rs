@@ -1405,31 +1405,83 @@ struct Hinge {
     theta_y: f64,
     theta_u: f64,
     yielded: bool,
+    /// X4b: committed plastic rotation / kinematic backstress.
+    /// The hinge used to be a total-deformation backbone, so a
+    /// yielded hinge that unloaded during redistribution retraced
+    /// the backbone and "self-healed" (moment back on the elastic
+    /// line, no residual rotation).  Now unloading/reloading is
+    /// elastic at `kh` with a residual plastic rotation; the
+    /// committed state only advances at converged steps, trial
+    /// Newton evaluations map from it deterministically.
+    theta_p: f64,
+    alpha: f64,
 }
 
 impl Hinge {
+    /// Moment, tangent and trial committed state at spring
+    /// rotation `theta`, mapped from the committed state.
+    /// Monotonic loading reproduces the bilinear backbone exactly
+    /// (elastic `kh = My/θy`, hardening slope
+    /// `(Mu−My)/(θu−θy)`, plateau at `Mu`); unloading is elastic
+    /// at `kh` (kinematic hardening, no degradation — partial).
+    fn eval(&self, theta: f64) -> (f64, f64, f64, f64) {
+        let kh = self.my / self.theta_y;
+        let hard = if self.theta_u > self.theta_y {
+            ((self.mu - self.my) / (self.theta_u - self.theta_y)).max(0.0)
+        } else {
+            0.0
+        };
+        // Kinematic hardening modulus giving monotonic tangent
+        // `hard`: kh·Hk/(kh+Hk) = hard.
+        let hk = if hard <= 0.0 {
+            0.0
+        } else if hard < kh {
+            hard * kh / (kh - hard)
+        } else {
+            99.0 * kh
+        };
+        let m_trial = kh * (theta - self.theta_p);
+        let xi = m_trial - self.alpha;
+        let (mut moment, mut tangent, mut theta_p, mut alpha) = if xi.abs() <= self.my {
+            (m_trial, kh, self.theta_p, self.alpha)
+        } else {
+            let s = xi.signum();
+            let dgamma = (xi.abs() - self.my) / (kh + hk);
+            let theta_p = self.theta_p + s * dgamma;
+            let alpha = self.alpha + s * hk * dgamma;
+            let moment = kh * (theta - theta_p);
+            // Tiny residual tangent (1e-7·kh) regularises the
+            // Newton system once every spring at a node has
+            // yielded; it does not measurably change the
+            // capacity curve.
+            let tangent = hard.max(kh * 1e-7);
+            (moment, tangent, theta_p, alpha)
+        };
+        if moment.abs() > self.mu {
+            // Plateau cap at Mu (θ beyond θu on the backbone).
+            let s = moment.signum();
+            moment = s * self.mu;
+            tangent = kh * 1e-7;
+            theta_p = theta - moment / kh;
+            alpha = moment - s * self.my;
+        }
+        (moment, tangent, theta_p, alpha)
+    }
+
     /// Backbone moment and tangent stiffness at spring rotation `theta`.
     fn backbone(&self, theta: f64) -> (f64, f64) {
-        let kh = self.my / self.theta_y;
-        let a = theta.abs();
-        let s = theta.signum();
-        if a <= self.theta_y {
-            (kh * theta, kh)
-        } else if a <= self.theta_u {
-            let hard = if self.theta_u > self.theta_y {
-                ((self.mu - self.my) / (self.theta_u - self.theta_y)).max(0.0)
-            } else {
-                0.0
-            };
-            // Tiny residual tangent (1e-7·kh) regularises the Newton
-            // system once every spring at a node has yielded; it does
-            // not measurably change the capacity curve.
-            (
-                s * (self.my + hard * (a - self.theta_y)),
-                hard.max(kh * 1e-7),
-            )
-        } else {
-            (s * self.mu, kh * 1e-7)
+        let (moment, tangent, _, _) = self.eval(theta);
+        (moment, tangent)
+    }
+
+    /// Advance the committed plastic state to `theta` (converged
+    /// steps only).
+    fn commit(&mut self, theta: f64) {
+        let (_, _, theta_p, alpha) = self.eval(theta);
+        self.theta_p = theta_p;
+        self.alpha = alpha;
+        if theta.abs() >= self.theta_y {
+            self.yielded = true;
         }
     }
 }
@@ -1492,9 +1544,12 @@ fn pushover_record(
             axis: h.axis,
             theta,
             moment,
+            // Yielded is latched: a hinge that yielded and then
+            // unloaded (residual plastic rotation) stays state 1,
+            // it does not self-heal back to elastic.
             state: if theta.abs() > h.theta_u {
                 2
-            } else if theta.abs() >= h.theta_y {
+            } else if h.yielded || theta.abs() >= h.theta_y {
                 1
             } else {
                 0
@@ -1582,6 +1637,17 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
         }
     }
     let mut result = PushoverResult::default();
+    // X4b: pushover is a small-displacement tangent — no P-Δ /
+    // geometric stiffness.  The fibre (nonlinear) path already
+    // warned this; the lumped-hinge path was silent.
+    result.warnings.push(
+        "pushover uses small-displacement frame stiffness — geometric nonlinearity (P-delta/corotational) not included (partial)"
+            .into(),
+    );
+    result.warnings.push(
+        "pushover hinge unloading/reloading is elastic at the initial hinge stiffness with kinematic hardening (residual plastic rotation kept; no strength degradation, no axial-moment interaction) (partial)"
+            .into(),
+    );
     if !model.shells.is_empty()
         || !model.links.is_empty()
         || !model.springs.is_empty()
@@ -1684,6 +1750,8 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
             theta_y,
             theta_u,
             yielded: false,
+            theta_p: 0.0,
+            alpha: 0.0,
         });
     }
     let n_aug = n_dof + hinges.len();
@@ -1749,9 +1817,27 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
         member_k.push(k_loc);
     }
     // Free DOFs: not fixed, plus all augmented hinge DOFs.
+    // X4b: prescribed (non-zero fixed) displacements enter the
+    // equilibrium residual through `const_vec = K_free,fixed·u_fixed`
+    // and the hinge rotation offsets below — they used to be
+    // dropped from the residual entirely (only the recorded
+    // member forces saw them), so a support settlement produced
+    // a capacity curve of the unsettled structure.  The fibre
+    // (nonlinear) path already carried both terms.
     let mut fixed = vec![false; n_aug];
-    for &(node, dof, _) in &model.fixed_dofs {
+    let mut prescribed = vec![0.0; n_aug];
+    for &(node, dof, value) in &model.fixed_dofs {
         fixed[6 * node + dof] = true;
+        prescribed[6 * node + dof] = value;
+    }
+    if (0..n_dof).any(|g| {
+        fixed[g]
+            && (opts.pattern.get(g).copied().unwrap_or(0.0) != 0.0
+                || opts.gravity.get(g).copied().unwrap_or(0.0) != 0.0)
+    }) {
+        result.warnings.push(
+            "pushover pattern/gravity components on restrained DOFs are ignored (partial)".into(),
+        );
     }
     if fixed[opts.control_dof] {
         return Err(FemError::InvalidInput(
@@ -1775,14 +1861,25 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
     };
     let pattern = restrict(&opts.pattern);
     let gravity = restrict(&opts.gravity);
+    // Prescribed-displacement equilibrium term on the free DOFs.
+    let const_vec: Vec<f64> = free
+        .iter()
+        .map(|&i| {
+            (0..n_dof)
+                .filter(|&j| fixed[j])
+                .map(|j| k_el[i][j] * prescribed[j])
+                .sum()
+        })
+        .collect();
     let control_f = g2f[opts.control_dof].unwrap();
     let comp = opts.control_dof % 6;
     let pattern_shear: f64 = (0..model.n_nodes())
         .map(|n| opts.pattern.get(6 * n + comp).copied().unwrap_or(0.0))
         .sum();
 
-    // Hinge spring kinematics in free-DOF space: θ = aᵀu with
-    // a = row over node rotations − e_aug.
+    // Hinge spring kinematics in free-DOF space: θ = aᵀu + offset
+    // with a = row over node rotations − e_aug and `offset` the
+    // prescribed part of the node rotation (X4b).
     let hinge_vec: Vec<Vec<(usize, f64)>> = hinges
         .iter()
         .map(|h| {
@@ -1800,14 +1897,25 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
             v
         })
         .collect();
+    let hinge_offset: Vec<f64> = hinges
+        .iter()
+        .map(|h| {
+            (0..3)
+                .map(|d| h.row[d] * prescribed[6 * h.node + 3 + d])
+                .sum()
+        })
+        .collect();
+    let hinge_theta = |hi: usize, u: &[f64]| -> f64 {
+        hinge_offset[hi] + hinge_vec[hi].iter().map(|&(fi, c)| c * u[fi]).sum::<f64>()
+    };
 
     let residual = |u: &[f64], lambda: f64, hinges: &[Hinge]| -> Vec<f64> {
         let mut r = matvec(&k_free, u);
         for i in 0..nf {
-            r[i] -= gravity[i] + lambda * pattern[i];
+            r[i] += const_vec[i] - gravity[i] - lambda * pattern[i];
         }
-        for (h, a) in hinges.iter().zip(&hinge_vec) {
-            let theta: f64 = a.iter().map(|&(fi, c)| c * u[fi]).sum();
+        for (hi, (h, a)) in hinges.iter().zip(&hinge_vec).enumerate() {
+            let theta = hinge_theta(hi, u);
             let (moment, _) = h.backbone(theta);
             for &(fi, c) in a {
                 r[fi] += c * moment;
@@ -1819,7 +1927,9 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
     let mut u = vec![0.0; nf];
     let mut lambda = 0.0f64;
     result.curve.push([0.0, 0.0]);
-    result.displacements.push(vec![0.0; n_dof]);
+    // Initial snapshot carries the prescribed values (X4b), not
+    // a zero vector that contradicts the restraints.
+    result.displacements.push(prescribed[..n_dof].to_vec());
     {
         let (f, r, hs) = pushover_record(
             model,
@@ -1854,6 +1964,7 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
             let err = (u[control_f] - target).abs();
             let rnorm = r.iter().map(|v| v * v).sum::<f64>().sqrt();
             let scale = 1.0
+                + const_vec.iter().map(|v| v.abs()).sum::<f64>()
                 + gravity.iter().map(|v| v.abs()).sum::<f64>()
                 + lambda.abs() * pattern.iter().map(|v| v.abs()).sum::<f64>();
             if err < 1e-12 && rnorm < 1e-8 * scale {
@@ -1866,8 +1977,8 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
                 a_mat[i][..nf].copy_from_slice(&k_free[i]);
                 a_mat[i][nf] = -pattern[i];
             }
-            for (h, a) in hinges.iter().zip(&hinge_vec) {
-                let theta: f64 = a.iter().map(|&(fi, c)| c * u[fi]).sum();
+            for (hi, (h, a)) in hinges.iter().zip(&hinge_vec).enumerate() {
+                let theta = hinge_theta(hi, &u);
                 let (_, kt) = h.backbone(theta);
                 for &(fi, ci) in a {
                     for &(fj, cj) in a {
@@ -1934,6 +2045,32 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
             }
         }
         result.displacements.push(full);
+        result.peak_shear = result.peak_shear.max(shear.abs());
+        result.final_disp = disp;
+        // X4b: commit the hinge plastic state at the converged
+        // step before recording, so the recorded moment/state is
+        // the true (possibly unloaded) hinge state.
+        for hi in 0..hinges.len() {
+            let theta = hinge_theta(hi, &u);
+            let h = &mut hinges[hi];
+            if !h.yielded && theta.abs() >= h.theta_y {
+                result.hinges.push(HingeEvent {
+                    member: h.member,
+                    end: h.end,
+                    axis: h.axis,
+                    lambda,
+                    control_disp: disp,
+                    moment: h.my,
+                });
+            }
+            h.commit(theta);
+            if theta.abs() > h.theta_u && !result.warnings.iter().any(|w| w.contains("θu")) {
+                result.warnings.push(format!(
+                    "hinge rotation exceeds θu = {} rad (member {}, end {})",
+                    h.theta_u, h.member, h.end
+                ));
+            }
+        }
         {
             let (f, r, hs) = pushover_record(
                 model,
@@ -1951,28 +2088,6 @@ pub fn pushover(model: &FrameModel3D, opts: &PushoverOptions) -> Result<Pushover
             result.member_forces.push(f);
             result.reactions.push(r);
             result.hinge_states.push(hs);
-        }
-        result.peak_shear = result.peak_shear.max(shear.abs());
-        result.final_disp = disp;
-        for (h, a) in hinges.iter_mut().zip(&hinge_vec) {
-            let theta: f64 = a.iter().map(|&(fi, c)| c * u[fi]).sum();
-            if !h.yielded && theta.abs() >= h.theta_y {
-                h.yielded = true;
-                result.hinges.push(HingeEvent {
-                    member: h.member,
-                    end: h.end,
-                    axis: h.axis,
-                    lambda,
-                    control_disp: disp,
-                    moment: h.my,
-                });
-            }
-            if theta.abs() > h.theta_u && !result.warnings.iter().any(|w| w.contains("θu")) {
-                result.warnings.push(format!(
-                    "hinge rotation exceeds θu = {} rad (member {}, end {})",
-                    h.theta_u, h.member, h.end
-                ));
-            }
         }
     }
     Ok(result)

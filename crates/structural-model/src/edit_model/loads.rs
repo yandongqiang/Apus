@@ -188,7 +188,25 @@ impl EditModel {
         let b = self
             .node(member.node_j)
             .ok_or(EditError::NodeNotFound(member.node_j))?;
-        let d = [b.x - a.x, b.y - a.y, b.z - a.z];
+        // X4b: rigid end offsets — the solver recovers end forces
+        // in the flexible part's axes, so mirror that axis here
+        // (a transverse global offset tilts it off the node chord).
+        let (pa, pb) = match self
+            .boundary
+            .end_offsets
+            .iter()
+            .find(|o| o.member == member.id.0)
+        {
+            Some(o) => {
+                let [ei, ej] = o.global_vectors([a.x, a.y, a.z], [b.x, b.y, b.z]);
+                (
+                    [a.x + ei[0], a.y + ei[1], a.z + ei[2]],
+                    [b.x + ej[0], b.y + ej[1], b.z + ej[2]],
+                )
+            }
+            None => ([a.x, a.y, a.z], [b.x, b.y, b.z]),
+        };
+        let d = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
         let len = d[0].hypot(d[1]).hypot(d[2]);
         if len < 1e-12 {
             return Err(EditError::ZeroLengthMember);

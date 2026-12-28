@@ -13,6 +13,20 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### GUI 图标补全 + 选项卡间距（G-a/G-b/G-c，齐德龙 patch 咚咚锵审核集成）
+
+- **图标覆盖**：存量图标分配 + 新增 24 个 Lucide SVG
+  （lucide-static 0.469.0，同版 ISC），注册表命令图标
+  覆盖率测试门槛 ≥95%（Front/Top/Right 方向标签明示
+  纯文字）；精确短标签前置防子串劫持，拆 anchor/route
+  语义撞车（spring→waves、release→unlink、link→link、
+  railway→train-track、vehicle→car、foundation→brick-wall）。
+- **槽宽对齐**：无图标命令保留 18px 图标槽，Ribbon 命令
+  文字同列左对齐。
+- **选项卡间距**：TAB_H 24→26、tab 间距 2→4、tab 局部
+  padding 10→11.5（不动全局 spacing）；1200×800 中英
+  量测不溢出（截图验收）。
+
 ## [0.16.0] - 2026-12-28
 
 ### CSb Composite 求解 + 钢束/预组合 + Boundary 收口（0.16.0 第二轮，partial）

@@ -36,7 +36,7 @@ const CAPTION_SIZE: f32 = 10.5;
 const ITEM_SIZE: f32 = 12.0;
 /// Tab-row button height (GUI round G1: one consistent height for the
 /// File / 首页 / tab buttons).
-const TAB_H: f32 = 24.0;
+const TAB_H: f32 = 26.0; // G-c: 24 -> 26 (tab spacing round)
 
 /// The placeholder currently shown in the "Not implemented" dialog.
 #[derive(Debug, Clone)]
@@ -86,7 +86,12 @@ pub fn show_ribbon(app: &mut ViewportApp, root: &mut egui::Ui) {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    // G-c (+80px conservative): tab gap 2 -> 4 and local
+                    // tab padding 10 -> 11.5; global spacing untouched so
+                    // dialogs/panels do not widen.  1200px zh/en measured
+                    // by screenshot at integration.
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().button_padding.x = 11.5;
                     file_button(app, ui);
                     // 首页 (start page) — chrome button, not a registry
                     // command, so the 301-command registry is unchanged.
@@ -110,7 +115,7 @@ pub fn show_ribbon(app: &mut ViewportApp, root: &mut egui::Ui) {
                     {
                         super::super::startpage::open(app);
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(6.0); // G-c: stage-group breathing room
                     let mut last_stage: Option<registry::WorkflowStage> = None;
                     for i in registry::display_order() {
                         let tab = &TABS[i];
@@ -247,11 +252,9 @@ fn text_w(ui: &egui::Ui, s: &str, size: f32) -> f32 {
 
 /// Width of one command button (see [`paint_item`]).
 fn item_w(ui: &egui::Ui, item: &NxItem) -> f32 {
-    let icon_w = if crate::ui::lucide::for_label(item.label).is_some() {
-        18.0
-    } else {
-        0.0
-    };
+    // G-a: always reserve the icon slot so text left-aligns in a column
+    // whether or not the command has an icon.
+    let icon_w = 18.0;
     text_w(ui, &item_label(item), ITEM_SIZE) + 10.0 + 8.0 + icon_w
 }
 
@@ -326,8 +329,10 @@ pub(crate) fn collapse_plan_filtered(
     let n_visible = visible.iter().filter(|v| **v).count();
     let mut total = full.iter().sum::<f32>() + sep * n_visible.saturating_sub(1) as f32;
     if tab.has_modes() {
-        // Mode combo (150 + frame / arrow) + its separator.
-        total += 150.0 + ui.spacing().button_padding.x + sep;
+        // Mode combo (150 total, padding/arrow included) + separator.
+        // (GUI round: the extra button_padding overestimated the row by
+        // 10px and collapsed a group that would fit at 1600 En Load.)
+        total += 150.0 + sep;
     }
     // Margin for the scroll area / panel frame.
     let avail = avail - 12.0;
@@ -671,7 +676,8 @@ fn paint_item(app: &ViewportApp, ui: &mut egui::Ui, item: &NxItem, label: &str) 
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
     let marker_w = 8.0;
     let icon = crate::ui::lucide::for_label(item.label);
-    let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
+    // G-a: fixed icon slot (see item_w) — text aligns with/without icon.
+    let icon_w = 18.0;
     let w = galley.size().x + 10.0 + marker_w + icon_w;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::click());
     if ui.is_rect_visible(rect) {

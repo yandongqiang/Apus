@@ -115,6 +115,30 @@ pub fn svg(name: &str) -> Option<&'static str> {
         "zap" => include_str!("../../assets/icons/lucide/zap.svg"),
         "zoom-in" => include_str!("../../assets/icons/lucide/zoom-in.svg"),
         "zoom-out" => include_str!("../../assets/icons/lucide/zoom-out.svg"),
+        "arrow-down-to-line" => include_str!("../../assets/icons/lucide/arrow-down-to-line.svg"),
+        "blend" => include_str!("../../assets/icons/lucide/blend.svg"),
+        "cable" => include_str!("../../assets/icons/lucide/cable.svg"),
+        "car" => include_str!("../../assets/icons/lucide/car.svg"),
+        "chevron-left" => include_str!("../../assets/icons/lucide/chevron-left.svg"),
+        "chevron-right" => include_str!("../../assets/icons/lucide/chevron-right.svg"),
+        "clipboard-list" => include_str!("../../assets/icons/lucide/clipboard-list.svg"),
+        "columns-2" => include_str!("../../assets/icons/lucide/columns-2.svg"),
+        "flag" => include_str!("../../assets/icons/lucide/flag.svg"),
+        "flame" => include_str!("../../assets/icons/lucide/flame.svg"),
+        "hand" => include_str!("../../assets/icons/lucide/hand.svg"),
+        "hash" => include_str!("../../assets/icons/lucide/hash.svg"),
+        "info" => include_str!("../../assets/icons/lucide/info.svg"),
+        "landmark" => include_str!("../../assets/icons/lucide/landmark.svg"),
+        "languages" => include_str!("../../assets/icons/lucide/languages.svg"),
+        "log-out" => include_str!("../../assets/icons/lucide/log-out.svg"),
+        "moon" => include_str!("../../assets/icons/lucide/moon.svg"),
+        "mouse-pointer-2" => include_str!("../../assets/icons/lucide/mouse-pointer-2.svg"),
+        "puzzle" => include_str!("../../assets/icons/lucide/puzzle.svg"),
+        "search" => include_str!("../../assets/icons/lucide/search.svg"),
+        "snowflake" => include_str!("../../assets/icons/lucide/snowflake.svg"),
+        "terminal" => include_str!("../../assets/icons/lucide/terminal.svg"),
+        "train-track" => include_str!("../../assets/icons/lucide/train-track.svg"),
+        "weight" => include_str!("../../assets/icons/lucide/weight.svg"),
         _ => return None,
     })
 }
@@ -125,8 +149,10 @@ pub const NAMES: &[&str] = &[
     "activity",
     "anchor",
     "arrow-down",
+    "arrow-down-to-line",
     "arrow-up",
     "axis-3d",
+    "blend",
     "book-open",
     "bot",
     "box",
@@ -134,12 +160,18 @@ pub const NAMES: &[&str] = &[
     "brick-wall",
     "building",
     "building-2",
+    "cable",
     "calculator",
     "camera",
+    "car",
     "chart-bar",
     "chart-line",
     "check",
+    "chevron-left",
+    "chevron-right",
     "circle-dot",
+    "clipboard-list",
+    "columns-2",
     "combine",
     "compass",
     "construction",
@@ -155,6 +187,8 @@ pub const NAMES: &[&str] = &[
     "file-plus",
     "file-text",
     "filter",
+    "flag",
+    "flame",
     "flip-horizontal-2",
     "flip-vertical-2",
     "folder-open",
@@ -163,18 +197,26 @@ pub const NAMES: &[&str] = &[
     "grid-3x3",
     "group",
     "hammer",
+    "hand",
     "hard-hat",
+    "hash",
     "house",
-    "layout-grid",
+    "info",
+    "landmark",
+    "languages",
     "layers",
+    "layout-grid",
     "link",
     "list",
     "list-tree",
     "locate-fixed",
     "lock",
     "lock-open",
+    "log-out",
     "magnet",
     "minus",
+    "moon",
+    "mouse-pointer-2",
     "move",
     "move-3d",
     "network",
@@ -187,6 +229,7 @@ pub const NAMES: &[&str] = &[
     "pin",
     "play",
     "plus",
+    "puzzle",
     "rectangle-horizontal",
     "redo-2",
     "refresh-cw",
@@ -198,16 +241,20 @@ pub const NAMES: &[&str] = &[
     "scale",
     "scan",
     "scissors",
+    "search",
     "settings",
     "sigma",
     "sliders-horizontal",
+    "snowflake",
     "sparkles",
     "spline",
     "split",
     "square",
     "square-dashed",
     "square-function",
+    "terminal",
     "thermometer",
+    "train-track",
     "trash-2",
     "triangle-alert",
     "undo-2",
@@ -217,6 +264,7 @@ pub const NAMES: &[&str] = &[
     "wand-sparkles",
     "waves",
     "waypoints",
+    "weight",
     "wind",
     "workflow",
     "wrench",
@@ -244,7 +292,151 @@ pub fn image(name: &str, color: egui::Color32, size: f32) -> Option<egui::Image<
 pub fn for_label(label: &str) -> Option<&'static str> {
     let l = label.to_ascii_lowercase();
     let has = |keys: &[&str]| keys.iter().any(|k| l.contains(k));
-    Some(if has(&["ai assistant", "ai settings"]) {
+    // G-a: exact short labels first (substring rules would hijack longer
+    // labels, e.g. "pan" inside "Panel Zone", "frame" inside wizards).
+    // Direction labels (Front/Top/Right) stay text-only by design.
+    let exact = match l.as_str() {
+        "pan" => Some("hand"),
+        "arch" => Some("landmark"),
+        "frame" => Some("frame"),
+        "active" => Some("circle-dot"),
+        "connect" => Some("link"),
+        "graphic files" => Some("file-text"),
+        "front" | "top" | "right" => return None,
+        _ => None,
+    };
+    if exact.is_some() {
+        return exact;
+    }
+    Some(if has(&["panel zone"]) {
+        "grid-3x3"
+    } else if has(&["railway"]) {
+        "train-track"
+    } else if has(&["traffic", "vehicle"]) {
+        "car"
+    } else if has(&["sample"]) {
+        "layout-grid"
+    } else if has(&["exit"]) {
+        "log-out"
+    } else if has(&["close"]) {
+        "x"
+    } else if has(&["project information"]) {
+        "info"
+    } else if has(&["project status"]) {
+        "clipboard-list"
+    } else if has(&["structure type"]) {
+        "building-2"
+    } else if has(&["redraw", "refresh"]) {
+        "refresh-cw"
+    } else if has(&["named plane", "domain"]) {
+        "square-dashed"
+    } else if has(&["hidden", "hide"]) {
+        "eye-off"
+    } else if has(&["shrink"]) {
+        "zoom-out"
+    } else if has(&["transparency"]) {
+        "blend"
+    } else if has(&["axes"]) {
+        "axis-3d"
+    } else if has(&["msaa"]) {
+        "scan"
+    } else if has(&["light / dark"]) {
+        "moon"
+    } else if has(&["\u{4e2d}\u{6587}"]) {
+        "languages"
+    } else if has(&["next"]) {
+        "chevron-right"
+    } else if has(&["previous"]) {
+        "chevron-left"
+    } else if has(&["cascade", "tile", "workspace", "reset layout"]) {
+        "layout-grid"
+    } else if has(&["tree menu"]) {
+        "list-tree"
+    } else if has(&["properties", "parameters", "change property", "customize"]) {
+        "sliders-horizontal"
+    } else if has(&["full screen"]) {
+        "expand"
+    } else if has(&["dock"]) {
+        "panel-left"
+    } else if has(&["extend", "trim"]) {
+        "scissors"
+    } else if has(&["numbering", "renumbering", "compact"]) {
+        "hash"
+    } else if has(&["text editor", "edit"]) {
+        "pencil"
+    } else if has(&["graphic editor"]) {
+        "pen-tool"
+    } else if has(&["advanced create"]) {
+        "plus"
+    } else if has(&["batch modify"]) {
+        "boxes"
+    } else if has(&["query"]) {
+        "search"
+    } else if has(&["thickness"]) {
+        "ruler"
+    } else if has(&["curvature"]) {
+        "chart-line"
+    } else if has(&["linear constraints", "constraint label"]) {
+        "lock"
+    } else if has(&["self weight"]) {
+        "arrow-down-to-line"
+    } else if has(&["masses"]) {
+        "weight"
+    } else if has(&["ground acceleration"]) {
+        "activity"
+    } else if has(&["cooling"]) {
+        "snowflake"
+    } else if has(&["convection", "heat"]) {
+        "flame"
+    } else if has(&["main control", "control data"]) {
+        "settings"
+    } else if has(&["stresses"]) {
+        "chart-bar"
+    } else if has(&["model only"]) {
+        "box"
+    } else if has(&["legend"]) {
+        "list"
+    } else if has(&["extrema"]) {
+        "flag"
+    } else if has(&["probe"]) {
+        "crosshair"
+    } else if has(&["hover"]) {
+        "mouse-pointer-2"
+    } else if has(&["dual-model", "comparison"]) {
+        "columns-2"
+    } else if has(&["influ"]) {
+        "chart-line"
+    } else if has(&["tracer"]) {
+        "route"
+    } else if has(&["camber"]) {
+        "spline"
+    } else if has(&["displ"]) {
+        "activity"
+    } else if has(&["length", "slenderness", "stiffener", "flange"]) {
+        "ruler"
+    } else if has(&[
+        "factor",
+        "coefficient",
+        "parameter",
+        "allowable",
+        "provision",
+        "aashto",
+        "cs454",
+        "damage",
+        "residual",
+        "serviceability",
+        "magnifier",
+        "connector",
+        "definition of frame",
+    ]) {
+        "calculator"
+    } else if has(&["plug-in"]) {
+        "puzzle"
+    } else if has(&["command palette"]) {
+        "terminal"
+    } else if has(&["toolbox"]) {
+        "wrench"
+    } else if has(&["ai assistant", "ai settings"]) {
         "sparkles"
     } else if has(&["undo"]) {
         "undo-2"
@@ -292,7 +484,13 @@ pub fn for_label(label: &str) -> Option<&'static str> {
         "rectangle-horizontal"
     } else if has(&["material", "concrete", "steel", "timber"]) {
         "layers"
-    } else if has(&["support", "boundary", "spring", "link", "hinge", "release"]) {
+    } else if has(&["spring"]) {
+        "waves"
+    } else if has(&["release"]) {
+        "unlink"
+    } else if has(&["link"]) {
+        "link"
+    } else if has(&["support", "boundary", "hinge"]) {
         "anchor"
     } else if has(&["load", "pressure", "force"]) {
         "arrow-down"
@@ -331,6 +529,8 @@ pub fn for_label(label: &str) -> Option<&'static str> {
         "list"
     } else if has(&["grid", "storey", "story", "axis", "ucs", "coordinate"]) {
         "axis-3d"
+    } else if has(&["cable", "tendon", "prestress"]) {
+        "cable"
     } else if has(&[
         "bridge",
         "girder",
@@ -347,7 +547,7 @@ pub fn for_label(label: &str) -> Option<&'static str> {
     } else if has(&["building", "column", "storey"]) {
         "building"
     } else if has(&["foundation", "pile", "soil", "footing"]) {
-        "layers"
+        "brick-wall"
     } else if has(&["wizard", "template", "generate"]) {
         "wand-sparkles"
     } else if has(&["view", "display", "render", "camera", "perspective"]) {
@@ -414,5 +614,41 @@ mod tests {
             assert_eq!(for_label(label), Some(icon), "{label}");
         }
         assert_eq!(for_label("Zzzqqq"), None);
+    }
+
+    #[test]
+    fn registry_icon_coverage_at_least_95_percent() {
+        // G-a acceptance gate: every registry command label should map
+        // to an icon, except the deliberate text-only direction labels.
+        use crate::ui::nx::registry::{FILE_MENU, TABS};
+        let mut total = 0usize;
+        let mut covered = 0usize;
+        let mut missing: Vec<&str> = Vec::new();
+        for tab in std::iter::once(&FILE_MENU).chain(TABS.iter()) {
+            for mode in tab.modes {
+                for panel in mode.panels {
+                    for item in panel.items {
+                        total += 1;
+                        if for_label(item.label).is_some() {
+                            covered += 1;
+                        } else {
+                            missing.push(item.label);
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "icon coverage {covered}/{total} = {:.1}%; missing: {missing:?}",
+            covered as f64 * 100.0 / total as f64
+        );
+        assert!(
+            covered * 20 >= total * 19,
+            "icon coverage {covered}/{total} below 95%; missing: {missing:?}"
+        );
+        // Direction labels stay text-only by design (word is the meaning).
+        for label in ["Front", "Top", "Right"] {
+            assert_eq!(for_label(label), None, "{label}");
+        }
     }
 }

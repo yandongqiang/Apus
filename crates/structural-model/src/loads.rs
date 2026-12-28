@@ -916,6 +916,9 @@ impl LoadsData {
         self.bridge_design.cracks.retain(|p| p.member != m);
         self.nonlinear.assignments.retain(|a| a.member_id != m);
         self.nonlinear.fibre.member_ids.retain(|x| *x != m);
+        for def in &mut self.nonlinear.plastic_materials {
+            def.member_ids.retain(|x| *x != m);
+        }
         // TH2a member-force result functions follow the element.
         self.dynamic.remove_member(m);
         // IF initial-force entries follow the element.

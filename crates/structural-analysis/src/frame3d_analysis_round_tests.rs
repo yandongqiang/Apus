@@ -1215,18 +1215,20 @@ fn th2b_harmonic_phase_cancellation_and_lead() {
     );
 }
 
-/// X4c: lumped-mass cantilever under a constant tip moment
-/// from t = 0.  The tip rotation carries no mass, so its
-/// initial acceleration used to be moment / 1e-12
-/// (regularisation) — astronomical, sign-flipping every
-/// step.  Now a0 = 0 there and every reported acceleration
-/// stays at the physical scale: omega = sqrt(3EI/(L^3 m))
-/// ~= 47 rad/s, static tip ux = M L^2/(2EI) = 0.045 m and
-/// ry = M L/EI = 0.03 rad, so |a| ~ omega^2 * static
-/// ~= 1e2 (bound below is 10x that); the undamped step
-/// response peaks at twice the static displacement.
+/// NL: lumped-mass cantilever (tip ux massive, tip ry massless)
+/// under a constant tip moment from t = 0, integrated as a DAE.
+/// Beam along +Z, bending about Y: K = [[12EI/L^3, -6EI/L^2],
+/// [-6EI/L^2, 4EI/L]] on (ux, ry), so the algebraic row gives the
+/// exact condensation ry = 1.5*ux/L + M*L/(4EI) at every step
+/// (quasi-static moment term), v_ry = 1.5*v_ux/L and
+/// a_ry = 1.5*a_ux/L (M constant).  Condensed stiffness
+/// 3EI/L^3, condensed load 1.5M/L: static ux = M L^2/(2EI),
+/// ry = M L/EI, a_ux(0) = 1.5M/(L m), a_ry(0) = 2.25M/(L^2 m)
+/// (the X4c zero caliber reported a_ry = 0 and v_ry = du/dt).
+/// The given ry(0) = 0 is inconsistent with the constraint and
+/// is projected to M*L/(4EI) with a named warning.
 #[test]
-fn direct_th_massless_dof_initial_acceleration_is_zero() {
+fn direct_th_massless_dof_dae_condensation() {
     let (e, i, l, m) = (2.0e11, 1.0e-4, 3.0, 1000.0);
     let mut model = FrameModel3D::new();
     model.add_node(0.0, 0.0, 0.0).unwrap();
@@ -1255,17 +1257,62 @@ fn direct_th_massless_dof_initial_acceleration_is_zero() {
         ..Default::default()
     };
     let r = time_history_direct(&model, &mass, &exc, &opts).unwrap();
-    assert_eq!(r.accel[0][6 + 4], 0.0, "massless a0 must be zero");
-    let a_max = r
-        .accel
-        .iter()
-        .flatten()
-        .map(|v| v.abs())
-        .fold(0.0, f64::max);
-    assert!(a_max < 1000.0, "accelerations must stay bounded: {a_max}");
+    // Projected initial rotation and condensed initial accel.
     assert!(
-        r.warnings.iter().any(|w| w.contains("massless")),
-        "massless caliber must be warned: {:?}",
+        (r.disp[0][10] - moment * l / (4.0 * e * i)).abs() < 1e-12,
+        "ry(0) projected to ML/(4EI): {}",
+        r.disp[0][10]
+    );
+    assert!(
+        (r.accel[0][6] - 1.5 * moment / (l * m)).abs() < 1e-9,
+        "a_ux(0) = 1.5M/(Lm): {}",
+        r.accel[0][6]
+    );
+    assert!(
+        (r.accel[0][10] - 2.25 * moment / (l * l * m)).abs() < 1e-9,
+        "a_ry(0) = 2.25M/(L^2 m) = 50: {}",
+        r.accel[0][10]
+    );
+    assert_eq!(r.vel[0][10], 0.0, "v_ry(0) from constraint derivative");
+    // Exact condensation relations at every step.
+    for step in 0..n {
+        let (ux, ry) = (r.disp[step][6], r.disp[step][10]);
+        assert!(
+            (ry - (1.5 * ux / l + moment * l / (4.0 * e * i))).abs() < 1e-10,
+            "step {step}: ry {ry} vs condensed {}",
+            1.5 * ux / l + moment * l / (4.0 * e * i)
+        );
+        assert!(
+            (r.vel[step][10] - 1.5 * r.vel[step][6] / l).abs() < 1e-9,
+            "step {step}: v_ry {} vs 1.5 v_ux/L {}",
+            r.vel[step][10],
+            1.5 * r.vel[step][6] / l
+        );
+        assert!(
+            (r.accel[step][10] - 1.5 * r.accel[step][6] / l).abs()
+                < 1e-6 * (1.0 + r.accel[step][10].abs()),
+            "step {step}: a_ry {} vs 1.5 a_ux/L {}",
+            r.accel[step][10],
+            1.5 * r.accel[step][6] / l
+        );
+    }
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("massless") && w.contains("algebraic DAE")),
+        "condensation caliber must be named: {:?}",
+        r.warnings
+    );
+    assert!(
+        r.warnings.iter().any(|w| w.contains("projected")),
+        "initial projection must be named: {:?}",
+        r.warnings
+    );
+    assert!(
+        !r.warnings
+            .iter()
+            .any(|w| w.contains("zero caliber") || w.contains("reported as 0")),
+        "zero caliber is gone: {:?}",
         r.warnings
     );
     let ux_static = moment * l * l / (2.0 * e * i);
@@ -1280,8 +1327,7 @@ fn direct_th_massless_dof_initial_acceleration_is_zero() {
         ry_peak > 1.5 * ry_static && ry_peak < 2.05 * ry_static,
         "ry peak {ry_peak} vs static {ry_static}"
     );
-    // No moment: exactly no response (the moment is the only
-    // excitation, nothing spurious from the massless row).
+    // No moment, no initial state: exactly no response.
     let exc0 = ThExcitation::force(vec![0.0; model.n_dof()], vec![1.0; n]);
     let r0 = time_history_direct(&model, &mass, &exc0, &opts).unwrap();
     assert!(r0.disp.iter().flatten().all(|v| *v == 0.0));
@@ -1293,4 +1339,116 @@ fn direct_th_massless_dof_initial_acceleration_is_zero() {
         (ux_modal - ux_peak).abs() < 0.1 * ux_peak,
         "modal ux peak {ux_modal} vs direct {ux_peak}"
     );
+}
+
+/// NL DAE benchmark, no force on the massless DOF: free vibration
+/// from a tip displacement.  u_a = -K_aa^-1 K_ad u_d exactly
+/// (ry = 1.5 ux/L), v_a = -S v_d, a_a = -S a_d with
+/// S = K_aa^-1 K_ad = -1.5/L, and ux(t) = ux0 cos(omega t) with
+/// the condensed omega = sqrt(3EI/(L^3 m)).
+#[test]
+fn direct_th_massless_dof_free_vibration_condensation() {
+    let (e, i, l, m) = (2.0e11, 1.0e-4, 3.0, 1000.0);
+    let mut model = FrameModel3D::new();
+    model.add_node(0.0, 0.0, 0.0).unwrap();
+    model.add_node(0.0, 0.0, l).unwrap();
+    model
+        .add_member(0, 1, section(e, i), [1.0, 0.0, 0.0])
+        .unwrap();
+    model.fix_node(0).unwrap();
+    for dof in [Dof3D::Uy, Dof3D::Uz, Dof3D::Rx, Dof3D::Rz] {
+        model.fix_dof(1, dof, 0.0).unwrap();
+    }
+    let mass = MassInput {
+        density_mass_factor: 1.0,
+        member_line_mass: vec![0.0],
+        consistent: false,
+        directions: [true; 3],
+        nodal: vec![(1, [m, m, m, 0.0, 0.0, 0.0])],
+    };
+    let (dt, n) = (0.0002, 1000);
+    let mut initial = vec![0.0; model.n_dof()];
+    initial[6] = 0.01; // ux; ry given 0 -> projected to 1.5*0.01/L
+    let opts = TimeHistoryOptions {
+        dt,
+        initial_disp: initial,
+        ..Default::default()
+    };
+    let exc = ThExcitation::force(vec![0.0; model.n_dof()], vec![0.0; n]);
+    let r = time_history_direct(&model, &mass, &exc, &opts).unwrap();
+    assert!((r.disp[0][10] - 1.5 * 0.01 / l).abs() < 1e-14);
+    let omega = (3.0 * e * i / (l * l * l * m)).sqrt();
+    for step in 0..n {
+        let t = step as f64 * dt;
+        assert!(
+            (r.disp[step][6] - 0.01 * (omega * t).cos()).abs() < 2e-6,
+            "step {step}: ux {} vs analytic {}",
+            r.disp[step][6],
+            0.01 * (omega * t).cos()
+        );
+        assert!((r.disp[step][10] - 1.5 * r.disp[step][6] / l).abs() < 1e-12);
+        assert!((r.vel[step][10] - 1.5 * r.vel[step][6] / l).abs() < 1e-10);
+        assert!(
+            (r.accel[step][10] - 1.5 * r.accel[step][6] / l).abs() < 2e-5, // trapezoidal-recurrence rounding vs peak a_ry ~ 11
+            "step {step}: a_ry {} vs {}",
+            r.accel[step][10],
+            1.5 * r.accel[step][6] / l
+        );
+    }
+}
+
+/// NL DAE with stiffness-proportional Rayleigh damping: the
+/// algebraic row enforces K u + C v = f (C = beta_r K) at every
+/// step, the given initial ry is kept, and v_ry(0) is the value
+/// the constraint requires.
+#[test]
+fn direct_th_massless_dof_rayleigh_constraint() {
+    let (e, i, l, m) = (2.0e11, 1.0e-4, 3.0, 1000.0);
+    let mut model = FrameModel3D::new();
+    model.add_node(0.0, 0.0, 0.0).unwrap();
+    model.add_node(0.0, 0.0, l).unwrap();
+    model
+        .add_member(0, 1, section(e, i), [1.0, 0.0, 0.0])
+        .unwrap();
+    model.fix_node(0).unwrap();
+    for dof in [Dof3D::Uy, Dof3D::Uz, Dof3D::Rx, Dof3D::Rz] {
+        model.fix_dof(1, dof, 0.0).unwrap();
+    }
+    let mass = MassInput {
+        density_mass_factor: 1.0,
+        member_line_mass: vec![0.0],
+        consistent: false,
+        directions: [true; 3],
+        nodal: vec![(1, [m, m, m, 0.0, 0.0, 0.0])],
+    };
+    let moment = 2.0e5;
+    let beta_r = 0.001;
+    let (dt, n) = (0.001, 200);
+    let mut pattern = vec![0.0; model.n_dof()];
+    pattern[10] = moment;
+    let exc = ThExcitation::force(pattern, vec![1.0; n]);
+    let opts = TimeHistoryOptions {
+        dt,
+        rayleigh: [0.0, beta_r],
+        ..Default::default()
+    };
+    let r = time_history_direct(&model, &mass, &exc, &opts).unwrap();
+    assert_eq!(r.disp[0][10], 0.0, "given ry(0) kept with C_aa != 0");
+    // v_ry(0): K row ( -6EI/L^2*0 + 4EI/L*0 ) + beta_r*(same K row
+    // on v) = M  =>  -6EI/L^2 v_ux + 4EI/L v_ry = M/beta_r, v_ux=0.
+    let v_ry0 = moment / beta_r * l / (4.0 * e * i);
+    assert!(
+        (r.vel[0][10] - v_ry0).abs() < 1e-9 * v_ry0,
+        "v_ry(0) {} vs constraint value {v_ry0}",
+        r.vel[0][10]
+    );
+    // Constraint residual on the algebraic row, every step.
+    let (k_da, k_aa) = (-6.0 * e * i / (l * l), 4.0 * e * i / l);
+    for step in 0..n {
+        let res = k_da * r.disp[step][6]
+            + k_aa * r.disp[step][10]
+            + beta_r * (k_da * r.vel[step][6] + k_aa * r.vel[step][10])
+            - moment;
+        assert!(res.abs() < 1e-6 * moment, "step {step}: residual {res}");
+    }
 }

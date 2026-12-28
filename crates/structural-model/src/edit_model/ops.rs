@@ -996,6 +996,9 @@ impl EditModel {
         }
         expand_list!(self.loads.psc.members);
         expand_list!(self.loads.nonlinear.fibre.member_ids);
+        for def in &mut self.loads.nonlinear.plastic_materials {
+            expand_list!(def.member_ids);
+        }
         for g in &mut self.loads.moving.concurrent_groups {
             if g.kind == 1 {
                 expand_list!(g.entity_ids);
@@ -1502,7 +1505,7 @@ impl EditModel {
                 if (h.member_id == first_id.0 && h.end == 0)
                     || (h.member_id == last_id.0 && h.end == 1)
                 {
-                    let mut h = *h;
+                    let mut h = h.clone();
                     h.member_id = a.0;
                     hinges.push(h);
                 }

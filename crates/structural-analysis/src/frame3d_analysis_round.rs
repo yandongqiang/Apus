@@ -11,6 +11,12 @@
 //!   rigid-body influence vector `r`; a nodal force pattern scaled by a
 //!   time function is the alternative excitation.  Linear only — material
 //!   nonlinearity in time history is *not* modelled (partial).
+//!   Massless free DOFs (NL) are DAE algebraic rows
+//!   `K·u + C·v = f` enforced each step with trapezoidal
+//!   velocity/acceleration recurrence (static condensation,
+//!   initial values from the constraint and its derivatives);
+//!   without massless DOFs the original SPD Cholesky path runs
+//!   unchanged.
 //! * **Modal superposition** — per-mode SDOF Newmark integration with a
 //!   uniform modal damping ratio ζ, reconstructed on all DOFs.
 //! * **Harmonic** — modal steady state: complex modal amplitudes
@@ -96,6 +102,70 @@ fn chol_solve(l: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
             s -= l[k][i] * x[k];
         }
         x[i] = s / l[i][i];
+    }
+    x
+}
+
+/// Dense LU factorisation with partial pivoting (for the DAE
+/// effective matrix of [`time_history_direct`], whose algebraic
+/// rows are not symmetric positive definite in general).
+/// Returns `(lu, perm)`; singular systems are a named error.
+fn lu_factor(a: &[Vec<f64>]) -> Result<(Vec<Vec<f64>>, Vec<usize>), FemError> {
+    let n = a.len();
+    let mut lu = a.to_vec();
+    let mut perm: Vec<usize> = (0..n).collect();
+    let scale = lu
+        .iter()
+        .flatten()
+        .map(|v| v.abs())
+        .fold(0.0, f64::max)
+        .max(1e-300);
+    for col in 0..n {
+        let piv = (col..n)
+            .max_by(|&i, &j| {
+                lu[i][col]
+                    .abs()
+                    .partial_cmp(&lu[j][col].abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .unwrap_or(col);
+        if lu[piv][col].abs() <= 1e-13 * scale || !lu[piv][col].is_finite() {
+            return Err(FemError::InvalidModel(
+                "direct time history: effective DAE matrix is singular (mechanism, or a massless DOF with no stiffness path to a massive DOF?)"
+                    .into(),
+            ));
+        }
+        if piv != col {
+            lu.swap(col, piv);
+            perm.swap(col, piv);
+        }
+        for row in (col + 1)..n {
+            let f = lu[row][col] / lu[col][col];
+            lu[row][col] = f;
+            if f != 0.0 {
+                for k in (col + 1)..n {
+                    lu[row][k] -= f * lu[col][k];
+                }
+            }
+        }
+    }
+    Ok((lu, perm))
+}
+
+fn lu_solve(lu: &[Vec<f64>], perm: &[usize], b: &[f64]) -> Vec<f64> {
+    let n = lu.len();
+    let mut y: Vec<f64> = perm.iter().map(|&i| b[i]).collect();
+    for i in 0..n {
+        for k in 0..i {
+            y[i] -= lu[i][k] * y[k];
+        }
+    }
+    let mut x = y;
+    for i in (0..n).rev() {
+        for k in (i + 1)..n {
+            x[i] -= lu[i][k] * x[k];
+        }
+        x[i] /= lu[i][i];
     }
     x
 }
@@ -739,6 +809,24 @@ fn finish_result(
 /// Direct Newmark-β integration of `M·ü + C·u̇ + K·u = f(t)` with
 /// Rayleigh damping.  Linear; see module docs for limits.
 ///
+/// Massless DOFs (zero mass row, e.g. lumped-mass rotations) are
+/// algebraic: the system is integrated as the index-1 DAE it is
+/// (NL round, replacing the X4c zero caliber).  Massive DOFs use
+/// Newmark; massless rows enforce the constraint `K·u + C·v = f`
+/// exactly at every step, with the trapezoidal relations
+/// `v_new = 2·Δu/dt − v_old` and `a_new = 2·Δv/dt − a_old` on
+/// those rows (so with no force on a massless DOF its displacement
+/// is the exact static condensation `u_a = −K_aa⁻¹·K_ad·u_d`, and
+/// velocity / acceleration are the condensed derivatives, not
+/// zeros).  Initial values on massless rows come from the
+/// constraint and its time derivative (the excitation series is
+/// differenced for `ḟ` / `f̈`): with no stiffness-proportional
+/// damping the given initial displacement there is projected onto
+/// the constraint (named warning when it changes); with
+/// stiffness-proportional damping the given displacement is kept
+/// and the initial velocity is the one the constraint requires
+/// (named warning when it overrides a given velocity).
+///
 /// # Errors
 /// Invalid options, singular / oversized system, zero mass.
 pub fn time_history_direct(
@@ -765,56 +853,262 @@ pub fn time_history_direct(
     let a5 = dt * (gam / (2.0 * bet) - 1.0);
     let a6 = dt * (1.0 - gam);
     let a7 = gam * dt;
-    let mut k_hat = vec![vec![0.0; n]; n];
     let mut c_mat = vec![vec![0.0; n]; n];
     for i in 0..n {
         for j in 0..n {
             c_mat[i][j] = alpha * sys.m[i][j] + beta_r * sys.k[i][j];
-            k_hat[i][j] = sys.k[i][j] + a0 * sys.m[i][j] + a1 * c_mat[i][j];
         }
     }
-    let l = cholesky(&k_hat)?;
-    // Mass factorisation for the initial acceleration (M may be singular
-    // for massless rotational DOFs: regularise with a tiny diagonal).
-    let m_reg: Vec<Vec<f64>> = (0..n)
-        .map(|i| {
-            (0..n)
-                .map(|j| {
-                    sys.m[i][j]
-                        + if i == j {
-                            1e-12 * (1.0 + sys.m[i][i].abs())
-                        } else {
-                            0.0
-                        }
-                })
-                .collect()
+    // Massless (algebraic) rows: the whole mass row is at/below
+    // the regularisation magnitude (lumped-mass rotations are
+    // exactly zero; a consistent-mass row has a real diagonal).
+    let m_scale = (0..n).map(|i| sys.m[i][i].abs()).fold(0.0, f64::max);
+    let massless: Vec<usize> = (0..n)
+        .filter(|&i| {
+            sys.m[i].iter().all(|v| v.abs() <= 1e-12 * (1.0 + m_scale))
+                && sys.m[i][i] <= 1e-12 * (1.0 + sys.m[i][i].abs())
         })
         .collect();
-    let l_m = cholesky(&m_reg)?;
+    let is_massless: Vec<bool> = (0..n).map(|i| massless.contains(&i)).collect();
+    let massive: Vec<usize> = (0..n).filter(|&i| !is_massless[i]).collect();
 
     let mut u = sys.restrict(&opts.initial_disp);
     let mut v = sys.restrict(&opts.initial_vel);
     let (f0, g0) = excitation_load(&sys, exc, 0);
-    let rhs0: Vec<f64> = (0..n)
-        .map(|i| f0[i] - dot(&c_mat[i], &v) - dot(&sys.k[i], &u))
-        .collect();
-    let mut acc = chol_solve(&l_m, &rhs0);
-    // X4c: massless DOFs (zero mass diagonal, e.g. lumped-mass
-    // rotations) have no inertial initial acceleration — the
-    // regularised solve above divides their residual force /
-    // moment by ~1e-12 and reports an astronomical a0 that
-    // then flips sign every Newmark step.  Zero a0 on rows
-    // whose diagonal is at/below the regularisation magnitude;
-    // later accelerations there are the bounded Newmark
-    // reconstruction from the displacement increments.  The
-    // displacement path is unchanged (M·a0 has no component
-    // on a massless row).
-    let massless: Vec<usize> = (0..n)
-        .filter(|&i| sys.m[i][i] <= 1e-12 * (1.0 + sys.m[i][i].abs()))
-        .collect();
-    for &i in &massless {
-        acc[i] = 0.0;
+    let mut warnings: Vec<String> = Vec::new();
+    // Initial acceleration on the massive rows from equilibrium
+    // (M_dd solve, regularised on its diagonal as before); the
+    // algebraic rows are filled by the DAE initialisation below.
+    let mut acc = vec![0.0; n];
+    let solve_massive_accel = |u: &[f64], v: &[f64]| -> Result<Vec<f64>, FemError> {
+        if massive.is_empty() {
+            return Ok(vec![0.0; n]);
+        }
+        let m_reg: Vec<Vec<f64>> = massive
+            .iter()
+            .map(|&i| {
+                massive
+                    .iter()
+                    .map(|&j| {
+                        sys.m[i][j]
+                            + if i == j {
+                                1e-12 * (1.0 + sys.m[i][i].abs())
+                            } else {
+                                0.0
+                            }
+                    })
+                    .collect()
+            })
+            .collect();
+        let l_m = cholesky(&m_reg)?;
+        let rhs: Vec<f64> = massive
+            .iter()
+            .map(|&i| f0[i] - dot(&c_mat[i], v) - dot(&sys.k[i], u))
+            .collect();
+        let sol = chol_solve(&l_m, &rhs);
+        let mut out = vec![0.0; n];
+        for (k, &i) in massive.iter().enumerate() {
+            out[i] = sol[k];
+        }
+        Ok(out)
+    };
+
+    if massless.is_empty() {
+        acc = solve_massive_accel(&u, &v)?;
+    } else {
+        // DAE initialisation.  Sub-blocks over the algebraic rows:
+        // constraint  K_aa·u_a + K_ad·u_d + C_aa·v_a + C_ad·v_d = f_a
+        // derivative  K_aa·v_a + K_ad·v_d + C_aa·a_a + C_ad·a_d = ḟ_a
+        // (C_aa = β_r·K_aa and C_ad = β_r·K_ad: the αM part is
+        // zero on a massless row, and M_ad = 0 by symmetry.)
+        let na = massless.len();
+        let k_aa: Vec<Vec<f64>> = massless
+            .iter()
+            .map(|&i| massless.iter().map(|&j| sys.k[i][j]).collect())
+            .collect();
+        let (lu_aa, perm_aa) = lu_factor(&k_aa).map_err(|_| {
+            FemError::InvalidModel(
+                "direct time history: massless-DOF stiffness block K_aa is singular (a massless DOF has no stiffness path — mechanism or released rotation with lumped mass); add rotational/nodal mass or restrain it"
+                    .into(),
+            )
+        })?;
+        let sub = |mat: &[Vec<f64>], rows: &[usize], cols: &[usize], x: &[f64]| -> Vec<f64> {
+            rows.iter()
+                .map(|&i| cols.iter().map(|&j| mat[i][j] * x[j]).sum())
+                .collect()
+        };
+        let (f1, _) = excitation_load(&sys, exc, 1);
+        let fdot: Vec<f64> = (0..n).map(|i| (f1[i] - f0[i]) / dt).collect();
+        let fddot: Vec<f64> = if n_steps >= 3 {
+            let (f2, _) = excitation_load(&sys, exc, 2);
+            (0..n)
+                .map(|i| (f2[i] - 2.0 * f1[i] + f0[i]) / (dt * dt))
+                .collect()
+        } else {
+            vec![0.0; n]
+        };
+        let named = |rows: &[usize]| -> String {
+            const DOF: [&str; 6] = ["DX", "DY", "DZ", "RX", "RY", "RZ"];
+            rows.iter()
+                .take(6)
+                .map(|&i| {
+                    let g = sys.free[i];
+                    format!("node {} {}", g / 6, DOF[g % 6])
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if beta_r == 0.0 {
+            // C_aa = 0: the constraint fixes u_a (project the
+            // given initial displacement onto it), its derivative
+            // fixes v_a, and the second derivative fixes a_a once
+            // a_d is known.
+            let rhs: Vec<f64> = massless
+                .iter()
+                .enumerate()
+                .map(|(r, &i)| f0[i] - sub(&sys.k, &massless, &massive, &u)[r])
+                .collect();
+            let u_a = lu_solve(&lu_aa, &perm_aa, &rhs);
+            let changed: Vec<usize> = massless
+                .iter()
+                .enumerate()
+                .filter(|&(r, &i)| {
+                    (u_a[r] - u[i]).abs() > 1e-12 * (1.0 + u[i].abs() + u_a[r].abs())
+                })
+                .map(|(_, &i)| i)
+                .collect();
+            if !changed.is_empty() {
+                warnings.push(format!(
+                    "direct time history: initial displacement on {} massless DOF(s) ({}) is inconsistent with the algebraic constraint K·u = f and was projected onto it (the given value cannot persist on a massless DOF); massive-DOF initial values are unchanged",
+                    changed.len(),
+                    named(&changed)
+                ));
+            }
+            for (r, &i) in massless.iter().enumerate() {
+                u[i] = u_a[r];
+            }
+            let rhs_v: Vec<f64> = massless
+                .iter()
+                .enumerate()
+                .map(|(r, &i)| fdot[i] - sub(&sys.k, &massless, &massive, &v)[r])
+                .collect();
+            let v_a = lu_solve(&lu_aa, &perm_aa, &rhs_v);
+            let v_changed: Vec<usize> = massless
+                .iter()
+                .enumerate()
+                .filter(|&(r, &i)| {
+                    (v_a[r] - v[i]).abs() > 1e-12 * (1.0 + v[i].abs() + v_a[r].abs())
+                })
+                .map(|(_, &i)| i)
+                .collect();
+            if !v_changed.is_empty() {
+                warnings.push(format!(
+                    "direct time history: initial velocity on {} massless DOF(s) ({}) is inconsistent with the derivative of the algebraic constraint and was replaced by the condensed velocity",
+                    v_changed.len(),
+                    named(&v_changed)
+                ));
+            }
+            for (r, &i) in massless.iter().enumerate() {
+                v[i] = v_a[r];
+            }
+            acc = solve_massive_accel(&u, &v)?;
+            let rhs_a: Vec<f64> = massless
+                .iter()
+                .enumerate()
+                .map(|(r, &i)| fddot[i] - sub(&sys.k, &massless, &massive, &acc)[r])
+                .collect();
+            let a_a = lu_solve(&lu_aa, &perm_aa, &rhs_a);
+            for (r, &i) in massless.iter().enumerate() {
+                acc[i] = a_a[r];
+            }
+            let _ = na;
+        } else {
+            // C_aa = β_r·K_aa invertible: the given u_a persists,
+            // the constraint fixes v_a, its derivative fixes a_a.
+            let rhs_v: Vec<f64> = massless
+                .iter()
+                .enumerate()
+                .map(|(r, &i)| {
+                    (f0[i]
+                        - sub(&sys.k, &massless, &massive, &u)[r]
+                        - sub(&sys.k, &massless, &massless, &u)[r]
+                        - sub(&c_mat, &massless, &massive, &v)[r])
+                        / beta_r
+                })
+                .collect();
+            // K_aa·v_a = rhs_v  (C_aa·v_a = β_r·K_aa·v_a)
+            let v_a = lu_solve(&lu_aa, &perm_aa, &rhs_v);
+            let v_changed: Vec<usize> = massless
+                .iter()
+                .enumerate()
+                .filter(|&(r, &i)| {
+                    (v_a[r] - v[i]).abs() > 1e-12 * (1.0 + v[i].abs() + v_a[r].abs())
+                })
+                .map(|(_, &i)| i)
+                .collect();
+            if !v_changed.is_empty() {
+                warnings.push(format!(
+                    "direct time history: initial velocity on {} massless DOF(s) ({}) is inconsistent with the algebraic constraint K·u + C·v = f and was replaced by the velocity the constraint requires (the given initial displacement is kept)",
+                    v_changed.len(),
+                    named(&v_changed)
+                ));
+            }
+            for (r, &i) in massless.iter().enumerate() {
+                v[i] = v_a[r];
+            }
+            acc = solve_massive_accel(&u, &v)?;
+            // C_aa·a_a = ḟ_a − K_aa·v_a − K_ad·v_d − C_ad·a_d
+            let rhs_a: Vec<f64> = massless
+                .iter()
+                .enumerate()
+                .map(|(r, &i)| {
+                    (fdot[i]
+                        - sub(&sys.k, &massless, &massless, &v)[r]
+                        - sub(&sys.k, &massless, &massive, &v)[r]
+                        - sub(&c_mat, &massless, &massive, &acc)[r])
+                        / beta_r
+                })
+                .collect();
+            let a_a = lu_solve(&lu_aa, &perm_aa, &rhs_a);
+            for (r, &i) in massless.iter().enumerate() {
+                acc[i] = a_a[r];
+            }
+        }
     }
+
+    // Effective matrix of one step.  Massive rows: the Newmark
+    // K̂ = K + a0·M + a1·C.  Algebraic rows: the constraint at the
+    // new step with v_a,new = 2·Δu_a/dt − v_a,old and
+    // v_d,new = a1·u_d,new − a1·u_d,old − a4·v_d,old − a5·a_d,old
+    // substituted, i.e.
+    // (K_ad + a1·C_ad)·u_d,new + (K_aa + (2/dt)·C_aa)·u_a,new
+    //   = f_a,new + C_ad·(a1·u_d + a4·v_d + a5·a_d)
+    //     + C_aa·(2·u_a/dt + v_a)        (old values on the right)
+    let mut a_mat = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            a_mat[i][j] = if is_massless[i] {
+                if is_massless[j] {
+                    sys.k[i][j] + (2.0 / dt) * c_mat[i][j]
+                } else {
+                    sys.k[i][j] + a1 * c_mat[i][j]
+                }
+            } else {
+                sys.k[i][j] + a0 * sys.m[i][j] + a1 * c_mat[i][j]
+            };
+        }
+    }
+    // No massless rows: the classic SPD Cholesky path, unchanged.
+    let chol = if massless.is_empty() {
+        Some(cholesky(&a_mat)?)
+    } else {
+        None
+    };
+    let lu = if massless.is_empty() {
+        None
+    } else {
+        Some(lu_factor(&a_mat)?)
+    };
 
     let mut disp_r = vec![u.clone()];
     let mut vel_r = vec![v.clone()];
@@ -823,6 +1117,7 @@ pub fn time_history_direct(
     for step in 1..n_steps {
         let (f, g) = excitation_load(&sys, exc, step);
         // f̂ = f + M(a0 u + a2 v + a3 a) + C(a1 u + a4 v + a5 a)
+        // on massive rows; the algebraic right-hand side above.
         let mu: Vec<f64> = (0..n)
             .map(|i| a0 * u[i] + a2 * v[i] + a3 * acc[i])
             .collect();
@@ -831,27 +1126,34 @@ pub fn time_history_direct(
             .collect();
         let mm = matvec(&sys.m, &mu);
         let cm = matvec(&c_mat, &cu);
-        let f_hat: Vec<f64> = (0..n).map(|i| f[i] + mm[i] + cm[i]).collect();
-        let u_new = chol_solve(&l, &f_hat);
+        let mut f_hat: Vec<f64> = (0..n).map(|i| f[i] + mm[i] + cm[i]).collect();
+        for &i in &massless {
+            let mut rhs = f[i];
+            for &j in &massive {
+                rhs += c_mat[i][j] * cu[j];
+            }
+            for &j in &massless {
+                rhs += c_mat[i][j] * (2.0 * u[j] / dt + v[j]);
+            }
+            f_hat[i] = rhs;
+        }
+        let u_new = match (&chol, &lu) {
+            (Some(l), _) => chol_solve(l, &f_hat),
+            (_, Some((lu, perm))) => lu_solve(lu, perm, &f_hat),
+            _ => unreachable!(),
+        };
         let mut acc_new: Vec<f64> = (0..n)
             .map(|i| a0 * (u_new[i] - u[i]) - a2 * v[i] - a3 * acc[i])
             .collect();
         let mut v_new: Vec<f64> = (0..n)
             .map(|i| v[i] + a6 * acc[i] + a7 * acc_new[i])
             .collect();
-        // X4c: a massless DOF is algebraic — under a force /
-        // moment applied directly to it, its displacement jumps
-        // to the quasi-static value within one step, so the
-        // Newmark reconstruction a = a0·Δu - ... reports
-        // O(u_static/dt^2) and amplifies step to step (and the
-        // garbage velocity then pollutes Rayleigh damping).
-        // Zero-caliber: acceleration 0 on massless rows every
-        // step, velocity the step-average reconstruction
-        // Δu/dt (bounded, warned partial below).  The
-        // displacement solve is untouched.
+        // Algebraic rows: trapezoidal velocity / acceleration
+        // recurrence (exact for the condensed motion when the
+        // massive rows use the average-acceleration Newmark).
         for &i in &massless {
-            acc_new[i] = 0.0;
-            v_new[i] = (u_new[i] - u[i]) / dt;
+            v_new[i] = 2.0 * (u_new[i] - u[i]) / dt - v[i];
+            acc_new[i] = 2.0 * (v_new[i] - v[i]) / dt - acc[i];
         }
         u = u_new;
         v = v_new;
@@ -886,6 +1188,7 @@ pub fn time_history_direct(
             damping_force: &damping_force,
         }),
     );
+    out.warnings.extend(warnings);
     if !massless.is_empty() {
         const DOF: [&str; 6] = ["DX", "DY", "DZ", "RX", "RY", "RZ"];
         let named: Vec<String> = massless
@@ -897,7 +1200,7 @@ pub fn time_history_direct(
             })
             .collect();
         out.warnings.push(format!(
-            "direct time history: {} massless DOF(s) ({}{}) — acceleration there is reported as 0 (zero caliber, incl. the initial acceleration) and velocity as the step-average reconstruction du/dt, not an inertial M^-1 residual (partial); add rotational/nodal mass if those accelerations matter",
+            "direct time history: {} massless DOF(s) ({}{}) integrated as algebraic DAE rows (K·u + C·v = f enforced each step, trapezoidal velocity/acceleration recurrence — static condensation, not zero values); add rotational/nodal mass if those DOFs should carry inertia",
             massless.len(),
             named.join(", "),
             if massless.len() > 6 { ", ..." } else { "" }

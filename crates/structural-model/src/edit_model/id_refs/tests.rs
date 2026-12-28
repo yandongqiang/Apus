@@ -496,6 +496,13 @@ fn full_model() -> EditModel {
             ..Default::default()
         });
     l.nonlinear.fibre.member_ids.push(M);
+    l.nonlinear
+        .plastic_materials
+        .push(crate::nonlinear::PlasticMaterialDef {
+            name: "P1".into(),
+            member_ids: vec![M],
+            ..Default::default()
+        });
     l.psc.members.push(M);
     l.psc.design_sections.push((M, 3));
     l.psc.shear_extra.push((M, true));

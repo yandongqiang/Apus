@@ -15594,4 +15594,65 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "wet_concrete_bearer must be steel_part or composite_section",
         "wet_concrete_bearer 必须为 steel_part 或 composite_section",
     ),
+    // NL named libraries (docs/i18n/zh/extra.jsonl).
+    (
+        "Inelastic Hinge Properties (named library, partial defaults)",
+        "非弹性铰特性值（命名库，partial 默认值）",
+    ),
+    (
+        "Priority: a hinge assignment's My override wins over the named property (Mu scales); empty property = the global backbone above. Dangling or duplicate names are refused by name at Apply/run.",
+        "优先级：铰指定的 My 覆盖优先于命名特性（Mu 按比缩放）；特性为空 = 上方全局骨架。悬空或重名在应用/运行时具名拒绝。",
+    ),
+    ("Mu (kN·m, 0 = 1.1My)", "Mu（kN·m，0 = 1.1My）"),
+    ("Residual ratio", "残余比"),
+    ("Add hinge property", "添加铰特性"),
+    ("Global backbone", "全局骨架"),
+    (
+        "Inelastic Material (named fibre material sets, partial defaults)",
+        "非弹性材料（命名纤维材料集，partial 默认值）",
+    ),
+    (
+        "A named set replaces the fibre section's embedded concrete/steel parameters (geometry stays); empty reference = embedded parameters. Dangling or duplicate names are refused by name at Apply/run.",
+        "命名材料集替换纤维截面的内嵌混凝土/钢筋参数（几何不变）；引用为空 = 内嵌参数。悬空或重名在应用/运行时具名拒绝。",
+    ),
+    ("Fibre material set", "纤维材料集"),
+    ("Embedded parameters", "内嵌参数"),
+    ("Confinement K", "约束系数 K"),
+    ("Concrete residual", "混凝土残余比"),
+    ("Tension factor", "受拉系数"),
+    ("Hardening ratio", "硬化比"),
+    (
+        "Add material set (from fibre parameters)",
+        "添加材料集（取当前纤维参数）",
+    ),
+    (
+        "Plastic Material (named bilinear axial materials, partial)",
+        "塑性材料（命名双线性轴向材料，partial）",
+    ),
+    (
+        "Each assigned member's elastic axial stiffness becomes a bilinear axial spring (Ny = fy·A, hardening tangent, elastic unloading with residual plastic elongation). Bending stays elastic; no axial-moment (P-M) coupling; a fibre member cannot also be plastic (refused by name). Default fy = 355 MPa is a generic partial value.",
+        "每个指定单元的弹性轴向刚度变为双线性轴向弹簧（Ny = fy·A、硬化切线、卸载弹性带残余塑性伸长）。弯曲保持弹性；无轴力-弯矩（P-M）耦合；纤维单元不能同时为塑性（具名拒绝）。默认 fy = 355 MPa 为通用 partial 值。",
+    ),
+    ("Hardening ratio Et/E", "硬化比 Et/E"),
+    ("Model: bilinear kinematic", "模型：双线性随动硬化"),
+    ("Add plastic member", "添加塑性单元"),
+    ("Add plastic material", "添加塑性材料"),
+    ("Inelastic material set", "非弹性材料集"),
+    (
+        "A named inelastic-material set is selected: the embedded concrete/steel parameters below do not apply (edit the set in the Nonlinear dialog).",
+        "已选择命名非弹性材料集：下方内嵌混凝土/钢筋参数不生效（请在非线性对话框中编辑该材料集）。",
+    ),
+    (" (yielded)", "（已屈服）"),
+    (
+        "NL: named plastic-material library in the Nonlinear dialog (fy MPa / hardening ratio / bilinear model, GUI-editable + Reset, generic partial defaults) with member assignment; solver replaces the member axial stiffness with a bilinear axial spring (Ny=fy*A, hardening tangent, elastic unloading with residual plastic elongation, state relayed across stages/TH); partial: axial only, no P-M coupling (hinge on same member warned), fibre conflict refused by name, MGT/JSON not carried (named warning)",
+        "NL：非线性对话框命名塑性材料库（fy MPa/硬化比/双线性模型，GUI 可编辑 + Reset，通用 partial 默认值）+ 构件指定；求解器将构件轴向刚度替换为双线性轴向弹簧（Ny=fy·A、硬化切线、卸载弹性带残余塑性伸长，状态跨阶段/时程接力）；partial：仅轴向、无 P-M 耦合（与铰同构件警告）、与纤维冲突具名拒绝、MGT/JSON 不携带（具名警告）",
+    ),
+    (
+        "NL: named inelastic-hinge property library in the Nonlinear dialog (My/Mu/theta_y/theta_u/residual, GUI-editable + Reset, partial defaults); hinge assignments reference a property by name (empty = global backbone, My override wins and scales Mu), dangling/duplicate/illegal entries refused by name; partial: no FEMA 356 table verified, backbone/hysteresis limits as in the Nonlinear dialog, MGT/JSON not carried (named warning)",
+        "NL：非线性对话框命名非弹性铰特性库（My/Mu/θy/θu/残余比，GUI 可编辑 + Reset，partial 默认值）；铰指定按名引用特性（空 = 全局骨架，My 覆盖优先且 Mu 按比缩放），悬空/重名/非法条目具名拒绝；partial：无 FEMA 356 表核实，骨架/滞回局限同非线性对话框，MGT/JSON 不携带（具名警告）",
+    ),
+    (
+        "NL: named inelastic-material sets in the Nonlinear dialog (concrete+steel fibre parameter set, GUI-editable + Reset, partial defaults); the fibre section references a set by name (empty = embedded parameters, geometry unchanged), dangling/duplicate/illegal entries refused by name; partial: fibre division stays in the Fibre Section dialog, material laws as there, MGT/JSON not carried (named warning)",
+        "NL：非线性对话框命名非弹性材料集（混凝土+钢筋纤维参数集，GUI 可编辑 + Reset，partial 默认值）；纤维截面按名引用材料集（空 = 内嵌参数，几何不变），悬空/重名/非法条目具名拒绝；partial：纤维划分仍在纤维截面对话框，材料律同该对话框，MGT/JSON 不携带（具名警告）",
+    ),
 ];

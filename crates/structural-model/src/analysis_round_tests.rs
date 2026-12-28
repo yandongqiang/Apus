@@ -222,6 +222,7 @@ fn pushover_uses_nonlinear_hinge_assignment() {
                     end: 0,
                     axis,
                     my_knm: 0.0,
+                    property: String::new(),
                 })
             })
             .collect();

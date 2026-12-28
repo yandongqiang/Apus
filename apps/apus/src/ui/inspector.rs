@@ -1609,6 +1609,28 @@ impl ViewportApp {
         }
     }
 
+    ///Toggle a load case's CSa External Type pretension mark (undoable).
+    pub(crate) fn set_case_external_pretension(
+        &mut self,
+        id: LoadCaseId,
+        on: bool,
+    ) -> Result<(), String> {
+        let Some(model) = self.project.model.as_ref() else {
+            return Err("No model loaded".into());
+        };
+        let mut candidate = model.clone();
+        match candidate.set_case_external_pretension(id, on) {
+            Ok(()) => {
+                if candidate.revision() == model.revision() {
+                    return Ok(());
+                }
+                self.commit_edit(candidate, "Toggle External Type pretension");
+                Ok(())
+            }
+            Err(e) => Err(e.message()),
+        }
+    }
+
     ///Add a load combination (undoable engineering edit).
     pub(crate) fn add_load_combination(&mut self, name: &str) -> Result<LoadCaseId, String> {
         let Some(model) = self.project.model.as_ref() else {
@@ -1692,7 +1714,7 @@ fn show_load_cases(app: &mut ViewportApp, ui: &mut egui::Ui) {
         return;
     };
     let active = model.active_case();
-    let cases: Vec<(LoadCaseId, String, bool, f64, [f64; 3])> = model
+    let cases: Vec<(LoadCaseId, String, bool, f64, [f64; 3], bool)> = model
         .load_cases()
         .iter()
         .map(|c| {
@@ -1702,6 +1724,7 @@ fn show_load_cases(app: &mut ViewportApp, ui: &mut egui::Ui) {
                 c.self_weight,
                 c.self_weight_factor,
                 c.self_weight_dir,
+                model.loads().cs_ps.is_external_case(c.id.0),
             )
         })
         .collect();
@@ -1756,7 +1779,7 @@ fn show_load_cases(app: &mut ViewportApp, ui: &mut egui::Ui) {
 
     // ──── Active case ——————————————————————————————————————————————————————————————————————————————————————————————————————
     theme::section_head(ui, "Load case");
-    for (id, name, sw, sw_factor, sw_dir) in &cases {
+    for (id, name, sw, sw_factor, sw_dir, external_pt) in &cases {
         ui.horizontal(|ui| {
             let selected = active == *id;
             if ui.selectable_label(selected, trs(name.as_str())).clicked()
@@ -1807,6 +1830,29 @@ fn show_load_cases(app: &mut ViewportApp, ui: &mut egui::Ui) {
             ui.label(
                 egui::RichText::new(tr(
                     "Self weight = factor x direction (default 1.0 x -Z); applies to members, plates and solids. Partial: cable weight uses the -Z component only.",
+                ))
+                .color(text.help)
+                .small(),
+            );
+        }
+    }
+
+    // CSa External Type pretension mark of the active case, with
+    // the current Civil NX wording noted in the interface.
+    if let Some((id, _, _, _, _, external_pt)) = cases.iter().find(|(id, ..)| *id == active) {
+        let mut on = *external_pt;
+        if ui
+            .checkbox(&mut on, tr("External Type pretension"))
+            .changed()
+            && let Err(e) = app.set_case_external_pretension(*id, on)
+        {
+            app.messages.push(apus::app_state::AppMessage::error(e));
+        }
+        if on {
+            ui.label(
+                egui::RichText::new(trf!(
+                    "External Type: pretension is applied as an external force pair and the member force stays at the specified value (no stiffness redistribution). Per the current Civil NX manual it cannot be combined with P-Delta, buckling or Gap/Hook elements.",
+                    "External Type：预张力按外力对施加，杆件力保持指定值（不进刚度重分布）。按新版 Civil NX 手册口径，不得与 P-Delta、屈曲或 Gap/Hook 单元同用（旧版手册曾允许 P-Delta）。"
                 ))
                 .color(text.help)
                 .small(),

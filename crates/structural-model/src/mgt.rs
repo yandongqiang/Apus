@@ -645,6 +645,11 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
     // merge for real, so they do not warn here.  The
     // time-history settings (switches / ground function) sit in
     // the analysis_round block above and warn with it.
+    // CSa CS/PS block: no record in the subset (and no invented
+    // dialect section) — every class named with its count, like
+    // the X2 classes above.  The GUI export additionally needs
+    // an explicit confirmation when this block is non-empty.
+    warnings.extend(l.cs_ps.uncarried_warnings(verb));
     if !l.pushover_increment.is_default() {
         warnings.push(format!(
             "pushover increment function ({} point(s)) not {verb} (subset has no record for it)",

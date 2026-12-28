@@ -104,6 +104,12 @@ impl EditModel {
         data.storey
             .validate(&nodes, &members, &cases, &plates)
             .map_err(op)?;
+        // CSa: CS/PS references (member / material / section /
+        // case ids, name-keyed stage & group references) are
+        // refused by name at the edit — a rename/delete that
+        // would dangle them never lands silently.  Warnings
+        // (not-yet-effective data) surface in GUI / AI / query.
+        self.validate_cs_ps(data).map_err(op)?;
         for g in &data.storey.settlement_groups {
             for n in &g.nodes {
                 self.check_settlement_restrained(NodeId(*n), &g.disp)?;

@@ -49,7 +49,10 @@
 //! result-function ids (`dynamic.concurrent_groups`), lane/vehicle/
 //! function/storey ids, and name-keyed references (stage group
 //! activations, tendon profiles by name, creep overrides by group
-//! name).  App-level view state (selection, hidden sets) is not
+//! name; CSa CS/PS composite effective stage, time-load
+//! group/stage, boundary-change groups/sets — dangling names
+//! refused by
+//! `CsPsData::validate`, and its material/section/case ids).  App-level view state (selection, hidden sets) is not
 //! persisted in the model; the GUI clears it on renumber.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -359,6 +362,15 @@ pub const MEMBER_ID_REF_CLASSES: &[IdRefClass] = &[
         Carried,
     ),
     member_class("loads.initial_forces.element.member", SurvivorWins, Carried),
+    // CSa CS/PS: one composite-section definition per member
+    // (property-like class).  Time loads / boundary changes /
+    // external markers name groups, stages and cases, not
+    // members — no member-id class.
+    member_class(
+        "loads.cs_ps.composite_sections.member",
+        SurvivorWins,
+        Carried,
+    ),
 ];
 
 impl EditModel {
@@ -694,6 +706,9 @@ impl EditModel {
         }
         for e in &mut l.initial_forces.element {
             f("loads.initial_forces.element.member", &mut e.member);
+        }
+        for c in &mut l.cs_ps.composite_sections {
+            f("loads.cs_ps.composite_sections.member", &mut c.member);
         }
     }
 
@@ -1147,6 +1162,10 @@ impl EditModel {
         survivor_wins!(
             self.loads.initial_forces.element,
             |e: &crate::initial_forces::ElementInitialForce| e.member
+        );
+        survivor_wins!(
+            self.loads.cs_ps.composite_sections,
+            |c: &crate::cs_ps::CompositeSectionDef| c.member
         );
         // Hinge assignments key on (member, end, axis).
         {

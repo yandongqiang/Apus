@@ -928,6 +928,7 @@ use super::capture::CaptureTool as Cap;
 use super::composite::CompositeTool as Cp;
 use super::concrete::ConcreteTool as Cd;
 use super::connections::ConnTool as Cn;
+use super::csps::CsPsTool as CsP;
 use super::gd::GdTool as Gd;
 use super::general::GenTool as G;
 use super::initial_forces::IfTool as IfT;
@@ -1031,7 +1032,7 @@ mod tests {
 
     /// GUI round G1: the workflow display order is a permutation of all
     /// tabs (none removed), grouped 建模→荷载→分析→设计→结果→工具， and every
-    /// one of the 429 palette commands stays reachable (palette lists the
+    /// one of the 433 palette commands stays reachable (palette lists the
     /// whole registry; Ribbon location resolves for the wired majority).
     #[test]
     fn workflow_display_order_keeps_every_tab_and_command() {
@@ -1051,9 +1052,9 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 429 commands reachable through the palette registry
+        // All 433 commands reachable through the palette registry
         // (IFa +2 / IFb +4 initial-force entries).
-        assert_eq!(Command::ALL.len(), 429);
+        assert_eq!(Command::ALL.len(), 433);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
@@ -1457,7 +1458,13 @@ mod tests {
         // forces CS, load contribution) -> 160/358/57 (575),
         // commands 429 (+4 IFb), tables 119 (+1 equilibrium
         // nodal-force table).
-        assert_eq!((d, p, t), (160, 358, 57), "registry status counts");
+        // CSa group 1 CS/PS data: Composite Section / Time Loads /
+        // Boundary Change / External Type todo -> partial (data
+        // class + sync surfaces; composite solver is CSb);
+        // Set-Back + Steel/SRC Optimal Design deferred notes
+        // (placeholders kept) -> 160/362/53 (575), commands 433
+        // (+4 CSa).
+        assert_eq!((d, p, t), (160, 362, 53), "registry status counts");
     }
 
     #[test]

@@ -13,6 +13,81 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### CSa CS/PS 数据与求解（0.16.0 首轮，partial）
+
+单一数据源：四类数据只存于 additive `CsPsData` 块
+（`LoadsData::cs_ps`，serde 默认、旧文件兼容、`.aps` 指纹
+覆盖）；校验一处（`CsPsData::validate` + 阶段激活顺序，
+编辑时与分析前具名拒绝悬空 stage/组/工况引用）。同步面：
+id 登记（改号/合并 survivor-wins/删除级联/copy-carry）、
+MGT/MIDAS JSON 不携带具名警告 + GUI 导出显式确认、AI
+`set_cs_ps`（预览确认）/`query_cs_ps` + 模型摘要、GUI 四
+入口（Ribbon + 命令面板）。注册表 Composite/Time Loads/
+Boundary Change/External Type 占位转 partial
+（160/362/53，命令 433）；Set-Back 挂 deferred 绑定未来
+saddle 轮、Steel/SRC Optimal Design 挂 deferred（占位
+保留，不计 0.16.0 完成数）。
+
+- **Composite Section for Construction Stage**：定义形态
+  冻结进格式（构件、两部分材料/截面引用、生效阶段名、
+  湿混凝土承担方开关默认钢梁单独承担、湿混凝土系数
+  GUI 可编辑默认 1.0）；**仅记录、求解未生效**，界面/AI/
+  摘要/分析警告明示，CSb 应用（partial：Civil NX 原生
+  字段未核实）。
+- **Time Loads for Construction Stage**：具名条目
+  `{name, 结构组, 激活阶段, age_offset_days}`（GUI 可编辑、
+  默认 0，provenance 为用户施工/养护记录），阶段求解器
+  直接读 `cs_ps.time_loads`；激活阶段须在构件激活阶段
+  之后（同阶段/未激活具名拒绝），一次性进徐变/收缩/
+  弹模龄期时钟，阶段 duration 为流逝时间单一数据源
+  （改时长经编辑路径失效全部阶段结果），双时钟不双计，
+  激活瞬间无徐变/收缩跳变。双组覆盖、与 Creep 来源
+  （徐变系数覆盖）重叠具名拒绝（每构件一条徐变路径，
+  数据层+求解层双检）。增量计入 Creep/Shrinkage 来源，
+  Summation (CS) 与设计默认包含（Creep/Erection/Tendon
+  来源映射定版）；阶段末结果新增构件龄期。基准
+  `csa3_time_load_age_offset_creep_hand_calc`、
+  `csa3_time_load_age_offset_shrinkage_hand_calc`、
+  `csa3_time_load_same_stage_activation_refused_by_name`、
+  `csa3_time_load_creep_source_mutual_exclusion_refused_by_name`、
+  `csa3_time_loads_validation_glue_and_mapping`、
+  `csa3_stage_duration_edit_invalidates_stage_results`
+  （partial：原生 Time Loads 语义未核实）。
+- **Boundary Change Assignment to Load Cases/Analyses**：
+  变更集（边界组集 + 16 类勾选位，勾选只在变更集一处；
+  刚度折减系数 GUI 可编辑默认 1.0）+ 按工况/分析指派表
+  （启用开关；同一目标多个启用变更集取并集；未勾选任何
+  类型的变更集不切换并具名警告）。核心 8 类（支座、点/
+  一般/面弹簧、弹性/刚性/一般连接、线性约束）在 PostCS
+  最终阶段基线上切换（最终阶段停用的组不参与、变更集
+  不能重新激活；无阶段无指派时全部边界照旧）；刚度
+  折减/梁板端释放/梁端偏置 CSb 收口、土弹簧/地震装置/
+  节点轴/间隙钩其余 4 类不在 CSa，勾选非核心类具名
+  警告不静默忽略。特征值/反应谱（共用模态算子，指派
+  不同具名拒绝）/移动荷载求解钩子已接通，其余分析指派
+  存储并具名警告。被切换工况跳过单向迭代与弹簧/连接力
+  报告并具名警告（单向弹簧/连接按双向近似，partial）；
+  阶段内连接随边界组开关（原静默忽略已修，刚性连接
+  阶段内移除求解层具名拒绝）。基准
+  `temporary_pier_removal_releases_its_reaction`、
+  `late_support_fits_stress_free`、
+  `postcs_uses_final_stage_boundaries_only`、
+  `boundary_change_assignment_switches_core_types`、
+  `boundary_change_kind_selection_and_deferred_warning`、
+  `boundary_change_filters_springs_links_and_constraints`、
+  `one_way_neighbour_of_switched_node_warns_bidirectional`
+  （partial：Civil NX 16 类清单未核实，为 Apus 边界类映射）。
+- **External Type Loadcase for Pretension**：工况标记只存
+  `cs_ps.external_cases` 一处（单字段开关，GUI 对话框/
+  Inspector/AI 同步）；预张力按外力对施加、杆件力保持
+  指定值不进刚度重分布；与 P-Delta/屈曲/Gap-Hook 同用
+  具名拒绝（新版 NX 手册口径，旧版曾允许 P-Delta，界面
+  注明），无预张力荷载的标记工况具名拒绝；同工况其他
+  荷载的轴力增量未分离具名警告（partial）。基准
+  `external_pretension_pair_equilibrates_and_holds_force`、
+  `external_pretension_refuses_pdelta_buckling_gap`、
+  `external_flag_without_pretension_is_refused`。
+
 ### X4c 求解语义与接力收口（静默错误关闭；数值变化逐条列明）
 
 处置判据：输入非法/歧义→拒绝运行具名报错；合法但近似/

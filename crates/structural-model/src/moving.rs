@@ -3217,8 +3217,18 @@ impl EditModel {
             .first()
             .map(|c| c.id)
             .ok_or("no load case")?;
-        let base = self
-            .to_frame_model_increment_for_case(first_case)
+        // CSa Boundary Change: moving-load operator uses the
+        // Moving Load assignment over the PostCS baseline.
+        let (bc_model, bc_plan) = self.boundary_change_model(
+            &crate::cs_ps::BoundaryChangeTarget::Analysis("moving_load".into()),
+        )?;
+        let bc_src = bc_model.as_ref().unwrap_or(self);
+        // No re-filtering by the first load case's own assignment:
+        // the moving-load operator is the plan above.  When the
+        // plan removes nothing (PostCS included), the unfiltered
+        // model is exactly that operator.
+        let base = bc_src
+            .to_frame_model_increment_no_boundary_change(first_case)
             .map_err(|e| e.message())?;
         let mut solver = FrameSolver3D::from_model(&base).map_err(|e| format!("{e}"))?;
         solver.set_solver(selection.clone());
@@ -3233,6 +3243,7 @@ impl EditModel {
         // table even when no case loads them.
         used.extend(data.reaction_positions.iter().map(|r| r.lane));
         let mut out = MovingResults::default();
+        out.warnings.extend(bc_plan.warnings.iter().cloned());
         for lane in data.lanes.iter().filter(|l| used.contains(&l.id)) {
             let members: Vec<usize> = lane
                 .members

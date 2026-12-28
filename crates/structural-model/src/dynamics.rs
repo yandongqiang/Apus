@@ -1123,6 +1123,8 @@ impl EditModel {
 
     /// P-Δ iteration of the control's combination (`None` if off).
     pub fn run_p_delta(&self) -> Result<Option<PDeltaOutcome>, String> {
+        // CSa External Type gate (direct callers included).
+        self.validate_external_pretension()?;
         let Some(p) = &self.analysis_control().p_delta else {
             return Ok(None);
         };
@@ -1197,6 +1199,8 @@ impl EditModel {
         selection: section_properties::SolverSelection,
         p_delta: Option<PDeltaOutcome>,
     ) -> Result<DynamicResults, String> {
+        // CSa External Type gate: buckling combination refused.
+        self.validate_external_pretension()?;
         let ctl = self.analysis_control().clone();
         let mut out = DynamicResults {
             p_delta,
@@ -1254,8 +1258,32 @@ impl EditModel {
             .first()
             .map(|c| c.id)
             .ok_or("no load case")?;
-        let mut base = self
-            .to_frame_model_for_case(first_case)
+        // CSa Boundary Change: the modal/RS operator uses the
+        // Eigenvalue assignment over the PostCS baseline.  A
+        // different Response Spectrum assignment cannot share this
+        // operator — refused by name (partial) instead of silently
+        // using the eigenvalue boundaries for the spectrum.
+        let (bc_model, bc_plan) = self.boundary_change_model(
+            &crate::cs_ps::BoundaryChangeTarget::Analysis("eigen".into()),
+        )?;
+        let rs_plan = self.boundary_change_plan(&crate::cs_ps::BoundaryChangeTarget::Analysis(
+            "response_spectrum".into(),
+        ))?;
+        if !ctl.rs_cases.is_empty()
+            && (rs_plan.combos != bc_plan.combos
+                || rs_plan.selected_kinds != bc_plan.selected_kinds)
+        {
+            return Err(trf!(
+                "Boundary Change: Response Spectrum assignment (set(s) {:?}) differs from the Eigenvalue assignment (set(s) {:?}) — Apus shares one modal operator and cannot yet apply different boundaries to the spectrum (partial); assign the same set to both",
+                "边界变更：反应谱指派（变更集 {:?}）与特征值指派（变更集 {:?}）不同——Apus 共用一个模态算子，尚不能给反应谱施加不同边界（partial）；请给两者指派同一变更集",
+                rs_plan.combos,
+                bc_plan.combos
+            ));
+        }
+        out.warnings.extend(bc_plan.warnings.iter().cloned());
+        let bc_src = bc_model.as_ref().unwrap_or(self);
+        let mut base = bc_src
+            .to_frame_model_for_case_no_boundary_change(first_case)
             .map_err(|e| e.message())?;
         // Modal / buckling operators carry no f0 load vector;
         // the baseline enters through K_G(baseline axial) only.

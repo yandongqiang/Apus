@@ -643,6 +643,13 @@ pub struct LoadsData {
         skip_serializing_if = "crate::initial_forces::LoadContributionData::is_default"
     )]
     pub load_contribution: crate::initial_forces::LoadContributionData,
+    /// CSa CS/PS data (composite-section definitions frozen,
+    /// time-load age offsets, boundary-change sets/assignments,
+    /// external-type pretension markers).  Additive: absent in
+    /// older files → defaults; covered by the .aps model
+    /// fingerprint through this block's serialisation.
+    #[serde(default, skip_serializing_if = "crate::cs_ps::CsPsData::is_default")]
+    pub cs_ps: crate::cs_ps::CsPsData,
 }
 
 impl LoadsData {
@@ -676,6 +683,7 @@ impl LoadsData {
     }
 
     pub fn remove_case(&mut self, case: u32) {
+        self.cs_ps.remove_case(case);
         self.load_contribution.entries.retain(|e| e.case != case);
         self.dynamic.remove_case(case);
         self.storey.remove_case(case);
@@ -912,6 +920,8 @@ impl LoadsData {
         self.dynamic.remove_member(m);
         // IF initial-force entries follow the element.
         self.initial_forces.remove_member(m);
+        // CSa composite-section / time-load entries follow it too.
+        self.cs_ps.remove_member(m);
     }
 
     /// Validate values and references.  `combos` are the combination ids

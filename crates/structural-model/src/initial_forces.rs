@@ -856,6 +856,19 @@ impl crate::edit_model::EditModel {
         Ok(fm)
     }
 
+    /// Increment frame model without Boundary Change / PostCS
+    /// filtering — for callers that already resolved their own
+    /// boundary plan (CSa moving load) or whose plan removed
+    /// nothing.
+    pub fn to_frame_model_increment_no_boundary_change(
+        &self,
+        case: crate::edit_model::LoadCaseId,
+    ) -> Result<structural_analysis::FrameModel3D, crate::edit_model::EditError> {
+        let mut fm = self.to_frame_model_for_case_no_boundary_change(case)?;
+        fm.clear_initial_element_forces();
+        Ok(fm)
+    }
+
     /// IFb baseline state: initial forces alone (no case loads),
     /// solved on the same operator (`axial` = P-Delta axial
     /// vector when active).  `None` without baseline entries.

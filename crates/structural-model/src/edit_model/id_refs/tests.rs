@@ -311,6 +311,20 @@ fn full_model() -> EditModel {
             member: 2,
             ..Default::default()
         });
+    // CSa CS/PS member classes.
+    l.cs_ps
+        .composite_sections
+        .push(crate::cs_ps::CompositeSectionDef {
+            name: "CS1".into(),
+            member: M,
+            ..Default::default()
+        });
+    l.cs_ps.time_loads.push(crate::cs_ps::TimeLoadEntry {
+        name: "TL1".into(),
+        group: "SG".into(),
+        stage: "S2".into(),
+        age_offset_days: 7.0,
+    });
     l.stage.structure_groups.push(crate::stage::NamedGroup {
         name: "SG".into(),
         ids: vec![M],

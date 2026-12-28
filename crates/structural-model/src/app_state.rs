@@ -279,6 +279,10 @@ pub struct AnalysisResult {
     /// it exactly once over the factored increments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_baseline: Option<FrameAnalysisResult3D>,
+    /// CSa Boundary Change / External Type solver warnings (named,
+    /// surfaced in the solver log; empty in ordinary runs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     solved_revision: u64,
     solved_backend: SolverBackend,
 }
@@ -335,6 +339,7 @@ impl AnalysisResult {
             spring_link_forces: crate::spring_link_force::SpringLinkForceReport::default(),
             rigid_forces: crate::rigid_force::RigidForceReport::default(),
             initial_baseline: None,
+            warnings: Vec::new(),
             solved_revision,
             solved_backend,
         }
@@ -1672,6 +1677,32 @@ pub fn compute_analysis(
             m
         ));
     }
+    // CSa: the single CsPsData validation (dangling stage / group /
+    // case references refused by name even for imported models).
+    edit.validate_cs_ps(edit.loads())?;
+    // CSa External Type: P-Delta / buckling / Gap-Hook combinations
+    // are refused by name up front (current Civil NX manual).
+    edit.validate_external_pretension()?;
+    // CSa Boundary Change / External Type warnings for this run.
+    let mut run_warnings: Vec<String> = edit.loads().cs_ps.solver_warnings();
+    // Assignments to analyses without a solver hook yet warn once
+    // here (their plan is never resolved by a solver entry).
+    for a in &edit.loads().cs_ps.boundary_assignments {
+        if a.enabled
+            && let crate::cs_ps::BoundaryChangeTarget::Analysis(code) = &a.target
+            && !crate::boundary_change::analysis_solver_hooked(code)
+        {
+            for w in edit
+                .boundary_change_plan(&a.target)
+                .map(|p| p.warnings)
+                .unwrap_or_default()
+            {
+                if !run_warnings.contains(&w) {
+                    run_warnings.push(w);
+                }
+            }
+        }
+    }
     crate::progress::step(0.02, "P-Delta")?;
     // IFb: unbalanced / released-end / dangling-stage initial
     // forces fail the run up front, never silently absorbed.
@@ -1782,6 +1813,39 @@ pub fn compute_analysis(
             crate::progress::sub(0.05, 0.35, ci as f32 / n_cases as f32),
             "Static load cases",
         )?;
+        // CSa Boundary Change / PostCS plan for this case (the
+        // frame model below is built filtered when it removes
+        // boundaries).  A filtered case skips the one-way iteration
+        // and the spring/link force reports — their registries index
+        // the unfiltered model — with named warnings instead of
+        // wrong rows (partial).
+        let bc_plan =
+            edit.boundary_change_plan(&crate::cs_ps::BoundaryChangeTarget::LoadCase(case.id.0))?;
+        for w in &bc_plan.warnings {
+            if !run_warnings.contains(w) {
+                run_warnings.push(w.clone());
+            }
+        }
+        let bc_filtered = bc_plan.filters();
+        if bc_filtered
+            && (gen_iter
+                || face_iter
+                || spring_link_report.has_defs
+                || rigid_report.has_defs
+                || !expansion.is_empty()
+                || !soil_expansion.is_empty())
+        {
+            let w = trf!(
+                "case '{}': Boundary Change / PostCS removed {} boundar(ies) ({}) — one-way iteration and spring/link/surface/soil/rigid force reports are skipped for this case (partial; one-way springs/links are approximated as bidirectional)",
+                "工况“{}”：边界变更 / PostCS 移除了 {} 个边界（{}）——该工况跳过单向迭代与弹簧/连接/面弹簧/土弹簧/刚性约束力报告（partial；单向弹簧/连接按双向近似）",
+                case.name,
+                bc_plan.removed.len(),
+                bc_plan.removed.join(", ")
+            );
+            if !run_warnings.contains(&w) {
+                run_warnings.push(w);
+            }
+        }
         let frame_model = edit
             .to_frame_model_for_case(case.id)
             .map_err(|e| e.message())?;
@@ -1821,9 +1885,11 @@ pub fn compute_analysis(
         // order drift errors here instead of silently labelling a
         // spring/link force with the wrong object.  The B2a one-way
         // reconcile is formal too for the same reason.
-        crate::spring_link_force::validate_identity(&identity, &frame_model)?;
-        if gen_iter {
-            crate::one_way::reconcile(&registry, &frame_model, &surface_indices)?;
+        if !bc_filtered {
+            crate::spring_link_force::validate_identity(&identity, &frame_model)?;
+            if gen_iter {
+                crate::one_way::reconcile(&registry, &frame_model, &surface_indices)?;
+            }
         }
         let mut slack: Vec<usize> = Vec::new();
         let mut lifted: Vec<usize> = Vec::new();
@@ -1831,7 +1897,7 @@ pub fn compute_analysis(
         let mut iterations = 0usize;
         let mut converged = true;
         let mut oscillated = false;
-        if tension_only || face_iter || gen_iter {
+        if tension_only || (!bc_filtered && (face_iter || gen_iter)) {
             let max_iter =
                 (if tension_only { lin.max_iterations } else { 0 }).max(if face_iter || gen_iter {
                     sctl.max_iterations
@@ -1865,7 +1931,7 @@ pub fn compute_analysis(
                     Vec::new()
                 };
                 next_slack.sort_unstable();
-                let next_lifted: Vec<usize> = if face_iter {
+                let next_lifted: Vec<usize> = if face_iter && !bc_filtered {
                     expansion
                         .iter()
                         .enumerate()
@@ -1883,7 +1949,7 @@ pub fn compute_analysis(
                 } else {
                     Vec::new()
                 };
-                let next_released = if gen_iter {
+                let next_released = if gen_iter && !bc_filtered {
                     crate::one_way::next_released(
                         &registry,
                         &frame_model,
@@ -2009,7 +2075,7 @@ pub fn compute_analysis(
                     });
             }
         }
-        if gen_iter {
+        if gen_iter && !bc_filtered {
             let released_rows = released
                 .iter()
                 .map(|&(ei, a)| {
@@ -2034,7 +2100,7 @@ pub fn compute_analysis(
                 released: released_rows,
             });
         }
-        if !expansion.is_empty() {
+        if !expansion.is_empty() && !bc_filtered {
             let lifted_set: std::collections::HashSet<usize> = lifted.iter().copied().collect();
             let pressures = edit.soil_pressure_rows(
                 &expansion,
@@ -2057,7 +2123,7 @@ pub fn compute_analysis(
                     pressures,
                 });
         }
-        if !soil_expansion.is_empty() {
+        if !soil_expansion.is_empty() && !bc_filtered {
             soil_report
                 .cases
                 .push(crate::soil_spring::SoilSpringCaseReport {
@@ -2081,7 +2147,7 @@ pub fn compute_analysis(
                     },
                 });
         }
-        if spring_link_report.has_defs {
+        if spring_link_report.has_defs && !bc_filtered {
             // Released one-way components by identity (class, source
             // index); masked to exactly zero in the recovery.
             let mut released_map = crate::spring_link_force::ReleasedMap::new();
@@ -2126,7 +2192,7 @@ pub fn compute_analysis(
                     rows,
                 });
         }
-        if rigid_report.has_defs {
+        if rigid_report.has_defs && !bc_filtered {
             let rows = crate::rigid_force::recover_rows(
                 edit,
                 &identity,
@@ -2141,6 +2207,12 @@ pub fn compute_analysis(
                     converged,
                     rows,
                 });
+        }
+        // CSa External Type: hold pretensioned members at T.
+        for w in edit.apply_external_pretension_forces(case.id, &mut result) {
+            if !run_warnings.contains(&w) {
+                run_warnings.push(w);
+            }
         }
         cases.push(CaseResult {
             case: case.id,
@@ -2220,6 +2292,7 @@ pub fn compute_analysis(
     }
 
     let mut result = AnalysisResult::new(cases, combinations, revision, backend);
+    result.warnings = run_warnings;
     result.initial_baseline = initial_baseline;
     result.dynamics = dynamics;
     result.moving = moving;

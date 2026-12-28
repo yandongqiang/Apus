@@ -5462,6 +5462,7 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Settings", "设置"),
     ("Settings: {warning}", "设置：{warning}"),
     ("Settlement", "沉降"),
+    ("Settlement Analysis", "沉降分析"),
     ("Settlement Analysis Data", "沉降分析数据"),
     ("Settlement Group", "沉降组"),
     ("Settlement Load Cases", "沉降荷载工况"),
@@ -15486,5 +15487,89 @@ pub(super) static ZH: &[(&str, &str)] = &[
     (
         "Material table bodies are constants; effective fc/ft/ftk/Ec values are editable per material above and rebar fy/fy′/fyv/Es in Concrete Design Parameters (0 = table). Table 6.2.15 φ is a verified-secondary constant and is not editable.",
         "材料表体为常量；生效的 fc/ft/ftk/Ec 可在上方逐材料编辑，钢筋 fy/fy′/fyv/Es 在混凝土设计参数中编辑（0 = 表值）。表 6.2.15 的 φ 为 verified-secondary 常量、不可编辑。",
+    ),
+    // CSa CS/PS labels (docs/i18n/zh/extra.jsonl).
+    ("Steel Part Alone (Default)", "钢梁部分单独承担（默认）"),
+    ("Composite Section", "组合截面承担"),
+    ("Point Springs", "点弹簧"),
+    ("General Springs", "一般弹簧"),
+    ("Surface Springs", "面弹簧"),
+    ("Soil Springs", "土弹簧"),
+    ("Elastic Links", "弹性连接"),
+    ("Rigid Links", "刚性连接"),
+    ("General Links", "一般连接"),
+    ("Seismic Devices", "隔震/减震装置"),
+    ("Node Local Axes", "节点局部坐标轴"),
+    ("Beam End Releases", "梁端释放"),
+    ("Plate End Releases", "板端释放"),
+    ("Stiffness Reduction", "刚度折减"),
+    ("Gap / Hook", "间隙/钩（Gap/Hook）"),
+    ("Construction Stage Analysis", "施工阶段分析"),
+    ("P-Delta Analysis", "P-Delta 分析"),
+    ("Buckling Analysis", "屈曲分析"),
+    ("Eigenvalue Analysis", "特征值分析"),
+    ("Response Spectrum Analysis", "反应谱分析"),
+    ("Moving Load Analysis", "移动荷载分析"),
+    ("Nonlinear Analysis", "非线性分析"),
+    (
+        "CSa: definition shape frozen in the project format (member, two material/section parts, effective stage by name, wet-concrete bearer switch default steel part alone, wet-concrete factor GUI-editable default 1.0); recorded only — solver application is CSb and the dialog states results do not include composite action; dangling stage/material/section references refused by name (partial)",
+        "CSa：定义形态冻结进项目格式（构件、两部分材料/截面、生效阶段名、湿混凝土承担方开关默认钢梁单独承担、湿混凝土系数 GUI 可编辑默认 1.0）；仅记录——求解应用在 CSb，对话框明示结果不含组合截面作用；阶段/材料/截面悬空引用具名拒绝（partial）",
+    ),
+    (
+        "CSa: named age-offset entries {name, structure group, activating stage, age_offset_days} in the single CsPsData block, read directly by the staged solver; activating stage must follow the members' activation stage (same stage refused by name), overlapping entries and creep-override overlap refused (one creep path per member), stage durations stay the single elapsed-time source; increments land in the Creep/Shrinkage sources (Summation and design by default); age offset GUI-editable default 0 (partial: native semantics unverified)",
+        "CSa：单一 CsPsData 块中具名龄期偏置条目 {name, structure group, activating stage, age_offset_days}，阶段求解器直接读取；激活阶段须在构件激活阶段之后（同阶段具名拒绝），条目重叠与徐变覆盖重叠拒绝（每构件一条徐变路径），阶段时长为流逝时间单一数据源；增量计入 Creep/Shrinkage 来源（Summation 与设计默认包含）；龄期偏置 GUI 可编辑默认 0（partial：原生语义未核实）",
+    ),
+    (
+        "CSa: named change sets (boundary groups + 16 boundary-type check bits on the set) and the assignment table to load cases / analyses in the single CsPsData block; core types (supports, point/general/surface springs, elastic/rigid/general links, linear constraints) switch in CSa over the PostCS final-stage baseline, stiffness-reduction / beam & plate end release / beam end offset close in CSb, remaining types not in CSa — checked non-core types named, never silently ignored; several enabled sets per target union, a set with no type checked switches nothing (named); eigen/response-spectrum/moving-load solver hooks applied, other analysis assignments stored with a named warning; stiffness-reduction factor GUI-editable default 1.0 (partial: Civil NX 16-type list unverified)",
+        "CSa：单一 CsPsData 块中具名变更集（边界组 + 变更集上的 16 类边界类型勾选位）与按工况/分析指派表；核心类型（支座、点/一般/面弹簧、弹性/刚性/一般连接、线性约束）在 PostCS 最终阶段基线上于 CSa 切换，刚度折减/梁板端释放/梁端偏置在 CSb 收口，其余类型不在 CSa——勾选的非核心类型具名提示，绝不静默忽略；同一目标多个启用变更集取并集，未勾选任何类型的变更集不切换（具名提示）；特征值/反应谱/移动荷载求解钩子已接通，其余分析指派存储并具名警告；刚度折减系数 GUI 可编辑默认 1.0（partial：Civil NX 16 类清单未核实）",
+    ),
+    (
+        "CSa: per-load-case external_pretension marker (single-field switch, no numeric fields) in the CsPsData block; applied as an external force pair without stiffness redistribution, P-Delta / buckling / Gap-Hook combinations refused by name at analysis (current NX manual; older manuals allowed P-Delta, noted in the dialog) (partial)",
+        "CSa：CsPsData 块中逐工况 external_pretension 标记（单字段开关，无数值字段）；按外力对施加、不进刚度重分布，与 P-Delta/屈曲/Gap-Hook 同用在分析时具名报错（按新版 NX 手册；旧版手册曾允许 P-Delta，对话框已注明）（partial）",
+    ),
+    (
+        "deferred (CSa decision 2026-12-28): official semantics is suspension-bridge tower-top saddle preset displacement, acting only on Saddle-type elastic links; Apus has no saddle link type, so a generic version would be a fake feature — bound to a future saddle round, placeholder kept and not counted in the 0.16.0 completions",
+        "deferred（CSa 决策 2026-12-28）：官方语义为悬索桥塔顶鞍座预偏位移，仅作用于 Saddle 型弹性连接；Apus 无 saddle 连接类型，做通用版是假功能——绑定未来 saddle 轮，占位保留、不计入 0.16.0 完成数",
+    ),
+    (
+        "deferred (CSa decision 2026-12-28, yan): not scheduled in 0.16.0 CS/PS; placeholder kept so the ribbon shape matches Civil NX",
+        "deferred（CSa 决策 2026-12-28，yan）：不排入 0.16.0 CS/PS；占位保留以保持 Ribbon 形态与 Civil NX 一致",
+    ),
+    (
+        "set_cs_ps needs a field to set",
+        "set_cs_ps 需要给出要设置的字段",
+    ),
+    ("too many composite-section entries", "组合截面条目过多"),
+    (
+        "composite-section entries need a name, one per element",
+        "组合截面条目需要名称，每单元一条",
+    ),
+    (
+        "wet_concrete_factor must be finite and >= 0",
+        "wet_concrete_factor 必须为有限值且 >= 0",
+    ),
+    ("too many time-load entries", "时间荷载条目过多"),
+    ("too many boundary-change sets", "边界变更集过多"),
+    (
+        "boundary-change sets need unique names",
+        "边界变更集需要唯一名称",
+    ),
+    (
+        "stiffness_reduction_factor must be in (0, 1]",
+        "stiffness_reduction_factor 必须在 (0, 1] 内",
+    ),
+    ("too many boundary-change assignments", "边界变更指派过多"),
+    (
+        "external-type markers: one per load case",
+        "体外型标记：每工况一条",
+    ),
+    ("Query: CS/PS data", "查询：施工阶段/预应力数据"),
+    (
+        "time-load entries need a unique name, a structure group, an activating stage and age_offset_days in [0, 36500]",
+        "时间荷载条目需要唯一名称、结构组、激活阶段，且 age_offset_days 在 [0, 36500] 内",
+    ),
+    (
+        "wet_concrete_bearer must be steel_part or composite_section",
+        "wet_concrete_bearer 必须为 steel_part 或 composite_section",
     ),
 ];

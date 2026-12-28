@@ -240,6 +240,11 @@ pub struct IoDraft {
     /// lose data on re-import; execution needs the tick below.
     pub shell_loss_warnings: Vec<String>,
     pub shell_loss_confirm: bool,
+    /// CSa: CS/PS data the MGT / MIDAS JSON subset cannot carry;
+    /// export needs the explicit tick below before writing
+    /// (named loss, never silent).
+    pub export_loss_warnings: Vec<String>,
+    pub export_loss_confirm: bool,
     /// DXF (M4a): assumed unit when the file has no `$INSUNITS`
     /// (`true` = mm, the default; `false` = m).
     pub dxf_assumed_mm: bool,
@@ -322,6 +327,8 @@ impl IoDraft {
                     .into(),
             shell_loss_warnings: Vec::new(),
             shell_loss_confirm: false,
+            export_loss_warnings: Vec::new(),
+            export_loss_confirm: false,
             dxf_assumed_mm: true,
             dxf_tol_mm: prefs.tol_mm,
             dxf_arc_segments: prefs.arc_segments,
@@ -1340,6 +1347,21 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     }
                 }
             }
+            if matches!(d.tool, IoTool::ExportMgt | IoTool::ExportMidasJson)
+                && !d.export_loss_warnings.is_empty()
+            {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    tr("Export would not carry the CS/PS data below (no record in the subset):"),
+                );
+                for w in &d.export_loss_warnings {
+                    ui.label(theme::small(format!("• {w}")));
+                }
+                ui.checkbox(
+                    &mut d.export_loss_confirm,
+                    tr("I confirm — export without the CS/PS data above (the project file keeps it)"),
+                );
+            }
             if d.tool != IoTool::MctShell {
                 let lw = theme::form_label_width(ui);
                 theme::form_row(ui, lw, tr("File path"), |ui| {
@@ -2081,22 +2103,32 @@ fn underlay_section(
 fn run_action(app: &mut ViewportApp, d: &mut IoDraft) {
     d.message = None;
     match d.tool {
-        IoTool::ExportMgt => {
+        IoTool::ExportMgt | IoTool::ExportMidasJson => {
             let Some(model) = app.project.model.as_ref() else {
                 d.error = Some(tr("No model loaded").into());
                 return;
             };
-            match export_mgt(model) {
-                Ok((text, warnings)) => write_text(app, d, &text, &warnings),
-                Err(e) => d.error = Some(e),
+            // CSa explicit-confirmation caliber: CS/PS data is not
+            // carried by either subset — list the named loss and
+            // require the tick before writing, never drop silently.
+            let loss = model.loads().cs_ps.uncarried_warnings("exported");
+            if !loss.is_empty() && !(d.export_loss_confirm && d.export_loss_warnings == loss) {
+                d.export_loss_warnings = loss;
+                d.export_loss_confirm = false;
+                d.error = Some(
+                    tr("Export would lose CS/PS data — review the list and tick the confirmation")
+                        .into(),
+                );
+                return;
             }
-        }
-        IoTool::ExportMidasJson => {
-            let Some(model) = app.project.model.as_ref() else {
-                d.error = Some(tr("No model loaded").into());
-                return;
+            d.export_loss_warnings.clear();
+            d.export_loss_confirm = false;
+            let result = if d.tool == IoTool::ExportMgt {
+                export_mgt(model)
+            } else {
+                export_midas_json(model)
             };
-            match export_midas_json(model) {
+            match result {
                 Ok((text, warnings)) => write_text(app, d, &text, &warnings),
                 Err(e) => d.error = Some(e),
             }

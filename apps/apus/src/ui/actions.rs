@@ -250,6 +250,7 @@ impl ViewportApp {
             w1: Default::default(),
             gd: Default::default(),
             if_state: Default::default(),
+            csps_state: Default::default(),
             update: super::update::UpdateUi::new(settings.update.clone()),
             snapview: Default::default(),
             results_view: Default::default(),
@@ -2097,6 +2098,10 @@ impl ViewportApp {
     /// moving loads, linear cable report) — after a sync or background solve.
     pub(crate) fn report_analysis_messages(&mut self) {
         if let Some(a) = self.project.analysis.as_ref() {
+            // CSa Boundary Change / External Type warnings.
+            for msg in &a.warnings {
+                self.messages.push(AppMessage::warning(msg.clone()));
+            }
             // P10: compressed cables in linear analysis / tension-only log.
             for (warn, msg) in a.cable_linear.messages() {
                 self.messages.push(if warn {

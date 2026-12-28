@@ -506,7 +506,7 @@ pub const TABS: &[NxTab] = &[
                             part("Material Properties", C::Properties(Pt::Material), 3, "Steel / Concrete DB (GB 50017, JTG 3362 verified, EN 1993 / 1992, ASTM) + User; material table bodies are constants — effective design values are editable per material in the design dialogs (steel f/fv/fy/fu/fy nominal, concrete fc/ft/ftk/Ec, rebar fy/fy′/fyv/Es; 0 = table); no SRC / plastic data / other national codes; X2 removed the dead Time Dependent placeholder (old field still loads, never saved — real TD material lives under Time Dependent Material)"),
                             done("Change Property", C::Properties(Pt::Assign)).note("assign material / section to the selected elements; also drag & drop from Works > Properties"),
                             done("Material Link", C::Stage(St::TdLink)).note("time-dependent material ↔ model material (creep, shrinkage, comp. strength together)"),
-                            todo("Plastic Material", 9),
+                            part("Plastic Material", C::AnalysisRound(An::Nonlinear), 9, "NL: named plastic-material library in the Nonlinear dialog (fy MPa / hardening ratio / bilinear model, GUI-editable + Reset, generic partial defaults) with member assignment; solver replaces the member axial stiffness with a bilinear axial spring (Ny=fy*A, hardening tangent, elastic unloading with residual plastic elongation, state relayed across stages/TH); partial: axial only, no P-M coupling (hinge on same member warned), fibre conflict refused by name, MGT/JSON not carried (named warning)"),
                         ],
                     ),
                     panel(
@@ -523,8 +523,8 @@ pub const TABS: &[NxTab] = &[
                         "Inelastic Properties",
                         &[
                             part("Inel. Control Data", C::AnalysisRound(An::Nonlinear), 9, "re-homed (X2): hinge / fibre control data lives in the Nonlinear dialog; no separate inelastic-result output selector").sub(&["Select Inelastic Hinge Result Output", "Inelastic Properties Control Data"]),
-                            todo("Inelastic Hinge", 9).sub(&["Inelastic Hinge Properties", "Assign Inelastic Hinge Properties"]),
-                            todo("Inelastic Material", 9).sub(&["Fiber Division of Section", "Inelastic Material Properties"]),
+                            part("Inelastic Hinge", C::AnalysisRound(An::Nonlinear), 9, "NL: named inelastic-hinge property library in the Nonlinear dialog (My/Mu/theta_y/theta_u/residual, GUI-editable + Reset, partial defaults); hinge assignments reference a property by name (empty = global backbone, My override wins and scales Mu), dangling/duplicate/illegal entries refused by name; partial: no FEMA 356 table verified, backbone/hysteresis limits as in the Nonlinear dialog, MGT/JSON not carried (named warning)").sub(&["Inelastic Hinge Properties", "Assign Inelastic Hinge Properties"]),
+                            part("Inelastic Material", C::AnalysisRound(An::Nonlinear), 9, "NL: named inelastic-material sets in the Nonlinear dialog (concrete+steel fibre parameter set, GUI-editable + Reset, partial defaults); the fibre section references a set by name (empty = embedded parameters, geometry unchanged), dangling/duplicate/illegal entries refused by name; partial: fibre division stays in the Fibre Section dialog, material laws as there, MGT/JSON not carried (named warning)").sub(&["Fiber Division of Section", "Inelastic Material Properties"]),
                             part("Moment Curvature Curve", C::AnalysisRound(An::FibreSection), 9, "re-homed (X2): M-φ preview in the Fibre Section dialog"),
                         ],
                     ),

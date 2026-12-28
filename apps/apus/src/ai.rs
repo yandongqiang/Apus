@@ -1645,6 +1645,92 @@ pub struct ComboTermIn {
     pub constant: bool,
 }
 
+/// NL: one named inelastic-hinge property at the AI boundary
+/// (`set_analysis` kind nonlinear; omitted fields take the
+/// generic partial defaults).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HingePropertyIn {
+    pub name: String,
+    #[serde(default)]
+    pub my_knm: Option<f64>,
+    #[serde(default)]
+    pub mu_knm: Option<f64>,
+    #[serde(default)]
+    pub theta_y: Option<f64>,
+    #[serde(default)]
+    pub theta_u: Option<f64>,
+    #[serde(default)]
+    pub residual_ratio: Option<f64>,
+}
+
+/// NL: one hinge assignment at the AI boundary (`property`
+/// names a hinge property; empty/absent = global backbone,
+/// `my_knm` override wins over the property).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HingeAssignmentIn {
+    pub member: u32,
+    #[serde(default)]
+    pub end: Option<u8>,
+    #[serde(default)]
+    pub axis: Option<u8>,
+    #[serde(default)]
+    pub my_knm: Option<f64>,
+    #[serde(default)]
+    pub property: Option<String>,
+}
+
+/// NL: one named inelastic-material set at the AI boundary
+/// (concrete+steel fibre parameters; omitted = partial defaults).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InelasticMaterialIn {
+    pub name: String,
+    #[serde(default)]
+    pub fck_mpa: Option<f64>,
+    #[serde(default)]
+    pub ec_gpa: Option<f64>,
+    #[serde(default)]
+    pub eps_c0: Option<f64>,
+    #[serde(default)]
+    pub eps_cu: Option<f64>,
+    #[serde(default)]
+    pub ft_mpa: Option<f64>,
+    #[serde(default)]
+    pub confinement: Option<f64>,
+    #[serde(default)]
+    pub concrete_residual: Option<f64>,
+    #[serde(default)]
+    pub tension_factor: Option<f64>,
+    #[serde(default)]
+    pub fy_mpa: Option<f64>,
+    #[serde(default)]
+    pub es_gpa: Option<f64>,
+    #[serde(default)]
+    pub hardening_ratio: Option<f64>,
+    #[serde(default)]
+    pub steel_model: Option<u8>,
+    #[serde(default)]
+    pub mp_r0: Option<f64>,
+    #[serde(default)]
+    pub mp_a1: Option<f64>,
+}
+
+/// NL: one named plastic material at the AI boundary
+/// (bilinear axial; `member_ids` are model member ids).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlasticMaterialIn {
+    pub name: String,
+    #[serde(default)]
+    pub fy_mpa: Option<f64>,
+    #[serde(default)]
+    pub hardening_ratio: Option<f64>,
+    #[serde(default)]
+    pub member_ids: Option<Vec<u32>>,
+}
+
 /// One term of an AI `linear_constraint` (B3b):
 /// `coeff · u[node, dof]`, dof `dx|dy|dz|rx|ry|rz` in the node's
 /// own frame (node local axes when set, else global).
@@ -2249,6 +2335,19 @@ pub enum AiCommand {
         /// Nonlinear stage carry-over mode.
         #[serde(default)]
         stage_mode: Option<bool>,
+        /// NL named libraries (nonlinear only; each replaces the
+        /// whole table when present).
+        #[serde(default)]
+        hinge_properties: Option<Vec<HingePropertyIn>>,
+        #[serde(default)]
+        hinge_assignments: Option<Vec<HingeAssignmentIn>>,
+        #[serde(default)]
+        inelastic_materials: Option<Vec<InelasticMaterialIn>>,
+        /// Named set for the fibre section ("" = embedded).
+        #[serde(default)]
+        fibre_material_set: Option<String>,
+        #[serde(default)]
+        plastic_materials: Option<Vec<PlasticMaterialIn>>,
         /// Construction-stage time effects.
         #[serde(default)]
         creep: Option<bool>,
@@ -3406,6 +3505,11 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "control_node",
             "control_dir",
             "stage_mode",
+            "hinge_properties",
+            "hinge_assignments",
+            "inelastic_materials",
+            "fibre_material_set",
+            "plastic_materials",
             "creep",
             "shrinkage",
             "auto_steps",
@@ -6283,6 +6387,11 @@ fn validate_set_analysis(cmd: &AiCommand) -> Result<(), String> {
         control_node,
         control_dir,
         stage_mode,
+        hinge_properties,
+        hinge_assignments,
+        inelastic_materials,
+        fibre_material_set,
+        plastic_materials,
         creep,
         shrinkage,
         auto_steps,
@@ -6307,6 +6416,11 @@ fn validate_set_analysis(cmd: &AiCommand) -> Result<(), String> {
             "control_node",
             "control_dir",
             "stage_mode",
+            "hinge_properties",
+            "hinge_assignments",
+            "inelastic_materials",
+            "fibre_material_set",
+            "plastic_materials",
         ],
         "construction_stages" => &["enabled", "creep", "shrinkage", "auto_steps"],
         other => {
@@ -6316,7 +6430,7 @@ fn validate_set_analysis(cmd: &AiCommand) -> Result<(), String> {
             ));
         }
     };
-    let present: [(&str, bool); 17] = [
+    let present: [(&str, bool); 22] = [
         ("enabled", enabled.is_some()),
         ("n_modes", n_modes.is_some()),
         ("max_iterations", max_iterations.is_some()),
@@ -6331,6 +6445,11 @@ fn validate_set_analysis(cmd: &AiCommand) -> Result<(), String> {
         ("control_node", control_node.is_some()),
         ("control_dir", control_dir.is_some()),
         ("stage_mode", stage_mode.is_some()),
+        ("hinge_properties", hinge_properties.is_some()),
+        ("hinge_assignments", hinge_assignments.is_some()),
+        ("inelastic_materials", inelastic_materials.is_some()),
+        ("fibre_material_set", fibre_material_set.is_some()),
+        ("plastic_materials", plastic_materials.is_some()),
         ("creep", creep.is_some()),
         ("shrinkage", shrinkage.is_some()),
         ("auto_steps", auto_steps.is_some()),
@@ -11064,6 +11183,11 @@ fn apply_set_analysis(m: &mut EditModel, cmd: &AiCommand) -> Result<String, Stri
         control_node,
         control_dir,
         stage_mode,
+        hinge_properties,
+        hinge_assignments,
+        inelastic_materials,
+        fibre_material_set,
+        plastic_materials,
         creep,
         shrinkage,
         auto_steps,
@@ -11238,12 +11362,121 @@ fn apply_set_analysis(m: &mut EditModel, cmd: &AiCommand) -> Result<String, Stri
             if let Some(b) = stage_mode {
                 nl.stage_mode = *b;
             }
+            // NL named libraries: each present field replaces
+            // its whole table (preview line below names the
+            // counts; validation refuses dangling/duplicate/
+            // illegal entries by name before anything is saved).
+            if let Some(list) = hinge_properties {
+                nl.hinge_properties = list
+                    .iter()
+                    .map(|h| {
+                        let d = structural_model::nonlinear::HingePropertyDef::default();
+                        structural_model::nonlinear::HingePropertyDef {
+                            name: h.name.clone(),
+                            my_knm: h.my_knm.unwrap_or(d.my_knm),
+                            mu_knm: h.mu_knm.unwrap_or(d.mu_knm),
+                            theta_y: h.theta_y.unwrap_or(d.theta_y),
+                            theta_u: h.theta_u.unwrap_or(d.theta_u),
+                            residual_ratio: h.residual_ratio.unwrap_or(d.residual_ratio),
+                        }
+                    })
+                    .collect();
+            }
+            if let Some(list) = hinge_assignments {
+                nl.assignments = list
+                    .iter()
+                    .map(|a| structural_model::nonlinear::HingeAssignDef {
+                        member_id: a.member,
+                        end: a.end.unwrap_or(0),
+                        axis: a.axis.unwrap_or(2),
+                        my_knm: a.my_knm.unwrap_or(0.0),
+                        property: a.property.clone().unwrap_or_default(),
+                    })
+                    .collect();
+                if !nl.assignments.is_empty() {
+                    nl.hinge_mode = 1;
+                }
+            }
+            if let Some(list) = inelastic_materials {
+                nl.inelastic_materials = list
+                    .iter()
+                    .map(|m| {
+                        let d = structural_model::nonlinear::InelasticMaterialDef::default();
+                        structural_model::nonlinear::InelasticMaterialDef {
+                            name: m.name.clone(),
+                            fck_mpa: m.fck_mpa.unwrap_or(d.fck_mpa),
+                            ec_gpa: m.ec_gpa.unwrap_or(d.ec_gpa),
+                            eps_c0: m.eps_c0.unwrap_or(d.eps_c0),
+                            eps_cu: m.eps_cu.unwrap_or(d.eps_cu),
+                            ft_mpa: m.ft_mpa.unwrap_or(d.ft_mpa),
+                            confinement: m.confinement.unwrap_or(d.confinement),
+                            concrete_residual: m.concrete_residual.unwrap_or(d.concrete_residual),
+                            tension_factor: m.tension_factor.unwrap_or(d.tension_factor),
+                            fy_mpa: m.fy_mpa.unwrap_or(d.fy_mpa),
+                            es_gpa: m.es_gpa.unwrap_or(d.es_gpa),
+                            hardening_ratio: m.hardening_ratio.unwrap_or(d.hardening_ratio),
+                            steel_model: m.steel_model.unwrap_or(d.steel_model),
+                            mp_r0: m.mp_r0.unwrap_or(d.mp_r0),
+                            mp_a1: m.mp_a1.unwrap_or(d.mp_a1),
+                        }
+                    })
+                    .collect();
+            }
+            if let Some(name) = fibre_material_set {
+                nl.fibre.material_set = name.clone();
+            }
+            if let Some(list) = plastic_materials {
+                nl.plastic_materials = list
+                    .iter()
+                    .map(|m| {
+                        let d = structural_model::nonlinear::PlasticMaterialDef::default();
+                        structural_model::nonlinear::PlasticMaterialDef {
+                            name: m.name.clone(),
+                            fy_mpa: m.fy_mpa.unwrap_or(d.fy_mpa),
+                            hardening_ratio: m.hardening_ratio.unwrap_or(d.hardening_ratio),
+                            model: 0,
+                            member_ids: m.member_ids.clone().unwrap_or_default(),
+                        }
+                    })
+                    .collect();
+            }
+            nl.validate_libraries()?;
+            for a in &nl.assignments {
+                if m.member(structural_model::edit_model::MemberId(a.member_id))
+                    .is_none()
+                {
+                    return Err(trf!(
+                        "hinge assignment: member {} not found",
+                        "铰指定：未找到单元 {}",
+                        a.member_id
+                    ));
+                }
+            }
+            for def in &nl.plastic_materials {
+                for id in &def.member_ids {
+                    if m.member(structural_model::edit_model::MemberId(*id))
+                        .is_none()
+                    {
+                        return Err(trf!(
+                            "plastic material '{}': member {} not found",
+                            "塑性材料“{}”：未找到单元 {}",
+                            def.name,
+                            id
+                        ));
+                    }
+                }
+            }
             let (ctrl, steps_n) = (nl.control, nl.steps);
+            let (n_hp, n_im, n_pm) = (
+                nl.hinge_properties.len(),
+                nl.inelastic_materials.len(),
+                nl.plastic_materials.len(),
+            );
             m.edit_loads(|d| d.nonlinear = nl)
                 .map_err(|e| e.message())?;
             trf!(
-                "Nonlinear analysis configured: control {}, {steps_n} steps (run with run_analysis kind nonlinear)",
-                "非线性分析已配置：控制方式 {}，{steps_n} 步（用 run_analysis kind nonlinear 运行）",
+                "Nonlinear analysis configured: control {}, {steps_n} steps, libraries: {n_hp} hinge propert(ies), {n_im} inelastic material set(s), {n_pm} plastic material(s) (partial; run with run_analysis kind nonlinear)",
+                "非线性分析已配置：控制方式 {}，{steps_n} 步，命名库：{n_hp} 个铰特性、{n_im} 个非弹性材料集、{n_pm} 个塑性材料（partial；用 run_analysis kind nonlinear 运行）",
                 tr(match ctrl {
                     0 => "load",
                     2 => "arc-length",
@@ -13803,7 +14036,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - set_self_weight {{case_id?, enabled?, factor? (default 1), direction?: [x,y,z] (default [0,0,-1])}}\n\
 - combo_to_case {{combination_id? or name?, new_name? (default combo name + -case)}} (solidify an Add combination into a new load case: loads copied + scaled, exact; Envelope/ABS/SRSS and RS/moving/stage terms rejected)\n\
 - nodal_temperature {{nodes: [ids], dt? (K), case_id?, delete?}} (partial averaging: member average of end values (undefined = 0), plate average of corner values (undefined = 0))\n\
-- set_analysis {{kind: \"linear\"|\"p_delta\"|\"buckling\"|\"modal\"|\"nonlinear\"|\"construction_stages\", enabled?, n_modes?, max_iterations?, tolerance?, terms?: [{{case_id, factor, constant?}}] (buckling/p_delta reference loads), control?: \"load\"|\"displacement\"|\"arc_length\", steps?, target_lambda?, target_disp_m?, pattern_case_id?, gravity_case_id?, control_node?, control_dir?: \"x\"|\"y\"|\"z\", stage_mode? (nonlinear), creep?, shrinkage?, auto_steps? (construction_stages)}} — only fields relevant to the kind\n\
+- set_analysis {{kind: \"linear\"|\"p_delta\"|\"buckling\"|\"modal\"|\"nonlinear\"|\"construction_stages\", enabled?, n_modes?, max_iterations?, tolerance?, terms?: [{{case_id, factor, constant?}}] (buckling/p_delta reference loads), control?: \"load\"|\"displacement\"|\"arc_length\", steps?, target_lambda?, target_disp_m?, pattern_case_id?, gravity_case_id?, control_node?, control_dir?: \"x\"|\"y\"|\"z\", stage_mode?, hinge_properties?: [{{name, my_knm?, mu_knm? (0=1.1My), theta_y?, theta_u?, residual_ratio?}}] (replaces table), hinge_assignments?: [{{member, end?, axis?: 1|2, my_knm? (override wins over property), property? (name; empty=global backbone)}}] (replaces; sets selected-members mode), inelastic_materials?: [{{name, fck_mpa?, ec_gpa?, eps_c0?, eps_cu?, ft_mpa?, confinement?, concrete_residual?, tension_factor?, fy_mpa?, es_gpa?, hardening_ratio?, steel_model?: 0|1, mp_r0?, mp_a1?}}] (replaces table), fibre_material_set? (name; \"\"=embedded parameters), plastic_materials?: [{{name, fy_mpa?, hardening_ratio? [0,1), member_ids?}}] (replaces table; bilinear axial Ny=fy*A, no P-M coupling, partial — relay that; dangling/duplicate names and fibre conflict refused by name) (nonlinear), creep?, shrinkage?, auto_steps? (construction_stages)}} — only fields relevant to the kind\n\
 - create_combination {{name, terms: [{{case_id, factor}}], ref?}}\n\
 - modify_combination {{combination_id? or name?, new_name?, terms?}}\n\
 - delete_combination {{combination_id? or name?}}\n\
@@ -15608,6 +15841,60 @@ mod tests {
         ] {
             assert!(parse_batch_json(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn nl_named_libraries_via_set_analysis() {
+        let model = fixture_model();
+        let member = model.members()[0].id.0;
+        let json = format!(
+            r#"{{"commands":[{{"op":"set_analysis","kind":"nonlinear",
+                "hinge_properties":[{{"name":"H1","my_knm":50.0,"mu_knm":60.0}}],
+                "hinge_assignments":[{{"member":{member},"end":0,"axis":2,"property":"H1"}}],
+                "inelastic_materials":[{{"name":"M1","fck_mpa":40.0,"fy_mpa":500.0}}],
+                "fibre_material_set":"M1",
+                "plastic_materials":[{{"name":"P1","fy_mpa":355.0,"hardening_ratio":0.02,"member_ids":[{member}]}}]
+            }}]}}"#
+        );
+        let batch = parse_batch_json(&json).unwrap();
+        assert!(batch.commands[0].is_mutating(), "preview-confirm path");
+        let (new_model, outcome) = apply_batch(&model, &batch).unwrap();
+        assert!(outcome.changed);
+        let nl = &new_model.loads().nonlinear;
+        assert_eq!(nl.hinge_properties[0].name, "H1");
+        assert_eq!(nl.assignments[0].property, "H1");
+        assert_eq!(nl.hinge_mode, 1);
+        assert_eq!(nl.fibre.material_set, "M1");
+        assert_eq!(nl.plastic_materials[0].member_ids, vec![member]);
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|l| l.contains("1 hinge") || l.contains("1 个铰特性")),
+            "preview line names library counts: {:?}",
+            outcome.lines
+        );
+        // Dangling property / duplicate name / dangling plastic
+        // member reject the whole batch by name.
+        for bad in [
+            format!(
+                r#"{{"commands":[{{"op":"set_analysis","kind":"nonlinear","hinge_assignments":[{{"member":{member},"property":"GHOST"}}]}}]}}"#
+            ),
+            r#"{"commands":[{"op":"set_analysis","kind":"nonlinear","plastic_materials":[{"name":"P1"},{"name":"P1"}]}]}"#
+                .to_string(),
+            r#"{"commands":[{"op":"set_analysis","kind":"nonlinear","plastic_materials":[{"name":"P1","member_ids":[999999]}]}]}"#
+                .to_string(),
+        ] {
+            let batch = parse_batch_json(&bad).unwrap();
+            assert!(apply_batch(&model, &batch).is_err(), "{bad}");
+        }
+        // Library fields on a non-nonlinear kind are shape-rejected.
+        assert!(
+            parse_batch_json(
+                r#"{"commands":[{"op":"set_analysis","kind":"modal","plastic_materials":[]}]}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

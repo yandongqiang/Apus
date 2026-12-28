@@ -26,8 +26,9 @@ use apus::dynamic_loads::{
     result_functions_csv,
 };
 use apus::nonlinear::{
-    FibrePreview, GapDef, HingeAssignDef, NonlinearSettings, fibre_preview, hysteresis_csv,
-    nonlinear_csv, nonlinear_report,
+    FibrePreview, GapDef, HingeAssignDef, HingePropertyDef, InelasticMaterialDef,
+    NonlinearSettings, PlasticMaterialDef, fibre_preview, hysteresis_csv, nonlinear_csv,
+    nonlinear_report,
 };
 use apus::section_optimize::{OptimizeSettings, apply_proposal};
 
@@ -495,6 +496,14 @@ impl ViewportApp {
 
 /// Commit the draft settings into the model (one undo step).
 fn apply_settings(app: &mut ViewportApp, d: &AnalysisDraft) -> bool {
+    // NL: named-library validation at Apply (dangling / duplicate
+    // / illegal entries refuse by name, draft stays open).
+    if matches!(d.tool, AnalysisTool::Nonlinear | AnalysisTool::FibreSection)
+        && let Err(e) = d.nl.validate_libraries()
+    {
+        app.messages.push(AppMessage::error(e));
+        return false;
+    }
     let Some(mut model) = app.project.model.clone() else {
         return false;
     };
@@ -610,6 +619,298 @@ fn plot(
     );
 }
 
+fn unique_library_name(prefix: &str, existing: &[String]) -> String {
+    let mut n = existing.len() + 1;
+    loop {
+        let name = format!("{prefix}{n}");
+        if !existing.contains(&name) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
+/// NL: Inelastic Hinge Properties library editor (named hinge
+/// backbones; assignment rows below reference them by name).
+/// Defaults are the generic partial backbone; Reset of the
+/// dialog restores defaults and clears the libraries.
+fn hinge_property_library_ui(ui: &mut egui::Ui, s: &mut NonlinearSettings) {
+    theme::section_anchor(
+        ui,
+        "Inelastic Hinge",
+        &["analysis.nonlinear.hinge_properties"],
+    );
+    ui.label(theme::small(tr(
+        "Inelastic Hinge Properties (named library, partial defaults)",
+    )));
+    ui.label(theme::small(tr(
+        "Priority: a hinge assignment's My override wins over the named property (Mu scales); empty property = the global backbone above. Dangling or duplicate names are refused by name at Apply/run.",
+    )));
+    let mut remove: Option<usize> = None;
+    for (i, h) in s.hinge_properties.iter_mut().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("Name"));
+            ui.add(egui::TextEdit::singleline(&mut h.name).desired_width(90.0));
+            ui.label(tr("My (kN·m)"));
+            ui.add(
+                egui::DragValue::new(&mut h.my_knm)
+                    .range(0.1..=1.0e7)
+                    .speed(1.0),
+            );
+            ui.label(tr("Mu (kN·m, 0 = 1.1My)"));
+            ui.add(
+                egui::DragValue::new(&mut h.mu_knm)
+                    .range(0.0..=1.0e7)
+                    .speed(1.0),
+            );
+            ui.label("θy");
+            ui.add(
+                egui::DragValue::new(&mut h.theta_y)
+                    .range(0.0001..=0.2)
+                    .speed(0.0005),
+            );
+            ui.label("θu");
+            ui.add(
+                egui::DragValue::new(&mut h.theta_u)
+                    .range(0.0001..=0.5)
+                    .speed(0.0005),
+            );
+            ui.label(tr("Residual ratio"));
+            ui.add(
+                egui::DragValue::new(&mut h.residual_ratio)
+                    .range(0.0..=1.0)
+                    .speed(0.01),
+            );
+            if ui.button(tr("Remove")).clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        s.hinge_properties.remove(i);
+    }
+    if ui.button(tr("Add hinge property")).clicked() {
+        let names: Vec<String> = s.hinge_properties.iter().map(|h| h.name.clone()).collect();
+        s.hinge_properties.push(HingePropertyDef {
+            name: unique_library_name("H", &names),
+            my_knm: s.my_knm,
+            mu_knm: s.mu_knm,
+            theta_y: s.theta_y,
+            theta_u: s.theta_u,
+            residual_ratio: s.residual_ratio,
+        });
+    }
+}
+
+/// NL: Inelastic Material library editor (named concrete+steel
+/// parameter sets for the fibre section) + the fibre reference.
+fn inelastic_material_library_ui(ui: &mut egui::Ui, s: &mut NonlinearSettings) {
+    theme::section_anchor(
+        ui,
+        "Inelastic Material",
+        &["analysis.nonlinear.inelastic_materials"],
+    );
+    ui.label(theme::small(tr(
+        "Inelastic Material (named fibre material sets, partial defaults)",
+    )));
+    ui.label(theme::small(tr(
+        "A named set replaces the fibre section's embedded concrete/steel parameters (geometry stays); empty reference = embedded parameters. Dangling or duplicate names are refused by name at Apply/run.",
+    )));
+    let names: Vec<String> = s
+        .inelastic_materials
+        .iter()
+        .map(|m| m.name.clone())
+        .collect();
+    theme::form_row(ui, 220.0, tr("Fibre material set"), |ui| {
+        egui::ComboBox::from_id_salt("nl_fibre_material_set")
+            .selected_text(if s.fibre.material_set.is_empty() {
+                tr("Embedded parameters").to_string()
+            } else {
+                s.fibre.material_set.clone()
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut s.fibre.material_set,
+                    String::new(),
+                    tr("Embedded parameters"),
+                );
+                for name in &names {
+                    ui.selectable_value(&mut s.fibre.material_set, name.clone(), name);
+                }
+            });
+    });
+    let mut remove: Option<usize> = None;
+    for (i, m) in s.inelastic_materials.iter_mut().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("Name"));
+            ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(90.0));
+            ui.label(tr("fck (MPa)"));
+            ui.add(
+                egui::DragValue::new(&mut m.fck_mpa)
+                    .range(1.0..=200.0)
+                    .speed(0.5),
+            );
+            ui.label(tr("Ec (GPa)"));
+            ui.add(
+                egui::DragValue::new(&mut m.ec_gpa)
+                    .range(1.0..=100.0)
+                    .speed(0.5),
+            );
+            ui.label("εc0");
+            ui.add(
+                egui::DragValue::new(&mut m.eps_c0)
+                    .range(0.0001..=0.02)
+                    .speed(0.0001),
+            );
+            ui.label("εcu");
+            ui.add(
+                egui::DragValue::new(&mut m.eps_cu)
+                    .range(0.0001..=0.05)
+                    .speed(0.0001),
+            );
+            ui.label(tr("ft (MPa)"));
+            ui.add(
+                egui::DragValue::new(&mut m.ft_mpa)
+                    .range(0.0..=20.0)
+                    .speed(0.1),
+            );
+            ui.label(tr("Confinement K"));
+            ui.add(
+                egui::DragValue::new(&mut m.confinement)
+                    .range(1.0..=3.0)
+                    .speed(0.05),
+            );
+            ui.label(tr("Concrete residual"));
+            ui.add(
+                egui::DragValue::new(&mut m.concrete_residual)
+                    .range(0.0..=1.0)
+                    .speed(0.01),
+            );
+            ui.label(tr("Tension factor"));
+            ui.add(
+                egui::DragValue::new(&mut m.tension_factor)
+                    .range(1.0..=100.0)
+                    .speed(0.5),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("Steel fy (MPa)"));
+            ui.add(
+                egui::DragValue::new(&mut m.fy_mpa)
+                    .range(50.0..=2000.0)
+                    .speed(5.0),
+            );
+            ui.label(tr("Es (GPa)"));
+            ui.add(
+                egui::DragValue::new(&mut m.es_gpa)
+                    .range(50.0..=300.0)
+                    .speed(1.0),
+            );
+            ui.label(tr("Hardening ratio"));
+            ui.add(
+                egui::DragValue::new(&mut m.hardening_ratio)
+                    .range(0.0..=0.5)
+                    .speed(0.005),
+            );
+            ui.radio_value(&mut m.steel_model, 0, tr("Bilinear kinematic"));
+            ui.radio_value(&mut m.steel_model, 1, "Menegotto-Pinto");
+            if m.steel_model == 1 {
+                ui.label("R0");
+                ui.add(
+                    egui::DragValue::new(&mut m.mp_r0)
+                        .range(1.0..=50.0)
+                        .speed(0.5),
+                );
+                ui.label("a1");
+                ui.add(
+                    egui::DragValue::new(&mut m.mp_a1)
+                        .range(0.0..=1.0)
+                        .speed(0.01),
+                );
+            }
+            if ui.button(tr("Remove")).clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        s.inelastic_materials.remove(i);
+    }
+    if ui
+        .button(tr("Add material set (from fibre parameters)"))
+        .clicked()
+    {
+        let name = unique_library_name("M", &names);
+        s.inelastic_materials
+            .push(InelasticMaterialDef::from_fibre(&name, &s.fibre));
+    }
+}
+
+/// NL: Plastic Material library editor (named bilinear axial
+/// materials + member assignment; no P-M coupling, partial).
+fn plastic_material_library_ui(ui: &mut egui::Ui, s: &mut NonlinearSettings) {
+    theme::section_anchor(
+        ui,
+        "Plastic Material",
+        &["analysis.nonlinear.plastic_materials"],
+    );
+    ui.label(theme::small(tr(
+        "Plastic Material (named bilinear axial materials, partial)",
+    )));
+    ui.label(theme::small(tr(
+        "Each assigned member's elastic axial stiffness becomes a bilinear axial spring (Ny = fy·A, hardening tangent, elastic unloading with residual plastic elongation). Bending stays elastic; no axial-moment (P-M) coupling; a fibre member cannot also be plastic (refused by name). Default fy = 355 MPa is a generic partial value.",
+    )));
+    let mut remove: Option<usize> = None;
+    for (i, m) in s.plastic_materials.iter_mut().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("Name"));
+            ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(90.0));
+            ui.label(tr("fy (MPa)"));
+            ui.add(
+                egui::DragValue::new(&mut m.fy_mpa)
+                    .range(1.0..=2000.0)
+                    .speed(5.0),
+            );
+            ui.label(tr("Hardening ratio Et/E"));
+            ui.add(
+                egui::DragValue::new(&mut m.hardening_ratio)
+                    .range(0.0..=0.99)
+                    .speed(0.005),
+            );
+            ui.label(tr("Model: bilinear kinematic"));
+            if ui.button(tr("Remove")).clicked() {
+                remove = Some(i);
+            }
+        });
+        let mut remove_member: Option<usize> = None;
+        for (j, id) in m.member_ids.iter_mut().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr("Member"));
+                ui.add(egui::DragValue::new(id).range(0..=1_000_000));
+                if ui.button(tr("Remove")).clicked() {
+                    remove_member = Some(j);
+                }
+            });
+        }
+        if let Some(j) = remove_member {
+            m.member_ids.remove(j);
+        }
+        if ui.button(tr("Add plastic member")).clicked() {
+            m.member_ids.push(0);
+        }
+    }
+    if let Some(i) = remove {
+        s.plastic_materials.remove(i);
+    }
+    if ui.button(tr("Add plastic material")).clicked() {
+        let names: Vec<String> = s.plastic_materials.iter().map(|m| m.name.clone()).collect();
+        s.plastic_materials.push(PlasticMaterialDef {
+            name: unique_library_name("P", &names),
+            ..Default::default()
+        });
+    }
+}
+
 /// Fibre section dialog body (F2): section/material parameters,
 /// assignment, and live M-phi / P-M / hysteresis-loop preview.
 /// All defaults partial, every value editable; Apply persists into
@@ -663,6 +964,12 @@ fn fibre_section_ui(ui: &mut egui::Ui, lw: f32, d: &mut AnalysisDraft) {
             p.loop_energy_j
         )));
     }
+    // NL: material-set names cloned before the fibre borrow.
+    let material_set_names: Vec<String> =
+        d.nl.inelastic_materials
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
     let f = &mut d.nl.fibre;
     ui.horizontal_wrapped(|ui| {
         ui.label(tr("Shape"));
@@ -728,6 +1035,31 @@ fn fibre_section_ui(ui: &mut egui::Ui, lw: f32, d: &mut AnalysisDraft) {
         1..=16,
     );
     ui.separator();
+    {
+        theme::form_row(ui, lw, tr("Inelastic material set"), |ui| {
+            egui::ComboBox::from_id_salt("fibre_material_set")
+                .selected_text(if f.material_set.is_empty() {
+                    tr("Embedded parameters").to_string()
+                } else {
+                    f.material_set.clone()
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut f.material_set,
+                        String::new(),
+                        tr("Embedded parameters"),
+                    );
+                    for name in &material_set_names {
+                        ui.selectable_value(&mut f.material_set, name.clone(), name);
+                    }
+                });
+        });
+        if !f.material_set.is_empty() {
+            ui.label(theme::small(tr(
+                "A named inelastic-material set is selected: the embedded concrete/steel parameters below do not apply (edit the set in the Nonlinear dialog).",
+            )));
+        }
+    }
     ui.label(theme::small(tr("Concrete (partial defaults)")));
     theme::num_range_row(ui, lw, "fck (MPa)", &mut f.fck_mpa, 1.0..=200.0);
     theme::num_range_row(ui, lw, "Ec (GPa)", &mut f.ec_gpa, 1.0..=100.0);
@@ -3009,6 +3341,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     theme::num_range_row(ui, lw, "θy (rad)", &mut s.theta_y, 0.0001..=0.2);
                     theme::num_range_row(ui, lw, "θu (rad)", &mut s.theta_u, 0.0001..=0.5);
                     theme::num_range_row(ui, lw, "Residual ratio (1 = plateau)", &mut s.residual_ratio, 0.0..=1.0);
+                    hinge_property_library_ui(ui, s);
                     theme::section_anchor(
                         ui,
                         "Assign Pushover Hinge Properties",
@@ -3023,6 +3356,8 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         "Pushover also uses this assignment (selected members + the backbone above) unless 'Use Nonlinear hinge assignments' is turned off in the Pushover dialog.",
                     )));
                     if s.hinge_mode == 1 {
+                        let property_names: Vec<String> =
+                            s.hinge_properties.iter().map(|h| h.name.clone()).collect();
                         let mut remove_hinge: Option<usize> = None;
                         for (i, a) in s.assignments.iter_mut().enumerate() {
                             ui.horizontal_wrapped(|ui| {
@@ -3040,6 +3375,27 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                                         .range(0.0..=1.0e7)
                                         .speed(1.0),
                                 );
+                                ui.label(tr("Property"));
+                                egui::ComboBox::from_id_salt(("nl_hinge_property", i))
+                                    .selected_text(if a.property.is_empty() {
+                                        tr("Global backbone").to_string()
+                                    } else {
+                                        a.property.clone()
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut a.property,
+                                            String::new(),
+                                            tr("Global backbone"),
+                                        );
+                                        for name in &property_names {
+                                            ui.selectable_value(
+                                                &mut a.property,
+                                                name.clone(),
+                                                name,
+                                            );
+                                        }
+                                    });
                                 if ui.button(tr("Remove")).clicked() {
                                     remove_hinge = Some(i);
                                 }
@@ -3150,6 +3506,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     ui.label(theme::small(tr(
                         "Section definition, M-φ / P-M preview and material parameters: Fibre Section (M-φ / P-M) dialog. Hinges on fibre members are dropped.",
                     )));
+                    inelastic_material_library_ui(ui, s);
+                    ui.separator();
+                    plastic_material_library_ui(ui, s);
                     ui.separator();
                     theme::section_anchor(
                         ui,
@@ -3268,6 +3627,23 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                                 dev.force_kn,
                                 dev.peak_deform_mm,
                                 dev.peak_force_kn
+                            )));
+                        }
+                        for pl in &out.plastics {
+                            ui.label(theme::small(trf!(
+                                "plastic member {} ({}): N = {:.1} kN, elongation = {:.2} mm, plastic = {:.2} mm, Ny = {:.1} kN{}",
+                                "塑性单元 {}（{}）：N = {:.1} kN，伸长 = {:.2} mm，塑性伸长 = {:.2} mm，Ny = {:.1} kN{}",
+                                pl.member_id,
+                                pl.material,
+                                pl.axial_kn,
+                                pl.elongation_mm,
+                                pl.plastic_elongation_mm,
+                                pl.yield_kn,
+                                if pl.yielded {
+                                    tr(" (yielded)")
+                                } else {
+                                    ""
+                                }
                             )));
                         }
                         let diss: f64 = out.hinges.iter().map(|h| h.dissipated_j).sum();

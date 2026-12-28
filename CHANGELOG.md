@@ -13,6 +13,50 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### NL 非弹性/塑性命名库 + 无质量 DOF 凝聚（0.17.0 第一轮，partial）
+
+- **直接时程无质量 DOF DAE 凝聚正解**：替换 X4c 零口径。
+  有质量 DOF 走 Newmark，无质量 DOF 为代数行
+  K·u+C·v=f 逐步强制，速度梯形关系
+  v_new=2Δu/dt−v_old、加速度梯形递推；初值由约束及
+  其导数（激励序列差分 ḟ/f̈）定——无刚度比例阻尼时
+  初始位移投影到约束（具名警告），有刚度比例阻尼时
+  保留位移、速度由约束定（具名警告）。无外力矩时
+  u_a=−Kaa⁻¹Kad·u_d、v_a/a_a 为凝聚导数解析对照，
+  有力矩准静态对照，Rayleigh 约束残差逐步校验；
+  警告改凝聚口径说明（不再 partial 零值）。非线性
+  时程无质量 DOF 仍零口径 partial（未在本轮范围）。
+- **Inelastic Hinge 属性库**：NonlinearSettings 命名铰
+  特性库（name/My/Mu/θy/θu/残余比），铰指定增 property
+  名引用（空=全局骨架旧行为，My 覆盖优先且 Mu 按比
+  缩放）；悬空/重名/非法具名拒绝；Nonlinear 对话框
+  属性库编辑区 + 指定行属性下拉（中英，GUI 可编辑，
+  Reset 清库）；推覆铰指定同步走属性骨架。注册表
+  Inelastic Hinge 占位→partial。
+- **Inelastic Material 材料库**：命名纤维材料集（混凝
+  土+钢筋参数集，复用 FibreSettings 参数字段），纤维
+  截面可选引用材料集（空=内嵌参数旧行为，几何不变）；
+  悬空/重名/非法具名拒绝；Nonlinear 对话框编辑区 +
+  纤维截面对话框材料集选择；M-φ 预览/纤维推覆同步。
+  注册表 Inelastic Material 占位→partial。
+- **Plastic Material**：命名塑性材料库（name/fy MPa/
+  硬化比/双线性模型）+ 构件指定；非线性求解器增构件
+  轴向双线性塑性（Ny=fy·A、硬化切线、卸载弹性带残余
+  塑性伸长、随动硬化回映，状态进 NonlinearState 跨
+  阶段/非线性时程接力，杆端力恢复走真实塑性轴力）；
+  与纤维同构件具名拒绝，与铰同构件允许但警告无
+  P-M 耦合 partial；GUI 编辑区 + 结果行/CSV/报告。
+  单杆拉伸屈服平台/硬化斜率/卸载残余/反向屈服手算
+  闭式基准。注册表 Plastic Material 占位→partial。
+- **同步面**：新数据 additive serde 旧文件兼容；MGT/
+  JSON 不携带三库具名计数警告；塑性 member_ids 进
+  id 登记（重编号/合并去重/复制加入同材料/分割展开/
+  删除级联）；AI `set_analysis` nonlinear 增三库字段
+  （替换表、预览确认、悬空拒绝）；zh 词条齐全。
+  注册表 160/368/47（575），命令 436 不变，表格 119。
+  Panel Zone 未动。
+
+
 ### GUI 图标补全 + 选项卡间距（G-a/G-b/G-c，齐德龙 patch 咚咚锵审核集成）
 
 - **图标覆盖**：存量图标分配 + 新增 24 个 Lucide SVG

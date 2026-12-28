@@ -898,6 +898,35 @@ impl EditModel {
                     self.loads.cable.pretensions.push(np);
                 }
             }
+            // CSb Prestress Beam Loads follow the copy (load
+            // class): fresh unique name; a reflection flips the
+            // local-z eccentricity sign, like section-temperature
+            // gradients above.
+            for p in &l.cs_ps.prestress_beam_loads {
+                if let Some(dst) = dst_member(p.member) {
+                    let mut np = p.clone();
+                    np.member = dst;
+                    if flip {
+                        np.e_end = -np.e_end;
+                        np.e_mid = -np.e_mid;
+                        np.e_end_j = np.e_end_j.map(|v| -v);
+                    }
+                    let mut name = format!("{} (copy)", p.name);
+                    let mut k = 2;
+                    while self
+                        .loads
+                        .cs_ps
+                        .prestress_beam_loads
+                        .iter()
+                        .any(|e| e.name == name)
+                    {
+                        name = format!("{} (copy {k})", p.name);
+                        k += 1;
+                    }
+                    np.name = name;
+                    self.loads.cs_ps.prestress_beam_loads.push(np);
+                }
+            }
             // Temperature groups: join, or clone with the gradient
             // negated under a reflection.
             for (gi, g) in l.storey.temp_groups.iter().enumerate() {
@@ -1026,10 +1055,17 @@ impl EditModel {
             // definition is recorded-only until CSb).  Time loads,
             // boundary-change sets/assignments and external-type
             // markers name groups/stages/cases, not members, and
-            // are not duplicated by a member copy.
+            // are not duplicated by a member copy.  CSb
+            // pre-composite follows like composite; prestress
+            // beam loads carry with the loads above; tendon
+            // locations name a tendon path and warn below.
             clone_member_params!(
                 l.cs_ps.composite_sections,
                 self.loads.cs_ps.composite_sections
+            );
+            clone_member_params!(
+                l.cs_ps.pre_composite_sections,
+                self.loads.cs_ps.pre_composite_sections
             );
             for p in &l.building.punching {
                 if let Some(dst) = dst_fresh_node(p.node) {
@@ -1081,6 +1117,19 @@ impl EditModel {
                     trf!(
                         "Copy: tendon profile membership not carried — a profile is a path; define a profile for the copies manually",
                         "复制：预应力筋线形归属未携带——线形是路径；请为复制单元手动定义线形"
+                    ),
+                );
+            }
+            if l.cs_ps
+                .tendon_locations
+                .iter()
+                .any(|t| dst_member(t.member).is_some())
+            {
+                carry.warn_once(
+                    "loads.cs_ps.tendon_locations.member",
+                    trf!(
+                        "Copy: tendon-location-for-composite-section entries not carried — they name a tendon path; define entries for the copies manually",
+                        "复制：组合截面钢束位置条目未携带——条目指名钢束路径；请为复制单元手动定义"
                     ),
                 );
             }

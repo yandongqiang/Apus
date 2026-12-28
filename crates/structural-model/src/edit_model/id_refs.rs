@@ -371,6 +371,23 @@ pub const MEMBER_ID_REF_CLASSES: &[IdRefClass] = &[
         SurvivorWins,
         Carried,
     ),
+    // CSb CS/PS: prestress beam loads are load-like (several
+    // may name one member; equivalent loads sum in assembly,
+    // names stay unique), tendon locations name a tendon path
+    // (copy warns, like tendon profiles; merge dedups by
+    // (tendon, member) in `merge_member_references`), and
+    // pre-composite is one definition per member like composite.
+    member_class("loads.cs_ps.prestress_beam_loads.member", Repoint, Carried),
+    member_class(
+        "loads.cs_ps.tendon_locations.member",
+        Repoint,
+        WarnedNotCarried,
+    ),
+    member_class(
+        "loads.cs_ps.pre_composite_sections.member",
+        SurvivorWins,
+        Carried,
+    ),
 ];
 
 impl EditModel {
@@ -709,6 +726,15 @@ impl EditModel {
         }
         for c in &mut l.cs_ps.composite_sections {
             f("loads.cs_ps.composite_sections.member", &mut c.member);
+        }
+        for p in &mut l.cs_ps.prestress_beam_loads {
+            f("loads.cs_ps.prestress_beam_loads.member", &mut p.member);
+        }
+        for t in &mut l.cs_ps.tendon_locations {
+            f("loads.cs_ps.tendon_locations.member", &mut t.member);
+        }
+        for p in &mut l.cs_ps.pre_composite_sections {
+            f("loads.cs_ps.pre_composite_sections.member", &mut p.member);
         }
     }
 
@@ -1167,6 +1193,26 @@ impl EditModel {
             self.loads.cs_ps.composite_sections,
             |c: &crate::cs_ps::CompositeSectionDef| c.member
         );
+        survivor_wins!(
+            self.loads.cs_ps.pre_composite_sections,
+            |p: &crate::cs_ps::PreCompositeSectionDef| p.member
+        );
+        // CSb tendon locations key on (tendon, member): a merged
+        // duplicate pair would be a data-layer error, so the
+        // survivor's entry wins per tendon.
+        {
+            let existing: HashSet<(String, u32)> = self
+                .loads
+                .cs_ps
+                .tendon_locations
+                .iter()
+                .filter(|t| !is_dup(t.member))
+                .map(|t| (t.tendon.clone(), t.member))
+                .collect();
+            self.loads.cs_ps.tendon_locations.retain(|t| {
+                !is_dup(t.member) || !existing.contains(&(t.tendon.clone(), dup[&t.member]))
+            });
+        }
         // Hinge assignments key on (member, end, axis).
         {
             let existing: HashSet<(u32, u8, u8)> = self

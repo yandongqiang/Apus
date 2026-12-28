@@ -251,7 +251,14 @@ impl EditModel {
             .composite_sections
             .iter()
             .filter(|c| c.part1_material == Some(id.0) || c.part2_material == Some(id.0))
-            .count();
+            .count()
+            + self
+                .loads
+                .cs_ps
+                .pre_composite_sections
+                .iter()
+                .filter(|c| c.part1_material == Some(id.0) || c.part2_material == Some(id.0))
+                .count();
         if !used.is_empty() || used_plates > 0 || used_composite > 0 {
             return Err(op(format!(
                 "material {} is used by {} element(s), {} plate(s) and {} composite-section definition(s); assign another material first",
@@ -437,7 +444,7 @@ impl EditModel {
             )));
         }
         // CSa: a composite-section part referencing the
-        // section would dangle.
+        // section would dangle (CSb pre-composite likewise).
         if let Some(c) = self
             .loads
             .cs_ps
@@ -447,6 +454,18 @@ impl EditModel {
         {
             return Err(op(format!(
                 "section {} is used by composite-section definition '{}'; assign another section first",
+                id.0, c.name
+            )));
+        }
+        if let Some(c) = self
+            .loads
+            .cs_ps
+            .pre_composite_sections
+            .iter()
+            .find(|c| c.part1_section == Some(id.0) || c.part2_section == Some(id.0))
+        {
+            return Err(op(format!(
+                "section {} is used by pre-composite section definition '{}'; assign another section first",
                 id.0, c.name
             )));
         }

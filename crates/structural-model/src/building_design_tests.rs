@@ -387,3 +387,32 @@ fn frame_k_spring_ends_scale_alpha_not_rigid() {
         pin_beam.alpha_x[1]
     );
 }
+
+#[test]
+fn plate_materials_follow_concrete_overrides() {
+    // X4c batch B: plate/wall RC must not bypass the concrete-design
+    // overrides by reading the material tables directly.
+    let mut model = plate_demo_model();
+    let plate = model.plates().plates[0].clone();
+    let mid = plate.material.expect("demo plate material");
+    let data = model.loads().building.clone();
+    let (base, _) = plate_materials(&model, &data, "", "", Some(mid)).unwrap();
+    model.edit_loads(|l| {
+        l.concrete
+            .grades
+            .push(crate::concrete_design::GradeOverride {
+                material: mid,
+                fc: base.fc + 5.0,
+                ..Default::default()
+            });
+        l.concrete.rebar_fy = 400.0;
+        l.concrete.stirrup_fyv = 300.0;
+    });
+    let (mat, _) = plate_materials(&model, &data, "", "", Some(mid)).unwrap();
+    assert_eq!(mat.fc, base.fc + 5.0);
+    assert_eq!(mat.fy, 400.0);
+    assert_eq!(mat.fyv, 300.0);
+    // Untouched values stay at the table.
+    assert_eq!(mat.ft, base.ft);
+    assert_eq!(mat.es, base.es);
+}

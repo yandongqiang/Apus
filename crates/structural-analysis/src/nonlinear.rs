@@ -3295,15 +3295,21 @@ pub fn nonlinear_time_history(
     }
     // X4c: exact carried internal-node displacements when present;
     // interpolation between the member ends only as the fallback
-    // for states stored before X4c.
-    if !restore_fibre_internal(
-        &mut u,
-        &g2f,
-        n_dof,
-        nl.hinges.len(),
-        &nl.fibres,
-        &init.fibre_internal_displacement,
-    ) {
+    // for states stored before X4c — warned by name at the same
+    // caliber as `nonlinear_frame` (the time-history path used
+    // to interpolate silently).  No warning when the carried
+    // displacement is zero (interpolation is then exact) or
+    // when no fibre member is subdivided.
+    if nl.fibres.iter().any(|f| f.sub_elements > 1)
+        && !restore_fibre_internal(
+            &mut u,
+            &g2f,
+            n_dof,
+            nl.hinges.len(),
+            &nl.fibres,
+            &init.fibre_internal_displacement,
+        )
+    {
         let mut base = n_dof + nl.hinges.len();
         for f in &nl.fibres {
             let m = &model.members[f.member];
@@ -3317,6 +3323,12 @@ pub fn nonlinear_time_history(
                 }
             }
             base += (f.sub_elements - 1) * 6;
+        }
+        if u0_full.iter().any(|v| *v != 0.0) {
+            warnings.push(
+                "initial_state carries no fibre internal-node displacements — interpolated between member ends (partial)"
+                    .into(),
+            );
         }
     }
     for (hi, h) in solver.hinges.iter_mut().enumerate() {
@@ -3378,6 +3390,24 @@ pub fn nonlinear_time_history(
         let mut b = rhs0;
         gauss_solve(&mut a_mat, &mut b).unwrap_or_else(|| vec![0.0; nf])
     };
+    // X4c: massless DOFs (zero mass diagonal — lumped-mass
+    // rotations, hinge/fibre augmented DOFs) have no inertial
+    // initial acceleration; the regularised solve divides
+    // their residual by ~1e-9·mean(diag) and seeds an
+    // astronomical a0.  Zero it on rows at/below the
+    // regularisation magnitude; later accelerations there are
+    // the bounded Newmark reconstruction (partial, warned).
+    let reg = mean_diag.max(1.0) * 1.0e-9;
+    let massless: Vec<usize> = (0..nf).filter(|&i| m_mat[i][i] <= reg).collect();
+    for &i in &massless {
+        accel[i] = 0.0;
+    }
+    if !massless.is_empty() {
+        warnings.push(format!(
+            "nonlinear time history: {} massless DOF(s) — acceleration there is reported as 0 (zero caliber, incl. the initial acceleration) and velocity as the step-average reconstruction du/dt, not an inertial M^-1 residual (partial); add rotational/nodal mass if those accelerations matter",
+            massless.len()
+        ));
+    }
 
     let full = |x: &[f64]| -> Vec<f64> {
         let mut out = prescribed[..n_dof].to_vec();
@@ -3551,6 +3581,7 @@ pub fn nonlinear_time_history(
         solver: &mut Solver,
         m_mat: &[Vec<f64>],
         c_mat: &[Vec<f64>],
+        massless: &[usize],
         u: &mut Vec<f64>,
         vel: &mut Vec<f64>,
         accel: &mut Vec<f64>,
@@ -3584,12 +3615,23 @@ pub fn nonlinear_time_history(
         let mut resid_scale: Option<f64> = None;
         for _ in 0..max_iter {
             *iterations += 1;
-            let acc_t: Vec<f64> = (0..nf)
+            let mut acc_t: Vec<f64> = (0..nf)
                 .map(|i| a0 * (u_t[i] - u_n[i]) - a2 * v_n[i] - a3 * acc_n[i])
                 .collect();
-            let vel_t: Vec<f64> = (0..nf)
+            let mut vel_t: Vec<f64> = (0..nf)
                 .map(|i| v_n[i] + dt * ((1.0 - gamma) * acc_n[i] + gamma * acc_t[i]))
                 .collect();
+            // X4c: massless rows are algebraic — the Newmark
+            // reconstruction would report O(u_static/dt^2)
+            // accelerations and a garbage velocity that then
+            // pollutes the damping residual.  Zero-caliber
+            // acceleration, step-average velocity (warned
+            // partial at the run level); the displacement
+            // Newton solve is otherwise untouched.
+            for &i in massless {
+                acc_t[i] = 0.0;
+                vel_t[i] = (u_t[i] - u_n[i]) / dt;
+            }
             // Viscous device rate: v_dev = a1 * deform + offset.
             if solver
                 .devices
@@ -3665,6 +3707,7 @@ pub fn nonlinear_time_history(
                 &mut solver,
                 &m_mat,
                 &c_mat,
+                &massless,
                 &mut u,
                 &mut vel,
                 &mut accel,
@@ -4633,6 +4676,71 @@ mod tests {
         );
     }
 
+    /// X4c: nonlinear TH, lumped-mass cantilever under a
+    /// constant tip moment from t = 0 — same massless-rotation
+    /// caliber as the direct integrator: a0 = 0 on the
+    /// massless row, all accelerations bounded at the
+    /// physical scale (omega ~= 47 rad/s, static uz = 0.045 m,
+    /// |a| ~ omega^2 * static ~= 1e2; bound is 10x), peak
+    /// displacement twice static (undamped step), matching
+    /// the linear direct run.
+    #[test]
+    fn nonlinear_th_massless_dof_initial_acceleration_is_zero() {
+        let model = cantilever();
+        let mass = th_mass(1000.0);
+        let (dt, n) = (0.001, 400);
+        let moment = 2.0e5;
+        let mut pattern = vec![0.0; model.n_dof()];
+        pattern[6 + 4] = moment; // tip Ry moment
+        let exc = super::super::ThExcitation::force(pattern, vec![1.0; n]);
+        let r = nonlinear_time_history(
+            &model,
+            &mass,
+            &exc,
+            &NonlinearOptions::default(),
+            &NonlinearThOptions {
+                dt,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!r.failed);
+        assert_eq!(r.accel[0][6 + 4], 0.0, "massless a0 must be zero");
+        let a_max = r
+            .accel
+            .iter()
+            .flatten()
+            .map(|v| v.abs())
+            .fold(0.0, f64::max);
+        assert!(a_max < 1000.0, "accelerations bounded: {a_max}");
+        assert!(
+            r.warnings.iter().any(|w| w.contains("massless")),
+            "massless caliber must be warned: {:?}",
+            r.warnings
+        );
+        let uz_static = moment * L * L / (2.0 * E * I);
+        let uz_peak = r.disp.iter().map(|u| u[8].abs()).fold(0.0, f64::max);
+        assert!(
+            uz_peak > 1.5 * uz_static && uz_peak < 2.05 * uz_static,
+            "uz peak {uz_peak} vs static {uz_static}"
+        );
+        let lin = super::super::time_history_direct(
+            &model,
+            &mass,
+            &exc,
+            &super::super::TimeHistoryOptions {
+                dt,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let uz_lin = lin.disp.iter().map(|u| u[8].abs()).fold(0.0, f64::max);
+        assert!(
+            (uz_peak - uz_lin).abs() < 0.02 * uz_lin,
+            "nonlinear uz peak {uz_peak} vs linear {uz_lin}"
+        );
+    }
+
     /// TH2a benchmark (pitfall 3): a yielded hinge member records
     /// its true internal-force state — the end-moment channel is
     /// capped by the hinge backbone (elastic `k·u` recovery would
@@ -5106,7 +5214,7 @@ mod tests {
     }
 
     #[test]
-    fn x4b_fibre_relay_keeps_internal_node_displacements() {
+    fn x4c_fibre_relay_keeps_internal_node_displacements() {
         // X4c #10: relaying a converged fibre state must restore
         // the internal subdivision nodes exactly — re-running to
         // the same target then needs no Newton iteration and keeps
@@ -5154,7 +5262,7 @@ mod tests {
         // and warns by name instead of resetting to zero.
         let mut legacy = r1.final_state.clone();
         legacy.fibre_internal_displacement.clear();
-        let r3 = nonlinear_frame(&model, &mk(-0.01, Some(legacy))).unwrap();
+        let r3 = nonlinear_frame(&model, &mk(-0.01, Some(legacy.clone()))).unwrap();
         assert!(
             r3.warnings
                 .iter()
@@ -5162,5 +5270,143 @@ mod tests {
             "{:?}",
             r3.warnings
         );
+        // X4c batch C: the nonlinear time-history relay takes
+        // the same fallback — it must warn by the same name
+        // (it used to interpolate silently), while the exact
+        // carried state warns not.
+        let exc = super::super::ThExcitation::ground([0.0, 0.0, 1.0], vec![0.0; 10]);
+        let th = |init: NonlinearState| {
+            nonlinear_time_history(
+                &model,
+                &th_mass(2000.0),
+                &exc,
+                &NonlinearOptions {
+                    fibres: vec![FibreAssignment {
+                        member: 0,
+                        section: steel_rect_fibre(),
+                        ip_count: 3,
+                        sub_elements: 4,
+                    }],
+                    initial_state: Some(init),
+                    ..Default::default()
+                },
+                &NonlinearThOptions {
+                    dt: 0.002,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let rth = th(legacy);
+        assert!(
+            rth.warnings.iter().any(|w| w
+                .contains("initial_state carries no fibre internal-node displacements")
+                && w.contains("partial")),
+            "TH legacy relay must warn: {:?}",
+            rth.warnings
+        );
+        let rth_exact = th(r1.final_state.clone());
+        assert!(
+            !rth_exact
+                .warnings
+                .iter()
+                .any(|w| w.contains("internal-node displacements")),
+            "exact TH relay must not warn: {:?}",
+            rth_exact.warnings
+        );
+    }
+
+    /// X4d benchmark 8 (nonlinear relay): two-stage fibre
+    /// cantilever relay (stage 1 to Δ = −0.02, stage 2 to
+    /// −0.04 ≈ 1.5·Δy, Δy ≈ 0.027) with sub_elements = 1
+    /// vs 4 must land on the same target with final λ inside
+    /// the hand bounds (first-yield load My/L < λ < plastic
+    /// collapse Mp/L, My = fy·b·h²/6, Mp = fy·b·h²/4 for the
+    /// 0.2×0.4 steel rectangle) and agree with each other
+    /// within the stated subdivision tolerance; and a relay
+    /// re-run to the SAME target must start from the carried
+    /// strain state exactly — first-step (initial point)
+    /// fibre strains equal the pre-relay final strains, no
+    /// jump, no Newton iteration.
+    #[test]
+    fn x4d_fibre_relay_subdivision_and_first_step_strain() {
+        let model = cantilever();
+        let mk = |sub: usize, target: f64, init: Option<NonlinearState>| NonlinearOptions {
+            pattern: tip_pattern(&model, 2, -1.0),
+            control_dof: 8,
+            target_disp: target,
+            steps: 20,
+            fibres: vec![FibreAssignment {
+                member: 0,
+                section: steel_rect_fibre(),
+                ip_count: 5,
+                sub_elements: sub,
+            }],
+            initial_state: init,
+            ..Default::default()
+        };
+        // Hand bounds: fy = 355 MPa, b = 0.2, h = 0.4, L = 3.
+        let (fy, b, h) = (355.0e6, 0.2, 0.4);
+        let p_yield = fy * b * h * h / 6.0 / L;
+        let p_plastic = fy * b * h * h / 4.0 / L;
+        let mut finals = Vec::new();
+        for sub in [1usize, 4] {
+            let stages =
+                nonlinear_stages(&model, &[mk(sub, -0.02, None), mk(sub, -0.04, None)]).unwrap();
+            assert_eq!(stages.len(), 2);
+            for (i, r) in stages.iter().enumerate() {
+                assert!(!r.mechanism, "sub {sub} stage {i}: {:?}", r.warnings);
+            }
+            let r = &stages[1];
+            assert!(
+                (r.final_disp + 0.04).abs() < 1e-9,
+                "sub {sub} final disp {} vs target -0.04",
+                r.final_disp
+            );
+            assert!(
+                r.final_lambda > p_yield && r.final_lambda < p_plastic,
+                "sub {sub} final lambda {} outside hand bounds ({p_yield}, {p_plastic})",
+                r.final_lambda
+            );
+            finals.push(r.final_lambda);
+        }
+        // Stated subdivision tolerance: displacement-based
+        // fibre elements, 1 vs 4 sub-elements at Δ = 1.5·Δy
+        // (measured spread ≈ 2.4%; at 3·Δy the known
+        // displacement-based overstrength spreads them
+        // further, partial — see fibre_cantilever_yield_benchmark).
+        let rel = (finals[0] - finals[1]).abs() / finals[1];
+        assert!(
+            rel < 0.05,
+            "sub=1 lambda {} vs sub=4 {} (rel {rel}) exceeds 5% subdivision tolerance",
+            finals[0],
+            finals[1]
+        );
+        // First-step strain continuity: relay stage 1's final
+        // state into a re-run to the same target; the initial
+        // point is already converged and every committed
+        // fibre strain (eps_last / eps_p) is carried exactly.
+        let r1 = nonlinear_frame(&model, &mk(4, -0.04, None)).unwrap();
+        let r2 = nonlinear_frame(&model, &mk(4, -0.04, Some(r1.final_state.clone()))).unwrap();
+        assert_eq!(r2.iterations_total, 0, "relay initial point converged");
+        assert_eq!(r2.curve[0], [r1.final_disp, r1.final_lambda]);
+        let strains = |s: &NonlinearState| {
+            s.fibre_states
+                .iter()
+                .flatten()
+                .flatten()
+                .flatten()
+                .map(|m| (m.eps_last, m.eps_p))
+                .collect::<Vec<_>>()
+        };
+        let (s1, s2) = (strains(&r1.final_state), strains(&r2.final_state));
+        assert!(!s1.is_empty() && s1.iter().any(|(e, _)| e.abs() > 1e-4));
+        assert_eq!(s1.len(), s2.len());
+        for (i, (a, b)) in s1.iter().zip(&s2).enumerate() {
+            assert!(
+                a.0 == b.0 && a.1 == b.1,
+                "fibre {i} strain jump on relay: {a:?} -> {b:?}"
+            );
+        }
     }
 }

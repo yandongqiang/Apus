@@ -2,7 +2,9 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。0.x 阶段功能面仍在
 快速补齐，标注为 **partial（部分实现）** 的系数与功能请勿在未经复核的情况下
-用于正式工程设计——界面与报告中均有标注，且系数均可在 GUI 中修改。
+用于正式工程设计——界面与报告中均有标注，系数均可在 GUI 中修改
+（例外：GB50010 表 6.2.15 φ 为 verified-secondary 常量；材料设计值表体
+为常量，生效值经逐材料 override 修改）。
 
 This project follows [Semantic Versioning](https://semver.org/). During 0.x
 the feature surface is still growing; anything labelled **partial** must be
@@ -10,6 +12,81 @@ independently checked before use in real design work. Partial coefficients
 are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
+
+### X4c 求解语义与接力收口（静默错误关闭；数值变化逐条列明）
+
+处置判据：输入非法/歧义→拒绝运行具名报错；合法但近似/
+信息损失→具名警告进结果/报告层；代码与既定语义不符→
+修口径并以独立真值基准锁定（手算闭式/平衡恒等式/
+连续性，自洽往返不算证明）。静默错平衡/内力不给警告
+过渡期。以下数值变化全是纠错：
+
+- **未激活荷载组/tendon 拒绝运行**（原具名警告+partial）：
+  loads_on/tendons_on 初次施加时荷载落在未激活单元/无
+  激活单元节点、loads_off 扣除时单元已拆（幻影扣除），
+  具名拒绝（阶段+组/tendon 名+单元/节点+修复提示），
+  无结果产出；同阶段激活+施加、定义未激活、零荷载、
+  自重组先开后激活补施保持合法。tendon 时变损失增量
+  落已拆单元、拆后重装 stale 保留具名警告+partial
+  （无 tendons-off 语义）。基准
+  `x4d_inactive_refusal_triplet_member_nodal_tendon`、
+  `same_stage_activation_and_load_is_legal_and_unchanged`、
+  `loads_off_after_member_removal_is_refused_by_name`。
+- **阶段强迫位移具名拒绝**：阶段组装此前丢弃支座强迫
+  位移值与荷载组工况指定位移/沉降（静默缺失沉降内力），
+  现检出非零值具名拒绝（节点/DOF/值，partial，提示
+  静力工况核对）；零值与从未激活定义合法。真携带另开轮。
+  基准 `prescribed_displacement_in_stages_refused_by_name`、
+  `x4d_single_stage_all_active_matches_static_case`。
+- **非线性 pattern/gravity 悬空拒绝**：删工况后悬空 id
+  此前静默替换为第一工况/无预载，pushover gravity 同型；
+  现区分哨兵与悬空，悬空具名拒绝（id+角色）。基准
+  `dangling_pattern_and_gravity_cases_refused_by_name`、
+  `pushover_dangling_gravity_case_refused_by_name`。
+- **多阶段 mechanism 总标志**：中间阶段成机构不再被
+  末阶段收敛掩盖，总标志取 any 并警告点名首个机构
+  阶段；后续阶段仍从止步状态接力产出（语义明示，
+  阶段行标记）。基准
+  `x4d_mechanism_stage_marks_run_and_names_stage`。
+- **mass_summary 含壳/实体**：改由质量矩阵方向行和，
+  纯板/纯实体模型不再显示为节点质量部分。基准
+  `mass_summary_counts_shell_and_solid`。
+- **直接/非线性时程无质量 DOF 口径**（partial，真修留
+  0.17.0 NL）：无质量 DOF 初始加速度此前被正则化放大
+  至 1e12 量级污染加速度序列，现零口径+速度步平均
+  重构并具名警告；位移求解路径不变（集中质量）。
+  基准 `direct_th_massless_dof_initial_acceleration_is_zero`、
+  `nonlinear_th_massless_dof_initial_acceleration_is_zero`。
+- **已保留求解项收口核对**（X4b 分支落地、本轮补基准
+  与标注）：推覆强迫位移平衡项+铰随动卸载（基准
+  `pushover_hinge_offset_prescribed_rotation_hand_anchor`
+  第0步闭式+平衡残差零、
+  `x4d_pushover_settlement_yield_order_hand_anchor`
+  屈服顺序手核、`pushover_hinge_unloading_keeps_residual_rotation`
+  滞回环面积=手算耗能、
+  `x4d_pushover_no_pdelta_warning_in_result_and_report`
+  无 P-Δ 警告结果/报告两处透传）；弹簧/连接拆除释放
+  与自重只扣一次（基准
+  `x4d_indeterminate_spring_removal_matches_one_shot_and_balance`
+  超静定拆除=一次成型+每阶段平衡、
+  `self_weight_remove_reinstall_then_off_subtracts_once`
+  自重计数恒为1）；索不收敛具名警告进 Problems
+  （基准 `x4c_nonlinear_cable_not_converged_warns_by_name`、
+  `x4d_converged_cable_force_elongation_matches_displacement`
+  索力反算伸长与位移同状态）；非线性接力内部节点
+  （基准 `x4d_fibre_relay_subdivision_and_first_step_strain`
+  细分对照+首步应变无跳变，时程旧状态回退补警告）；
+  多线车道逐线方向（基准
+  `x4c_per_lane_direction_and_shear_reaction_caliber`
+  双车道反向手算影响线）。
+- **系数可编辑反例处置**：GB50017 腹板分类拟合 12 系数
+  GUI 化（provenance 标注 S3 verified-secondary、其余
+  partial 拟合，单调校验，默认逐位不变）；GB50010
+  φ 表（表 6.2.15）明示为 verified-secondary 常量例外、
+  不可编辑，l0/i>174 钳制具名警告；材料设计值表体
+  常量、生效值逐材料 override（补钢 fu/εk、钢筋
+  fy/fy′/fyv/Es、板墙肢走混凝土 override），报告回显
+  牌号状态与非默认系数/override，系数有限为正校验。
 
 ### X4b 校验拒绝与结果层修复（静默错误关闭；X4 拆分说明）
 

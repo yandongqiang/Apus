@@ -673,6 +673,33 @@ pub struct CableResults {
     pub nonlinear: Vec<NonlinearCase>,
 }
 
+impl CableResults {
+    /// Solver-log / Problems lines `(is_warning, text)` (X4c):
+    /// a nonlinear cable case that did not converge used to be
+    /// visible only as a `(not converged)` suffix on the result
+    /// name, while the linear tension-only iteration already
+    /// reported `NOT converged` as a warning line — same caliber
+    /// here, naming the case, the last load step's iteration
+    /// count and its final relative residual.
+    pub fn messages(&self) -> Vec<(bool, String)> {
+        self.nonlinear
+            .iter()
+            .filter(|c| !c.converged)
+            .map(|c| {
+                (
+                    true,
+                    format!(
+                        "Nonlinear cables, case '{}': {} iteration(s) in the last load step, final relative residual {:.3e} \u{2014} NOT converged; the stored result is the last iterate, not an equilibrium state (increase iterations / load steps or loosen the tolerance in Cable \u{203a} Nonlinear Analysis Control).",
+                        c.name,
+                        c.iterations.last().copied().unwrap_or(0),
+                        c.history.last().copied().unwrap_or(f64::NAN)
+                    ),
+                )
+            })
+            .collect()
+    }
+}
+
 fn is_default_linear(c: &LinearCableControl) -> bool {
     *c == LinearCableControl::default()
 }

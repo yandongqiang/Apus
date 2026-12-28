@@ -3376,8 +3376,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "GB 50010-2010（2015 年版）钢筋混凝土构件验算：受弯、轴心/偏心受压与受拉、受剪、受扭、裂缝宽度与挠度。标为 partial 的数值（表 3.4.5 / 3.4.3 / 8.2.1 / 8.5.1 表体、αcr、εcu 斜率）应与纸质规范复核。双向偏心受压、螺旋箍筋约束、剪扭相关、冲切、疲劳与抗震构造未建模。",
     ),
     (
-        "GB 50010-2010 (2015 edition) only; every coefficient editable with code default, reset and verification status",
-        "仅 GB 50010-2010（2015 年版）；每个系数均可编辑，带规范默认值、重置与核实状态",
+        "GB 50010-2010 (2015 edition) only; every coefficient editable with code default, reset and verification status — exception: Table 6.2.15 φ is a verified-secondary constant, not editable (l0/i > 174 clamps at φ = 0.19, named in member warnings)",
+        "仅 GB 50010-2010（2015 年版）；每个系数均可编辑，带规范默认值、重置与核实状态——例外：表 6.2.15 φ 为已核实二手来源常量、不可编辑（l0/i > 174 时钳制 φ = 0.19，构件警告中具名）",
     ),
     (
         "GB 50010-2010 (2015 edition): flexure 6.2.10/6.2.11, axial compression 6.2.15 (φ), eccentric compression 6.2.17 with Cm·ηns and ea, axial/eccentric tension 6.2.22/6.2.23, shear 6.3 with section limit 6.3.1, torsion 6.4.4, crack width 7.1.2, deflection 7.2, minimum reinforcement 8.5.1. Checked at i / mid / j of every RC member.",
@@ -6391,8 +6391,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "a_s（mm，0 = 保护层 + 箍筋 + 直径/2）",
     ),
     (
-        "activate / deactivate element (with age), boundary, load groups; tendons; duration; additional steps",
-        "激活 / 钝化单元（含龄期）、边界、荷载组；钢束；持续时间；追加步骤",
+        "activate / deactivate element (with age), boundary, load groups; tendons; duration; additional steps; removing a spring / elastic link releases its current force (skipped with a named warning when its node carries no active member) and member self-weight is subtracted exactly once on removal (X4b); a load group / tendon first applied onto inactive members/nodes, a load group switched off after its member was removed, and non-zero prescribed support / specified displacements in stages are refused by name (X4c, partial)",
+        "激活 / 钝化单元（含龄期）、边界、荷载组；钢束；持续时间；追加步骤；拆除弹簧/弹性连接释放其当前力（节点无激活单元时跳过并具名警告），单元拆除时自重只扣除一次（X4b）；荷载组/钢束首次施加到未激活单元/节点、单元拆除后关闭荷载组、阶段中非零支座强迫位移/指定位移均具名拒绝（X4c，partial）",
     ),
     (
         "activation grid of the Define Construction Stage dialog (per stage)",
@@ -7045,8 +7045,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "逐构件控制比值与验算项/组合、按验算组 NG 色图、结果表与 Markdown 报告（GB 50005 与 EC5）",
     ),
     (
-        "grade override C15–C80 and fc/ft/ftk/Ec overrides per material; Tables 4.1.4/4.1.5 and rebar Table 4.2.3 (HPB300/HRB400/HRB500)",
-        "逐材料强度等级覆盖 C15–C80 及 fc/ft/ftk/Ec 覆盖值；表 4.1.4/4.1.5 与钢筋表 4.2.3（HPB300/HRB400/HRB500）",
+        "grade override C15–C80 and fc/ft/ftk/Ec overrides per material plus rebar fy/fy′/fyv/Es overrides in design parameters (0 = table); material table bodies are constants (Tables 4.1.4/4.1.5, rebar Table 4.2.3 HPB300/HRB400/HRB500); plate/wall RC follows the same overrides",
+        "逐材料强度等级覆盖 C15–C80 及 fc/ft/ftk/Ec 覆盖，另设计参数中钢筋 fy/fy′/fyv/Es 覆盖（0 = 查表）；材料表体为常量（表 4.1.4/4.1.5、钢筋表 4.2.3 HPB300/HRB400/HRB500）；板/墙钢筋混凝土同此覆盖",
     ),
     (
         "grade/class override per material (GB TC11–TB20 design values, EN 338 C14–D70 characteristic values) with fm/fc/ft/fv/E overrides; glued-laminated grades and GB B-group values not tabulated (partial)",
@@ -9360,8 +9360,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "仅 GB 50017-2017；每个系数可编辑，带规范默认值、重置与核实状态",
     ),
     (
-        "grade override Q235–Q460 and f/fv/fy overrides per material; Table 4.4.1 by plate thickness (Q420/Q460 partial)",
-        "逐材料牌号覆盖 Q235–Q460 及 f/fv/fy 覆盖；表 4.4.1 按板厚（Q420/Q460 partial）",
+        "grade override Q235–Q460 and f/fv/fy/fu/fy-nominal (εk) overrides per material (0 = table); Table 4.4.1 body is a constant, by plate thickness (Q420/Q460 partial)",
+        "逐材料牌号覆盖 Q235–Q460 及 f/fv/fy/fu/fy 名义值（εk）覆盖（0 = 查表）；表 4.4.1 表体为常量、按板厚（Q420/Q460 partial）",
     ),
     (
         "Appendix B deflection limit L/n (editable, table body partial) checked from SLS combinations",
@@ -9573,8 +9573,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "GB 50017 的 βmx/βtx、EC3 的 Cm（表 B.3 端弯矩行，可覆盖）/ AISC 的 Cb（式 F1-1 自动，可覆盖）逐构件设置",
     ),
     (
-        "GB 50017-2017, or AISC 360-22 (LRFD/ASD) / EN 1993-1-1 (EC3) in the AISC/EC3 dialogs; every coefficient editable with code default, reset and verification status",
-        "GB 50017-2017，或在 AISC/EC3 对话框中选 AISC 360-22（LRFD/ASD）/ EN 1993-1-1（EC3）；每个系数均可编辑，带规范默认值、重置与核实状态",
+        "GB 50017-2017, or AISC 360-22 (LRFD/ASD) / EN 1993-1-1 (EC3) in the AISC/EC3 dialogs; every coefficient editable with code default, reset and verification status (incl. Table 3.5.1 web S1–S4 fitted (a+b·α0^n)·εk coefficients; S3 verified-secondary, S1/S2/S4 partial)",
+        "GB 50017-2017，或在 AISC/EC3 对话框中选 AISC 360-22（LRFD/ASD）/ EN 1993-1-1（EC3）；每个系数均可编辑，带规范默认值、重置与核实状态（含表 3.5.1 腹板 S1–S4 拟合 (a+b·α0^n)·εk 系数；S3 已核实二手来源、S1/S2/S4 partial）",
     ),
     (
         "AISC 360-22 φ (LRFD) and EC3 γM0/γM1/γM2 editable with code defaults, reset and verification status",
@@ -13282,8 +13282,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "双线性骨架 My/Mu/θy/θu 可调，partial 默认值，无 FEMA 356 表；F2 纤维单元推覆选项（截面取自纤维截面对话框）",
     ),
     (
-        "material/contact nonlinear: concentrated hinge backbone with softening, compression-/tension-only gap links with simplified friction, load / displacement / arc-length control, stage carry-over, curve + hinge/gap/fibre status + CSV/Markdown report (partial: frame only, small displacement) (extra)",
-        "材料/接触非线性：集中铰软化骨架、仅受压/仅受拉间隙连接带简化摩擦、荷载/位移/弧长控制、阶段状态携带、曲线 + 铰/间隙/纤维状态 + CSV/Markdown 报告（partial：仅框架、小位移）（额外功能）",
+        "material/contact nonlinear: concentrated hinge backbone with softening, compression-/tension-only gap links with simplified friction, load / displacement / arc-length control, stage carry-over, curve + hinge/gap/fibre status + CSV/Markdown report (partial: frame only, small displacement); fibre relay carries the exact internal subdivision-node displacements across stages/runs — a state stored before that (none carried) interpolates between member ends with a named partial warning, in nonlinear time history too (X4c) (extra)",
+        "材料/接触非线性：集中铰软化骨架、仅受压/仅受拉间隙连接带简化摩擦、荷载/位移/弧长控制、阶段状态携带、曲线 + 铰/间隙/纤维状态 + CSV/Markdown 报告（partial：仅框架、小位移）；纤维接力跨阶段/跨运行携带内部细分节点的精确位移——旧状态未携带时在杆端间插值并具名 partial 警告，非线性时程同样（X4c）（额外功能）",
     ),
     (
         "Fibre (fiber) section: concrete Kent-Park parabola + descending branch with confinement factor (partial), steel bilinear kinematic or Menegotto-Pinto. Displacement-based fibre elements with Gauss-Lobatto integration and internal subdivision run in the Nonlinear dialog (and fibre pushover); shear/torsion stay elastic, no bond slip (partial). Defaults are generic partial values.",
@@ -14564,8 +14564,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "SRSS / CQC，X/Y/Z 系数按 SRSS 或 100/30/30 方向组合；结果为绝对值；荷载组合中按 ±|R|（最大值/最小值结果）；X2：板（8 个内力分量）与实体应力/应变按同一 SRSS/CQC 规则组合，von Mises/主应力由组合后绝对值分量重算（偏保守口径，partial）；无偶然偏心/符号恢复",
     ),
     (
-        "Steel / Concrete DB (GB 50017, JTG 3362 verified, EN 1993 / 1992, ASTM) + User; no SRC / plastic data / other national codes; X2 removed the dead Time Dependent placeholder (old field still loads, never saved — real TD material lives under Time Dependent Material)",
-        "钢/混凝土数据库（GB 50017、JTG 3362 已核实、EN 1993/1992、ASTM）+ 自定义；无 SRC/塑性数据/其他国家规范；X2 删除了从未生效的时间依存占位标志（旧字段仍可读入、不再保存——真正的徐变/收缩材料在时间依存材料中定义）",
+        "Steel / Concrete DB (GB 50017, JTG 3362 verified, EN 1993 / 1992, ASTM) + User; material table bodies are constants — effective design values are editable per material in the design dialogs (steel f/fv/fy/fu/fy nominal, concrete fc/ft/ftk/Ec, rebar fy/fy′/fyv/Es; 0 = table); no SRC / plastic data / other national codes; X2 removed the dead Time Dependent placeholder (old field still loads, never saved — real TD material lives under Time Dependent Material)",
+        "钢/混凝土数据库（GB 50017、JTG 3362 已核实、EN 1993/1992、ASTM）+ 自定义；材料表体为常量——有效设计值在设计对话框中逐材料可编辑（钢材 f/fv/fy/fu/fy 名义值、混凝土 fc/ft/ftk/Ec、钢筋 fy/fy′/fyv/Es；0 = 查表）；无 SRC/塑性数据/其他国家规范；X2 删除了从未生效的时间依存占位标志（旧字段仍可读入、不再保存——真正的徐变/收缩材料在时间依存材料中定义）",
     ),
     (
         "X2 batch transform e'=s·e+o, x'=x+Δ, all-or-nothing validation, one undo; Civil NX semantics unverified (partial)",
@@ -14652,8 +14652,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "位移控制集中铰 Newton、能力曲线、铰序、ATC-40 式性能点（partial；Γ·φ_roof / α 可编辑，X2），铰指定问题以明确警告报告",
     ),
     (
-        "hinge assignment (all member ends, or selected member/end/axis with My override) in the Nonlinear dialog; X2: selected-member assignments now reach pushover (Nonlinear backbone My/θy/θu + per-hinge My override, switch in the Pushover dialog, off/fibre/pinned/duplicate cases warn explicitly); residual ratio and hysteresis ignored by pushover (partial)",
-        "非线性对话框中的铰指定（全部杆端，或选定构件/端/轴带 My 覆盖）；X2：选定构件指定现已进入 pushover（非线性骨架 My/θy/θu + 单铰 My 覆盖，Pushover 对话框开关，关闭/纤维/铰接端/重复均明确警告）；残余比与滞回 pushover 不读（partial）",
+        "hinge assignment (all member ends, or selected member/end/axis with My override) in the Nonlinear dialog; X2: selected-member assignments now reach pushover (Nonlinear backbone My/θy/θu + per-hinge My override, switch in the Pushover dialog, off/fibre/pinned/duplicate cases warn explicitly); the Nonlinear residual-ratio and hysteresis-model settings are not read by pushover — its hinge unloading is elastic at the initial hinge stiffness with residual plastic rotation and kinematic hardening, no strength degradation (partial)",
+        "非线性对话框中的铰指定（全部杆端，或选定构件/端/轴带 My 覆盖）；X2：选定构件指定现已进入 pushover（非线性骨架 My/θy/θu + 单铰 My 覆盖，Pushover 对话框开关，关闭/纤维/铰接端/重复均明确警告）；Nonlinear 的残余比与滞回模型设置 pushover 不读——其铰卸载按初始铰刚度弹性卸载、保留残余塑性转角与随动强化、无强度退化（partial）",
     ),
     (
         "internal post-tension strand: Ap, duct (Table 6.2.2 μ/κ), anchor (Table 6.2.3 slip), relaxation, σl6 and σl4 constants — all editable; no pretension / bars; external duct (μ/κ rows ≥5) warns in the Tendon Property UI and stage warnings that it is computed as internal — bonded μ, σcon limit 0.75, no deviators (partial)",
@@ -15406,5 +15406,85 @@ pub(super) static ZH: &[(&str, &str)] = &[
     (
         "IFb: stage-tagged f0 applied as an increment in the named construction stage (member must be active then, renamed/deleted stage errors), new Initial source included in Summation (CS) and design by default, later stages redistribute/relax (creep history included); no-stage entries do not enter stages and warn; partial: Civil NX native semantics unverified",
         "IFb：带阶段名 f0 在指定施工阶段以增量施加（当时构件须已激活，阶段改名/删除报错），新 Initial 来源 Summation (CS) 与设计默认包含，后续阶段重分布/松弛（含徐变历史）；无阶段名条目不进阶段并警告；partial：Civil NX 原生语义未核实",
+    ),
+    (
+        "Web S1 limit a: (a+b·α0^n)·εk (Table 3.5.1)",
+        "腹板 S1 限值 a：(a+b·α0^n)·εk（表 3.5.1）",
+    ),
+    (
+        "Web S1 limit b: (a+b·α0^n)·εk (Table 3.5.1)",
+        "腹板 S1 限值 b：(a+b·α0^n)·εk（表 3.5.1）",
+    ),
+    (
+        "Web S1 limit n: (a+b·α0^n)·εk (Table 3.5.1)",
+        "腹板 S1 限值 n：(a+b·α0^n)·εk（表 3.5.1）",
+    ),
+    (
+        "Web S2 limit a: (a+b·α0^n)·εk (Table 3.5.1)",
+        "腹板 S2 限值 a：(a+b·α0^n)·εk（表 3.5.1）",
+    ),
+    (
+        "Web S2 limit b: (a+b·α0^n)·εk (Table 3.5.1)",
+        "腹板 S2 限值 b：(a+b·α0^n)·εk（表 3.5.1）",
+    ),
+    (
+        "Web S2 limit n: (a+b·α0^n)·εk (Table 3.5.1)",
+        "腹板 S2 限值 n：(a+b·α0^n)·εk（表 3.5.1）",
+    ),
+    (
+        "Web S3 limit a: (a+b·α0^n)·εk (Table 3.5.1)",
+        "腹板 S3 限值 a：(a+b·α0^n)·εk（表 3.5.1）",
+    ),
+    (
+        "Web S3 limit b: (a+b·α0^n)·εk (Table 3.5.1)",
+        "腹板 S3 限值 b：(a+b·α0^n)·εk（表 3.5.1）",
+    ),
+    (
+        "Web S3 limit n: (a+b·α0^n)·εk (Table 3.5.1)",
+        "腹板 S3 限值 n：(a+b·α0^n)·εk（表 3.5.1）",
+    ),
+    (
+        "Web S4 limit a: (a+b·α0^n)·εk (Table 3.5.1)",
+        "腹板 S4 限值 a：(a+b·α0^n)·εk（表 3.5.1）",
+    ),
+    (
+        "Web S4 limit b: (a+b·α0^n)·εk (Table 3.5.1)",
+        "腹板 S4 限值 b：(a+b·α0^n)·εk（表 3.5.1）",
+    ),
+    (
+        "Web S4 limit n: (a+b·α0^n)·εk (Table 3.5.1)",
+        "腹板 S4 限值 n：(a+b·α0^n)·εk（表 3.5.1）",
+    ),
+    (
+        "fy nominal override for εk (MPa, 0 = table)",
+        "fy 名义值覆盖（用于 εk，MPa，0 = 表值）",
+    ),
+    (
+        "Rebar fy override (MPa, 0 = table)",
+        "钢筋 fy 覆盖值（MPa，0 = 表值）",
+    ),
+    (
+        "Rebar fy′ override (MPa, 0 = table)",
+        "钢筋 fy′ 覆盖值（MPa，0 = 表值）",
+    ),
+    (
+        "Stirrup fyv override (MPa, 0 = table)",
+        "箍筋 fyv 覆盖值（MPa，0 = 表值）",
+    ),
+    (
+        "Rebar Es override (MPa, 0 = table)",
+        "钢筋 Es 覆盖值（MPa，0 = 表值）",
+    ),
+    (
+        "Thickness band by the thickest plate of the member. The Table 4.4.1 body is a constant (Q420/Q460 partial — re-check against the printed standard); effective f/fv/fy/fu/fy nominal values are editable per material above (0 = table).",
+        "厚度分组取构件最厚板件。表 4.4.1 表体为常量（Q420/Q460 为 partial——请与规范原文复核）；生效的 f/fv/fy/fu/fy 名义值可在上方逐材料编辑（0 = 表值）。",
+    ),
+    (
+        "GB 50010-2010 (2015 edition) RC member checks: flexure, axial / eccentric compression and tension, shear, torsion, crack width and deflection. Values marked partial (Table 3.4.5 / 3.4.3 / 8.2.1 / 8.5.1 bodies, αcr, εcu slope) should be re-checked against the printed standard. Exception: the Table 6.2.15 φ values are a verified-secondary constant and are not editable (l0/i > 174 clamps at φ = 0.19, named in member warnings). Biaxial eccentric compression, spiral confinement, shear–torsion interaction, punching, fatigue and seismic detailing are not modelled.",
+        "GB 50010-2010（2015 年版）钢筋混凝土构件验算：受弯、轴心/偏心受压与受拉、受剪、受扭、裂缝宽度与挠度。标为 partial 的数值（表 3.4.5 / 3.4.3 / 8.2.1 / 8.5.1 表体、αcr、εcu 斜率）应与纸质规范复核。例外：表 6.2.15 的 φ 为 verified-secondary 常量、不可编辑（l0/i > 174 时钳制为 φ = 0.19，并在构件警告中点名）。双向偏心受压、螺旋箍筋约束、剪扭相关、冲切、疲劳与抗震构造未建模。",
+    ),
+    (
+        "Material table bodies are constants; effective fc/ft/ftk/Ec values are editable per material above and rebar fy/fy′/fyv/Es in Concrete Design Parameters (0 = table). Table 6.2.15 φ is a verified-secondary constant and is not editable.",
+        "材料表体为常量；生效的 fc/ft/ftk/Ec 可在上方逐材料编辑，钢筋 fy/fy′/fyv/Es 在混凝土设计参数中编辑（0 = 表值）。表 6.2.15 的 φ 为 verified-secondary 常量、不可编辑。",
     ),
 ];

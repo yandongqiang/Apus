@@ -2411,3 +2411,23 @@
 {"en": "IFa: per-member axial N0 (tension +) entering geometric stiffness only — buckling constant term, P-Delta coupling (add/fixed/ignore), optional modal/RS stress stiffening (default off); coverage + effective-path reporting, no-effective-path warning, cable conditional rejection, frozen non-current table preserved; partial: N0 not included in design axial forces/reactions, Civil NX native fields unverified, bending/torsion/shear geometric stiffness and axial variation not included, plate/solid initial stress not supported", "zh": "IFa：逐构件轴向 N0（拉 +）仅进入几何刚度——屈曲常数项、P-Delta 耦合（叠加/固定/忽略）、可选模态/反应谱应力刚化（默认关）；覆盖率 + 生效路径报告、无生效路径警告、索条件拒绝、冻结非当前表保留；partial：N0 未计入设计轴力/反力，Civil NX 原生字段未核实，弯/扭/剪几何刚度与轴力沿构件变化未包含，板/实体初始应力不支持"}
 {"en": "IFa: mode (geometric / equilibrium frozen for IFb), GUI-editable global/P-Delta/buckling/modal factors with reset, P-Delta coupling and buckling participation (constant/variable/ignore) selectors, modal stress-stiffening switch; partial: equilibrium (eigenstress) semantics land in IFb, Civil NX native fields unverified", "zh": "IFa：模式（几何 / 平衡冻结待 IFb）、GUI 可编辑全局/P-Delta/屈曲/模态系数带重置、P-Delta 耦合与屈曲参与（常数/可变/忽略）选择器、模态应力刚化开关；partial：平衡（本征应力）语义在 IFb 落地，Civil NX 原生字段未核实"}
 {"en": "W1: record counts per load class + CSV; IFa: Initial Forces Geometric Stiffness sub-table included as a real table (member / table N0 / effective N0 / tension-compression) with CSV export; partial: read-only table, edit in the Initial Forces dialog", "zh": "W1：逐荷载类记录计数 + CSV；IFa：初始力几何刚度子表已作为真表包含（构件 / 表 N0 / 实际生效 N0 / 拉压）带 CSV 导出；partial：表只读，在初始力对话框编辑"}
+{"en": "Web S1 limit a: (a+b·α0^n)·εk (Table 3.5.1)", "zh": "腹板 S1 限值 a：(a+b·α0^n)·εk（表 3.5.1）"}
+{"en": "Web S1 limit b: (a+b·α0^n)·εk (Table 3.5.1)", "zh": "腹板 S1 限值 b：(a+b·α0^n)·εk（表 3.5.1）"}
+{"en": "Web S1 limit n: (a+b·α0^n)·εk (Table 3.5.1)", "zh": "腹板 S1 限值 n：(a+b·α0^n)·εk（表 3.5.1）"}
+{"en": "Web S2 limit a: (a+b·α0^n)·εk (Table 3.5.1)", "zh": "腹板 S2 限值 a：(a+b·α0^n)·εk（表 3.5.1）"}
+{"en": "Web S2 limit b: (a+b·α0^n)·εk (Table 3.5.1)", "zh": "腹板 S2 限值 b：(a+b·α0^n)·εk（表 3.5.1）"}
+{"en": "Web S2 limit n: (a+b·α0^n)·εk (Table 3.5.1)", "zh": "腹板 S2 限值 n：(a+b·α0^n)·εk（表 3.5.1）"}
+{"en": "Web S3 limit a: (a+b·α0^n)·εk (Table 3.5.1)", "zh": "腹板 S3 限值 a：(a+b·α0^n)·εk（表 3.5.1）"}
+{"en": "Web S3 limit b: (a+b·α0^n)·εk (Table 3.5.1)", "zh": "腹板 S3 限值 b：(a+b·α0^n)·εk（表 3.5.1）"}
+{"en": "Web S3 limit n: (a+b·α0^n)·εk (Table 3.5.1)", "zh": "腹板 S3 限值 n：(a+b·α0^n)·εk（表 3.5.1）"}
+{"en": "Web S4 limit a: (a+b·α0^n)·εk (Table 3.5.1)", "zh": "腹板 S4 限值 a：(a+b·α0^n)·εk（表 3.5.1）"}
+{"en": "Web S4 limit b: (a+b·α0^n)·εk (Table 3.5.1)", "zh": "腹板 S4 限值 b：(a+b·α0^n)·εk（表 3.5.1）"}
+{"en": "Web S4 limit n: (a+b·α0^n)·εk (Table 3.5.1)", "zh": "腹板 S4 限值 n：(a+b·α0^n)·εk（表 3.5.1）"}
+{"en": "fy nominal override for εk (MPa, 0 = table)", "zh": "fy 名义值覆盖（用于 εk，MPa，0 = 表值）"}
+{"en": "Rebar fy override (MPa, 0 = table)", "zh": "钢筋 fy 覆盖值（MPa，0 = 表值）"}
+{"en": "Rebar fy′ override (MPa, 0 = table)", "zh": "钢筋 fy′ 覆盖值（MPa，0 = 表值）"}
+{"en": "Stirrup fyv override (MPa, 0 = table)", "zh": "箍筋 fyv 覆盖值（MPa，0 = 表值）"}
+{"en": "Rebar Es override (MPa, 0 = table)", "zh": "钢筋 Es 覆盖值（MPa，0 = 表值）"}
+{"en": "Thickness band by the thickest plate of the member. The Table 4.4.1 body is a constant (Q420/Q460 partial — re-check against the printed standard); effective f/fv/fy/fu/fy nominal values are editable per material above (0 = table).", "zh": "厚度分组取构件最厚板件。表 4.4.1 表体为常量（Q420/Q460 为 partial——请与规范原文复核）；生效的 f/fv/fy/fu/fy 名义值可在上方逐材料编辑（0 = 表值）。"}
+{"en": "GB 50010-2010 (2015 edition) RC member checks: flexure, axial / eccentric compression and tension, shear, torsion, crack width and deflection. Values marked partial (Table 3.4.5 / 3.4.3 / 8.2.1 / 8.5.1 bodies, αcr, εcu slope) should be re-checked against the printed standard. Exception: the Table 6.2.15 φ values are a verified-secondary constant and are not editable (l0/i > 174 clamps at φ = 0.19, named in member warnings). Biaxial eccentric compression, spiral confinement, shear–torsion interaction, punching, fatigue and seismic detailing are not modelled.", "zh": "GB 50010-2010（2015 年版）钢筋混凝土构件验算：受弯、轴心/偏心受压与受拉、受剪、受扭、裂缝宽度与挠度。标为 partial 的数值（表 3.4.5 / 3.4.3 / 8.2.1 / 8.5.1 表体、αcr、εcu 斜率）应与纸质规范复核。例外：表 6.2.15 的 φ 为 verified-secondary 常量、不可编辑（l0/i > 174 时钳制为 φ = 0.19，并在构件警告中点名）。双向偏心受压、螺旋箍筋约束、剪扭相关、冲切、疲劳与抗震构造未建模。"}
+{"en": "Material table bodies are constants; effective fc/ft/ftk/Ec values are editable per material above and rebar fy/fy′/fyv/Es in Concrete Design Parameters (0 = table). Table 6.2.15 φ is a verified-secondary constant and is not editable.", "zh": "材料表体为常量；生效的 fc/ft/ftk/Ec 可在上方逐材料编辑，钢筋 fy/fy′/fyv/Es 在混凝土设计参数中编辑（0 = 表值）。表 6.2.15 的 φ 为 verified-secondary 常量、不可编辑。"}

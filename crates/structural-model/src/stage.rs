@@ -762,6 +762,7 @@ impl EditModel {
                 apply_stage: stage(&a.apply_stage)?,
                 remove_stage: stage(&a.remove_stage)?,
                 load: structural_analysis::stage::LoadPacket {
+                    name: a.kind.clone(),
                     nodal: vec![(
                         node,
                         sm.nodal_in_node_frame(
@@ -890,12 +891,86 @@ impl EditModel {
             *g = false;
         }
 
+        // X4c: prescribed displacements do not enter the staged
+        // solver — StageBoundary::Fix keeps only the restrained
+        // mask, and a load packet carries forces, not specified
+        // displacements / settlements.  A non-zero prescribed
+        // value that would act (support active from stage 1 or
+        // via a boundary group some stage switches on; load
+        // group some stage switches on) used to be dropped
+        // silently, so the stage results quietly lacked the
+        // settlement effect.  Refuse by name instead (partial:
+        // staged prescribed displacement is not supported);
+        // zero values and never-activated definitions are legal.
+        {
+            const DOF: [&str; 6] = ["DX", "DY", "DZ", "RX", "RY", "RZ"];
+            let used_bnd_groups: Vec<&str> = cs
+                .stages
+                .iter()
+                .flat_map(|s| s.boundaries_on.iter().map(String::as_str))
+                .collect();
+            for (bi, (nid, spec)) in self.supports().iter().enumerate() {
+                let acts = !grouped_bnd[bi]
+                    || cs.boundary_groups.iter().any(|g| {
+                        g.ids.contains(&nid.0) && used_bnd_groups.contains(&g.name.as_str())
+                    });
+                if !acts {
+                    continue;
+                }
+                for (d, v) in spec.dofs().iter().enumerate() {
+                    if let Some(v) = v
+                        && *v != 0.0
+                    {
+                        return Err(trf!(
+                            "construction stage analysis: support at node {} prescribes {} = {v} — staged analysis does not support prescribed support displacements (partial), so the value would be dropped; set it to 0 for the stage run or check the settlement effect with a static load case",
+                            "施工阶段分析：节点 {} 支座指定 {} = {v}——阶段分析暂不支持支座强迫位移（partial），该值会被丢弃；阶段计算请置 0，或用静力工况核对沉降效应",
+                            nid.0,
+                            DOF[d]
+                        ));
+                    }
+                }
+            }
+            let used_load_groups: Vec<&str> = cs
+                .stages
+                .iter()
+                .flat_map(|s| s.loads_on.iter().map(String::as_str))
+                .collect();
+            for g in &cs.load_groups {
+                if !used_load_groups.contains(&g.name.as_str()) {
+                    continue;
+                }
+                for &c in &g.cases {
+                    for sd in self.loads().settlements.iter().filter(|x| x.case == c) {
+                        for (d, v) in sd.disp.iter().enumerate() {
+                            if let Some(v) = v
+                                && *v != 0.0
+                            {
+                                let case_name = self
+                                    .load_case(LoadCaseId(c))
+                                    .map_or_else(|| c.to_string(), |lc| lc.name.clone());
+                                return Err(trf!(
+                                    "construction stage analysis: load group '{}' case '{case_name}' specifies displacement {} = {v} at node {} — staged analysis does not support specified displacements / settlements (partial), so it would not enter the load packet; remove it from the load-group case or check the settlement effect with a static load case",
+                                    "施工阶段分析：荷载组“{}”工况“{case_name}”指定位移 {} = {v}（节点 {}）——阶段分析暂不支持指定位移/沉降（partial），它不会进入荷载包；请从荷载组工况中移除，或用静力工况核对沉降效应",
+                                    g.name,
+                                    DOF[d],
+                                    sd.node
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // ── Load packets: non-self-weight loads per load group. ──────────
         let mut packets: Vec<LoadPacket> = Vec::new();
         let mut lg_packet: HashMap<&str, usize> = HashMap::new();
         let mut lg_sw: HashMap<&str, bool> = HashMap::new();
         for g in &cs.load_groups {
-            let mut pk = LoadPacket::default();
+            let mut pk = LoadPacket {
+                name: g.name.clone(),
+                ..Default::default()
+            };
             let mut sw = false;
             for &c in &g.cases {
                 let id = LoadCaseId(c);
@@ -1006,8 +1081,9 @@ impl EditModel {
                 st.activate_boundaries.extend(group_bnd(g));
             }
             // Self-weight packet of the given members.
-            let sw_of = |members: &[usize]| -> LoadPacket {
+            let sw_of = |members: &[usize], name: &str| -> LoadPacket {
                 LoadPacket {
+                    name: name.to_string(),
                     nodal: Vec::new(),
                     member: members
                         .iter()
@@ -1029,7 +1105,7 @@ impl EditModel {
                     if let Some(on) = sw_on.get_mut(g.as_str()) {
                         on.iter_mut().for_each(|v| *v = false);
                     }
-                    let pk = sw_of(&acting).scaled(-1.0);
+                    let pk = sw_of(&acting, g).scaled(-1.0);
                     if !pk.member.is_empty() {
                         st.activate_loads.push(packets.len());
                         packets.push(pk);
@@ -1049,7 +1125,7 @@ impl EditModel {
                 for &m in &todo {
                     on[m] = true;
                 }
-                let pk = sw_of(&todo);
+                let pk = sw_of(&todo, g);
                 if !pk.member.is_empty() {
                     st.activate_loads.push(packets.len());
                     packets.push(pk);
@@ -1064,7 +1140,7 @@ impl EditModel {
                         for &m in &todo {
                             on[m] = true;
                         }
-                        let pk = sw_of(&todo);
+                        let pk = sw_of(&todo, g);
                         if !pk.member.is_empty() {
                             st.activate_loads.push(packets.len());
                             packets.push(pk);
@@ -1768,7 +1844,10 @@ mod tests {
         m.fix_node(a).unwrap();
         let case = m.active_case();
         m.set_case_self_weight(case, true).unwrap();
-        assert!(m.member_self_weight(mem).unwrap() > 0.0);
+        // Total self weight W of the 10 m cantilever (hand
+        // anchor below: Rz = W, root |My| = W·L/2).
+        let w_total = m.member_self_weight(mem).unwrap();
+        assert!(w_total > 0.0);
         let stage = |name: &str| StageDef {
             name: name.into(),
             ..Default::default()
@@ -1835,5 +1914,109 @@ mod tests {
             "no warnings expected: {:?}",
             st.warnings
         );
+        // X4d benchmark 6 (acting-set count = 1): in every
+        // stage where the member stands, the self-weight
+        // reaction equals the single-application hand value
+        // (Rz = W, root |My| = W·L/2 = 5W) — never double
+        // after remove/reinstall; removed/off stages are 0.
+        for (stage, acting) in [(0usize, true), (1, false), (2, true), (3, false)] {
+            let t = st.result.stage_total(stage).unwrap();
+            let (rz, my) = (t.r[2], t.r[4]);
+            if acting {
+                assert!(
+                    (rz - w_total).abs() < 1e-6 * w_total,
+                    "stage {stage}: Rz {rz} vs single self weight {w_total} (double would be {})",
+                    2.0 * w_total
+                );
+                assert!(
+                    (my.abs() - 5.0 * w_total).abs() < 1e-6 * w_total,
+                    "stage {stage}: root |My| {} vs hand {}",
+                    my.abs(),
+                    5.0 * w_total
+                );
+            } else {
+                assert!(
+                    rz.abs() < 1e-6 * w_total && my.abs() < 1e-6 * w_total,
+                    "stage {stage}: no self weight may act, Rz {rz} My {my}"
+                );
+            }
+        }
+    }
+
+    /// X4c: prescribed support displacements and specified
+    /// displacements / settlements in a load-group case do not
+    /// enter the staged solver — non-zero values that would
+    /// act are refused by name at assembly instead of being
+    /// silently dropped; zero values run unchanged.
+    #[test]
+    fn prescribed_displacement_in_stages_refused_by_name() {
+        use crate::edit_model::SupportSpec;
+        use crate::loads::SpecifiedDisplacement;
+        let build = |support_dz: f64, settle_dz: Option<f64>| {
+            let mut m = EditModel::new();
+            let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+            let b = m.add_node(10.0, 0.0, 0.0).unwrap();
+            let mem = m.add_member(a, b).unwrap();
+            m.set_support(
+                a,
+                SupportSpec::custom([
+                    Some(0.0),
+                    Some(0.0),
+                    Some(support_dz),
+                    Some(0.0),
+                    Some(0.0),
+                    Some(0.0),
+                ]),
+            )
+            .unwrap();
+            let case = m.active_case();
+            m.edit_loads(|l| {
+                if let Some(dz) = settle_dz {
+                    l.settlements.push(SpecifiedDisplacement {
+                        case: case.0,
+                        node: a.0,
+                        disp: [None, None, Some(dz), None, None, None],
+                    });
+                }
+                let c = &mut l.stage;
+                c.structure_groups.push(NamedGroup {
+                    name: "G".into(),
+                    ids: vec![mem.0],
+                });
+                c.load_groups.push(LoadGroup {
+                    name: "LG".into(),
+                    cases: vec![case.0],
+                });
+                let mut cs1 = StageDef {
+                    name: "CS1".into(),
+                    ..Default::default()
+                };
+                cs1.elements_on.push(GroupActivation {
+                    group: "G".into(),
+                    age: 28.0,
+                });
+                cs1.loads_on.push("LG".into());
+                c.stages = vec![cs1];
+                c.control.creep = false;
+                c.control.shrinkage = false;
+            })
+            .unwrap();
+            m
+        };
+        // Non-zero prescribed support value: named refusal.
+        let err = build(-0.01, None).run_stages().err().unwrap();
+        assert!(
+            err.contains("DZ") && err.contains("-0.01") && err.contains("partial"),
+            "support prescription must be named: {err}"
+        );
+        // Non-zero settlement in the load-group case: named.
+        let err = build(0.0, Some(-0.02)).run_stages().err().unwrap();
+        assert!(
+            err.contains("LG") && err.contains("DZ") && err.contains("-0.02"),
+            "settlement must be named: {err}"
+        );
+        // Zero prescribed / specified values are legal.
+        let st = build(0.0, Some(0.0)).run_stages().unwrap().unwrap();
+        assert!(st.warnings.is_empty(), "{:?}", st.warnings);
     }
 }

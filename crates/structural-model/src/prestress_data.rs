@@ -1073,18 +1073,19 @@ impl TendonData {
                     p: pw,
                 });
             }
-            let loads = tendon_packet(base, &spans)
+            let mut loads = tendon_packet(base, &spans)
                 .map_err(|e| trf!("Tendon '{}': {e}", "钢束“{}”：{e}", p.name))?;
+            loads.name.clone_from(&p.name);
             let (span_loads, span_remaining) = if prop.uniform_time_losses {
                 (Vec::new(), Vec::new())
             } else {
                 let mut sl = Vec::new();
                 let mut sr = Vec::new();
                 for (span, &mid) in spans.iter().zip(&span_mids) {
-                    sl.push(
-                        tendon_packet(base, std::slice::from_ref(span))
-                            .map_err(|e| trf!("Tendon '{}': {e}", "钢束“{}”：{e}", p.name))?,
-                    );
+                    let mut sp = tendon_packet(base, std::slice::from_ref(span))
+                        .map_err(|e| trf!("Tendon '{}': {e}", "钢束“{}”：{e}", p.name))?;
+                    sp.name.clone_from(&p.name);
+                    sl.push(sp);
                     let sig_pe0_mid = (sig_at(mid) - l4).max(1.0);
                     sr.push(
                         samples
@@ -1099,6 +1100,7 @@ impl TendonData {
                 (sl, sr)
             };
             out.push(StageTendon {
+                name: p.name.clone(),
                 loads,
                 remaining,
                 span_loads,

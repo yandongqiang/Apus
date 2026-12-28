@@ -240,6 +240,18 @@ fn steel_en_label(key: &str) -> &str {
         "defl_limit_den" => "Deflection limit L/n (Appendix B, floor main beam)",
         "beta_b_default" => "βb default, pure bending (Table C.0.1)",
         "beta_m_default" => "βmx/βtx default (§8.2.1)",
+        "web_s1_a" => "Web S1 limit a: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s1_b" => "Web S1 limit b: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s1_n" => "Web S1 limit n: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s2_a" => "Web S2 limit a: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s2_b" => "Web S2 limit b: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s2_n" => "Web S2 limit n: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s3_a" => "Web S3 limit a: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s3_b" => "Web S3 limit b: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s3_n" => "Web S3 limit n: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s4_a" => "Web S4 limit a: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s4_b" => "Web S4 limit b: (a+b·α0^n)·εk (Table 3.5.1)",
+        "web_s4_n" => "Web S4 limit n: (a+b·α0^n)·εk (Table 3.5.1)",
         k => k,
     }
 }
@@ -1072,6 +1084,23 @@ mod tests {
                 apus::i18n::zh(row.label()).is_some(),
                 "missing zh for toolbox row {:?}",
                 row.label()
+            );
+        }
+    }
+
+    #[test]
+    fn steel_coeff_labels_and_zh() {
+        for r in gb50017::Coefficients::provenance() {
+            assert_ne!(
+                steel_en_label(r.key),
+                r.key,
+                "no English label for {}",
+                r.key
+            );
+            assert!(
+                apus::i18n::zh(steel_en_label(r.key)).is_some(),
+                "no Chinese label for {}",
+                r.key
             );
         }
     }

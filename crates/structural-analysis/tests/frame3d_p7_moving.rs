@@ -491,7 +491,7 @@ fn x4b_negative_multiplier_swaps_max_min_and_tracer() {
 }
 
 #[test]
-fn x4b_per_lane_direction_and_shear_reaction_caliber() {
+fn x4c_per_lane_direction_and_shear_reaction_caliber() {
     // X4c #11: lane 2 backward-only must not inherit lane 1's
     // forward direction; shear_reactions=false keeps reactions at
     // plain Pk in envelope AND tracer (member shear keeps 1.2 Pk).
@@ -515,35 +515,106 @@ fn x4b_per_lane_direction_and_shear_reaction_caliber() {
         lane_dirs: dirs,
         shear_reactions: true,
     };
-    // Reaction at the right support: forward train puts the heavy
-    // axle nearest the support last; backward on lane 2 mirrors it.
-    let r = reaction_y(&t, 20);
-    let both_fwd = mk(vec![TravelDirection::Forward, TravelDirection::Forward])
-        .envelope()
-        .max[r];
-    let mixed = mk(vec![TravelDirection::Forward, TravelDirection::Backward])
-        .envelope()
-        .max[r];
-    let both_back = mk(vec![TravelDirection::Backward, TravelDirection::Backward])
-        .envelope()
-        .max[r];
-    // By symmetry of the span, forward and backward single-lane
-    // extremes at opposite supports coincide; the mixed case must
-    // equal forward+backward, which here equals both_fwd only if
-    // directions were ignored per-lane in a symmetric way — use the
-    // left support instead, where they differ.
-    let rl = reaction_y(&t, 0);
-    let fwd_l = mk(vec![TravelDirection::Forward, TravelDirection::Forward])
-        .envelope()
-        .max[rl];
-    let mix_l = mk(vec![TravelDirection::Forward, TravelDirection::Backward])
-        .envelope()
-        .max[rl];
+    // Hand anchors (X4c batch C; no tested formula re-used):
+    // left-reaction influence ordinate is (L−x)/L, L = 20.
+    // Forward (front 300 kN at s, trailing 50 kN at s−4): best
+    // is front at x = 0, trailing off the lane → 300·1 = 300
+    // (front at x = 4 gives 300·0.8 + 50·1 = 290).  Backward
+    // (front at s, trailing at s+4): front at x = 0 gives
+    // 300·1 + 50·0.8 = 340.  The right support mirrors these
+    // (forward 340, backward 300).  Two identical lanes at
+    // factor 1 add: left both-fwd 600, mixed 640, both-back
+    // 680; right 680 / 640 / 600.  Tolerance 1e-6 kN (the
+    // influence ordinates are exact to ~1e-9, see the closed-
+    // form test above).
+    let mk1 = |dir: TravelDirection| MovingCase {
+        lanes: vec![&t],
+        model: MovingLoadModel::Vehicle {
+            train: train.clone(),
+            dirs: TravelDirection::Forward,
+        },
+        min_lanes: 1,
+        max_lanes: 1,
+        lane_factors: vec![1.0],
+        multiplier: 1.0,
+        lane_dirs: vec![dir],
+        shear_reactions: true,
+    };
+    let (rl, rr) = (reaction_y(&t, 0), reaction_y(&t, 20));
+    // Hand influence ordinates themselves (independent truth,
+    // not only the symmetry identity): left reaction (L−x)/L
+    // is 1 / 0.8 / 0 at x = 0 / 4 / 20; right is x/L.
+    let (stations, eta_l, eta_r) = (t.s(), t.line(rl), t.line(rr));
+    for (x, want_l, want_r) in [(0.0, 1.0, 0.0), (4.0, 0.8, 0.2), (20.0, 0.0, 1.0)] {
+        let k = stations
+            .iter()
+            .position(|&sx| (sx - x).abs() < 1e-9)
+            .unwrap_or_else(|| panic!("no station at x={x}: {stations:?}"));
+        assert!(
+            (eta_l[k] - want_l).abs() < 1e-9 && (eta_r[k] - want_r).abs() < 1e-9,
+            "ordinates at x={x}: left {} (hand {want_l}), right {} (hand {want_r})",
+            eta_l[k],
+            eta_r[k]
+        );
+    }
+    let fwd1 = mk1(TravelDirection::Forward).envelope();
+    let back1 = mk1(TravelDirection::Backward).envelope();
+    let both1 = mk1(TravelDirection::Both).envelope();
+    for (got, want, what) in [
+        (fwd1.max[rl], 300.0, "single fwd left"),
+        (back1.max[rl], 340.0, "single back left"),
+        (fwd1.max[rr], 340.0, "single fwd right"),
+        (back1.max[rr], 300.0, "single back right"),
+    ] {
+        assert!((got - want).abs() < 1e-6, "{what}: {got} vs hand {want}");
+    }
+    // Symmetry identity: the both-directions envelope is the
+    // pointwise max (resp. min) of the forward-only and
+    // backward-only envelopes, every component.
+    for c in 0..both1.max.len() {
+        assert!(
+            (both1.max[c] - fwd1.max[c].max(back1.max[c])).abs() < 1e-9,
+            "both max c {c}: {} vs max({}, {})",
+            both1.max[c],
+            fwd1.max[c],
+            back1.max[c]
+        );
+        assert!(
+            (both1.min[c] - fwd1.min[c].min(back1.min[c])).abs() < 1e-9,
+            "both min c {c}: {} vs min({}, {})",
+            both1.min[c],
+            fwd1.min[c],
+            back1.min[c]
+        );
+    }
+    let both_fwd = mk(vec![TravelDirection::Forward, TravelDirection::Forward]).envelope();
+    let mixed = mk(vec![TravelDirection::Forward, TravelDirection::Backward]).envelope();
+    let both_back = mk(vec![TravelDirection::Backward, TravelDirection::Backward]).envelope();
+    for (env, want_l, want_r, what) in [
+        (&both_fwd, 600.0, 680.0, "both-fwd"),
+        (&mixed, 640.0, 640.0, "mixed"),
+        (&both_back, 680.0, 600.0, "both-back"),
+    ] {
+        assert!(
+            (env.max[rl] - want_l).abs() < 1e-6,
+            "{what} left {} vs hand {want_l}",
+            env.max[rl]
+        );
+        assert!(
+            (env.max[rr] - want_r).abs() < 1e-6,
+            "{what} right {} vs hand {want_r}",
+            env.max[rr]
+        );
+    }
+    // Mixed = one forward lane + one backward lane (identity
+    // against the single-lane envelopes, not the two-lane code
+    // path re-deriving itself).
     assert!(
-        (mix_l - fwd_l).abs() > 1.0,
-        "per-lane direction ignored: mixed {mix_l} vs both-forward {fwd_l}"
+        (mixed.max[rl] - (fwd1.max[rl] + back1.max[rl])).abs() < 1e-9,
+        "mixed left {} vs fwd+back {}",
+        mixed.max[rl],
+        fwd1.max[rl] + back1.max[rl]
     );
-    let _ = (both_fwd, mixed, both_back);
     // 1.2 Pk caliber: reactions plain, member shear factored.
     let case = MovingCase {
         lanes: vec![&t],

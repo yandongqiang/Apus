@@ -123,7 +123,10 @@ coeff_mirror!([
 // ── Input data ───────────────────────────────────────────────────────────
 
 /// Per-material concrete grade override.  `fc` / `ft` / `ftk` / `ec`
-/// of 0 = Table 4.1.4/4.1.5 value of the grade.
+/// of 0 = Table 4.1.4/4.1.5 value of the grade.  The material table
+/// bodies are constants; the effective values are editable here per
+/// material (rebar effective values via the `rebar_*` / `stirrup_fyv`
+/// overrides on [`ConcreteDesignData`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GradeOverride {
@@ -294,6 +297,14 @@ pub struct ConcreteDesignData {
     /// W1 model default of the column moment scale-up factor
     /// (1.0 = no scaling; per-member override in MemberDesignParam).
     pub column_scale_up_default: f64,
+    /// Rebar fy override (MPa); 0 = Table 4.2.3 value of the grade.
+    pub rebar_fy: f64,
+    /// Rebar fy′ (compression) override (MPa); 0 = table.
+    pub rebar_fy_c: f64,
+    /// Stirrup fyv override (MPa); 0 = table value of the stirrup grade.
+    pub stirrup_fyv: f64,
+    /// Rebar Es override (MPa); 0 = Table 4.2.5 value.
+    pub rebar_es: f64,
 }
 
 impl Default for ConcreteDesignData {
@@ -318,6 +329,10 @@ impl Default for ConcreteDesignData {
             design_mode: false,
             symmetric: true,
             column_scale_up_default: 1.0,
+            rebar_fy: 0.0,
+            rebar_fy_c: 0.0,
+            stirrup_fyv: 0.0,
+            rebar_es: 0.0,
         }
     }
 }
@@ -342,6 +357,56 @@ impl ConcreteDesignData {
         self.grades.iter().find(|g| g.material == material)
     }
     pub fn validate(&self) -> Result<(), String> {
+        // Coefficients: finite and positive, named (X4c batch B).
+        // Material/rebar overrides keep 0 = table value, so they are
+        // only checked finite and non-negative.
+        let mut coeff = self.coeff;
+        for (key, v) in coeff.fields_mut() {
+            if !v.is_finite() || *v <= 0.0 {
+                return Err(trf!(
+                    "concrete coefficient {key} must be finite and positive (got {value})",
+                    "混凝土系数 {key} 必须有限且为正（当前 {value}）",
+                    key = key,
+                    value = *v
+                ));
+            }
+        }
+        for g in &self.grades {
+            for (key, v) in [("fc", g.fc), ("ft", g.ft), ("ftk", g.ftk), ("Ec", g.ec)] {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(trf!(
+                        "material {material}: concrete {key} override must be finite and non-negative (0 = table value, got {value})",
+                        "材料 {material}：混凝土 {key} 覆盖值必须有限且非负（0 = 表值，当前 {value}）",
+                        material = g.material,
+                        key = key,
+                        value = v
+                    ));
+                }
+            }
+        }
+        for (key, v) in [
+            ("rebar fy", self.rebar_fy),
+            ("rebar fy′", self.rebar_fy_c),
+            ("stirrup fyv", self.stirrup_fyv),
+            ("rebar Es", self.rebar_es),
+        ] {
+            if !v.is_finite() || v < 0.0 {
+                return Err(trf!(
+                    "{key} override must be finite and non-negative (0 = table value, got {value})",
+                    "{key} 覆盖值必须有限且非负（0 = 表值，当前 {value}）",
+                    key = key,
+                    value = v
+                ));
+            }
+        }
+        if !(self.default_kx.is_finite() && self.default_kx > 0.0)
+            || !(self.default_ky.is_finite() && self.default_ky > 0.0)
+        {
+            return Err(trf!(
+                "default Kx/Ky must be finite and positive",
+                "默认 Kx/Ky 必须有限且为正"
+            ));
+        }
         for p in &self.members {
             if !(p.kx > 0.0
                 && p.ky > 0.0
@@ -558,6 +623,18 @@ pub fn resolve_materials(
             mat_values.ec = o.ec;
         }
     }
+    if data.rebar_fy > 0.0 {
+        mat_values.fy = data.rebar_fy;
+    }
+    if data.rebar_fy_c > 0.0 {
+        mat_values.fy_c = data.rebar_fy_c;
+    }
+    if data.stirrup_fyv > 0.0 {
+        mat_values.fyv = data.stirrup_fyv;
+    }
+    if data.rebar_es > 0.0 {
+        mat_values.es = data.rebar_es;
+    }
     Some(ResolvedMaterials {
         concrete: grade.name.to_string(),
         rebar: rebar.name.to_string(),
@@ -747,6 +824,16 @@ pub struct ConcreteResults {
     pub n_skipped: usize,
 }
 
+fn status_label(status: design_codes::time_dependent::VerificationStatus) -> &'static str {
+    use design_codes::time_dependent::VerificationStatus::*;
+    match status {
+        Verified => "verified",
+        VerifiedSecondary => "verified (secondary)",
+        Partial => "partial",
+        Unverified => "unverified",
+    }
+}
+
 impl ConcreteResults {
     pub fn n_ng(&self) -> usize {
         self.members.iter().filter(|m| m.ratio > 1.0).count()
@@ -824,7 +911,109 @@ impl ConcreteResults {
                 s.push_str(&format!("- {w}\n"));
             }
         }
-        let _ = data;
+        // Per-member warnings (incl. the Table 6.2.15 φ clamp at
+        // l0/i > 174, named by check_member).
+        let mut member_warn: Vec<String> = Vec::new();
+        for m in &self.members {
+            for w in &m.warnings {
+                let line = format!("member {}: {w}", m.member);
+                if !member_warn.contains(&line) {
+                    member_warn.push(line);
+                }
+            }
+        }
+        if !member_warn.is_empty() {
+            s.push_str("\n## Member warnings\n\n");
+            for w in &member_warn {
+                s.push_str(&format!("- {w}\n"));
+            }
+        }
+        // Grade status + non-default coefficients / overrides echo
+        // (X4c batch B): material table bodies are constants, the
+        // effective values below are what actually ran.  The Table
+        // 6.2.15 φ table is a verified-secondary constant and is not
+        // editable (stated exception).
+        s.push_str("\n## Grades, coefficients and overrides\n\n");
+        s.push_str("- Table 6.2.15 φ: verified-secondary constant, not editable (l0/i > 174 clamps at φ = 0.19, named in member warnings).\n");
+        let mut grades: Vec<&str> = Vec::new();
+        for m in &self.members {
+            if !grades.contains(&m.concrete.as_str()) {
+                grades.push(&m.concrete);
+            }
+        }
+        for gname in grades {
+            if let Some(g) = gb::concrete_grade(gname) {
+                s.push_str(&format!(
+                    "- Concrete {}: Tables 4.1.4/4.1.5 status {}\n",
+                    g.name,
+                    status_label(g.status)
+                ));
+            }
+        }
+        let mut rebars: Vec<&str> = Vec::new();
+        for m in &self.members {
+            if !rebars.contains(&m.rebar.as_str()) {
+                rebars.push(&m.rebar);
+            }
+        }
+        for gname in rebars {
+            if let Some(g) = gb::rebar_grade(gname) {
+                s.push_str(&format!(
+                    "- Rebar {}: Table 4.2.3 status {}\n",
+                    g.name,
+                    status_label(g.status)
+                ));
+            }
+        }
+        let prov = Coefficients::provenance();
+        let mut coeff = data.coeff;
+        let mut any = false;
+        for (key, v) in coeff.fields_mut() {
+            if let Some(info) = prov.iter().find(|r| r.key == key) {
+                if *v != info.default {
+                    s.push_str(&format!(
+                        "- Coefficient {key} = {v} (code default {}, {})\n",
+                        info.default,
+                        status_label(info.status)
+                    ));
+                    any = true;
+                }
+            }
+        }
+        for g in &data.grades {
+            for (key, v) in [("fc", g.fc), ("ft", g.ft), ("ftk", g.ftk), ("Ec", g.ec)] {
+                if v > 0.0 {
+                    s.push_str(&format!(
+                        "- Material {} override {key} = {v} MPa (table value replaced)\n",
+                        g.material
+                    ));
+                    any = true;
+                }
+            }
+            if !g.grade.is_empty() {
+                s.push_str(&format!(
+                    "- Material {} grade override = {}\n",
+                    g.material, g.grade
+                ));
+                any = true;
+            }
+        }
+        for (key, v) in [
+            ("rebar fy", data.rebar_fy),
+            ("rebar fy′", data.rebar_fy_c),
+            ("stirrup fyv", data.stirrup_fyv),
+            ("rebar Es", data.rebar_es),
+        ] {
+            if v > 0.0 {
+                s.push_str(&format!(
+                    "- Override {key} = {v} MPa (table value replaced)\n"
+                ));
+                any = true;
+            }
+        }
+        if !any {
+            s.push_str("- All coefficients at code defaults; no material/rebar overrides.\n");
+        }
         s.push_str(
             "\nNotes: biaxial eccentric compression uses the §6.2.21 contour method \
              (α partial, side steel = As,side or mean of As/As'); web-uniform rebar \

@@ -771,8 +771,18 @@ fn plate_materials(
     material_id: Option<u32>,
 ) -> Option<(plate_rc::Materials, String)> {
     let mat = material_id.and_then(|id| model.material(crate::properties::MaterialId(id)));
+    // Concrete-design overrides apply here too (X4c batch B): the
+    // per-material grade/fc/ft/ftk/Ec override and the rebar
+    // fy/fy′/fyv/Es overrides from loads.concrete, instead of reading
+    // the material tables directly.  Precedence for the grade name:
+    // plate parameter > concrete override > material > building
+    // default; override values (0 = table) replace the table values.
+    let rc = &model.loads().concrete;
+    let ov = material_id.and_then(|id| rc.grade_override(id));
     let name = if !grade_override.is_empty() {
         grade_override.to_string()
+    } else if let Some(o) = ov.filter(|o| !o.grade.is_empty()) {
+        o.grade.clone()
     } else if let Some(m) = mat.filter(|m| m.kind == MaterialType::Concrete) {
         m.grade.clone()
     } else {
@@ -786,17 +796,18 @@ fn plate_materials(
     };
     let rebar = gb::rebar_grade(rebar_name)?;
     let stirrup = gb::rebar_grade(&data.stirrup_grade)?;
+    let pick = |v: f64, table: f64| if v > 0.0 { v } else { table };
     Some((
         plate_rc::Materials {
             fcu_k: grade.fcu_k,
-            fc: grade.fc,
-            ft: grade.ft,
-            ftk: grade.ftk,
-            ec: grade.ec,
-            fy: rebar.fy,
-            fy_c: rebar.fy_c,
-            fyv: stirrup.fy,
-            es: rebar.es,
+            fc: pick(ov.map_or(0.0, |o| o.fc), grade.fc),
+            ft: pick(ov.map_or(0.0, |o| o.ft), grade.ft),
+            ftk: pick(ov.map_or(0.0, |o| o.ftk), grade.ftk),
+            ec: pick(ov.map_or(0.0, |o| o.ec), grade.ec),
+            fy: pick(rc.rebar_fy, rebar.fy),
+            fy_c: pick(rc.rebar_fy_c, rebar.fy_c),
+            fyv: pick(rc.stirrup_fyv, stirrup.fy),
+            es: pick(rc.rebar_es, rebar.es),
             plain_bar: rebar.plain,
         },
         grade.name.to_string(),

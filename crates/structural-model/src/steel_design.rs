@@ -76,12 +76,27 @@ coeff_mirror!([
     defl_limit_den,
     beta_b_default,
     beta_m_default,
+    web_s1_a,
+    web_s1_b,
+    web_s1_n,
+    web_s2_a,
+    web_s2_b,
+    web_s2_n,
+    web_s3_a,
+    web_s3_b,
+    web_s3_n,
+    web_s4_a,
+    web_s4_b,
+    web_s4_n,
 ]);
 
 // ── Input data ───────────────────────────────────────────────────────────
 
-/// Per-material grade override.  `f` / `fv` / `fy` of 0 = Table 4.4.1
-/// value for the governing plate thickness.
+/// Per-material grade override.  `f` / `fv` / `fy` / `fu` /
+/// `fy_nominal` of 0 = Table 4.4.1 value (`f`/`fv`/`fy` for the
+/// governing plate thickness; `fy_nominal` drives εk = √(235/fy)).
+/// The table body itself is a constant (Q420/Q460 partial); the
+/// effective values are editable here per material.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GradeOverride {
@@ -92,6 +107,10 @@ pub struct GradeOverride {
     pub f: f64,
     pub fv: f64,
     pub fy: f64,
+    /// Tensile strength fu override (MPa); 0 = table.
+    pub fu: f64,
+    /// Nominal yield fy override for εk (MPa); 0 = table.
+    pub fy_nominal: f64,
 }
 
 impl Default for GradeOverride {
@@ -102,6 +121,8 @@ impl Default for GradeOverride {
             f: 0.0,
             fv: 0.0,
             fy: 0.0,
+            fu: 0.0,
+            fy_nominal: 0.0,
         }
     }
 }
@@ -227,6 +248,54 @@ impl SteelDesignData {
         self.grades.iter().find(|g| g.material == material)
     }
     pub fn validate(&self) -> Result<(), String> {
+        // Coefficients: finite and positive, named (X4c batch B).
+        // Overrides keep 0 = table value, so they are only checked
+        // finite and non-negative below.
+        let mut coeff = self.coeff;
+        for (key, v) in coeff.fields_mut() {
+            if !v.is_finite() || *v <= 0.0 {
+                return Err(trf!(
+                    "steel coefficient {key} must be finite and positive (got {value})",
+                    "钢结构系数 {key} 必须有限且为正（当前 {value}）",
+                    key = key,
+                    value = *v
+                ));
+            }
+        }
+        if let Err(e) = self.coeff.to_crate().validate_web_limits() {
+            return Err(trf!(
+                "steel web class coefficients invalid: {e}",
+                "钢结构腹板类别系数无效：{e}",
+                e = e
+            ));
+        }
+        for g in &self.grades {
+            for (key, v) in [
+                ("f", g.f),
+                ("fv", g.fv),
+                ("fy", g.fy),
+                ("fu", g.fu),
+                ("fy_nominal", g.fy_nominal),
+            ] {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(trf!(
+                        "material {material}: steel {key} override must be finite and non-negative (0 = table value, got {value})",
+                        "材料 {material}：钢材 {key} 覆盖值必须有限且非负（0 = 表值，当前 {value}）",
+                        material = g.material,
+                        key = key,
+                        value = v
+                    ));
+                }
+            }
+        }
+        if !(self.default_kx.is_finite() && self.default_kx > 0.0)
+            || !(self.default_ky.is_finite() && self.default_ky > 0.0)
+        {
+            return Err(trf!(
+                "default Kx/Ky must be finite and positive",
+                "默认 Kx/Ky 必须有限且为正"
+            ));
+        }
         for p in &self.members {
             if !(p.kx > 0.0 && p.ky > 0.0 && p.net_ratio > 0.0 && p.net_ratio <= 1.0) {
                 return Err(trf!(
@@ -433,6 +502,8 @@ pub struct ResolvedGrade {
     pub fv: f64,
     pub fy: f64,
     pub fu: f64,
+    /// Effective nominal fy behind εk (override or table).
+    pub fy_nominal: f64,
     pub eps_k: f64,
     pub status: design_codes::time_dependent::VerificationStatus,
 }
@@ -467,6 +538,7 @@ pub fn resolve_grade(
     })?;
     let band = grade.band(if t_mm > 0.0 { t_mm } else { 16.0 });
     let (mut f, mut fv, mut fy) = (band.f, band.fv, band.fy);
+    let (mut fu, mut fy_nominal) = (grade.fu, grade.fy_nominal);
     if let Some(o) = ov {
         if o.f > 0.0 {
             f = o.f;
@@ -477,14 +549,21 @@ pub fn resolve_grade(
         if o.fy > 0.0 {
             fy = o.fy;
         }
+        if o.fu > 0.0 {
+            fu = o.fu;
+        }
+        if o.fy_nominal > 0.0 {
+            fy_nominal = o.fy_nominal;
+        }
     }
     Some(ResolvedGrade {
         grade_name: grade.name.to_string(),
         f,
         fv,
         fy,
-        fu: grade.fu,
-        eps_k: grade.eps_k(),
+        fu,
+        fy_nominal,
+        eps_k: (235.0 / fy_nominal).sqrt(),
         status: grade.status,
     })
 }
@@ -595,6 +674,16 @@ pub struct SteelResults {
     pub n_skipped: usize,
 }
 
+fn status_label(status: design_codes::time_dependent::VerificationStatus) -> &'static str {
+    use design_codes::time_dependent::VerificationStatus::*;
+    match status {
+        Verified => "verified",
+        VerifiedSecondary => "verified (secondary)",
+        Partial => "partial",
+        Unverified => "unverified",
+    }
+}
+
 impl SteelResults {
     pub fn n_ng(&self) -> usize {
         self.members.iter().filter(|m| m.ratio > 1.0).count()
@@ -668,11 +757,71 @@ impl SteelResults {
                 s.push_str(&format!("- {w}\n"));
             }
         }
-        let _ = data;
+        // Grade status + non-default coefficients / overrides echo
+        // (X4c batch B): material table bodies are constants, the
+        // effective values below are what actually ran.
+        s.push_str("\n## Grades, coefficients and overrides\n\n");
+        let mut grades: Vec<&str> = Vec::new();
+        for m in &self.members {
+            if !grades.contains(&m.grade.as_str()) {
+                grades.push(&m.grade);
+            }
+        }
+        for gname in grades {
+            if let Some(g) = gb::grade(gname) {
+                s.push_str(&format!(
+                    "- Grade {}: Table 4.4.1 status {}\n",
+                    g.name,
+                    status_label(g.status)
+                ));
+            }
+        }
+        let prov = Coefficients::provenance();
+        let mut coeff = data.coeff;
+        let mut any = false;
+        for (key, v) in coeff.fields_mut() {
+            if let Some(info) = prov.iter().find(|r| r.key == key) {
+                if *v != info.default {
+                    s.push_str(&format!(
+                        "- Coefficient {key} = {v} (code default {}, {})\n",
+                        info.default,
+                        status_label(info.status)
+                    ));
+                    any = true;
+                }
+            }
+        }
+        for g in &data.grades {
+            for (key, v) in [
+                ("f", g.f),
+                ("fv", g.fv),
+                ("fy", g.fy),
+                ("fu", g.fu),
+                ("fy_nominal (εk)", g.fy_nominal),
+            ] {
+                if v > 0.0 {
+                    s.push_str(&format!(
+                        "- Material {} override {key} = {v} MPa (table value replaced)\n",
+                        g.material
+                    ));
+                    any = true;
+                }
+            }
+            if !g.grade.is_empty() {
+                s.push_str(&format!(
+                    "- Material {} grade override = {}\n",
+                    g.material, g.grade
+                ));
+                any = true;
+            }
+        }
+        if !any {
+            s.push_str("- All coefficients at code defaults; no material overrides.\n");
+        }
         s.push_str(
             "\nNotes: S5 effective-section/post-buckling strength (§7.3/§6.4/§8.4), \
              torsional equivalent slenderness (§7.2.2), fatigue and connections are not \
-             modelled in this round. Table bodies marked partial in the GUI should be \
+             modelled in this round. Material table bodies are constants; effective values are editable per material (f/fv/fy/fu/fy_nominal overrides, 0 = table). Table bodies marked partial in the GUI should be \
              re-checked against the printed standard.\n",
         );
         s

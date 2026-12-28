@@ -94,6 +94,7 @@ fn udl(mems: &[usize], q: f64) -> LoadPacket {
             })
             .collect(),
         initial: vec![],
+        ..Default::default()
     }
 }
 
@@ -113,6 +114,7 @@ fn staged(f: &Fan, t: &[f64]) -> StagedModel {
             q_x: -0.5,
         }],
         initial: vec![],
+        ..Default::default()
     });
     let mut stages = vec![ConstructionStage {
         name: "CS0".into(),
@@ -632,6 +634,7 @@ fn closure_vertical_force_cancels_the_lock_in_hand_check() {
         ],
         member: vec![],
         initial: vec![],
+        ..Default::default()
     };
     let opts = ClosureSolveOptions {
         adjustments: vec![ClosureAdjustment {

@@ -70,6 +70,9 @@ pub enum StageBoundary {
 /// Loads of a load group: nodal loads (node frames) and member loads.
 #[derive(Debug, Clone, Default)]
 pub struct LoadPacket {
+    /// Load-group name (X4c: named in the inactive-member
+    /// refusal; empty = unnamed, the packet index is reported).
+    pub name: String,
     /// `(node, [Fx, Fy, Fz, Mx, My, Mz])`.
     pub nodal: Vec<(usize, [f64; 6])>,
     /// Member loads (member indices of the base model).
@@ -103,6 +106,7 @@ impl LoadPacket {
             .map(|(m, f)| (*m, f.map(|v| v * s)))
             .collect();
         LoadPacket {
+            name: self.name.clone(),
             nodal,
             member,
             initial,
@@ -235,6 +239,10 @@ fn remap_member_load(l: &FrameMemberLoad, to: usize) -> FrameMemberLoad {
 /// time (relaxation and creep/shrinkage losses).
 #[derive(Debug, Clone, Default)]
 pub struct StageTendon {
+    /// Tendon profile name (X4c: named in the inactive-member
+    /// refusal / loss warning; empty = unnamed, the tendon
+    /// index is reported).
+    pub name: String,
     /// Equivalent loads at the transfer force.
     pub loads: LoadPacket,
     /// Remaining fraction of the transfer force vs days after stressing,
@@ -657,23 +665,11 @@ impl StagedModel {
         }
     }
 
-    /// X4b (item 7): name every load-group / tendon load that
-    /// `solve_step` is about to drop because its member is not
-    /// active or its node carries no active member.  Such loads
-    /// used to vanish silently — a load group or tendon applied
-    /// before its elements were erected simply never acted, and
-    /// a later deactivation subtracted a load that was never
-    /// applied.  Erection release loads are exempt (releasing
-    /// onto a node with no remaining structure is correct), as
-    /// are creep/shrinkage imposed strains (active members
-    /// only by construction) and initial forces (they error).
-    fn warn_dropped(
-        &self,
-        stage_name: &str,
-        src: &[LoadPacket; 6],
-        st: &[MemberState],
-        warnings: &mut Vec<String>,
-    ) {
+    /// X4c: the parts of one packet that `solve_step` would
+    /// drop because the member is not active or the node
+    /// carries no active member — `(members, nodes)`, non-zero
+    /// loads only (a zero load on an inactive member is legal).
+    fn dropped_parts(&self, p: &LoadPacket, st: &[MemberState]) -> (Vec<usize>, Vec<usize>) {
         let mut node_on = vec![false; self.base.n_nodes()];
         for (i, el) in self.base.members.iter().enumerate() {
             if st[i].active {
@@ -681,52 +677,112 @@ impl StagedModel {
                 node_on[el.node_j] = true;
             }
         }
-        for (k, p) in src.iter().enumerate() {
-            if k != StageSource::Load as usize && k != StageSource::Tendon as usize {
-                continue;
+        let mut members: Vec<usize> = Vec::new();
+        for l in &p.member {
+            let m = l.member_idx();
+            if member_load_nonzero(l)
+                && !st.get(m).is_some_and(|s| s.active)
+                && !members.contains(&m)
+            {
+                members.push(m);
             }
-            let mut dropped_members: Vec<usize> = Vec::new();
-            for l in &p.member {
-                let m = l.member_idx();
-                if member_load_nonzero(l)
-                    && !st.get(m).is_some_and(|s| s.active)
-                    && !dropped_members.contains(&m)
-                {
-                    dropped_members.push(m);
-                }
-            }
-            let mut dropped_nodes: Vec<usize> = Vec::new();
-            for (n, f) in &p.nodal {
-                if f.iter().any(|v| *v != 0.0)
-                    && !node_on.get(*n).copied().unwrap_or(false)
-                    && !dropped_nodes.contains(n)
-                {
-                    dropped_nodes.push(*n);
-                }
-            }
-            if dropped_members.is_empty() && dropped_nodes.is_empty() {
-                continue;
-            }
-            let source = StageSource::ALL[k].label();
-            let mut parts = Vec::new();
-            if !dropped_members.is_empty() {
-                parts.push(format!(
-                    "member load(s) on inactive member(s) {dropped_members:?}"
-                ));
-            }
-            if !dropped_nodes.is_empty() {
-                parts.push(format!(
-                    "nodal load(s) on node(s) {dropped_nodes:?} with no active member"
-                ));
-            }
-            push_warning(
-                warnings,
-                format!(
-                    "construction stage '{stage_name}': {source} {} dropped — the load group / tendon was applied while its member/node was not active, so that part never acts (partial); activate the elements first or split the load group",
-                    parts.join(" and ")
-                ),
-            );
         }
+        for (m, f) in &p.initial {
+            if f.iter().any(|v| *v != 0.0)
+                && !st.get(*m).is_some_and(|s| s.active)
+                && !members.contains(m)
+            {
+                members.push(*m);
+            }
+        }
+        let mut nodes: Vec<usize> = Vec::new();
+        for (n, f) in &p.nodal {
+            if f.iter().any(|v| *v != 0.0)
+                && !node_on.get(*n).copied().unwrap_or(false)
+                && !nodes.contains(n)
+            {
+                nodes.push(*n);
+            }
+        }
+        (members, nodes)
+    }
+
+    /// X4c (upgrading the X4b item-7 warning): a load group /
+    /// tendon first applied while part of it lands on an
+    /// inactive member or a node with no active member is
+    /// refused by name — that part would silently never act,
+    /// and a later deactivation would subtract a load that was
+    /// never applied.  `label` names the packet / tendon
+    /// (name or index), `source` the result source.  Checked
+    /// per packet at the activation transition, before
+    /// aggregation, so the culprit is identifiable; members
+    /// activated in the same stage are already active here,
+    /// and a packet that is never activated is never checked.
+    fn check_apply(
+        &self,
+        stage_name: &str,
+        source: StageSource,
+        label: &str,
+        p: &LoadPacket,
+        st: &[MemberState],
+    ) -> Result<(), FemError> {
+        let (members, nodes) = self.dropped_parts(p, st);
+        if members.is_empty() && nodes.is_empty() {
+            return Ok(());
+        }
+        Err(FemError::InvalidInput(format!(
+            "construction stage '{stage_name}': {} {label} applied while {} — that part would be dropped and never act, so the run is refused instead of silently losing the load; activate the elements first (same stage is fine) or split the load group / tendon",
+            source.label(),
+            dropped_desc(&members, &nodes)
+        )))
+    }
+
+    /// X4c: switching a load group off after its members were
+    /// removed subtracts a load that the removal release
+    /// already took out (phantom subtraction) — refused by
+    /// name; switch the group off before removing the members.
+    fn check_remove(
+        &self,
+        stage_name: &str,
+        label: &str,
+        p: &LoadPacket,
+        st: &[MemberState],
+    ) -> Result<(), FemError> {
+        let (members, nodes) = self.dropped_parts(p, st);
+        if members.is_empty() && nodes.is_empty() {
+            return Ok(());
+        }
+        Err(FemError::InvalidInput(format!(
+            "construction stage '{stage_name}': load group {label} switched off while {} — removing the members already released that load, so subtracting it now would apply a phantom load that is not acting; switch the load group off before removing the elements (an earlier stage), or split the load group",
+            dropped_desc(&members, &nodes)
+        )))
+    }
+
+    /// X4c: a tendon time-dependent loss increment landing on
+    /// a removed member (or a node left with no active member)
+    /// keeps the named warning + partial instead of refusing:
+    /// there is no tendons-off switch to order against the
+    /// removal, and the loss itself is a small increment of a
+    /// tendon that was stressed legally.  The text says so.
+    fn warn_tendon_loss_dropped(
+        &self,
+        stage_name: &str,
+        label: &str,
+        p: &LoadPacket,
+        st: &[MemberState],
+        warnings: &mut Vec<String>,
+    ) {
+        let (members, nodes) = self.dropped_parts(p, st);
+        if members.is_empty() && nodes.is_empty() {
+            return;
+        }
+        push_warning(
+            warnings,
+            format!(
+                "construction stage '{stage_name}': tendon {label} time-dependent loss increment dropped on {} — the member was removed after stressing and there is no tendons-off switch, so that loss increment does not act (partial); the tendon force on the remaining structure keeps its pre-removal fraction",
+                dropped_desc(&members, &nodes)
+            ),
+        );
     }
 
     /// X4b (item 8): internal-force vector `K_link·u_total` of an
@@ -911,31 +967,43 @@ impl StagedModel {
                                 .iter()
                                 .any(|l| l.member_idx() == m && member_load_nonzero(l))
                         });
-                        let stale_packet = pk_active.iter().enumerate().any(|(p, &on)| {
-                            on && self.packets[p]
-                                .member
-                                .iter()
-                                .any(|l| l.member_idx() == m && member_load_nonzero(l))
-                        });
-                        let stale_tendon = tendon_state.iter().enumerate().any(|(t, ts)| {
-                            ts.is_some()
-                                && (self.tendons[t]
-                                    .loads
+                        let stale_packets: Vec<String> = pk_active
+                            .iter()
+                            .enumerate()
+                            .filter(|&(p, &on)| {
+                                on && self.packets[p]
                                     .member
                                     .iter()
                                     .any(|l| l.member_idx() == m && member_load_nonzero(l))
-                                    || self.tendons[t].span_loads.iter().any(|sp| {
-                                        sp.member
-                                            .iter()
-                                            .any(|l| l.member_idx() == m && member_load_nonzero(l))
-                                    }))
-                        });
-                        if (stale_packet && !reapplied) || stale_tendon {
+                            })
+                            .map(|(p, _)| packet_label(&self.packets[p], p))
+                            .collect();
+                        let stale_tendons: Vec<String> = tendon_state
+                            .iter()
+                            .enumerate()
+                            .filter(|(t, ts)| {
+                                ts.is_some()
+                                    && (self.tendons[*t]
+                                        .loads
+                                        .member
+                                        .iter()
+                                        .any(|l| l.member_idx() == m && member_load_nonzero(l))
+                                        || self.tendons[*t].span_loads.iter().any(|sp| {
+                                            sp.member.iter().any(|l| {
+                                                l.member_idx() == m && member_load_nonzero(l)
+                                            })
+                                        }))
+                            })
+                            .map(|(t, _)| tendon_label(&self.tendons[t], t))
+                            .collect();
+                        if (!stale_packets.is_empty() && !reapplied) || !stale_tendons.is_empty() {
                             push_warning(
                                 &mut warnings,
                                 format!(
-                                    "construction stage '{}': member {m} reactivated after removal while a load group / tendon with member loads on it stayed active — those member loads were released on removal and are not reapplied on reinstallation, and deactivating the load group later would subtract a load that is not acting (partial); toggle the load group off/on around the reinstallation",
-                                    s.name
+                                    "construction stage '{}': member {m} reactivated after removal while load group(s) [{}] / tendon(s) [{}] with member loads on it stayed active — those member loads were released on removal and are not reapplied on reinstallation, and switching the load group off later would subtract a load that is not acting (partial; a tendon has no off switch, so its stale part simply stays unapplied); toggle the load group off/on around the reinstallation",
+                                    s.name,
+                                    stale_packets.join(", "),
+                                    stale_tendons.join(", ")
                                 ),
                             );
                         }
@@ -1087,18 +1155,56 @@ impl StagedModel {
             }
             for &p in &s.deactivate_loads {
                 if pk_active[p] {
+                    // X4c: phantom subtraction refused by name.
+                    self.check_remove(
+                        &s.name,
+                        &packet_label(&self.packets[p], p),
+                        &self.packets[p],
+                        &st,
+                    )?;
                     pk_active[p] = false;
                     append(&mut src[0], &self.packets[p].scaled(-1.0));
                 }
             }
             for &p in &s.activate_loads {
                 if !pk_active[p] {
+                    // X4c: first application onto inactive
+                    // members/nodes refused by name.
+                    self.check_apply(
+                        &s.name,
+                        StageSource::Load,
+                        &packet_label(&self.packets[p], p),
+                        &self.packets[p],
+                        &st,
+                    )?;
                     pk_active[p] = true;
                     append(&mut src[0], &self.packets[p]);
                 }
             }
             for &t in &s.activate_tendons {
                 if tendon_state[t].is_none() {
+                    // X4c: stressing onto inactive members/nodes
+                    // refused by name (per span packet).
+                    let label = tendon_label(&self.tendons[t], t);
+                    if self.tendons[t].span_loads.is_empty() {
+                        self.check_apply(
+                            &s.name,
+                            StageSource::Tendon,
+                            &label,
+                            &self.tendons[t].loads,
+                            &st,
+                        )?;
+                    } else {
+                        for (i, span) in self.tendons[t].span_loads.iter().enumerate() {
+                            self.check_apply(
+                                &s.name,
+                                StageSource::Tendon,
+                                &format!("{label} span {i}"),
+                                span,
+                                &st,
+                            )?;
+                        }
+                    }
                     let n_span = self.tendons[t].span_loads.len().max(1);
                     tendon_state[t] = Some((time, vec![1.0; n_span]));
                     if self.tendons[t].span_loads.is_empty() {
@@ -1156,7 +1262,6 @@ impl StagedModel {
                     });
                 }
             }
-            self.warn_dropped(&s.name, &src, &st, &mut warnings);
             let inc = self.solve_step(&st, &bnd_active, &mods, &src, &mut template)?;
             self.record(&mut st, &taus, &inc, &src, &mut total, &mut by_src);
             steps.push(StageStep {
@@ -1239,7 +1344,15 @@ impl StagedModel {
                             let f = self.tendons[ti].fraction(tn - *ts);
                             let d = f - applied[0];
                             if d != 0.0 {
-                                append(&mut src[1], &self.tendons[ti].loads.scaled(d));
+                                let inc = self.tendons[ti].loads.scaled(d);
+                                self.warn_tendon_loss_dropped(
+                                    &s.name,
+                                    &tendon_label(&self.tendons[ti], ti),
+                                    &inc,
+                                    &st,
+                                    &mut warnings,
+                                );
+                                append(&mut src[1], &inc);
                                 applied[0] = f;
                             }
                         } else {
@@ -1247,14 +1360,24 @@ impl StagedModel {
                                 let f = self.tendons[ti].fraction_span(si, tn - *ts);
                                 let d = f - applied[si];
                                 if d != 0.0 {
-                                    append(&mut src[1], &span.scaled(d));
+                                    let inc = span.scaled(d);
+                                    self.warn_tendon_loss_dropped(
+                                        &s.name,
+                                        &format!(
+                                            "{} span {si}",
+                                            tendon_label(&self.tendons[ti], ti)
+                                        ),
+                                        &inc,
+                                        &st,
+                                        &mut warnings,
+                                    );
+                                    append(&mut src[1], &inc);
                                     applied[si] = f;
                                 }
                             }
                         }
                     }
                 }
-                self.warn_dropped(&s.name, &src, &st, &mut warnings);
                 let inc = self.solve_step(&st, &bnd_active, &mods, &src, &mut template)?;
                 self.record(&mut st, &taus, &inc, &src, &mut total, &mut by_src);
                 steps.push(StageStep {
@@ -1727,6 +1850,40 @@ fn member_load_nonzero(l: &FrameMemberLoad) -> bool {
     }
 }
 
+/// X4c: human description of the dropped parts of a packet.
+fn dropped_desc(members: &[usize], nodes: &[usize]) -> String {
+    let mut parts = Vec::new();
+    if !members.is_empty() {
+        parts.push(format!("member load(s) on inactive member(s) {members:?}"));
+    }
+    if !nodes.is_empty() {
+        parts.push(format!(
+            "nodal load(s) on node(s) {nodes:?} with no active member"
+        ));
+    }
+    parts.join(" and ")
+}
+
+/// X4c: display label of a load packet (its load-group name,
+/// or the packet index when unnamed).
+fn packet_label(p: &LoadPacket, idx: usize) -> String {
+    if p.name.is_empty() {
+        format!("#{idx}")
+    } else {
+        format!("'{}'", p.name)
+    }
+}
+
+/// X4c: display label of a tendon (its profile name, or the
+/// tendon index when unnamed).
+fn tendon_label(t: &StageTendon, idx: usize) -> String {
+    if t.name.is_empty() {
+        format!("#{idx}")
+    } else {
+        format!("'{}'", t.name)
+    }
+}
+
 /// Push a warning once (exact-string dedupe: time steps repeat
 /// the same dropped tendon increment many times).
 fn push_warning(warnings: &mut Vec<String>, w: String) {
@@ -1737,6 +1894,9 @@ fn push_warning(warnings: &mut Vec<String>, w: String) {
 
 /// Local end forces of a member carrying the axial force `n` (tension +).
 fn append(a: &mut LoadPacket, b: &LoadPacket) {
+    if a.name.is_empty() {
+        a.name.clone_from(&b.name);
+    }
     a.nodal.extend(b.nodal.iter().cloned());
     a.member.extend(b.member.iter().cloned());
     a.initial.extend(b.initial.iter().cloned());

@@ -83,11 +83,50 @@ fn grade_resolution_and_overrides() {
         f: 200.0,
         fv: 0.0,
         fy: 0.0,
+        fu: 400.0,
+        fy_nominal: 235.0,
     });
     let gr2 = resolve_grade(&m, &data, &member, 13.0).unwrap();
     assert_eq!(gr2.grade_name, "Q235");
     assert_eq!(gr2.f, 200.0);
     assert_eq!(gr2.fv, 125.0);
+    // fu / fy_nominal (εk) overrides replace the table values.
+    assert_eq!(gr2.fu, 400.0);
+    assert_eq!(gr2.fy_nominal, 235.0);
+    assert!((gr2.eps_k - 1.0).abs() < 1e-12);
+    // 0 = table: defaults resolve to the Q345 row.
+    assert_eq!(gr.fu, 470.0);
+    assert_eq!(gr.fy_nominal, 345.0);
+}
+
+#[test]
+fn validate_names_bad_coefficients_and_overrides() {
+    let mut data = SteelDesignData::default();
+    assert!(data.validate().is_ok());
+    data.coeff.web_s2_a = 0.0;
+    assert!(data.validate().unwrap_err().contains("web_s2_a"));
+    data.coeff.web_s2_a = 38.0;
+    data.coeff.web_s1_a = 50.0; // S1 >= S2 at α0 = 0
+    assert!(data.validate().unwrap_err().contains("S1 < S2"));
+    data.coeff.web_s1_a = 33.0;
+    data.coeff.gamma_x_i = f64::NAN;
+    assert!(data.validate().unwrap_err().contains("gamma_x_i"));
+    data.coeff.gamma_x_i = 1.05;
+    data.grades.push(GradeOverride {
+        material: 7,
+        fu: -1.0,
+        ..Default::default()
+    });
+    assert!(data.validate().unwrap_err().contains("fu"));
+    // 0 = table override is legal.
+    data.grades[0].fu = 0.0;
+    assert!(data.validate().is_ok());
+    // Report echoes non-default coefficients / overrides + grade status.
+    data.coeff.web_s3_b = 19.0;
+    data.grades[0].fu = 400.0;
+    let report = SteelResults::default().report_markdown(&data);
+    assert!(report.contains("web_s3_b = 19"), "{report}");
+    assert!(report.contains("override fu = 400"), "{report}");
 }
 
 #[test]

@@ -676,7 +676,7 @@ fn x4b_duplicate_cable_definition_rejected() {
 }
 
 #[test]
-fn x4b_tension_only_converged_requires_consistent_slack_set() {
+fn x4c_tension_only_converged_requires_consistent_slack_set() {
     // X4c #9: displacement-norm acceptance must not claim
     // convergence while the slack set is inconsistent.  Both
     // cables start in compression (A by a negative pretension /
@@ -747,4 +747,147 @@ fn x4b_tension_only_converged_requires_consistent_slack_set() {
         .map(|x| x.2)
         .collect();
     assert!(n[1] > 0.0, "B back in tension: {n:?}");
+}
+
+#[test]
+fn x4c_nonlinear_cable_not_converged_warns_by_name() {
+    // X4c: a nonlinear cable case that exhausts its iterations
+    // must surface as a Problems warning line naming the case
+    // (the tension-only caliber), not only as the result-name
+    // suffix.  One iteration at a 1e-12 tolerance cannot reach
+    // equilibrium for a transversely loaded cable with a free
+    // (Uz) end node.
+    let build = |max_iterations: usize, tolerance: f64| {
+        let mut m = EditModel::new();
+        let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = m.add_node(10.0, 0.0, 0.0).unwrap();
+        let e = m.add_member(a, b).unwrap();
+        m.set_member_section(e, 1.95e11, 7.5e10, 5.0e-3, 1e-9, 1e-9, 1e-9)
+            .unwrap();
+        m.set_support(a, SupportSpec::fixed()).unwrap();
+        m.set_support(
+            b,
+            SupportSpec::custom([Some(0.0), Some(0.0), None, Some(0.0), Some(0.0), Some(0.0)]),
+        )
+        .unwrap();
+        m.set_nodal_load(
+            b,
+            crate::edit_model::NodalLoadSpec {
+                fz: -5.0e4,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        m.edit_loads(|l| {
+            l.cable.elements.push(CableDef {
+                member: e.0,
+                kind: 0,
+                value: 1.0e5,
+                ernst: false,
+            });
+            l.cable.control.cases = vec![0];
+            l.cable.control.load_steps = 1;
+            l.cable.control.max_iterations = max_iterations;
+            l.cable.control.tolerance = tolerance;
+        })
+        .unwrap();
+        m
+    };
+    let r = build(1, 1e-12).run_cable_nonlinear().unwrap().unwrap();
+    let c = &r.nonlinear[0];
+    assert!(!c.converged, "one iteration must not claim convergence");
+    // Independent truth for the negative benchmark: the final
+    // relative residual really is above the 1e-12 tolerance.
+    assert!(
+        c.history.last().copied().unwrap_or(0.0) > 1e-12,
+        "final residual {:?} must exceed tolerance",
+        c.history
+    );
+    let msgs = r.messages();
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert!(msgs[0].0, "must be a warning line: {msgs:?}");
+    assert!(
+        msgs[0].1.contains(&c.name)
+            && msgs[0].1.contains("NOT converged")
+            && msgs[0].1.contains("not an equilibrium state"),
+        "{}",
+        msgs[0].1
+    );
+    // Converged run: no warning line.
+    let r = build(50, 1e-8).run_cable_nonlinear().unwrap().unwrap();
+    assert!(r.nonlinear[0].converged);
+    assert!(r.messages().is_empty(), "{:?}", r.messages());
+}
+
+/// X4d benchmark 7 (converged cable, same-state identity):
+/// truss-formulation cable, reference tension T0 = 1e5 on
+/// L = 10, EA = 1.95e11·5e-3, end node free in Uz under
+/// Fz = −5e4.  Hand identities on the converged state:
+/// unstressed length L0 = L/(1 + T0/EA); chord length from
+/// the nodal displacement, Lc = √(L² + uz²), must equal
+/// L0·(1 + T/EA) with T the reported cable force (elongation
+/// Δ = T·L0/EA back-computed from the force lands on the
+/// displaced geometry — force and displacement are the same
+/// state, not two iterates), and vertical equilibrium
+/// T·|uz|/Lc = 5e4.
+#[test]
+fn x4d_converged_cable_force_elongation_matches_displacement() {
+    let mut m = EditModel::new();
+    let a = m.add_node(0.0, 0.0, 0.0).unwrap();
+    let b = m.add_node(10.0, 0.0, 0.0).unwrap();
+    let e = m.add_member(a, b).unwrap();
+    m.set_member_section(e, 1.95e11, 7.5e10, 5.0e-3, 1e-9, 1e-9, 1e-9)
+        .unwrap();
+    m.set_support(a, SupportSpec::fixed()).unwrap();
+    m.set_support(
+        b,
+        SupportSpec::custom([Some(0.0), Some(0.0), None, Some(0.0), Some(0.0), Some(0.0)]),
+    )
+    .unwrap();
+    m.set_nodal_load(
+        b,
+        crate::edit_model::NodalLoadSpec {
+            fz: -5.0e4,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    m.edit_loads(|l| {
+        l.cable.elements.push(CableDef {
+            member: e.0,
+            kind: 0,
+            value: 1.0e5,
+            ernst: false,
+        });
+        l.cable.control.cases = vec![0];
+        l.cable.control.catenary = false; // truss: Δ = T·L0/EA exact
+        l.cable.control.load_steps = 5;
+        l.cable.control.max_iterations = 50;
+        l.cable.control.tolerance = 1e-10;
+    })
+    .unwrap();
+    let r = m.run_cable_nonlinear().unwrap().unwrap();
+    let c = &r.nonlinear[0];
+    assert!(c.converged, "history {:?}", c.history);
+    assert!(r.messages().is_empty(), "{:?}", r.messages());
+    let (ea, l, t0) = (1.95e11 * 5.0e-3, 10.0, 1.0e5);
+    let l0 = l / (1.0 + t0 / ea);
+    let (_id, t_i, t_j, _h, slack) = c.cables[0];
+    assert!(!slack && t_i > 0.0, "cable in tension: {:?}", c.cables);
+    // Weightless truss: end tensions equal.
+    assert!((t_i - t_j).abs() < 1e-6 * t_j, "T_i {t_i} vs T_j {t_j}");
+    let uz = c.result.displacements[6 + 2];
+    assert!(uz < 0.0, "end node deflects down: uz {uz}");
+    let chord = (l * l + uz * uz).sqrt();
+    let chord_from_force = l0 * (1.0 + t_j / ea);
+    assert!(
+        (chord - chord_from_force).abs() < 1e-9 * l,
+        "chord from displacement {chord} vs L0(1+T/EA) {chord_from_force} (T {t_j}, uz {uz})"
+    );
+    // Vertical equilibrium at the free node.
+    let vertical = t_j * uz.abs() / chord;
+    assert!(
+        (vertical - 5.0e4).abs() < 1e-6 * 5.0e4,
+        "T|uz|/Lc {vertical} vs applied 50000"
+    );
 }

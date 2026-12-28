@@ -88,6 +88,7 @@ fn udl(mems: &[usize], q: f64) -> LoadPacket {
             })
             .collect(),
         initial: vec![],
+        ..Default::default()
     }
 }
 
@@ -702,6 +703,7 @@ fn tendon_span_remaining_fractions_act_per_span() {
         let sm = StagedModel {
             member_law: vec![None; m.len()],
             tendons: vec![StageTendon {
+                name: String::new(),
                 loads: pk,
                 remaining: vec![(100.0, 0.7)],
                 span_loads,
@@ -743,65 +745,298 @@ fn tendon_span_remaining_fractions_act_per_span() {
     );
 }
 
-/// X4b item 7: load-group / tendon loads applied while their
-/// member/node is not active are named in the result warnings
-/// instead of silently vanishing.
+/// X4c (upgrading X4b item 7): a load group / tendon first
+/// applied while part of it lands on an inactive member or a
+/// node with no active member is refused by name (stage,
+/// source, group/tendon name, member/node) instead of the
+/// load silently never acting.
 #[test]
 fn load_and_tendon_on_inactive_member_warn_by_name() {
+    let build = |loads: bool, tendons: bool| {
+        let (base, nodes, mems, mut bnd) = ss_beam(2);
+        // Clamp the root rotation: with only member 0 erected
+        // it is a cantilever.
+        bnd.push(fix(nodes[0], false, false, true));
+        let mut packet = udl(&mems, Q);
+        packet.name = "LG1".into();
+        packet
+            .nodal
+            .push((nodes[2], [0.0, 0.0, -50.0, 0.0, 0.0, 0.0]));
+        StagedModel {
+            member_law: vec![None; mems.len()],
+            packets: vec![packet],
+            tendons: vec![StageTendon {
+                name: "T1".into(),
+                loads: udl(&mems[1..], -Q),
+                remaining: vec![],
+                ..Default::default()
+            }],
+            stages: vec![ConstructionStage {
+                name: "CS1".into(),
+                // Only the first member is erected; the packet
+                // and the tendon also load the second.
+                activate_members: vec![(mems[0], 7.0)],
+                activate_boundaries: (0..bnd.len()).collect(),
+                activate_loads: if loads { vec![0] } else { vec![] },
+                activate_tendons: if tendons { vec![0] } else { vec![] },
+                ..Default::default()
+            }],
+            boundaries: bnd,
+            base,
+            ..Default::default()
+        }
+    };
+    let err = build(true, false).analyze().unwrap_err().to_string();
+    assert!(
+        err.contains("CS1")
+            && err.contains("Dead Load")
+            && err.contains("LG1")
+            && err.contains("inactive member(s) [1]")
+            && err.contains("node(s) [2]")
+            && err.contains("activate the elements first"),
+        "load-group refusal must be named: {err}"
+    );
+    let err = build(false, true).analyze().unwrap_err().to_string();
+    assert!(
+        err.contains("CS1")
+            && err.contains("Tendon")
+            && err.contains("T1")
+            && err.contains("inactive member(s) [1]"),
+        "tendon refusal must be named: {err}"
+    );
+    // Legal: defined but never activated — no error, no force.
+    let r = build(false, false).analyze().unwrap();
+    let t = r.stage_total(0).unwrap();
+    assert!(t.f.iter().flatten().all(|v| *v == 0.0));
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+}
+
+/// X4c legal anchor: activating members and applying their
+/// load group / tendon in the same stage is legal and gives
+/// exactly the two-stage (erect, then load) result; a zero
+/// load on an inactive member is legal too.
+#[test]
+fn same_stage_activation_and_load_is_legal_and_unchanged() {
+    let build = |same_stage: bool| {
+        let (base, nodes, mems, mut bnd) = ss_beam(2);
+        bnd.push(fix(nodes[0], false, false, true));
+        let mut packet = udl(&mems, Q);
+        packet.name = "LG1".into();
+        let mut zero = udl(&mems[1..], 0.0);
+        zero.name = "ZERO".into();
+        let mut stages = vec![ConstructionStage {
+            name: "CS1".into(),
+            activate_members: if same_stage {
+                mems.iter().map(|&m| (m, 7.0)).collect()
+            } else {
+                vec![(mems[0], 7.0)]
+            },
+            activate_boundaries: (0..bnd.len()).collect(),
+            activate_loads: if same_stage { vec![0, 1] } else { vec![1] },
+            activate_tendons: if same_stage { vec![0] } else { vec![] },
+            ..Default::default()
+        }];
+        if !same_stage {
+            stages.push(ConstructionStage {
+                name: "CS2".into(),
+                activate_members: vec![(mems[1], 7.0)],
+                activate_loads: vec![0],
+                activate_tendons: vec![0],
+                ..Default::default()
+            });
+        }
+        StagedModel {
+            member_law: vec![None; mems.len()],
+            packets: vec![packet, zero],
+            tendons: vec![StageTendon {
+                name: "T1".into(),
+                loads: udl(&mems[1..], -Q),
+                remaining: vec![],
+                ..Default::default()
+            }],
+            stages,
+            boundaries: bnd,
+            base,
+            ..Default::default()
+        }
+    };
+    let a = build(true).analyze().unwrap();
+    let b = build(false).analyze().unwrap();
+    let (ta, tb) = (a.stage_total(0).unwrap(), b.stage_total(1).unwrap());
+    for m in 0..2 {
+        for k in 0..12 {
+            assert!(
+                (ta.f[m][k] - tb.f[m][k]).abs() < 1e-9 * tb.f[m][k].abs().max(1.0),
+                "member {m} comp {k}: {} vs {}",
+                ta.f[m][k],
+                tb.f[m][k]
+            );
+        }
+    }
+    // X4d: displacements and reactions also agree value by
+    // value, not only member forces.
+    for (label, va, vb) in [("u", &ta.u, &tb.u), ("r", &ta.r, &tb.r)] {
+        assert_eq!(va.len(), vb.len(), "{label} length");
+        for (i, (x, y)) in va.iter().zip(vb).enumerate() {
+            assert!(
+                (x - y).abs() < 1e-9 * y.abs().max(1.0),
+                "{label}[{i}] same-stage {x} vs two-stage {y}"
+            );
+        }
+    }
+    assert!(a.warnings.is_empty() && b.warnings.is_empty());
+}
+
+/// X4c: switching a load group off after its member was
+/// removed is a phantom subtraction — refused by name (the
+/// removal already released the load).  Switching it off
+/// while the member is still active stays legal.
+#[test]
+fn loads_off_after_member_removal_is_refused_by_name() {
+    let build = |off_stage: usize| {
+        let (base, nodes, mems, mut bnd) = ss_beam(2);
+        bnd.push(fix(nodes[0], false, false, true));
+        let mut packet = udl(&mems[1..], Q);
+        packet.name = "LG1".into();
+        let mut stages = vec![
+            ConstructionStage {
+                name: "CS1".into(),
+                activate_members: mems.iter().map(|&m| (m, 7.0)).collect(),
+                activate_boundaries: (0..bnd.len()).collect(),
+                activate_loads: vec![0],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS2".into(),
+                deactivate_members: vec![mems[1]],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS3".into(),
+                ..Default::default()
+            },
+        ];
+        stages[off_stage].deactivate_loads = vec![0];
+        StagedModel {
+            member_law: vec![None; mems.len()],
+            packets: vec![packet],
+            stages,
+            boundaries: bnd,
+            base,
+            ..Default::default()
+        }
+    };
+    // Off in CS3, after the CS2 removal: phantom.
+    let err = build(2).analyze().unwrap_err().to_string();
+    assert!(
+        err.contains("CS3")
+            && err.contains("LG1")
+            && err.contains("phantom")
+            && err.contains("before removing"),
+        "phantom subtraction must be named: {err}"
+    );
+    // Off in the same stage as the removal is the same
+    // phantom (members deactivate before loads switch off).
+    let err = build(1).analyze().unwrap_err().to_string();
+    assert!(err.contains("phantom"), "{err}");
+    // Off while still active (CS1 itself is a no-op ordering
+    // in one stage, so use a dedicated legal sequence):
     let (base, nodes, mems, mut bnd) = ss_beam(2);
-    // Clamp the root rotation: with only member 0 erected it is
-    // a cantilever.
     bnd.push(fix(nodes[0], false, false, true));
-    let mut packet = udl(&mems, Q);
-    packet
-        .nodal
-        .push((nodes[2], [0.0, 0.0, -50.0, 0.0, 0.0, 0.0]));
+    let mut packet = udl(&mems[1..], Q);
+    packet.name = "LG1".into();
     let sm = StagedModel {
         member_law: vec![None; mems.len()],
         packets: vec![packet],
+        stages: vec![
+            ConstructionStage {
+                name: "CS1".into(),
+                activate_members: mems.iter().map(|&m| (m, 7.0)).collect(),
+                activate_boundaries: (0..bnd.len()).collect(),
+                activate_loads: vec![0],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS2".into(),
+                deactivate_loads: vec![0],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS3".into(),
+                deactivate_members: vec![mems[1]],
+                ..Default::default()
+            },
+        ],
+        boundaries: bnd,
+        base,
+        ..Default::default()
+    };
+    let r = sm.analyze().unwrap();
+    let t = r.stage_total(2).unwrap();
+    assert!(
+        t.f[mems[0]].iter().all(|v| v.abs() < 1e-9),
+        "load off then removal leaves no force: {:?}",
+        t.f[mems[0]]
+    );
+}
+
+/// X4c: a tendon time-dependent loss increment on a removed
+/// member keeps the named warning + partial (no tendons-off
+/// switch exists), and reinstalling the member afterwards
+/// names the stale tendon — neither refuses the run.
+#[test]
+fn tendon_loss_on_removed_member_warns_by_name() {
+    let (base, nodes, mems, mut bnd) = ss_beam(2);
+    bnd.push(fix(nodes[0], false, false, true));
+    let sm = StagedModel {
+        member_law: vec![None; mems.len()],
         tendons: vec![StageTendon {
+            name: "T1".into(),
             loads: udl(&mems[1..], -Q),
-            remaining: vec![],
+            remaining: vec![(10.0, 0.5)],
             ..Default::default()
         }],
-        stages: vec![ConstructionStage {
-            name: "CS1".into(),
-            // Only the first member is erected; the packet and
-            // the tendon also load the second.
-            activate_members: vec![(mems[0], 7.0)],
-            activate_boundaries: (0..bnd.len()).collect(),
-            activate_loads: vec![0],
-            activate_tendons: vec![0],
-            ..Default::default()
-        }],
+        stages: vec![
+            ConstructionStage {
+                name: "CS1".into(),
+                activate_members: mems.iter().map(|&m| (m, 7.0)).collect(),
+                activate_boundaries: (0..bnd.len()).collect(),
+                activate_tendons: vec![0],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS2".into(),
+                duration: 100.0,
+                deactivate_members: vec![mems[1]],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS3".into(),
+                activate_members: vec![(mems[1], 7.0)],
+                ..Default::default()
+            },
+        ],
         boundaries: bnd,
         base,
         ..Default::default()
     };
     let r = sm.analyze().unwrap();
     assert!(
-        r.warnings
-            .iter()
-            .any(|w| w.contains("Dead Load") && w.contains("dropped") && w.contains("CS1")),
-        "load-group drop must be named: {:?}",
+        r.warnings.iter().any(|w| w.contains("T1")
+            && w.contains("loss increment dropped")
+            && w.contains("no tendons-off switch")
+            && w.contains("partial")),
+        "tendon loss drop must be named: {:?}",
         r.warnings
     );
     assert!(
-        r.warnings
-            .iter()
-            .any(|w| w.contains("Tendon") && w.contains("dropped")),
-        "tendon drop must be named: {:?}",
+        r.warnings.iter().any(|w| w.contains("CS3")
+            && w.contains("T1")
+            && w.contains("reactivated after removal")
+            && w.contains("partial")),
+        "stale tendon on reinstallation must be named: {:?}",
         r.warnings
     );
-    // The active part still acted (cantilever root moment from
-    // the first member's UDL alone: q·L²/2 with L = 10).
-    let t = r.stage_total(0).unwrap();
-    assert!(
-        (t.f[mems[0]][5].abs() - 500.0).abs() < 1e-6,
-        "root moment {:?}",
-        t.f[mems[0]]
-    );
-    assert!(t.f[mems[1]].iter().all(|v| *v == 0.0));
 }
 
 /// X4b item 8: removing a spring releases its current force —
@@ -1026,4 +1261,413 @@ fn reactivation_under_active_packet_warns() {
         "reactivation must be named: {:?}",
         r.warnings
     );
+}
+
+/// X4b item 8 (X4c batch C): removing a spring / elastic link
+/// whose node carries no active member skips the force
+/// release — named as a partial warning per kind, never
+/// silent.  CS2 removes member 1 (isolating node 2) and the
+/// boundary in the same stage; member 0 stays a cantilever.
+#[test]
+fn spring_and_link_removal_without_active_member_warns() {
+    let build = |link: bool| {
+        let (base, nodes, mems, mut bnd) = ss_beam(2);
+        bnd.push(fix(nodes[0], false, false, true));
+        if link {
+            bnd.push(StageBoundary::Link(structural_analysis::Link3D::Elastic {
+                node_i: nodes[1],
+                node_j: nodes[2],
+                k: [0.0, 0.0, 1.0e7, 0.0, 0.0, 0.0],
+                ref_vec: [1.0, 0.0, 0.0],
+                only: Default::default(),
+            }));
+        } else {
+            let mut k = [[0.0; 6]; 6];
+            k[2][2] = 1.0e6;
+            bnd.push(StageBoundary::Spring(structural_analysis::NodeSpring3D {
+                node: nodes[2],
+                k,
+                only: Default::default(),
+            }));
+        }
+        let boundary = bnd.len() - 1;
+        StagedModel {
+            member_law: vec![None; mems.len()],
+            packets: vec![udl(&mems, Q)],
+            stages: vec![
+                ConstructionStage {
+                    name: "CS1".into(),
+                    activate_members: mems.iter().map(|&m| (m, 7.0)).collect(),
+                    activate_boundaries: (0..bnd.len()).collect(),
+                    activate_loads: vec![0],
+                    ..Default::default()
+                },
+                ConstructionStage {
+                    name: "CS2".into(),
+                    deactivate_members: vec![mems[1]],
+                    deactivate_boundaries: vec![boundary],
+                    ..Default::default()
+                },
+            ],
+            boundaries: bnd,
+            base,
+            ..Default::default()
+        }
+    };
+    let r = build(false).analyze().unwrap();
+    assert!(
+        r.warnings.iter().any(|w| w.contains("CS2")
+            && w.contains("spring at node 2")
+            && w.contains("no active member")
+            && w.contains("release is skipped")
+            && w.contains("partial")),
+        "spring skip must be named: {:?}",
+        r.warnings
+    );
+    let r = build(true).analyze().unwrap();
+    assert!(
+        r.warnings.iter().any(|w| w.contains("CS2")
+            && w.contains("elastic link 1–2")
+            && w.contains("no active member")
+            && w.contains("release is skipped")
+            && w.contains("partial")),
+        "link skip must be named: {:?}",
+        r.warnings
+    );
+}
+
+/// X4c batch C: tendon stale branch without any loss
+/// increment — stressed in CS1, its member removed in CS2
+/// and reinstalled in CS3: the reinstallation warning names
+/// the tendon (batch A naming), and no loss-drop warning
+/// appears (remaining is empty).
+#[test]
+fn tendon_stale_on_reinstallation_warns_by_name() {
+    let (base, nodes, mems, mut bnd) = ss_beam(2);
+    bnd.push(fix(nodes[0], false, false, true));
+    let sm = StagedModel {
+        member_law: vec![None; mems.len()],
+        tendons: vec![StageTendon {
+            name: "T1".into(),
+            loads: udl(&mems[1..], -Q),
+            remaining: vec![],
+            ..Default::default()
+        }],
+        stages: vec![
+            ConstructionStage {
+                name: "CS1".into(),
+                activate_members: mems.iter().map(|&m| (m, 7.0)).collect(),
+                activate_boundaries: (0..bnd.len()).collect(),
+                activate_tendons: vec![0],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS2".into(),
+                deactivate_members: vec![mems[1]],
+                ..Default::default()
+            },
+            ConstructionStage {
+                name: "CS3".into(),
+                activate_members: vec![(mems[1], 7.0)],
+                ..Default::default()
+            },
+        ],
+        boundaries: bnd,
+        base,
+        ..Default::default()
+    };
+    let r = sm.analyze().unwrap();
+    assert!(
+        r.warnings.iter().any(|w| w.contains("CS3")
+            && w.contains("tendon(s) ['T1']")
+            && w.contains("reactivated after removal")
+            && w.contains("not reapplied")
+            && w.contains("partial")),
+        "stale tendon must be named: {:?}",
+        r.warnings
+    );
+    assert!(
+        !r.warnings.iter().any(|w| w.contains("loss increment")),
+        "no loss increment exists in this model: {:?}",
+        r.warnings
+    );
+}
+
+/// X4d benchmark 1 (negative triplet, isolated): a member
+/// load, a nodal load and a tendon each landing on inactive
+/// structure on their own are refused by name and produce no
+/// result at all (`Err`, not a partial result).  The batch-A
+/// test above combines member+nodal in one packet; here each
+/// leg stands alone so one leg cannot mask another.
+#[test]
+fn x4d_inactive_refusal_triplet_member_nodal_tendon() {
+    // Only member 0 erected (cantilever from the clamped
+    // root); member 1 / node 2 carry no active member.
+    let build = |packet: LoadPacket, tendon: Option<LoadPacket>| {
+        let (base, nodes, mems, mut bnd) = ss_beam(2);
+        bnd.push(fix(nodes[0], false, false, true));
+        let has_tendon = tendon.is_some();
+        StagedModel {
+            member_law: vec![None; mems.len()],
+            packets: vec![packet],
+            tendons: tendon
+                .map(|loads| StageTendon {
+                    name: "T1".into(),
+                    loads,
+                    remaining: vec![],
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect(),
+            stages: vec![ConstructionStage {
+                name: "CS1".into(),
+                activate_members: vec![(mems[0], 7.0)],
+                activate_boundaries: (0..bnd.len()).collect(),
+                activate_loads: vec![0],
+                activate_tendons: if has_tendon { vec![0] } else { vec![] },
+                ..Default::default()
+            }],
+            boundaries: bnd,
+            base,
+            ..Default::default()
+        }
+    };
+    // (a) Member load only, on the inactive member 1.
+    let mut p = udl(&[1], Q);
+    p.name = "LG-M".into();
+    let err = build(p, None).analyze().unwrap_err().to_string();
+    assert!(
+        err.contains("CS1")
+            && err.contains("LG-M")
+            && err.contains("inactive member(s) [1]")
+            && !err.contains("node(s)"),
+        "member-only refusal must be named: {err}"
+    );
+    // (b) Nodal load only, on node 2 (no active member).
+    let p = LoadPacket {
+        name: "LG-N".into(),
+        nodal: vec![(2, [0.0, 0.0, -50.0, 0.0, 0.0, 0.0])],
+        ..Default::default()
+    };
+    let err = build(p, None).analyze().unwrap_err().to_string();
+    assert!(
+        err.contains("CS1")
+            && err.contains("LG-N")
+            && err.contains("node(s) [2]")
+            && !err.contains("inactive member"),
+        "nodal-only refusal must be named: {err}"
+    );
+    // (c) Tendon only, on the inactive member 1 (legal empty
+    // load packet alongside, so the tendon is the culprit).
+    let err = build(LoadPacket::default(), Some(udl(&[1], -Q)))
+        .analyze()
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("CS1")
+            && err.contains("Tendon")
+            && err.contains("T1")
+            && err.contains("inactive member(s) [1]"),
+        "tendon-only refusal must be named: {err}"
+    );
+}
+
+/// X4d benchmark 5 (indeterminate removal): a clamped–
+/// clamped beam propped at midspan by a stiff spring; the
+/// spring is removed in CS2.  The post-removal state must
+/// equal the one-shot (never propped) clamped–clamped beam
+/// value by value (u / f / r), match the closed form
+/// (end moment qL²/12, midspan qL²/24, reactions qL/2), and
+/// every stage must balance: ΣRz = −Q·L = 200 (the spring
+/// reaction included in CS1).
+#[test]
+fn x4d_indeterminate_spring_removal_matches_one_shot_and_balance() {
+    let build = |propped: bool| {
+        let (base, nodes, mems, mut bnd) = ss_beam(4);
+        // Clamp both end rotations: clamped–clamped (twice
+        // indeterminate in bending), spring adds a third.
+        bnd.push(fix(nodes[0], false, false, true));
+        bnd.push(fix(nodes[4], true, false, true));
+        let mut stages = vec![ConstructionStage {
+            name: "CS1".into(),
+            activate_members: mems.iter().map(|&m| (m, 7.0)).collect(),
+            activate_boundaries: (0..bnd.len()).collect(),
+            activate_loads: vec![0],
+            ..Default::default()
+        }];
+        if propped {
+            let mut k = [[0.0; 6]; 6];
+            k[2][2] = 1.0e6;
+            bnd.push(StageBoundary::Spring(structural_analysis::NodeSpring3D {
+                node: nodes[2],
+                k,
+                only: Default::default(),
+            }));
+            let spring_b = bnd.len() - 1;
+            stages[0].activate_boundaries = (0..bnd.len()).collect();
+            stages.push(ConstructionStage {
+                name: "CS2".into(),
+                deactivate_boundaries: vec![spring_b],
+                ..Default::default()
+            });
+        }
+        StagedModel {
+            member_law: vec![None; mems.len()],
+            packets: vec![udl(&mems, Q)],
+            stages,
+            boundaries: bnd,
+            base,
+            ..Default::default()
+        }
+    };
+    let staged = build(true).analyze().unwrap();
+    let one_shot = build(false).analyze().unwrap();
+    // Per-stage equilibrium identity: ΣRz (+ spring force in
+    // CS1) = −Q·L = 200.  Reactions carry constrained DOFs
+    // only (the spring force is not a constrained reaction —
+    // the same caliber as the static solver), so the spring
+    // term enters explicitly as −k·u_mid.
+    for (label, r, stage, spring) in [
+        ("propped CS1", &staged, 0usize, true),
+        ("released CS2", &staged, 1, false),
+        ("one-shot", &one_shot, 0, false),
+    ] {
+        let t = r.stage_total(stage).unwrap();
+        let sum_rz: f64 = (0..5).map(|n| t.r[n * 6 + 2]).sum();
+        let spring_force = if spring { -1.0e6 * t.u[2 * 6 + 2] } else { 0.0 };
+        assert!(
+            (sum_rz + spring_force + Q * 20.0).abs() < 1e-6 * 200.0,
+            "{label}: sum Rz {sum_rz} + spring {spring_force} vs hand {}",
+            -Q * 20.0
+        );
+    }
+    // CS1 really is propped: the spring carries a real share
+    // (hand: it is the only other vertical support, and the
+    // end reactions alone sum to well under 200).
+    let s1 = staged.stage_total(0).unwrap();
+    let spring_force = -1.0e6 * s1.u[2 * 6 + 2];
+    assert!(
+        spring_force > 10.0,
+        "spring must carry load in CS1: {spring_force}"
+    );
+    // Post-removal = one-shot, value by value.
+    let (a, b) = (
+        staged.stage_total(1).unwrap(),
+        one_shot.stage_total(0).unwrap(),
+    );
+    for (label, va, vb) in [("u", &a.u, &b.u), ("r", &a.r, &b.r)] {
+        assert_eq!(va.len(), vb.len());
+        for (i, (x, y)) in va.iter().zip(vb).enumerate() {
+            assert!(
+                (x - y).abs() < 1e-9 * y.abs().max(1.0),
+                "{label}[{i}] post-removal {x} vs one-shot {y}"
+            );
+        }
+    }
+    for m in 0..4 {
+        for k in 0..12 {
+            assert!(
+                (a.f[m][k] - b.f[m][k]).abs() < 1e-9 * b.f[m][k].abs().max(1.0),
+                "f[{m}][{k}] post-removal {} vs one-shot {}",
+                a.f[m][k],
+                b.f[m][k]
+            );
+        }
+    }
+    // Closed form (clamped–clamped, q = |Q| = 10, L = 20):
+    // end moment qL²/12, midspan qL²/24, end reactions qL/2.
+    let q = Q.abs();
+    assert!(
+        (a.f[0][5].abs() - q * 400.0 / 12.0).abs() < 1e-6 * q * 400.0,
+        "end moment {} vs hand {}",
+        a.f[0][5],
+        q * 400.0 / 12.0
+    );
+    assert!(
+        (mz_j(&a.f[1]).abs() - q * 400.0 / 24.0).abs() < 1e-6 * q * 400.0,
+        "midspan moment {} vs hand {}",
+        mz_j(&a.f[1]),
+        q * 400.0 / 24.0
+    );
+    assert!(
+        (a.r[2] - q * 10.0).abs() < 1e-6 * q * 10.0,
+        "Rz0 {}",
+        a.r[2]
+    );
+    assert!(
+        (a.r[4 * 6 + 2] - q * 10.0).abs() < 1e-6 * q * 10.0,
+        "Rz4 {}",
+        a.r[4 * 6 + 2]
+    );
+    assert!(a.r[2 * 6 + 2].abs() < 1e-9, "spring reaction released");
+}
+
+/// X4d benchmark 10a (stage/linear cross-caliber): one stage
+/// with everything active from the start must reproduce the
+/// plain static case of the same model value by value
+/// (displacements, reactions, member end forces), and the
+/// closed-form midspan moment qL²/8 anchors both.
+#[test]
+fn x4d_single_stage_all_active_matches_static_case() {
+    use structural_analysis::Dof3D;
+    let (base, nodes, mems, bnd) = ss_beam(4);
+    let sm = StagedModel {
+        member_law: vec![None; mems.len()],
+        packets: vec![udl(&mems, Q)],
+        stages: vec![ConstructionStage {
+            name: "CS1".into(),
+            activate_members: mems.iter().map(|&m| (m, 7.0)).collect(),
+            activate_boundaries: (0..bnd.len()).collect(),
+            activate_loads: vec![0],
+            ..Default::default()
+        }],
+        boundaries: bnd,
+        base: base.clone(),
+        ..Default::default()
+    };
+    let staged = sm.analyze().unwrap();
+    let t = staged.stage_total(0).unwrap().clone();
+    let staged_result = staged.to_result(&t);
+    // Static twin: same members, same restraints (planar +
+    // pin/roller), same member loads (local y = global Z).
+    let mut m = base;
+    for n in &nodes {
+        for dof in [Dof3D::Uy, Dof3D::Rx, Dof3D::Rz] {
+            m.fix_dof(*n, dof, 0.0).unwrap();
+        }
+    }
+    m.fix_dof(nodes[0], Dof3D::Ux, 0.0).unwrap();
+    m.fix_dof(nodes[0], Dof3D::Uz, 0.0).unwrap();
+    m.fix_dof(nodes[4], Dof3D::Uz, 0.0).unwrap();
+    for &mem in &mems {
+        m.add_uniform_y(mem, Q).unwrap();
+    }
+    let statik = m.solve().unwrap();
+    for (label, va, vb) in [
+        ("u", &staged_result.displacements, &statik.displacements),
+        ("r", &staged_result.reactions, &statik.reactions),
+    ] {
+        assert_eq!(va.len(), vb.len(), "{label} length");
+        for (i, (x, y)) in va.iter().zip(vb).enumerate() {
+            assert!(
+                (x - y).abs() < 1e-9 * y.abs().max(1.0),
+                "{label}[{i}] staged {x} vs static {y}"
+            );
+        }
+    }
+    for mem in 0..mems.len() {
+        for k in 0..12 {
+            let (x, y) = (
+                staged_result.member_end_forces[mem][k],
+                statik.member_end_forces[mem][k],
+            );
+            assert!(
+                (x - y).abs() < 1e-9 * y.abs().max(1.0),
+                "f[{mem}][{k}] staged {x} vs static {y}"
+            );
+        }
+    }
+    // Closed-form anchor on both calibers: qL²/8 = 500.
+    assert!((mz_j(&t.f[mems[1]]).abs() - 500.0).abs() < 1e-6);
+    assert!((statik.member_end_forces[mems[1]][11].abs() - 500.0).abs() < 1e-6);
 }

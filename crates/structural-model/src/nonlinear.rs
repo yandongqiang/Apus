@@ -566,6 +566,42 @@ struct BuiltNonlinear {
     pattern_case: LoadCaseId,
 }
 
+/// X4c: resolve a stored load-case id for `role` ("pattern" /
+/// "gravity" / "stage").  The `u32::MAX` sentinel means "not
+/// set" (`None` — the caller substitutes the first case or no
+/// preload); any other id that no longer exists is a dangling
+/// reference (the case was deleted after being picked) and is
+/// refused by name instead of silently falling back to the
+/// first case / no gravity, which changed the analysis
+/// without a trace.
+fn resolve_case(
+    model: &EditModel,
+    id: u32,
+    role: &str,
+    role_zh: &str,
+) -> Result<Option<LoadCaseId>, String> {
+    if id == u32::MAX {
+        return Ok(None);
+    }
+    model.load_case(LoadCaseId(id)).map(|c| Some(c.id)).ok_or_else(|| {
+        trf!(
+            "nonlinear {role} load case {id} not found — it was deleted after being selected; pick an existing case in the Nonlinear dialog (refusing to silently substitute another case)",
+            "非线性{role_zh}工况 {id} 未找到——它在被选定后已被删除；请在非线性对话框中改选现有工况（拒绝静默替换为其他工况）"
+        )
+    })
+}
+
+/// X4c: the run-level mechanism flag over the stage results:
+/// `true` when **any** stage stopped as a mechanism (the old
+/// code reported only the last stage, so an intermediate
+/// mechanism followed by a converging stage read as clean),
+/// plus the name of the first mechanism stage for the
+/// warning.  `names` is empty outside stage mode.
+fn mechanism_summary(mechanisms: &[bool], names: &[String]) -> (bool, Option<String>) {
+    let first = mechanisms.iter().position(|m| *m);
+    (first.is_some(), first.and_then(|i| names.get(i).cloned()))
+}
+
 fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonlinear, String> {
     let mut warnings: Vec<String> = Vec::new();
     // IFa: material/geometric nonlinear path does not follow the
@@ -582,18 +618,12 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
         .first()
         .ok_or_else(|| trf!("no load case", "没有荷载工况"))?
         .id;
-    let resolve_case = |id: u32| -> Option<LoadCaseId> {
-        if id == u32::MAX {
-            None
-        } else {
-            model.load_case(LoadCaseId(id)).map(|c| c.id)
-        }
-    };
-    let pattern_case = resolve_case(s.pattern_case).unwrap_or(first_case);
+    let pattern_case =
+        resolve_case(model, s.pattern_case, "pattern", "模式")?.unwrap_or(first_case);
     let frame = model
         .to_frame_model_increment_for_case(pattern_case)
         .map_err(|e| e.message())?;
-    let gravity = match resolve_case(s.gravity_case) {
+    let gravity = match resolve_case(model, s.gravity_case, "gravity", "重力")? {
         Some(g) => case_load_vector(model, g)?,
         None => Vec::new(),
     };
@@ -900,13 +930,6 @@ pub fn run_nonlinear_settings(
         mut warnings,
         pattern_case,
     } = build_nonlinear(model, s)?;
-    let resolve_case = |id: u32| -> Option<LoadCaseId> {
-        if id == u32::MAX {
-            None
-        } else {
-            model.load_case(LoadCaseId(id)).map(|c| c.id)
-        }
-    };
 
     warnings.push(trf!(
         "member loads act as lumped equivalent nodal loads only; within-member distribution does not interact with hinge formation (partial)",
@@ -923,7 +946,7 @@ pub fn run_nonlinear_settings(
         let mut opts_list = Vec::new();
         let mut names = Vec::new();
         for &cid in &s.stage_cases {
-            let case = resolve_case(cid)
+            let case = resolve_case(model, cid, "stage", "阶段")?
                 .ok_or_else(|| trf!("stage load case {} not found", "未找到阶段工况 {}", cid))?;
             let pattern = case_load_vector(model, case)?;
             if pattern.iter().all(|v| *v == 0.0) {
@@ -991,6 +1014,19 @@ pub fn run_nonlinear_settings(
                 warnings.push(w.clone());
             }
         }
+    }
+    // X4c: any-stage mechanism, naming the first one (the
+    // last-stage-only flag hid intermediate mechanisms).
+    let stage_names: Vec<String> = stage_rows.iter().map(|r| r.case_name.clone()).collect();
+    let (mechanism, first_mechanism_stage) = mechanism_summary(
+        &results.iter().map(|r| r.mechanism).collect::<Vec<_>>(),
+        &stage_names,
+    );
+    if let Some(name) = &first_mechanism_stage {
+        warnings.push(trf!(
+            "nonlinear stage '{name}' stopped as a mechanism (did not reach its target) — the run-level mechanism flag is set even though later stages converged; the carried-over state after that stage is the stopped state (partial)",
+            "非线性阶段“{name}”以机构停止（未达到目标）——即使后续阶段收敛，整轮机构标志仍置位；该阶段之后传递的状态为止步状态（partial）"
+        ));
     }
     let last = results.last().expect("at least one result");
     let (peak_disp, peak_lambda) = curve
@@ -1075,7 +1111,7 @@ pub fn run_nonlinear_settings(
         converged_steps: steps,
         iterations_total: iters,
         gap_switches: switches,
-        mechanism: last.mechanism,
+        mechanism,
         hinges,
         gaps,
         fibres: fibre_rows,

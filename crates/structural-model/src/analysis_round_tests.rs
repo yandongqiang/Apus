@@ -884,3 +884,62 @@ fn th2b_arrival_zero_before() {
         _ => panic!("wrong output"),
     }
 }
+
+/// X4c: a dangling pushover gravity case id is refused by
+/// name instead of silently running without the preload;
+/// the u32::MAX sentinel (none) and the default 0 (case 0)
+/// keep their meaning.
+#[test]
+fn pushover_dangling_gravity_case_refused_by_name() {
+    let mut m = build_portal_edit();
+    m.edit_loads(|d| {
+        d.analysis_round.pushover.target_disp = 0.05;
+        d.analysis_round.pushover.steps = 20;
+        d.analysis_round.pushover.gravity_case = 999_999;
+    })
+    .unwrap();
+    let err = run_pushover(&m).err().unwrap();
+    assert!(
+        err.contains("999999") && (err.contains("gravity") || err.contains("重力")),
+        "dangling pushover gravity must be named: {err}"
+    );
+    // Sentinel = no gravity preload: runs.
+    m.edit_loads(|d| d.analysis_round.pushover.gravity_case = u32::MAX)
+        .unwrap();
+    assert!(run_pushover(&m).is_ok());
+    // Default 0 = case 0 exists here: runs (unchanged).
+    m.edit_loads(|d| d.analysis_round.pushover.gravity_case = 0)
+        .unwrap();
+    assert!(run_pushover(&m).is_ok());
+}
+
+/// X4d benchmark 3: pushover has no P-Δ — the named warning
+/// must reach BOTH the result warnings and the exported
+/// report text (pushover CSV header), verbatim, so neither
+/// surface can silently present the curve as geometric-
+/// nonlinear.
+#[test]
+fn x4d_pushover_no_pdelta_warning_in_result_and_report() {
+    let mut m = build_portal_edit();
+    m.edit_loads(|d| {
+        d.analysis_round.pushover.target_disp = 0.05;
+        d.analysis_round.pushover.steps = 20;
+    })
+    .unwrap();
+    match run_pushover(&m).unwrap() {
+        AnalysisRoundOutput::Pushover { result, .. } => {
+            let warning = result
+                .warnings
+                .iter()
+                .find(|w| w.contains("P-delta") && w.contains("partial"))
+                .unwrap_or_else(|| panic!("no P-delta warning in result: {:?}", result.warnings))
+                .clone();
+            let csv = pushover_csv(&result);
+            assert!(
+                csv.contains(&format!("# warning: {warning}")),
+                "report text must carry the P-delta warning verbatim:\n{csv:.400}"
+            );
+        }
+        _ => panic!("wrong output"),
+    }
+}

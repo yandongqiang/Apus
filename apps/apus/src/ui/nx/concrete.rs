@@ -366,7 +366,10 @@ fn parameters_ui(ui: &mut egui::Ui, d: &mut ConcreteDraft) {
          eccentric compression and tension, shear, torsion, crack width \
          and deflection. Values marked partial (Table 3.4.5 / 3.4.3 / \
          8.2.1 / 8.5.1 bodies, αcr, εcu slope) should be re-checked \
-         against the printed standard. Biaxial eccentric compression, \
+         against the printed standard. Exception: the Table 6.2.15 φ \
+         values are a verified-secondary constant and are not editable \
+         (l0/i > 174 clamps at φ = 0.19, named in member warnings). \
+         Biaxial eccentric compression, \
          spiral confinement, shear–torsion interaction, punching, \
          fatigue and seismic detailing are not modelled.",
     )));
@@ -408,6 +411,25 @@ fn parameters_ui(ui: &mut egui::Ui, d: &mut ConcreteDraft) {
                         ui.selectable_value(grades, g.name.to_string(), trs(g.name));
                     }
                 });
+        });
+    }
+    for (label, v) in [
+        ("Rebar fy override (MPa, 0 = table)", &mut d.data.rebar_fy),
+        (
+            "Rebar fy′ override (MPa, 0 = table)",
+            &mut d.data.rebar_fy_c,
+        ),
+        (
+            "Stirrup fyv override (MPa, 0 = table)",
+            &mut d.data.stirrup_fyv,
+        ),
+        ("Rebar Es override (MPa, 0 = table)", &mut d.data.rebar_es),
+    ] {
+        theme::form_row(ui, lw, tr(label), |ui| {
+            ui.add(egui::DragValue::new(v).speed(1.0).range(0.0..=1000000.0));
+            if theme::reset_code_button(ui, *v != 0.0) {
+                *v = 0.0;
+            }
         });
     }
     let def = ConcreteDesignData::default();
@@ -572,6 +594,12 @@ fn material_ui(ui: &mut egui::Ui, d: &mut ConcreteDraft, model: &EditModel) {
                 ui.end_row();
             }
         });
+    ui.label(theme::small(tr(
+        "Material table bodies are constants; effective fc/ft/ftk/Ec \
+         values are editable per material above and rebar fy/fy′/fyv/Es \
+         in Concrete Design Parameters (0 = table). Table 6.2.15 φ is \
+         a verified-secondary constant and is not editable.",
+    )));
 }
 
 fn sync_param(d: &mut ConcreteDraft) {

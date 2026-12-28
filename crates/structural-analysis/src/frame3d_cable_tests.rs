@@ -454,7 +454,7 @@ fn z_up_vertical_axis_matches_rotated_y_up_model() {
 }
 
 #[test]
-fn x4b_outer_geometric_pass_exhaustion_is_not_converged() {
+fn x4c_outer_geometric_pass_exhaustion_is_not_converged() {
     // X4c #9: Newton convergence alone must not report converged
     // when the outer beam-geometric axial iteration never settled
     // (here: a single pass allowed, so the axial forces from the

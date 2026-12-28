@@ -297,6 +297,7 @@ pub struct LoadCaseFileV4 {
         skip_serializing_if = "is_default_self_weight_dir"
     )]
     pub self_weight_dir: [f64; 3],
+    // CSa External Type marker persists once, in the cs_ps block.
 }
 
 fn default_self_weight_factor() -> f64 {

@@ -2431,3 +2431,48 @@
 {"en": "Thickness band by the thickest plate of the member. The Table 4.4.1 body is a constant (Q420/Q460 partial — re-check against the printed standard); effective f/fv/fy/fu/fy nominal values are editable per material above (0 = table).", "zh": "厚度分组取构件最厚板件。表 4.4.1 表体为常量（Q420/Q460 为 partial——请与规范原文复核）；生效的 f/fv/fy/fu/fy 名义值可在上方逐材料编辑（0 = 表值）。"}
 {"en": "GB 50010-2010 (2015 edition) RC member checks: flexure, axial / eccentric compression and tension, shear, torsion, crack width and deflection. Values marked partial (Table 3.4.5 / 3.4.3 / 8.2.1 / 8.5.1 bodies, αcr, εcu slope) should be re-checked against the printed standard. Exception: the Table 6.2.15 φ values are a verified-secondary constant and are not editable (l0/i > 174 clamps at φ = 0.19, named in member warnings). Biaxial eccentric compression, spiral confinement, shear–torsion interaction, punching, fatigue and seismic detailing are not modelled.", "zh": "GB 50010-2010（2015 年版）钢筋混凝土构件验算：受弯、轴心/偏心受压与受拉、受剪、受扭、裂缝宽度与挠度。标为 partial 的数值（表 3.4.5 / 3.4.3 / 8.2.1 / 8.5.1 表体、αcr、εcu 斜率）应与纸质规范复核。例外：表 6.2.15 的 φ 为 verified-secondary 常量、不可编辑（l0/i > 174 时钳制为 φ = 0.19，并在构件警告中点名）。双向偏心受压、螺旋箍筋约束、剪扭相关、冲切、疲劳与抗震构造未建模。"}
 {"en": "Material table bodies are constants; effective fc/ft/ftk/Ec values are editable per material above and rebar fy/fy′/fyv/Es in Concrete Design Parameters (0 = table). Table 6.2.15 φ is a verified-secondary constant and is not editable.", "zh": "材料表体为常量；生效的 fc/ft/ftk/Ec 可在上方逐材料编辑，钢筋 fy/fy′/fyv/Es 在混凝土设计参数中编辑（0 = 表值）。表 6.2.15 的 φ 为 verified-secondary 常量、不可编辑。"}
+{"en": "Steel Part Alone (Default)", "zh": "钢梁部分单独承担（默认）"}
+{"en": "Composite Section", "zh": "组合截面承担"}
+{"en": "Point Springs", "zh": "点弹簧"}
+{"en": "General Springs", "zh": "一般弹簧"}
+{"en": "Surface Springs", "zh": "面弹簧"}
+{"en": "Soil Springs", "zh": "土弹簧"}
+{"en": "Elastic Links", "zh": "弹性连接"}
+{"en": "Rigid Links", "zh": "刚性连接"}
+{"en": "General Links", "zh": "一般连接"}
+{"en": "Linear Constraints", "zh": "线性约束"}
+{"en": "Seismic Devices", "zh": "隔震/减震装置"}
+{"en": "Node Local Axes", "zh": "节点局部坐标轴"}
+{"en": "Beam End Releases", "zh": "梁端释放"}
+{"en": "Plate End Releases", "zh": "板端释放"}
+{"en": "Beam End Offsets", "zh": "梁端偏置"}
+{"en": "Stiffness Reduction", "zh": "刚度折减"}
+{"en": "Gap / Hook", "zh": "间隙/钩（Gap/Hook）"}
+{"en": "Construction Stage Analysis", "zh": "施工阶段分析"}
+{"en": "P-Delta Analysis", "zh": "P-Delta 分析"}
+{"en": "Buckling Analysis", "zh": "屈曲分析"}
+{"en": "Eigenvalue Analysis", "zh": "特征值分析"}
+{"en": "Response Spectrum Analysis", "zh": "反应谱分析"}
+{"en": "Time History Analysis", "zh": "时程分析"}
+{"en": "Pushover Analysis", "zh": "推覆分析"}
+{"en": "Moving Load Analysis", "zh": "移动荷载分析"}
+{"en": "Nonlinear Analysis", "zh": "非线性分析"}
+{"en": "CSa: definition shape frozen in the project format (member, two material/section parts, effective stage by name, wet-concrete bearer switch default steel part alone, wet-concrete factor GUI-editable default 1.0); recorded only — solver application is CSb and the dialog states results do not include composite action; dangling stage/material/section references refused by name (partial)", "zh": "CSa：定义形态冻结进项目格式（构件、两部分材料/截面、生效阶段名、湿混凝土承担方开关默认钢梁单独承担、湿混凝土系数 GUI 可编辑默认 1.0）；仅记录——求解应用在 CSb，对话框明示结果不含组合截面作用；阶段/材料/截面悬空引用具名拒绝（partial）"}
+{"en": "CSa: named age-offset entries {name, structure group, activating stage, age_offset_days} in the CsPsData block (field-for-field the solver TimeLoadDef); activating stage must follow the members' activation stage (same stage refused by name), overlapping entries and creep-override overlap refused (one creep path per member), stage durations stay the single elapsed-time source; age offset GUI-editable default 0 (partial: native semantics unverified)", "zh": "CSa：CsPsData 块中具名龄期偏置条目 {name, structure group, activating stage, age_offset_days}（与求解侧 TimeLoadDef 逐字段一致）；激活阶段须在构件激活阶段之后（同阶段具名拒绝），条目重叠与徐变覆盖重叠拒绝（每构件一条徐变路径），阶段时长为流逝时间单一数据源；龄期偏置 GUI 可编辑默认 0（partial：原生语义未核实）"}
+{"en": "CSa: named change sets (boundary-group set + 16 boundary-type check bits) and the assignment table to load cases / analyses in the CsPsData block; core types (supports, point/general/surface springs, elastic/rigid/general links, linear constraints) switch in CSa, stiffness-reduction / beam & plate end release / beam end offset close in CSb, remaining types not in CSa — checked non-core types named, never silently ignored; stiffness-reduction factor GUI-editable default 1.0 (partial: Civil NX 16-type list unverified)", "zh": "CSa：CsPsData 块中具名变更集（边界组集 + 16 类边界类型勾选位）与按工况/分析指派表；核心类型（支座、点/一般/面弹簧、弹性/刚性/一般连接、线性约束）在 CSa 切换，刚度折减/梁板端释放/梁端偏置在 CSb 收口，其余类型不在 CSa——勾选的非核心类型具名提示，绝不静默忽略；刚度折减系数 GUI 可编辑默认 1.0（partial：Civil NX 16 类清单未核实）"}
+{"en": "CSa: per-load-case external_pretension marker (single-field switch, no numeric fields) in the CsPsData block; applied as an external force pair without stiffness redistribution, P-Delta / buckling / Gap-Hook combinations refused by name at analysis (current NX manual; older manuals allowed P-Delta, noted in the dialog) (partial)", "zh": "CSa：CsPsData 块中逐工况 external_pretension 标记（单字段开关，无数值字段）；按外力对施加、不进刚度重分布，与 P-Delta/屈曲/Gap-Hook 同用在分析时具名报错（按新版 NX 手册；旧版手册曾允许 P-Delta，对话框已注明）（partial）"}
+{"en": "deferred (CSa decision 2026-12-28): official semantics is suspension-bridge tower-top saddle preset displacement, acting only on Saddle-type elastic links; Apus has no saddle link type, so a generic version would be a fake feature — bound to a future saddle round, placeholder kept and not counted in the 0.16.0 completions", "zh": "deferred（CSa 决策 2026-12-28）：官方语义为悬索桥塔顶鞍座预偏位移，仅作用于 Saddle 型弹性连接；Apus 无 saddle 连接类型，做通用版是假功能——绑定未来 saddle 轮，占位保留、不计入 0.16.0 完成数"}
+{"en": "deferred (CSa decision 2026-12-28, yan): not scheduled in 0.16.0 CS/PS; placeholder kept so the ribbon shape matches Civil NX", "zh": "deferred（CSa 决策 2026-12-28，yan）：不排入 0.16.0 CS/PS；占位保留以保持 Ribbon 形态与 Civil NX 一致"}
+{"en": "set_cs_ps needs a field to set", "zh": "set_cs_ps 需要给出要设置的字段"}
+{"en": "too many composite-section entries", "zh": "组合截面条目过多"}
+{"en": "composite-section entries need a name, one per element", "zh": "组合截面条目需要名称，每单元一条"}
+{"en": "wet_concrete_factor must be finite and >= 0", "zh": "wet_concrete_factor 必须为有限值且 >= 0"}
+{"en": "too many time-load entries", "zh": "时间荷载条目过多"}
+{"en": "too many boundary-change sets", "zh": "边界变更集过多"}
+{"en": "boundary-change sets need unique names", "zh": "边界变更集需要唯一名称"}
+{"en": "stiffness_reduction_factor must be in (0, 1]", "zh": "stiffness_reduction_factor 必须在 (0, 1] 内"}
+{"en": "too many boundary-change assignments", "zh": "边界变更指派过多"}
+{"en": "external-type markers: one per load case", "zh": "体外型标记：每工况一条"}
+{"en": "Query: CS/PS data", "zh": "查询：施工阶段/预应力数据"}
+{"en": "time-load entries need a unique name, a structure group, an activating stage and age_offset_days in [0, 36500]", "zh": "时间荷载条目需要唯一名称、结构组、激活阶段，且 age_offset_days 在 [0, 36500] 内"}
+{"en": "wet_concrete_bearer must be steel_part or composite_section", "zh": "wet_concrete_bearer 必须为 steel_part 或 composite_section"}

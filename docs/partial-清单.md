@@ -1,6 +1,6 @@
 # partial 清单（用户版）
 
-命令注册表 575 项：160 已实现、358 部分实现（partial）、57 占位，命令 429 条、表格 119 种（2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
+命令注册表 575 项：160 已实现、362 部分实现（partial）、53 占位，命令 433 条、表格 119 种（2026-12-28 CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
 本页说明 partial 的含义与主要复核点；逐项状态以软件内注册表标注
 为准。
 
@@ -43,6 +43,21 @@
   应力、铰/纤维耦合未包含；时程/移动/材料非线性/
   索非线性为增量（结果面警告）；MGT 阶段定义本身
   未携带时 CS 条目保留警告、运行报错。**
+
+- **CSa CS/PS（Composite/Time Loads/Boundary Change/
+  External Type）**：单一 `CsPsData` 数据块。Composite
+  仅记录未生效（CSb 应用，分析警告明示）；Time Loads
+  龄期偏置进徐变/收缩/弹模（双时钟不双计，同阶段激活
+  与 Creep 来源重叠具名拒绝）；Boundary Change 核心
+  8 类在 PostCS 最终阶段基线上切换（延后 4 类 CSb、
+  其余 4 类不在 CSa，勾选具名警告；特征值/反应谱/
+  移动荷载钩子接通，其余分析指派存储警告；被切换
+  工况单向迭代与弹簧/连接力报告跳过并警告）；External
+  Type 外力对保持指定预张力（P-Delta/屈曲/Gap-Hook
+  同用具名拒绝，同工况其他荷载轴力增量未分离警告）。
+  **partial：Civil NX 原生字段/16 类清单/Time Loads
+  语义未核实；Set-Back 与 Steel/SRC Optimal Design
+  deferred 占位保留。**
 
 - **MVa 面车道影响面**：板集面车道（走向/偏移/宽度/
   方向/轮载分布宽度，GUI 可编辑 + Reset）+ 选定响应

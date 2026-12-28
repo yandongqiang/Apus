@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use structural_analysis::FrameAnalysisResult3D;
 use structural_analysis::stage::{
     ConstructionStage, LoadPacket, StageBoundary, StageControl, StageSource, StageTendon,
-    StagedModel, StagedResult, TimeDependentLaw,
+    StagedModel, StagedResult, TimeDependentLaw, TimeLoadGroup,
 };
 
 use crate::edit_model::{EditModel, LoadCaseId};
@@ -160,6 +160,8 @@ pub struct ConstructionData {
     /// (partial; not carried by MGT export).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub creep_overrides: Vec<CreepOverride>,
+    // CSa Time Loads / Boundary Change live once, in
+    // `LoadsData::cs_ps` (not in ConstructionData).
 }
 
 impl ConstructionData {
@@ -595,6 +597,11 @@ pub struct StageResults {
     /// Partial-scope warnings (e.g. B3b linear constraints are
     /// ignored inside construction stages).
     pub warnings: Vec<String>,
+    /// CSa per member (model order): `(global time the Time Load
+    /// offset was applied, age_offset_days)` — `None` without a Time
+    /// Load.  Empty in older result files.
+    #[serde(default)]
+    pub time_load_offsets: Vec<Option<(f64, f64)>>,
 }
 
 /// Names of the CS cases (index = `DynSource::Cs` id).
@@ -608,6 +615,14 @@ pub const CS_CASES: [&str; 7] = [
     "Initial Force (CS)",
 ];
 
+/// CSa source mapping (single definition): the per-source CS cases
+/// that design combinations include by default — Dead Load, Tendon,
+/// Creep, Shrinkage and Erection (indices into [`CS_CASES`]);
+/// Summation (index 5) totals every source, Initial included.
+/// Time Load effects land in the Creep / Shrinkage sources, so they
+/// enter Summation and design by default with no separate case.
+pub const CS_DESIGN_SOURCE_IDS: [u32; 5] = [0, 1, 2, 3, 4];
+
 impl StageResults {
     /// Number of steps.
     pub fn n_steps(&self) -> usize {
@@ -620,10 +635,15 @@ impl StageResults {
         Some(self.result.to_result(&s.total))
     }
 
-    /// Concrete age (days) of member `mi` at global time `t`.
+    /// Concrete age (days) of member `mi` at global time `t`
+    /// (CSa: plus the Time Load offset once its stage is reached).
     pub fn concrete_age(&self, mi: usize, t: f64) -> Option<f64> {
         let (t0, a0) = (*self.birth.get(mi)?)?;
-        Some(a0 + (t - t0).max(0.0))
+        let offset = match self.time_load_offsets.get(mi) {
+            Some(Some((apply_t, days))) if t >= *apply_t => *days,
+            _ => 0.0,
+        };
+        Some(a0 + (t - t0).max(0.0) + offset)
     }
 
     /// Label of a step.
@@ -793,6 +813,9 @@ impl EditModel {
             return Ok(None);
         }
         cs.validate(self)?;
+        // CSa: single CsPsData validation (Time Loads same-stage /
+        // creep-path refusals included) before the staged solve.
+        self.validate_cs_ps(self.loads())?;
         // IFb: dangling stage names / unbalanced f0 / released
         // ends error before the stage run, never silently skip.
         self.validate_initial_forces(true)?;
@@ -802,8 +825,11 @@ impl EditModel {
             .first()
             .ok_or("Construction stage analysis needs at least one load case")?
             .id;
+        // CSa: the staged base carries every boundary (stages
+        // activate/deactivate them); Boundary Change / PostCS
+        // filtering must not remove any here.
         let base = self
-            .to_frame_model_for_case(first)
+            .to_frame_model_for_case_no_boundary_change(first)
             .map_err(|e| e.message())?;
         let node_idx: HashMap<u32, usize> = self
             .nodes()
@@ -867,28 +893,43 @@ impl EditModel {
             at_node.entry(s.node).or_default().push(boundaries.len());
             boundaries.push(StageBoundary::Spring(*s));
         }
-        let first_links = boundaries.len();
+        // CSa: links belong to a boundary group through either end
+        // node (rigid: master or slave), so stage on/off lists and
+        // the PostCS final state switch them like supports/springs.
+        // Before CSa links were always active in stages even when
+        // grouped — a silent ignore.  Removing a rigid link in a
+        // stage is refused by the staged solver by name (its
+        // constraint force is not tracked, partial).
         for l in base.links() {
+            let idx = boundaries.len();
+            let ends = match *l {
+                structural_analysis::Link3D::Elastic { node_i, node_j, .. } => [node_i, node_j],
+                structural_analysis::Link3D::Rigid { master, slave, .. } => [master, slave],
+            };
+            for n in ends {
+                at_node.entry(n).or_default().push(idx);
+            }
             boundaries.push(StageBoundary::Link(*l));
         }
         let group_bnd = |g: &str| -> Vec<usize> {
-            cs.boundary_groups
+            let mut out: Vec<usize> = cs
+                .boundary_groups
                 .iter()
                 .filter(|b| b.name == g)
                 .flat_map(|b| b.ids.iter())
                 .filter_map(|id| at_node.get(&node_idx[id]))
                 .flatten()
                 .copied()
-                .collect()
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            out
         };
         let mut grouped_bnd = vec![false; boundaries.len()];
         for g in &cs.boundary_groups {
             for b in group_bnd(&g.name) {
                 grouped_bnd[b] = true;
             }
-        }
-        for g in grouped_bnd.iter_mut().skip(first_links) {
-            *g = false;
         }
 
         // X4c: prescribed displacements do not enter the staged
@@ -979,7 +1020,9 @@ impl EditModel {
                 let mut tmp = self.clone();
                 tmp.set_case_self_weight(id, false)
                     .map_err(|e| e.message())?;
-                let fm = tmp.to_frame_model_for_case(id).map_err(|e| e.message())?;
+                let fm = tmp
+                    .to_frame_model_for_case_no_boundary_change(id)
+                    .map_err(|e| e.message())?;
                 let mut nodal: HashMap<usize, [f64; 6]> = HashMap::new();
                 for &(n, d, v) in fm.nodal_forces() {
                     nodal.entry(n).or_insert([0.0; 6])[d] += v;
@@ -1168,6 +1211,45 @@ impl EditModel {
             }
             stages.push(st);
         }
+        // CSa Time Loads: solver groups from the single CsPsData
+        // block (validation above has refused same-stage activation
+        // and the Creep-source overlap by name; solver re-checks).
+        let time_loads: Vec<TimeLoadGroup> = self
+            .loads()
+            .cs_ps
+            .time_loads
+            .iter()
+            .map(|t| TimeLoadGroup {
+                name: t.name.clone(),
+                members: sg_members(&t.group),
+                age_offset_days: t.age_offset_days,
+            })
+            .collect();
+        for (si, s) in cs.stages.iter().enumerate() {
+            stages[si].activate_time_loads = self
+                .loads()
+                .cs_ps
+                .time_loads
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.stage == s.name)
+                .map(|(i, _)| i)
+                .collect();
+        }
+        // Creep-path bookkeeping for the solver-side mutual
+        // exclusion: members already taking creep from a named
+        // Creep source (creep-coefficient override group).
+        let creep_sources: Vec<Option<String>> = if cs.creep_overrides.is_empty() {
+            Vec::new()
+        } else {
+            self.members()
+                .iter()
+                .map(|m| {
+                    cs.creep_override_for(m.id.0)
+                        .map(|o| format!("Creep Coefficient group '{}'", o.group))
+                })
+                .collect()
+        };
         let control = StageControl {
             creep: cs.control.creep,
             shrinkage: cs.control.shrinkage,
@@ -1241,6 +1323,8 @@ impl EditModel {
                 boundaries,
                 packets,
                 tendons,
+                time_loads,
+                creep_sources,
                 stages,
                 control,
                 cable_members,
@@ -1267,6 +1351,22 @@ impl EditModel {
                     && b.is_none()
                 {
                     *b = Some((t0, age));
+                }
+            }
+        }
+        // CSa Time Load offsets per member: (application global
+        // time = the activating stage's start, offset days).
+        let mut time_load_offsets: Vec<Option<(f64, f64)>> = vec![None; self.members().len()];
+        for (si, st) in sm.stages.iter().enumerate() {
+            let Some(t0) = result.steps.iter().find(|s| s.stage == si).map(|s| s.time) else {
+                continue;
+            };
+            for &gi in &st.activate_time_loads {
+                let g = &sm.time_loads[gi];
+                for &m in &g.members {
+                    if let Some(slot) = time_load_offsets.get_mut(m) {
+                        *slot = Some((t0, g.age_offset_days));
+                    }
                 }
             }
         }
@@ -1309,6 +1409,7 @@ impl EditModel {
             tendon_losses,
             active,
             birth,
+            time_load_offsets,
             warnings: {
                 // X4b: solver warnings (dropped load-group /
                 // tendon loads, spring/link release skips,
@@ -1356,6 +1457,13 @@ impl EditModel {
                     {
                         w.push(warn);
                     }
+                }
+                if !self.loads().cs_ps.time_loads.is_empty() {
+                    w.push(trf!(
+                        "Time Loads: {} group(s) apply a one-off age_offset_days to their members' age clock (creep / shrinkage / modulus; stage durations stay the single source of elapsed time, no double counting); the increments land in the Creep / Shrinkage sources, included in Summation (CS) and design by default (partial: native Time Loads semantics unverified)",
+                        "时间荷载：{} 个组对构件龄期时钟施加一次性 age_offset_days（徐变/收缩/弹模；阶段时长为流逝时间的单一数据源，不双计）；增量计入 Creep / Shrinkage 来源，Summation (CS) 与设计默认包含（partial：原生 Time Loads 语义未核实）",
+                        self.loads().cs_ps.time_loads.len()
+                    ));
                 }
                 w.extend(solver_warnings);
                 w
@@ -1685,6 +1793,120 @@ mod tests {
         let mut c = m.construction().clone();
         c.tendons.properties[0].con_ratio = 0.9;
         assert!(c.validate(&m).is_err());
+    }
+
+    /// CSa Time Loads (integrated): the single CsPsData store,
+    /// data-layer validation (same-stage and Creep-source mutual
+    /// exclusion refused by name at the edit), solver glue reading
+    /// `cs_ps.time_loads`, provenance, and the Summation/design
+    /// source mapping.
+    #[test]
+    fn csa3_time_loads_validation_glue_and_mapping() {
+        use crate::cs_ps::TimeLoadEntry;
+        let base = p8_demo_bridge();
+        // S1 activates in CS1, so a Time Load on S1 in CS4 is legal.
+        let def = |stage: &str| TimeLoadEntry {
+            name: "TL-S1".into(),
+            group: "S1".into(),
+            stage: stage.into(),
+            age_offset_days: 200.0,
+        };
+        let mut m = base.clone();
+        m.edit_loads(|l| l.cs_ps.time_loads = vec![def("CS4 (10 years)")])
+            .unwrap();
+        m.validate_cs_ps(m.loads()).unwrap();
+        // Glue: solver group + activation stage + ages shifted once.
+        let (sm, _rows) = m.staged_model().unwrap().unwrap();
+        assert_eq!(sm.time_loads.len(), 1);
+        assert_eq!(sm.time_loads[0].age_offset_days, 200.0);
+        assert_eq!(sm.stages[3].activate_time_loads, vec![0]);
+        let st = m.run_stages().unwrap().unwrap();
+        assert!(
+            st.warnings.iter().any(|w| w.contains("Time Loads")),
+            "{:?}",
+            st.warnings
+        );
+        // S1 member age at the end: 7 + 14*3 + 3650 + 200 (offset once).
+        let s1_first = sm.time_loads[0].members[0];
+        let ages = &st.result.stage_ends[3].member_ages;
+        assert_eq!(ages[s1_first], Some(7.0 + 42.0 + 3650.0 + 200.0));
+        // Provenance: GUI-editable coefficient, partial, default 0.
+        let prov = TimeLoadEntry::provenance();
+        assert_eq!(prov.len(), 1);
+        assert_eq!(prov[0].key, "age_offset_days");
+        assert_eq!(prov[0].default, 0.0);
+        // Source mapping: Creep/Erection/Tendon in design by default,
+        // Summation totals every source.
+        assert_eq!(CS_DESIGN_SOURCE_IDS, [0, 1, 2, 3, 4]);
+        for src in [
+            StageSource::Creep,
+            StageSource::Erection,
+            StageSource::Tendon,
+        ] {
+            assert!(src.in_summation_by_default());
+            assert!(CS_DESIGN_SOURCE_IDS.contains(&(src as u32)));
+        }
+        // Round-trip: the cs_ps block; old JSON without it is empty.
+        let json = serde_json::to_string(&m.loads().cs_ps).unwrap();
+        let back: crate::cs_ps::CsPsData = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.time_loads, m.loads().cs_ps.time_loads);
+        let old: crate::cs_ps::CsPsData = serde_json::from_str("{}").unwrap();
+        assert!(old.time_loads.is_empty());
+
+        // Negatives refused by name at the edit (single validation).
+        let mut bad = base.clone();
+        let err = bad
+            .edit_loads(|l| l.cs_ps.time_loads = vec![def("CS1")])
+            .unwrap_err()
+            .message();
+        assert!(err.contains("TL-S1"), "{err}");
+        let err = bad
+            .edit_loads(|l| l.cs_ps.time_loads = vec![def("nope")])
+            .unwrap_err()
+            .message();
+        assert!(err.contains("nope"), "{err}");
+        // One creep path — overlap with a creep override.
+        let err = bad
+            .edit_loads(|l| {
+                l.cs_ps.time_loads = vec![def("CS4 (10 years)")];
+                l.stage.creep_overrides = vec![CreepOverride {
+                    group: "S1".into(),
+                    mode: 0,
+                    value: 2.0,
+                }];
+            })
+            .unwrap_err()
+            .message();
+        assert!(err.contains("TL-S1") && err.contains("S1"), "{err}");
+        // Two time loads on the same elements.
+        let mut second = def("CS4 (10 years)");
+        second.name = "TL-S1b".into();
+        assert!(
+            bad.edit_loads(|l| l.cs_ps.time_loads = vec![def("CS4 (10 years)"), second])
+                .is_err()
+        );
+    }
+
+    /// CSa group 3: stage duration is the single source of elapsed
+    /// time — editing a duration (through the one edit path) bumps
+    /// the model revision and invalidates all stage results.
+    #[test]
+    fn csa3_stage_duration_edit_invalidates_stage_results() {
+        use crate::app_state::AnalysisStatus;
+        let mut p = Project::empty();
+        p.load_model("p8".into(), p8_demo_bridge());
+        p.solve().unwrap();
+        assert_eq!(p.analysis_status(), AnalysisStatus::Current);
+        assert!(p.analysis.as_ref().unwrap().stages.is_some());
+        let rev = p.model.as_ref().unwrap().revision();
+        p.model
+            .as_mut()
+            .unwrap()
+            .edit_loads(|l| l.stage.stages[3].duration = 3000.0)
+            .unwrap();
+        assert!(p.model.as_ref().unwrap().revision() > rev);
+        assert_eq!(p.analysis_status(), AnalysisStatus::Stale);
+        assert!(p.results_are_stale());
     }
 
     /// V1a Change Group (pitfall 7): exclusive move is the

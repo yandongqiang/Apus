@@ -15769,4 +15769,45 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "0.18b in the Frame/Box wizard: formwork + construction live load + eccentric torsion increment only, wet deck weight stays in DL/SIDL (not double-counted, wet_deck_included=false in the generation report); independent load case excluded from combinations by default, explicit switch to include; partial: defaults unverified, torsion lumped at spine nodes",
         "0.18b 位于框架/箱涵向导内：只计模板+施工活载+偏心扭矩增量，桥面板湿重在 DL/SIDL 中不重复计（生成报告 wet_deck_included=false）；独立工况默认不进组合，显式开关计入；partial：默认值未核实，扭矩集中于脊梁节点",
     ),
+    // 0.18c optimal design (docs/i18n/zh/extra.jsonl).
+    (
+        "Steel/SRC Optimal Design: settings applied",
+        "钢结构/SRC 优化设计：设置已应用",
+    ),
+    (
+        "Steel/SRC optimal design (suggestion)",
+        "钢结构/SRC 优化设计（建议级）",
+    ),
+    (
+        "Suggestion level only (partial): per-member utilisation, suggested area scale (area power-law prediction) and sensitivity to a linear capacity coefficient. Nothing is written back to the model — no section search and no one-click apply; change sections manually and re-run the code check. Partial coefficients are listed in the report.",
+        "仅建议级（partial）：逐构件利用率、建议面积倍率（面积幂律预测）与线性承载力系数敏感性。不写回模型——无截面搜索、无一键应用；请手动改截面后重跑验算。partial 系数在报告中逐项列出。",
+    ),
+    ("Sensitivity delta δ", "敏感性增量 δ"),
+    ("Area exponent", "面积指数"),
+    ("default 0.90 (partial)", "默认 0.90（partial）"),
+    ("default 0.10 (partial)", "默认 0.10（partial）"),
+    (
+        "ratio ∝ (Aold/Anew)^exp (partial)",
+        "应力比 ∝ (A旧/A新)^指数（partial）",
+    ),
+    ("Run optimal design report", "运行优化设计报告"),
+    (
+        "No current optimal design report (run it above).",
+        "尚无当前优化设计报告（在上方运行）。",
+    ),
+    ("Suggested area scale", "建议面积倍率"),
+    ("Ratio coef +δ / −δ", "系数 +δ / −δ 时应力比"),
+    ("Suggestion", "建议"),
+    (
+        "Query: Steel/SRC optimal design report (suggestion only, no write-back)",
+        "查询：钢结构/SRC 优化设计报告（仅建议，不写回）",
+    ),
+    (
+        "0.18c suggestion level only (partial): per-member utilisation, suggested area scale (area power-law), sensitivity to a linear capacity coefficient, SRC required As/Av-s — report only, NO write-back and no one-click apply (locked disposition); partial coefficients listed in the report; settings target/delta/exponent GUI-editable with defaults and Reset",
+        "0.18c 仅建议级（partial）：逐构件利用率、建议面积倍率（面积幂律）、线性承载力系数敏感性、SRC 需配筋 As/Av-s——仅报告，不写回、无一键应用（锁定处置）；partial 系数在报告中列出；目标/增量/指数 GUI 可编辑带默认值与 Reset",
+    ),
+    (
+        "design mode reports required As bottom/top and Av/s per member (not written back); 0.18c Steel/SRC Optimal Design adds utilisation sensitivity report; no section/shape optimisation search and no write-back (partial)",
+        "设计模式报告逐构件需配筋 As 底/顶与 Av/s（不写回）；0.18c 钢结构/SRC 优化设计增加利用率敏感性报告；无截面/形状优化搜索、无写回（partial）",
+    ),
 ];

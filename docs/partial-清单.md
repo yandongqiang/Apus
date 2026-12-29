@@ -1,6 +1,6 @@
 # partial 清单（用户版）
 
-命令注册表 575 项：160 已实现、369 部分实现（partial）、46 占位，命令 437 条、表格 119 种（2026-12-29 PZ 后：Panel Zone Effects 占位转 partial、0.17.0 折叠；2026-12-28 NL 后：Inelastic Hinge/Inelastic Material/Plastic Material 3 项占位转 partial、直接时程无质量 DOF 改 DAE 凝聚正解；CSb 后：Tendon Location/Prestress Beam Loads/Pre-Composite 3 项占位转 partial、Composite 求解生效、Boundary 延后 4 类收口；CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
+命令注册表 575 项：160 已实现、370 部分实现（partial）、45 占位，命令 438 条、表格 119 种（2026-12-29 0.18a 后：R.C. Slab Bridge Wizard 占位转 partial、向导地基所有权/重生成/生成报告，Wave/Import Analysis Result/Curved Bridge Info. 补 deferred note；PZ 后：Panel Zone Effects 占位转 partial、0.17.0 折叠；2026-12-28 NL 后：Inelastic Hinge/Inelastic Material/Plastic Material 3 项占位转 partial、直接时程无质量 DOF 改 DAE 凝聚正解；CSb 后：Tendon Location/Prestress Beam Loads/Pre-Composite 3 项占位转 partial、Composite 求解生效、Boundary 延后 4 类收口；CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
 本页说明 partial 的含义与主要复核点；逐项状态以软件内注册表标注
 为准。
 
@@ -22,6 +22,19 @@
   不是软件错误，报告会给出所需配筋等修正量。
 
 ## 主要 partial 领域
+
+- **0.18a 向导地基 + R.C. Slab 板桥向导**：所有权标记
+  （生成对象全量记录）、重生成全量替换所有对象零残留、
+  手工修改未确认具名拒绝、生成报告全清单对账（自重/
+  SIDL/车辆分开计账、默认值带 provenance）。板桥向导：
+  跨径布置、支座线与网格节点对齐、加腋/边部加厚、DL
+  自重 + SIDL 压力、面车道 JTG 550 kN 车辆、ULS/FRQ/QP
+  组合（系数 GUI 可编辑）。**partial：直桥无斜交、点
+  支座（无刚度/转动/脱空）、JTG 车道荷载（qk+Pk）未
+  换算到面车道、无施工阶段、组合系数为未核实向导
+  默认值；MGT/JSON 不携带所有权记录（计数警告）。**
+  Wave Loads / Import Analysis Result / Curved Bridge
+  Info. 已补 deferred note（无场景/语义未核实/无消费方）。
 
 - **PZ Panel Zone 节点域（0.17.0 第二轮）**：剪切弹簧模式
   （默认，变柔）/刚性偏置（变刚）/叠加警告三选一，按构件

@@ -9,9 +9,10 @@ use crate::ViewportApp;
 use crate::ui::dock::DockableWindow;
 use apus::app_state::{AnalysisStatus, AppMessage};
 use apus::bridge_wizards::{
-    CompositeWizardInput, DeckCastSequence, PscBoxWizardInput, PscConstruction,
-    RcFrameBoxWizardInput, RcSlabWizardInput, WizardSummary, composite_wizard, psc_box_wizard,
-    rc_frame_box_wizard, rc_slab_wizard,
+    CompositeWizardInput, DeckCastSequence, PrecastGirderKind, PrestressedCompositeWizardInput,
+    PscBoxWizardInput, PscConstruction, RcFrameBoxWizardInput, RcSlabWizardInput, WizardSummary,
+    composite_wizard, prestressed_composite_wizard, psc_box_wizard, rc_frame_box_wizard,
+    rc_slab_wizard,
 };
 use apus::edit_model::EditModel;
 use apus::i18n::{tr, trs};
@@ -33,6 +34,7 @@ pub enum BridgeTool {
     RcSlab,
     RcFrameBox,
     DeckOverhang,
+    PrestressedComposite,
     PscBox,
     PscOption,
     CompositeOption,
@@ -47,10 +49,11 @@ pub enum BridgeTool {
 
 impl BridgeTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [BridgeTool; 13] = [
+    pub const ALL: [BridgeTool; 14] = [
         BridgeTool::RcSlab,
         BridgeTool::RcFrameBox,
         BridgeTool::DeckOverhang,
+        BridgeTool::PrestressedComposite,
         BridgeTool::PscBox,
         BridgeTool::PscOption,
         BridgeTool::CompositeOption,
@@ -68,6 +71,7 @@ impl BridgeTool {
             BridgeTool::RcSlab => "R.C. Slab Bridge Wizard",
             BridgeTool::RcFrameBox => "R.C. Frame/Box Wizard",
             BridgeTool::DeckOverhang => "Deck Overhang Loads",
+            BridgeTool::PrestressedComposite => "Prestressed Composite Bridge Wizard",
             BridgeTool::PscBox => "PSC Box Bridge",
             BridgeTool::PscOption => "PSC Bridge Option",
             BridgeTool::CompositeOption => "Composite Option",
@@ -104,6 +108,7 @@ impl BridgeTool {
         match self {
             BridgeTool::RcSlab => Some("rc_slab"),
             BridgeTool::RcFrameBox | BridgeTool::DeckOverhang => Some("rc_frame_box"),
+            BridgeTool::PrestressedComposite => Some("prestressed_composite"),
             _ => None,
         }
     }
@@ -128,6 +133,8 @@ pub struct BridgeDraft {
     pub rc_slab_spans_text: String,
     pub rc_frame_box: RcFrameBoxWizardInput,
     pub rc_frame_box_spans_text: String,
+    pub prestressed_composite: PrestressedCompositeWizardInput,
+    pub prestressed_composite_spans_text: String,
     pub camber: PrecamberData,
     pub confirm_replace: bool,
     pub solve_after: bool,
@@ -144,22 +151,25 @@ impl ViewportApp {
     pub(crate) fn open_bridge_tool(&mut self, tool: BridgeTool) {
         let units = self.display_units();
         let l = units.factor(Quantity::Length);
-        let (psc, composite, rc_slab, rc_frame_box, camber) = match self.project.model.as_ref() {
-            Some(m) => (
-                m.loads().bridge.psc.clone(),
-                m.loads().bridge.composite.clone(),
-                m.loads().bridge.rc_slab.clone(),
-                m.loads().bridge.rc_frame_box.clone(),
-                m.loads().precamber.clone(),
-            ),
-            None => (
-                PscBoxWizardInput::default(),
-                CompositeWizardInput::default(),
-                RcSlabWizardInput::default(),
-                RcFrameBoxWizardInput::default(),
-                PrecamberData::default(),
-            ),
-        };
+        let (psc, composite, rc_slab, rc_frame_box, prestressed_composite, camber) =
+            match self.project.model.as_ref() {
+                Some(m) => (
+                    m.loads().bridge.psc.clone(),
+                    m.loads().bridge.composite.clone(),
+                    m.loads().bridge.rc_slab.clone(),
+                    m.loads().bridge.rc_frame_box.clone(),
+                    m.loads().bridge.prestressed_composite.clone(),
+                    m.loads().precamber.clone(),
+                ),
+                None => (
+                    PscBoxWizardInput::default(),
+                    CompositeWizardInput::default(),
+                    RcSlabWizardInput::default(),
+                    RcFrameBoxWizardInput::default(),
+                    PrestressedCompositeWizardInput::default(),
+                    PrecamberData::default(),
+                ),
+            };
         let step = match tool {
             BridgeTool::PscOption => 2,
             BridgeTool::CompositeOption => 2,
@@ -175,10 +185,12 @@ impl ViewportApp {
             composite_spans_text: wz::format_lengths(&composite.spans, l),
             rc_slab_spans_text: wz::format_lengths(&rc_slab.spans, l),
             rc_frame_box_spans_text: wz::format_lengths(&rc_frame_box.spans, l),
+            prestressed_composite_spans_text: wz::format_lengths(&prestressed_composite.spans, l),
             psc,
             composite,
             rc_slab,
             rc_frame_box,
+            prestressed_composite,
             camber,
             confirm_replace: false,
             solve_after: true,
@@ -243,6 +255,9 @@ fn build_preview(
     } else if matches!(d.tool, BridgeTool::RcFrameBox | BridgeTool::DeckOverhang) {
         d.rc_frame_box.spans = parse_spans(&d.rc_frame_box_spans_text, units)?;
         rc_frame_box_wizard(base, &d.rc_frame_box, d.confirm_replace)
+    } else if d.tool == BridgeTool::PrestressedComposite {
+        d.prestressed_composite.spans = parse_spans(&d.prestressed_composite_spans_text, units)?;
+        prestressed_composite_wizard(base, &d.prestressed_composite, d.confirm_replace)
     } else if d.tool.is_composite() {
         d.composite.spans = parse_spans(&d.composite_spans_text, units)?;
         composite_wizard(&d.composite)
@@ -346,6 +361,13 @@ const RC_FRAME_BOX_STEPS: [&str; 5] = [
     "Piers and soil",
     "Loads and lanes",
     "Deck overhang loads",
+    "Preview and generate",
+];
+const PRESTRESSED_COMPOSITE_STEPS: [&str; 5] = [
+    "Spans and girders",
+    "Girder and deck section",
+    "Prestress and stages",
+    "Loads and lanes",
     "Preview and generate",
 ];
 const COMPOSITE_STEPS: [&str; 5] = [
@@ -1129,6 +1151,237 @@ fn rc_frame_box_step_ui(ui: &mut egui::Ui, d: &mut BridgeDraft, units: UnitSyste
     }
 }
 
+fn prestressed_composite_step_ui(ui: &mut egui::Ui, d: &mut BridgeDraft, units: UnitSystem) {
+    let def = PrestressedCompositeWizardInput::default();
+    let s = &mut d.prestressed_composite;
+    match d.step {
+        0 => grid(ui, "pc_composite_step0", |ui| {
+            spans_row(
+                ui,
+                &mut d.prestressed_composite_spans_text,
+                &def.spans,
+                units,
+            );
+            len_row(
+                ui,
+                "Segment length",
+                &mut s.segment_length,
+                def.segment_length,
+                units,
+            );
+            int_row(
+                ui,
+                "Girder count",
+                &mut s.girder_count,
+                def.girder_count,
+                1..=12,
+            );
+            len_row(
+                ui,
+                "Girder spacing",
+                &mut s.girder_spacing,
+                def.girder_spacing,
+                units,
+            );
+            len_row(ui, "Deck overhang", &mut s.overhang, def.overhang, units);
+            if theme::grid_row(
+                ui,
+                "Precast girder kind",
+                s.girder_kind != def.girder_kind,
+                Some("wizard default"),
+                |ui| {
+                    for k in PrecastGirderKind::ALL {
+                        ui.selectable_value(&mut s.girder_kind, k, trs(k.label()));
+                    }
+                },
+            ) {
+                s.girder_kind = def.girder_kind;
+            }
+            if theme::grid_row(
+                ui,
+                "Fixed support index (-1 = middle)",
+                s.fixed_support != def.fixed_support,
+                Some("wizard default"),
+                |ui| {
+                    ui.add(egui::DragValue::new(&mut s.fixed_support).range(-1..=12));
+                },
+            ) {
+                s.fixed_support = def.fixed_support;
+            }
+        }),
+        1 => grid(ui, "pc_composite_step1", |ui| {
+            len_row(
+                ui,
+                "Girder depth",
+                &mut s.girder_depth,
+                def.girder_depth,
+                units,
+            );
+            len_row(
+                ui,
+                "Flange width",
+                &mut s.flange_width,
+                def.flange_width,
+                units,
+            );
+            len_row(
+                ui,
+                "Flange thickness",
+                &mut s.flange_thickness,
+                def.flange_thickness,
+                units,
+            );
+            len_row(
+                ui,
+                "Web thickness",
+                &mut s.web_thickness,
+                def.web_thickness,
+                units,
+            );
+            len_row(
+                ui,
+                "Bottom flange width",
+                &mut s.bottom_flange_width,
+                def.bottom_flange_width,
+                units,
+            );
+            len_row(
+                ui,
+                "Bottom flange thickness",
+                &mut s.bottom_flange_thickness,
+                def.bottom_flange_thickness,
+                units,
+            );
+            len_row(
+                ui,
+                "Deck thickness",
+                &mut s.deck_thickness,
+                def.deck_thickness,
+                units,
+            );
+            len_row(
+                ui,
+                "Diaphragm spacing (0 = supports only)",
+                &mut s.cross_spacing,
+                def.cross_spacing,
+                units,
+            );
+            len_row(
+                ui,
+                "Diaphragm depth",
+                &mut s.cross_depth,
+                def.cross_depth,
+                units,
+            );
+            len_row(
+                ui,
+                "Diaphragm thickness",
+                &mut s.cross_thickness,
+                def.cross_thickness,
+                units,
+            );
+            num_row(
+                ui,
+                "Girder concrete grade",
+                &mut s.girder_grade,
+                def.girder_grade,
+                1.0,
+                "",
+            );
+            num_row(
+                ui,
+                "Deck concrete grade",
+                &mut s.deck_grade,
+                def.deck_grade,
+                1.0,
+                "",
+            );
+        }),
+        2 => {
+            ui.label(tr(
+                "Constant effective prestress per girder (no friction or losses, partial). Wet deck weight is counted once: on the girder-only section in the deck-casting stage, or on the composite section from the composite-effective stage when the bearer switch is on.",
+            ));
+            grid(ui, "pc_composite_step2", |ui| {
+                num_row(
+                    ui,
+                    "Prestress force per girder",
+                    &mut s.prestress_force_kn,
+                    def.prestress_force_kn,
+                    50.0,
+                    " kN",
+                );
+                len_row(
+                    ui,
+                    "Tendon eccentricity at ends",
+                    &mut s.tendon_e_end,
+                    def.tendon_e_end,
+                    units,
+                );
+                len_row(
+                    ui,
+                    "Tendon eccentricity at midspan",
+                    &mut s.tendon_e_mid,
+                    def.tendon_e_mid,
+                    units,
+                );
+                check_row(
+                    ui,
+                    "Wet deck on composite section",
+                    &mut s.wet_on_composite,
+                    def.wet_on_composite,
+                );
+                num_row(
+                    ui,
+                    "Stage duration",
+                    &mut s.stage_duration,
+                    def.stage_duration,
+                    1.0,
+                    " d",
+                );
+                num_row(
+                    ui,
+                    "Long-term duration",
+                    &mut s.long_term_days,
+                    def.long_term_days,
+                    10.0,
+                    " d",
+                );
+                num_row(
+                    ui,
+                    "Girder age at erection",
+                    &mut s.girder_age_days,
+                    def.girder_age_days,
+                    1.0,
+                    " d",
+                );
+                num_row(ui, "Relative humidity", &mut s.rh, def.rh, 1.0, " %");
+            });
+        }
+        3 => grid(ui, "pc_composite_step3", |ui| {
+            num_row(
+                ui,
+                "Superimposed dead load",
+                &mut s.sidl_kn_m,
+                def.sidl_kn_m,
+                1.0,
+                " kN/m",
+            );
+            int_row(ui, "Lane count", &mut s.lane_count, def.lane_count, 1..=8);
+            len_row(ui, "Lane width", &mut s.lane_width, def.lane_width, units);
+            check_row(ui, "Highway Class II", &mut s.class_ii, def.class_ii);
+            num_row(ui, "gamma_G", &mut s.gamma_g, def.gamma_g, 0.01, "");
+            num_row(ui, "gamma_Q", &mut s.gamma_q, def.gamma_q, 0.01, "");
+            num_row(ui, "psi_f", &mut s.psi_f, def.psi_f, 0.01, "");
+            num_row(ui, "gamma_P", &mut s.gamma_p, def.gamma_p, 0.01, "");
+        }),
+        _ => {
+            ui.label(tr(
+                "Generation replaces only the objects this wizard owns; other model data is kept.",
+            ));
+        }
+    }
+}
+
 fn summary_ui(ui: &mut egui::Ui, s: &WizardSummary) {
     egui::Grid::new("bridge_summary")
         .num_columns(4)
@@ -1576,6 +1829,8 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     &RC_SLAB_STEPS
                 } else if matches!(tool, BridgeTool::RcFrameBox | BridgeTool::DeckOverhang) {
                     &RC_FRAME_BOX_STEPS
+                } else if tool == BridgeTool::PrestressedComposite {
+                    &PRESTRESSED_COMPOSITE_STEPS
                 } else if tool.is_composite() {
                     &COMPOSITE_STEPS
                 } else {
@@ -1591,6 +1846,8 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     rc_slab_step_ui(ui, &mut d, units);
                 } else if matches!(tool, BridgeTool::RcFrameBox | BridgeTool::DeckOverhang) {
                     rc_frame_box_step_ui(ui, &mut d, units);
+                } else if tool == BridgeTool::PrestressedComposite {
+                    prestressed_composite_step_ui(ui, &mut d, units);
                 } else if tool.is_composite() {
                     composite_step_ui(ui, &mut d, units);
                 } else {

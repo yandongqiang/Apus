@@ -2263,6 +2263,39 @@ pub enum AiCommand {
         #[serde(default)]
         confirm_discard_edits: Option<bool>,
     },
+    /// 0.19a prestressed composite bridge wizard (partial):
+    /// precast prestressed T/I girders + cast-in-place deck,
+    /// staged erection -> deck casting (wet deck counted once,
+    /// bearer switch) -> composite effective -> SIDL.  Omitted
+    /// fields keep the persisted wizard input (or defaults).
+    GeneratePrestressedComposite {
+        #[serde(default)]
+        spans: Option<Vec<f64>>,
+        #[serde(default)]
+        girder_count: Option<u32>,
+        #[serde(default)]
+        girder_spacing: Option<f64>,
+        #[serde(default)]
+        girder_kind: Option<String>,
+        #[serde(default)]
+        girder_depth: Option<f64>,
+        #[serde(default)]
+        deck_thickness: Option<f64>,
+        #[serde(default)]
+        prestress_force_kn: Option<f64>,
+        #[serde(default)]
+        tendon_e_end: Option<f64>,
+        #[serde(default)]
+        tendon_e_mid: Option<f64>,
+        #[serde(default)]
+        wet_on_composite: Option<bool>,
+        #[serde(default)]
+        sidl_kn_m: Option<f64>,
+        #[serde(default)]
+        lane_count: Option<u32>,
+        #[serde(default)]
+        confirm_discard_edits: Option<bool>,
+    },
     LinearConstraint {
         #[serde(default)]
         id: Option<u32>,
@@ -3417,6 +3450,7 @@ impl AiCommand {
             AiCommand::SetPanelZone { .. } => "set_panel_zone",
             AiCommand::GenerateRcSlab { .. } => "generate_rc_slab",
             AiCommand::GenerateRcFrameBox { .. } => "generate_rc_frame_box",
+            AiCommand::GeneratePrestressedComposite { .. } => "generate_prestressed_composite",
             AiCommand::NodalLoad { .. } => "nodal_load",
             AiCommand::ElementLoad { .. } => "element_load",
             AiCommand::DeleteElements { .. } => "delete_elements",
@@ -3608,6 +3642,22 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "construction_live_kn_m",
             "overhang_eccentricity",
             "include_overhang_in_combos",
+            "confirm_discard_edits",
+        ],
+        "generate_prestressed_composite" => &[
+            "op",
+            "spans",
+            "girder_count",
+            "girder_spacing",
+            "girder_kind",
+            "girder_depth",
+            "deck_thickness",
+            "prestress_force_kn",
+            "tendon_e_end",
+            "tendon_e_mid",
+            "wet_on_composite",
+            "sidl_kn_m",
+            "lane_count",
             "confirm_discard_edits",
         ],
         "nodal_load" => &["op", "node", "fx", "fy", "fz", "mx", "my", "mz"],
@@ -4636,6 +4686,52 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 (formwork_kn_m, "formwork_kn_m"),
                 (construction_live_kn_m, "construction_live_kn_m"),
                 (overhang_eccentricity, "overhang_eccentricity"),
+            ] {
+                if let Some(v) = v {
+                    finite(*v, n, MAX_LOAD)?;
+                }
+            }
+            Ok(())
+        }
+        AiCommand::GeneratePrestressedComposite {
+            spans,
+            girder_spacing,
+            girder_kind,
+            girder_depth,
+            deck_thickness,
+            prestress_force_kn,
+            tendon_e_end,
+            tendon_e_mid,
+            sidl_kn_m,
+            ..
+        } => {
+            if let Some(spans) = spans {
+                if spans.is_empty() || spans.len() > 12 {
+                    return Err(
+                        tr("generate_prestressed_composite spans must have 1-12 entries")
+                            .to_string(),
+                    );
+                }
+                for s in spans {
+                    finite(*s, "span", 300.0)?;
+                }
+            }
+            if let Some(k) = girder_kind
+                && !matches!(k.as_str(), "T" | "I" | "t" | "i")
+            {
+                return Err(trf!(
+                    "unknown generate_prestressed_composite girder_kind \"{k}\" (T or I)",
+                    "未知 generate_prestressed_composite girder_kind“{k}”（T 或 I）"
+                ));
+            }
+            for (v, n) in [
+                (girder_spacing, "girder_spacing"),
+                (girder_depth, "girder_depth"),
+                (deck_thickness, "deck_thickness"),
+                (prestress_force_kn, "prestress_force_kn"),
+                (tendon_e_end, "tendon_e_end"),
+                (tendon_e_mid, "tendon_e_mid"),
+                (sidl_kn_m, "sidl_kn_m"),
             ] {
                 if let Some(v) = v {
                     finite(*v, n, MAX_LOAD)?;
@@ -7882,6 +7978,85 @@ pub fn apply_batch_with_mesh(
                     s.members,
                     s.supports,
                     s.lanes
+                ));
+                m = built.model;
+            }
+            AiCommand::GeneratePrestressedComposite {
+                spans,
+                girder_count,
+                girder_spacing,
+                girder_kind,
+                girder_depth,
+                deck_thickness,
+                prestress_force_kn,
+                tendon_e_end,
+                tendon_e_mid,
+                wet_on_composite,
+                sidl_kn_m,
+                lane_count,
+                confirm_discard_edits,
+            } => {
+                let mut input = m.loads().bridge.prestressed_composite.clone();
+                if let Some(v) = spans {
+                    input.spans = v.clone();
+                }
+                if let Some(v) = girder_count {
+                    input.girder_count = *v;
+                }
+                if let Some(v) = girder_spacing {
+                    input.girder_spacing = *v;
+                }
+                if let Some(k) = girder_kind {
+                    input.girder_kind = if k.eq_ignore_ascii_case("i") {
+                        structural_model::bridge_wizards::PrecastGirderKind::I
+                    } else {
+                        structural_model::bridge_wizards::PrecastGirderKind::T
+                    };
+                }
+                if let Some(v) = girder_depth {
+                    input.girder_depth = *v;
+                }
+                if let Some(v) = deck_thickness {
+                    input.deck_thickness = *v;
+                }
+                if let Some(v) = prestress_force_kn {
+                    input.prestress_force_kn = *v;
+                }
+                if let Some(v) = tendon_e_end {
+                    input.tendon_e_end = *v;
+                }
+                if let Some(v) = tendon_e_mid {
+                    input.tendon_e_mid = *v;
+                }
+                if let Some(v) = wet_on_composite {
+                    input.wet_on_composite = *v;
+                }
+                if let Some(v) = sidl_kn_m {
+                    input.sidl_kn_m = *v;
+                }
+                if let Some(v) = lane_count {
+                    input.lane_count = *v;
+                }
+                let built = structural_model::bridge_wizards::prestressed_composite_wizard(
+                    &m,
+                    &input,
+                    *confirm_discard_edits == Some(true),
+                )
+                .map_err(step)?;
+                let s = &built.summary;
+                lines.push(trf!(
+                    "Prestressed composite wizard: {} nodes, {} members, {} girders, {} stages, {} lanes; wet deck counted once ({} bearer), constant prestress, no losses (partial)",
+                    "预应力组合梁桥向导：{} 个节点、{} 个单元、{} 片主梁、{} 个施工阶段、{} 条车道；桥面板湿重只计一次（{}承担），恒定预应力、无损失（partial）",
+                    s.nodes,
+                    s.members,
+                    s.tendons,
+                    s.stages,
+                    s.lanes,
+                    if input.wet_on_composite {
+                        "composite-section"
+                    } else {
+                        "girder-only"
+                    }
                 ));
                 m = built.model;
             }
@@ -14579,6 +14754,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - set_plate_release {{plates: [plate ids], edges: [edge1,edge2,edge3,edge4] each true (released) | false (rigid) | null (keep); edge i runs node i to node i+1 in element node order, triangles have edges 1-3}} (weak-form corner hinge, partial: mid-edge normal moment need not vanish on coarse meshes; no edge springs; a released edge held by nothing else is a rotation mechanism)\n\
 - generate_rc_slab {{spans: [m], width, thickness, pier_thickness, sidl_kpa, lane_count, lane_width, confirm_discard_edits}} (R.C. slab bridge wizard, partial; regeneration replaces only wizard-owned objects, manual edits refuse unless confirm_discard_edits)\n\
 - generate_rc_frame_box {{spans: [m], width, beam_depth, pier_height, pier_thickness, rigid_joint, soil_spring_kn_m, sidl_kn_m, lane_count, formwork_kn_m, construction_live_kn_m, overhang_eccentricity, include_overhang_in_combos, confirm_discard_edits}} (R.C. frame/box wizard + deck overhang loads, partial; overhang = formwork + construction live + eccentric torsion only, wet deck in DL/SIDL; independent case excluded from combinations by default)\n\
+- generate_prestressed_composite {{spans: [m], girder_count, girder_spacing, girder_kind: \"T\"|\"I\", girder_depth, deck_thickness, prestress_force_kn, tendon_e_end, tendon_e_mid, wet_on_composite, sidl_kn_m, lane_count, confirm_discard_edits}} (prestressed composite bridge wizard, partial; precast T/I girders + CIP deck, staged erection/deck casting/composite/SIDL, wet deck counted once with bearer switch, constant prestress no losses; regeneration replaces only wizard-owned objects incl. stages/groups/composite/prestress entries, manual edits refuse unless confirm_discard_edits)\n\
 - set_panel_zone {{elements: [element ids], mode: shear_spring|rigid_offset|combined, end: start|end|both, axis: ry|rz, geom_mm: [dc,tw,tcf,td,db,tfb], g_mpa, fy_mpa, coefficients: [ca,cr,cy,alpha], delete}} (panel-zone shear spring, partial coefficients; default shear_spring softens, rigid_offset stiffens, combined warns)\n\
 - nodal_load {{node, fx?, fy?, fz?, mx?, my?, mz?}} (active load case, global axes; all zero clears)\n\
 - element_load {{element, qx?, qy?, qz?}} (uniform, local axes; all zero clears)\n\

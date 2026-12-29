@@ -2179,6 +2179,30 @@ pub enum AiCommand {
         #[serde(default)]
         edges: Option<[Option<bool>; 4]>,
     },
+    /// PZ panel-zone effects (partial): assign to elements.
+    /// mode shear_spring (default, softening) | rigid_offset
+    /// (stiffening) | combined (warning); end start|end|both;
+    /// axis ry|rz; geom_mm [dc,tw,tcf,td,db,tfb]; g_mpa/fy_mpa;
+    /// coefficients [ca,cr,cy,alpha] partial. delete clears.
+    SetPanelZone {
+        elements: Vec<u32>,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        end: Option<String>,
+        #[serde(default)]
+        axis: Option<String>,
+        #[serde(default)]
+        geom_mm: Option<[f64; 6]>,
+        #[serde(default)]
+        g_mpa: Option<f64>,
+        #[serde(default)]
+        fy_mpa: Option<f64>,
+        #[serde(default)]
+        coefficients: Option<[f64; 4]>,
+        #[serde(default)]
+        delete: Option<bool>,
+    },
     LinearConstraint {
         #[serde(default)]
         id: Option<u32>,
@@ -3318,6 +3342,7 @@ impl AiCommand {
             AiCommand::SetEndRelease { .. } => "set_end_release",
             AiCommand::LinearConstraint { .. } => "linear_constraint",
             AiCommand::SetPlateRelease { .. } => "set_plate_release",
+            AiCommand::SetPanelZone { .. } => "set_panel_zone",
             AiCommand::NodalLoad { .. } => "nodal_load",
             AiCommand::ElementLoad { .. } => "element_load",
             AiCommand::DeleteElements { .. } => "delete_elements",
@@ -3470,6 +3495,18 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
         "set_end_release" => &["op", "elements", "fixity", "stiffness_kn_m_rad"],
         "linear_constraint" => &["op", "id", "slave_node", "slave_dof", "terms", "delete"],
         "set_plate_release" => &["op", "plates", "edges"],
+        "set_panel_zone" => &[
+            "op",
+            "elements",
+            "mode",
+            "end",
+            "axis",
+            "geom_mm",
+            "g_mpa",
+            "fy_mpa",
+            "coefficients",
+            "delete",
+        ],
         "nodal_load" => &["op", "node", "fx", "fy", "fz", "mx", "my", "mz"],
         "element_load" => &["op", "element", "qx", "qy", "qz"],
         "delete_elements" => &["op", "elements", "plates"],
@@ -4388,6 +4425,48 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
             if edges.iter().all(|e| e.is_none()) {
                 return Err(tr("set_plate_release edges are all null (nothing to set)").to_string());
             }
+            Ok(())
+        }
+        AiCommand::SetPanelZone {
+            elements,
+            mode,
+            end,
+            axis,
+            geom_mm,
+            g_mpa,
+            fy_mpa,
+            coefficients,
+            delete,
+        } => {
+            if elements.is_empty() {
+                return Err(tr("set_panel_zone needs at least one element").to_string());
+            }
+            check_id_list(elements.len())?;
+            if let Some(m) = mode {
+                if !matches!(m.as_str(), "shear_spring" | "rigid_offset" | "combined") {
+                    return Err(trf!(
+                        "unknown set_panel_zone mode \"{m}\"",
+                        "未知 set_panel_zone mode“{m}”"
+                    ));
+                }
+            }
+            if let Some(e) = end {
+                if !matches!(e.as_str(), "start" | "end" | "both") {
+                    return Err(trf!(
+                        "unknown set_panel_zone end \"{e}\"",
+                        "未知 set_panel_zone end“{e}”"
+                    ));
+                }
+            }
+            if let Some(a) = axis {
+                if !matches!(a.as_str(), "ry" | "rz") {
+                    return Err(trf!(
+                        "unknown set_panel_zone axis \"{a}\"",
+                        "未知 set_panel_zone axis“{a}”"
+                    ));
+                }
+            }
+            let _ = (geom_mm, g_mpa, fy_mpa, coefficients, delete);
             Ok(())
         }
         AiCommand::LinearConstraint {
@@ -7398,6 +7477,90 @@ pub fn apply_batch_with_mesh(
                     "{} 个板单元的板端释放：{}",
                     plates.len(),
                     desc.join(", ")
+                ));
+            }
+            AiCommand::SetPanelZone {
+                elements,
+                mode,
+                end,
+                axis,
+                geom_mm,
+                g_mpa,
+                fy_mpa,
+                coefficients,
+                delete,
+            } => {
+                use structural_model::panel_zone::*;
+                for id in elements {
+                    if m.member(crate::edit_model::MemberId(*id)).is_none() {
+                        return Err(step(trf!(
+                            "set_panel_zone: element {id} does not exist",
+                            "set_panel_zone：单元 {id} 不存在"
+                        )));
+                    }
+                }
+                let (mode, end, axis, geom_mm, g_mpa, fy_mpa, coefficients, delete) = (
+                    mode.clone(),
+                    end.clone(),
+                    axis.clone(),
+                    *geom_mm,
+                    *g_mpa,
+                    *fy_mpa,
+                    *coefficients,
+                    *delete,
+                );
+                let els = elements.clone();
+                m.edit_boundary(|b| {
+                    if let Some(md) = &mode {
+                        b.panel_zone.mode = match md.as_str() {
+                            "rigid_offset" => PanelZoneModeData::RigidOffset,
+                            "combined" => PanelZoneModeData::Combined,
+                            _ => PanelZoneModeData::ShearSpring,
+                        };
+                    }
+                    if let Some(c) = coefficients {
+                        b.panel_zone.coefficients = PanelZoneCoefficientsData {
+                            shear_area_factor: c[0],
+                            rotation_factor: c[1],
+                            shear_yield_factor: c[2],
+                            post_yield_ratio: c[3],
+                        };
+                    }
+                    b.panel_zone
+                        .assignments
+                        .retain(|a| !els.contains(&a.member));
+                    if delete != Some(true) {
+                        let g = geom_mm.unwrap_or([400.0, 12.0, 20.0, 0.0, 500.0, 16.0]);
+                        for id in &els {
+                            b.panel_zone.assignments.push(PanelZoneAssignment {
+                                member: *id,
+                                end: match end.as_deref() {
+                                    Some("start") => PanelZoneEnd::Start,
+                                    Some("end") => PanelZoneEnd::End,
+                                    _ => PanelZoneEnd::Both,
+                                },
+                                axis: if axis.as_deref() == Some("rz") {
+                                    PanelZoneAxis::Rz
+                                } else {
+                                    PanelZoneAxis::Ry
+                                },
+                                column_depth: g[0] / 1000.0,
+                                column_web_thickness: g[1] / 1000.0,
+                                column_flange_thickness: g[2] / 1000.0,
+                                doubler_thickness: g[3] / 1000.0,
+                                beam_depth: g[4] / 1000.0,
+                                beam_flange_thickness: g[5] / 1000.0,
+                                shear_modulus: g_mpa.unwrap_or(206000.0 / 2.6) * 1.0e6,
+                                yield_strength: fy_mpa.unwrap_or(355.0) * 1.0e6,
+                            });
+                        }
+                    }
+                })
+                .map_err(|e| step(e.message()))?;
+                lines.push(trf!(
+                    "Panel zone on {} element(s) (partial)",
+                    "{} 个单元的节点域（partial）",
+                    elements.len()
                 ));
             }
             AiCommand::LinearConstraint {
@@ -14028,6 +14191,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - set_end_release {{elements: [ids/refs], fixity: [rx_i,ry_i,rz_i,rx_j,ry_j,rz_j] each \"rigid\"|\"pin\"|\"spring\"|null (null keeps), stiffness_kn_m_rad?: [6 values or nulls] (kN·m/rad, required where fixity is \"spring\")}} (rotational semi-rigid ends; translational/warping unsupported)\n\
 - linear_constraint {{slave_node, slave_dof: \"dx\"|\"dy\"|\"dz\"|\"rx\"|\"ry\"|\"rz\", terms: [{{node, dof, coeff}}], id?: existing constraint id to replace, delete?: true with id or slave_node+slave_dof}} (u[slave] = sum coeff*u[term], node local axes when set else global, no constant term; exact elimination, chains with rigid links resolve, cycles / doubly constrained slaves rejected; construction stages / nonlinear / pushover ignore them)\n\
 - set_plate_release {{plates: [plate ids], edges: [edge1,edge2,edge3,edge4] each true (released) | false (rigid) | null (keep); edge i runs node i to node i+1 in element node order, triangles have edges 1-3}} (weak-form corner hinge, partial: mid-edge normal moment need not vanish on coarse meshes; no edge springs; a released edge held by nothing else is a rotation mechanism)\n\
+- set_panel_zone {{elements: [element ids], mode: shear_spring|rigid_offset|combined, end: start|end|both, axis: ry|rz, geom_mm: [dc,tw,tcf,td,db,tfb], g_mpa, fy_mpa, coefficients: [ca,cr,cy,alpha], delete}} (panel-zone shear spring, partial coefficients; default shear_spring softens, rigid_offset stiffens, combined warns)\n\
 - nodal_load {{node, fx?, fy?, fz?, mx?, my?, mz?}} (active load case, global axes; all zero clears)\n\
 - element_load {{element, qx?, qy?, qz?}} (uniform, local axes; all zero clears)\n\
 - delete_elements {{elements?: [ids/refs], plates?: [plate ids]}}\n\

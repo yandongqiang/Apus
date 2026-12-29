@@ -28,11 +28,11 @@ pub use structural_model::{
     cable, capture, composite_design, concrete_design, connection_design, cs_ps, dxf_model,
     dynamic_loads, dynamics, edit_history, edit_model, envelope, external_compare, group_damping,
     ifc, ifc_import, initial_forces, isolation, loads, mgt, model, model_check, model_compare,
-    moving, nonlinear, plate, precamber, prestress_data, progress, project, properties, psc_design,
-    rebar_drawing, report, result_file, result_stats, result_view, results_export, rigid_force,
-    sanity, section_optimize, seismic_design, signal, soil_spring, solid, spring_link_force, stage,
-    steel_design, steel_intl_design, storey, surface_spring, table_import, table_view,
-    timber_design, ucs, units, views, w1, wizards, x2cheap, zup,
+    moving, nonlinear, panel_zone, plate, precamber, prestress_data, progress, project, properties,
+    psc_design, rebar_drawing, report, result_file, result_stats, result_view, results_export,
+    rigid_force, sanity, section_optimize, seismic_design, signal, soil_spring, solid,
+    spring_link_force, stage, steel_design, steel_intl_design, storey, surface_spring,
+    table_import, table_view, timber_design, ucs, units, views, w1, wizards, x2cheap, zup,
 };
 
 /// UI language and string table (crate `nx-i18n`; path kept for the GUI).

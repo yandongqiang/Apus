@@ -16,6 +16,9 @@ use apus::boundary::{
     RigidLink, SoilSpringDef, SpringKind, SurfaceSpringDef, SurfaceSpringDirection,
 };
 use apus::edit_model::{EditModel, EndFixity};
+use apus::panel_zone::{
+    PanelZoneAssignment, PanelZoneAxis, PanelZoneCoefficientsData, PanelZoneEnd, PanelZoneModeData,
+};
 use apus::units::Quantity;
 
 use super::super::theme;
@@ -48,11 +51,13 @@ pub enum BoundaryTool {
     LinearConstraint,
     /// B3c plate end (edge) release on the selected plates.
     PlateEndRelease,
+    /// PZ panel-zone effects on the selected elements (partial).
+    PanelZone,
 }
 
 impl BoundaryTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [BoundaryTool; 13] = [
+    pub const ALL: [BoundaryTool; 14] = [
         BoundaryTool::PointSpring,
         BoundaryTool::GeneralSpring,
         BoundaryTool::ElasticLink,
@@ -66,6 +71,7 @@ impl BoundaryTool {
         BoundaryTool::BeamEndRelease,
         BoundaryTool::LinearConstraint,
         BoundaryTool::PlateEndRelease,
+        BoundaryTool::PanelZone,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -83,6 +89,7 @@ impl BoundaryTool {
             BoundaryTool::BeamEndRelease => "Beam End Release",
             BoundaryTool::LinearConstraint => "Linear Constraints",
             BoundaryTool::PlateEndRelease => "Plate End Release",
+            BoundaryTool::PanelZone => "Panel Zone Effects",
         }
     }
 }
@@ -145,6 +152,15 @@ pub struct BoundaryDraft {
     pub lc_terms: Vec<(u32, usize, f64)>,
     /// B3c plate edge releases `[edge 1→2, 2→3, 3→4, 4→1]`.
     pub pr_edges: [bool; 4],
+    /// PZ panel zone draft: mode/end/axis, coefficients (partial,
+    /// GUI-editable), geometry in mm, G/Fy in MPa (SI on Apply).
+    pub pz_mode: PanelZoneModeData,
+    pub pz_end: PanelZoneEnd,
+    pub pz_axis: PanelZoneAxis,
+    pub pz_coeff: PanelZoneCoefficientsData,
+    pub pz_geom_mm: [f64; 6],
+    pub pz_g_mpa: f64,
+    pub pz_fy_mpa: f64,
 }
 
 impl BoundaryDraft {
@@ -188,6 +204,13 @@ impl BoundaryDraft {
             lc_slave_dof: 2,
             lc_terms: vec![(0, 2, 1.0)],
             pr_edges: [false; 4],
+            pz_mode: PanelZoneModeData::ShearSpring,
+            pz_end: PanelZoneEnd::Both,
+            pz_axis: PanelZoneAxis::Ry,
+            pz_coeff: PanelZoneCoefficientsData::default(),
+            pz_geom_mm: [400.0, 12.0, 20.0, 0.0, 500.0, 16.0],
+            pz_g_mpa: 206000.0 / 2.6,
+            pz_fy_mpa: 355.0,
         }
     }
 }
@@ -309,6 +332,26 @@ impl ViewportApp {
                 .and_then(|id| model.plates().plate(id.0))
             {
                 d.pr_edges = p.edge_releases;
+            }
+        }
+        if tool == BoundaryTool::PanelZone {
+            let pz = &model.boundary().panel_zone;
+            d.pz_mode = pz.mode;
+            d.pz_coeff = pz.coefficients;
+            let sel: Vec<u32> = self.selected.members().iter().map(|m| m.0).collect();
+            if let Some(a) = pz.assignments.iter().find(|a| sel.contains(&a.member)) {
+                d.pz_end = a.end;
+                d.pz_axis = a.axis;
+                d.pz_geom_mm = [
+                    a.column_depth * 1000.0,
+                    a.column_web_thickness * 1000.0,
+                    a.column_flange_thickness * 1000.0,
+                    a.doubler_thickness * 1000.0,
+                    a.beam_depth * 1000.0,
+                    a.beam_flange_thickness * 1000.0,
+                ];
+                d.pz_g_mpa = a.shear_modulus / 1.0e6;
+                d.pz_fy_mpa = a.yield_strength / 1.0e6;
             }
         }
         if tool == BoundaryTool::BeamEndRelease {
@@ -552,7 +595,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
         .open(&mut open)
         .show_scrolled(ctx, |ui| {
             let target = match d.tool {
-                BoundaryTool::EndOffset | BoundaryTool::BeamEndRelease => trf!("{} selected element(s)", "已选 {} 个单元", members.len()),
+                BoundaryTool::EndOffset | BoundaryTool::BeamEndRelease | BoundaryTool::PanelZone => trf!("{} selected element(s)", "已选 {} 个单元", members.len()),
                 BoundaryTool::ElasticLink => trf!("{} selected node(s) — first = i, second = j", "已选 {} 个节点 — 第一个 = i，第二个 = j", nodes.len()),
                 BoundaryTool::RigidLink => trf!("{} selected node(s) — first = master, rest = slaves", "已选 {} 个节点 — 第一个 = 主节点，其余 = 从属节点", nodes.len()),
                 BoundaryTool::SurfaceSpring => trf!("{} selected plate(s) — Apply assigns them to one definition (no plate selected: iteration control only)", "已选 {} 个板单元——应用将它们归入一个定义（未选板时仅改迭代控制）", plates.len()),
@@ -1005,6 +1048,92 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     }
                     ui.label(theme::small(tr("Partial: translational / warping releases are not supported; the spring rotation itself is not displayed in results; MGT export writes spring DOFs as rigid with a warning (spring record uncalibrated).")));
                 }
+                BoundaryTool::PanelZone => {
+                    ui.label(theme::small(tr("Panel zone (partial): shear spring adds joint flexibility (structure softens, default); rigid offset stiffens; Combined may double-count. Coefficients are partial/unverified and GUI-editable.")));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Mode"));
+                        for m in PanelZoneModeData::ALL {
+                            ui.radio_value(&mut d.pz_mode, m, trs(m.label()));
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("End"));
+                        for e in PanelZoneEnd::ALL {
+                            ui.radio_value(&mut d.pz_end, e, trs(e.label()));
+                        }
+                        ui.label(tr("Axis"));
+                        for a in PanelZoneAxis::ALL {
+                            ui.radio_value(&mut d.pz_axis, a, trs(a.label()));
+                        }
+                    });
+                    egui::Grid::new("p4_pz_geom").num_columns(3).spacing([8.0, 3.0]).show(ui, |ui| {
+                        for (i, label) in [
+                            "Column depth dc",
+                            "Column web tw",
+                            "Column flange tcf",
+                            "Doubler td",
+                            "Beam depth db",
+                            "Beam flange tfb",
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            ui.label(trs(label));
+                            ui.add(
+                                egui::DragValue::new(&mut d.pz_geom_mm[i])
+                                    .speed(1.0)
+                                    .range(0.0..=1.0e5),
+                            );
+                            ui.label(theme::small("mm"));
+                            ui.end_row();
+                        }
+                        for (label, v) in [("Shear modulus G", &mut d.pz_g_mpa), ("Yield strength Fy", &mut d.pz_fy_mpa)] {
+                            ui.label(trs(label));
+                            ui.add(egui::DragValue::new(v).speed(10.0).range(0.0..=1.0e7));
+                            ui.label(theme::small("MPa"));
+                            ui.end_row();
+                        }
+                    });
+                    egui::Grid::new("p4_pz_coeff").num_columns(3).spacing([8.0, 3.0]).show(ui, |ui| {
+                        for (label, v) in [
+                            ("ca shear area factor (partial)", &mut d.pz_coeff.shear_area_factor),
+                            ("cr rotation factor (partial)", &mut d.pz_coeff.rotation_factor),
+                            ("cy shear yield factor (partial)", &mut d.pz_coeff.shear_yield_factor),
+                            ("alpha post-yield ratio (partial)", &mut d.pz_coeff.post_yield_ratio),
+                        ] {
+                            ui.label(trs(label));
+                            ui.add(egui::DragValue::new(v).speed(0.01).range(0.0..=100.0));
+                            ui.label(theme::small(tr("partial")));
+                            ui.end_row();
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(tr("Reset to defaults")).clicked() {
+                            d.pz_coeff = PanelZoneCoefficientsData::default();
+                        }
+                        let probe = PanelZoneAssignment {
+                            member: 0, end: d.pz_end, axis: d.pz_axis,
+                            column_depth: d.pz_geom_mm[0] / 1000.0,
+                            column_web_thickness: d.pz_geom_mm[1] / 1000.0,
+                            column_flange_thickness: d.pz_geom_mm[2] / 1000.0,
+                            doubler_thickness: d.pz_geom_mm[3] / 1000.0,
+                            beam_depth: d.pz_geom_mm[4] / 1000.0,
+                            beam_flange_thickness: d.pz_geom_mm[5] / 1000.0,
+                            shear_modulus: d.pz_g_mpa * 1.0e6,
+                            yield_strength: d.pz_fy_mpa * 1.0e6,
+                        };
+                        let mut probe_data = apus::panel_zone::PanelZoneData::default();
+                        probe_data.coefficients = d.pz_coeff;
+                        match probe_data.spring_of(&probe) {
+                            Ok(s) => ui.label(theme::small(trf!(
+                                "Kθ = {:.4e} N·m/rad, My = {:.4e} N·m, θy = {:.6} rad (partial)",
+                                "Kθ = {:.4e} N·m/rad，My = {:.4e} N·m，θy = {:.6} rad（partial）",
+                                s.k_theta, s.m_yield, s.theta_yield
+                            ))),
+                            Err(e) => ui.label(theme::small(e)),
+                        };
+                    });
+                }
                 BoundaryTool::PlateEndRelease => {
                     ui.label(theme::small(tr("Hinge the selected edges about their tangents (edge i runs from node i to node i+1 in element node order; triangles have edges 1–3). Apply writes the same edges to every selected plate; Delete resets them to rigid.")));
                     egui::Grid::new("p4_pr").num_columns(2).spacing([8.0, 3.0]).show(ui, |ui| {
@@ -1165,7 +1294,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 let ok = match d.tool {
-                    BoundaryTool::EndOffset | BoundaryTool::SoilSpring | BoundaryTool::BeamEndRelease => !members.is_empty(),
+                    BoundaryTool::EndOffset | BoundaryTool::SoilSpring | BoundaryTool::BeamEndRelease | BoundaryTool::PanelZone => !members.is_empty(),
                     BoundaryTool::ElasticLink | BoundaryTool::RigidLink | BoundaryTool::GeneralLink => nodes.len() >= 2,
                     // No plate selected still allows control-only Apply.
                     BoundaryTool::SurfaceSpring => true,
@@ -1323,6 +1452,30 @@ pub(crate) fn apply_draft(
         // Plate edge releases live on plates, not BoundaryData; the
         // dialog applies them separately (see show_windows).
         BoundaryTool::PlateEndRelease => {}
+        BoundaryTool::PanelZone => {
+            b.panel_zone.mode = d.pz_mode;
+            b.panel_zone.coefficients = d.pz_coeff;
+            b.panel_zone
+                .assignments
+                .retain(|a| !members.contains(&a.member));
+            if add {
+                b.panel_zone
+                    .assignments
+                    .extend(members.iter().map(|&m| PanelZoneAssignment {
+                        member: m,
+                        end: d.pz_end,
+                        axis: d.pz_axis,
+                        column_depth: d.pz_geom_mm[0] / 1000.0,
+                        column_web_thickness: d.pz_geom_mm[1] / 1000.0,
+                        column_flange_thickness: d.pz_geom_mm[2] / 1000.0,
+                        doubler_thickness: d.pz_geom_mm[3] / 1000.0,
+                        beam_depth: d.pz_geom_mm[4] / 1000.0,
+                        beam_flange_thickness: d.pz_geom_mm[5] / 1000.0,
+                        shear_modulus: d.pz_g_mpa * 1.0e6,
+                        yield_strength: d.pz_fy_mpa * 1.0e6,
+                    }));
+            }
+        }
         BoundaryTool::PointSpring => {
             b.point_springs.retain(|s| !nodes.contains(&s.node));
             if add {

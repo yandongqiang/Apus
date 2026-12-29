@@ -141,6 +141,7 @@
 //!                       ;   radius, mu, weight, c_damp, alpha_exp,
 //!                       ;   f_max, k_vertical, rot_factor,
 //!                       ;   design_disp, design_vel
+//!                       ;   [, unload_alpha] (0.20b, optional)
 //! *APUS-TIME-FUNCTION   ; id, name, unit, outside, source (TH1a)
 //! *APUS-TIME-FUNCTION-POINT ; function_id, t, value (TH1a)
 //! *APUS-DYNAMIC-NODAL-LOAD  ; id, node, function_id, factor,
@@ -725,6 +726,41 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
                 .map(|m| m.member_ids.len())
                 .sum::<usize>()
         ));
+    }
+    // 0.20b nonlinear-history hardening parameters sit inside
+    // the nonlinear block above; name the non-default classes
+    // with counts too (neither subset carries them).
+    {
+        let nl = &l.nonlinear;
+        let d = crate::nonlinear::NonlinearSettings::default();
+        let mut classes: Vec<&str> = Vec::new();
+        if nl.pm_mode != d.pm_mode
+            || nl.pm_reference_fy_mpa != d.pm_reference_fy_mpa
+            || nl.pm_warn_ratio != d.pm_warn_ratio
+            || nl.pm_min_factor != d.pm_min_factor
+        {
+            classes.push("P-M interaction settings");
+        }
+        if nl.energy_residual_threshold != d.energy_residual_threshold {
+            classes.push("energy residual threshold");
+        }
+        if nl.hysteresis.unload_alpha != 0.0
+            || nl.fibre.steel_unload_alpha != 0.0
+            || nl.plastic_materials.iter().any(|m| m.unload_alpha != 0.0)
+            || nl
+                .inelastic_materials
+                .iter()
+                .any(|m| m.steel_unload_alpha != 0.0)
+        {
+            classes.push("unloading degradation exponents");
+        }
+        if !classes.is_empty() {
+            warnings.push(format!(
+                "{} nonlinear-history hardening setting class(es) not {verb}: {} (subset has no record for them)",
+                classes.len(),
+                classes.join(", ")
+            ));
+        }
     }
     if !l.pushover_increment.is_default() {
         warnings.push(format!(
@@ -2290,7 +2326,7 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
         .any(|d| export_node_exists(model, d.node_i) && export_node_exists(model, d.node_j))
     {
         out.push_str(
-            "*APUS-SEISMIC-DEVICE    ; id, node_i, node_j, kind, k1, k2, qd, dy, radius, mu, weight, c_damp, alpha_exp, f_max, k_vertical, rot_factor, design_disp, design_vel\n",
+            "*APUS-SEISMIC-DEVICE    ; id, node_i, node_j, kind, k1, k2, qd, dy, radius, mu, weight, c_damp, alpha_exp, f_max, k_vertical, rot_factor, design_disp, design_vel, unload_alpha\n",
         );
         for d in b
             .seismic_devices
@@ -2312,6 +2348,7 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
                 d.rot_factor,
                 d.design_disp,
                 d.design_vel,
+                d.unload_alpha,
             ];
             out.push_str(&format!(
                 "   {}, {}, {}, {}, {}\n",
@@ -5141,6 +5178,8 @@ pub fn import_mgt(text: &str) -> Result<(EditModel, ImportReport), String> {
                     rot_factor: raw[11] * len * len,
                     design_disp: raw[12] * len,
                     design_vel: raw[13] * len,
+                    // 0.20b optional trailing field (old files: 0).
+                    unload_alpha: fnum(&f, 18).unwrap_or(0.0),
                 });
             }
             "APUS-TIME-FUNCTION" => {
@@ -9423,6 +9462,7 @@ mod tests {
                 rot_factor: 0.8,
                 design_disp: 0.25,
                 design_vel: 0.9,
+                unload_alpha: 0.0,
             });
             d.one_way_control = OneWayControl {
                 enabled: false,

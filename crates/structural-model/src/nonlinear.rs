@@ -15,10 +15,21 @@
 //! Honest limits (partial): frame members only (shells/solids/links/
 //! springs are not in the tangent), small-displacement stiffness (no
 //! P-Δ/corotational update in this solver), total-deformation hinge
-//! backbone (unloading retraces it; no hysteresis, cyclic degradation or
-//! axial–moment interaction), simplified Coulomb friction without slip
-//! history.  Backbone defaults are partial (no verified FEMA 356 table);
-//! every value is GUI-editable with reset.
+//! backbone (unloading retraces it; hysteresis laws are opt-in),
+//! simplified Coulomb friction without slip history.  Backbone
+//! defaults are partial (no verified FEMA 356 table); every value
+//! is GUI-editable with reset.
+//!
+//! 0.20b nonlinear-history hardening (partial): opt-in unloading
+//! -stiffness degradation for the bilinear hinge / plastic axial /
+//! bilinear steel fibre / bilinear device laws (exponent per
+//! library entry, default 0 = elastic unloading; Clough/Takeda
+//! already degraded); P–M interaction for hinges (coupled
+//! elliptical capacity scaling by default, check+warn or warned
+//! off; fibre sections couple inherently); fibre state continuity
+//! across steps/stages with named warnings on shape mismatch (no
+//! silent virgin reset); energy-balance residual reported per run
+//! with a GUI-editable warning threshold.
 //!
 //! NL named libraries (partial): [`HingePropertyDef`] hinge
 //! properties referenced by assignments (`property`, empty =
@@ -26,19 +37,20 @@
 //! fibre material sets referenced by the fibre section
 //! (`material_set`, empty = embedded parameters), and
 //! [`PlasticMaterialDef`] bilinear axial plastic materials with
-//! member assignment (no P-M coupling; fibre conflict refused).
+//! member assignment (P-M couples through the hinge capacity
+//! scaling; fibre conflict refused).
 //! Dangling/duplicate/illegal entries are refused by name
 //! ([`NonlinearSettings::validate_libraries`]).
 
 use serde::{Deserialize, Serialize};
 use structural_analysis::{
-    ConcreteParams, ControlMode, DeviceKind, DeviceLink, EigenOptions, FibreAssignment,
-    FibreGeometry, FibreSection, FibreShape, FrameModel3D, FrameSolver3D, GapKind, GapLink,
-    HingeAssignment, HingeBackbone, HingeState, HysteresisModel, HysteresisParams, MassInput,
-    NonlinearOptions, NonlinearThOptions, NonlinearThResult, PlasticAssignment, PlasticModel,
-    SteelModel, SteelParams, ThExcitation, generate_section, hysteresis_loop, modal_analysis_with,
-    moment_curvature, nonlinear_frame, nonlinear_stages, nonlinear_time_history, pm_interaction,
-    rayleigh_from_freqs,
+    ConcreteParams, ControlMode, DeviceKind, DeviceLink, EigenOptions, EnergyBalance,
+    FibreAssignment, FibreGeometry, FibreSection, FibreShape, FrameModel3D, FrameSolver3D, GapKind,
+    GapLink, HingeAssignment, HingeBackbone, HingeState, HysteresisModel, HysteresisParams,
+    MassInput, NonlinearOptions, NonlinearThOptions, NonlinearThResult, PlasticAssignment,
+    PlasticModel, PmMode, PmStatus, SteelModel, SteelParams, ThExcitation, generate_section,
+    hysteresis_loop, modal_analysis_with, moment_curvature, nonlinear_frame, nonlinear_stages,
+    nonlinear_time_history, pm_interaction, rayleigh_from_freqs,
 };
 
 use crate::edit_model::{EditModel, LoadCaseId, MemberId, NodalLoadSpec, NodeId};
@@ -152,6 +164,9 @@ pub struct InelasticMaterialDef {
     pub steel_model: u8,
     pub mp_r0: f64,
     pub mp_a1: f64,
+    /// 0.20b bilinear steel unloading degradation exponent
+    /// [0, 2]; 0 = elastic unloading (generic partial default).
+    pub steel_unload_alpha: f64,
 }
 
 impl Default for InelasticMaterialDef {
@@ -173,6 +188,7 @@ impl Default for InelasticMaterialDef {
             steel_model: f.steel_model,
             mp_r0: f.mp_r0,
             mp_a1: f.mp_a1,
+            steel_unload_alpha: f.steel_unload_alpha,
         }
     }
 }
@@ -196,6 +212,7 @@ impl InelasticMaterialDef {
             steel_model: f.steel_model,
             mp_r0: f.mp_r0,
             mp_a1: f.mp_a1,
+            steel_unload_alpha: f.steel_unload_alpha,
         }
     }
     /// Apply this set onto a fibre definition (material fields
@@ -215,6 +232,7 @@ impl InelasticMaterialDef {
         f.steel_model = self.steel_model;
         f.mp_r0 = self.mp_r0;
         f.mp_a1 = self.mp_a1;
+        f.steel_unload_alpha = self.steel_unload_alpha;
     }
 }
 
@@ -222,7 +240,7 @@ impl InelasticMaterialDef {
 /// entry) plus its member assignment.  The solver replaces each
 /// listed member's elastic axial stiffness with a bilinear axial
 /// spring (Ny = fy·A, hardening tangent, elastic unloading with
-/// residual plastic elongation; no P–M coupling, partial).
+/// residual plastic elongation; P-M couples via hinge scaling).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlasticMaterialDef {
@@ -234,6 +252,9 @@ pub struct PlasticMaterialDef {
     pub hardening_ratio: f64,
     /// Constitutive model: 0 = bilinear kinematic (only model).
     pub model: u8,
+    /// 0.20b unloading-stiffness degradation exponent [0, 2];
+    /// 0 = elastic unloading (generic partial default).
+    pub unload_alpha: f64,
     /// Assigned member ids.
     pub member_ids: Vec<u32>,
 }
@@ -245,6 +266,7 @@ impl Default for PlasticMaterialDef {
             fy_mpa: 355.0,
             hardening_ratio: 0.01,
             model: 0,
+            unload_alpha: 0.0,
             member_ids: Vec::new(),
         }
     }
@@ -331,6 +353,9 @@ pub struct FibreSettings {
     pub steel_model: u8,
     pub mp_r0: f64,
     pub mp_a1: f64,
+    /// 0.20b bilinear steel unloading degradation exponent
+    /// [0, 2]; 0 = elastic unloading (generic partial default).
+    pub steel_unload_alpha: f64,
     /// M-phi preview: axial force (kN, tension +), phi max (1/m),
     /// axis 1 = y / 2 = z.
     pub mphi_axial_kn: f64,
@@ -376,6 +401,7 @@ impl Default for FibreSettings {
             steel_model: 0,
             mp_r0: 20.0,
             mp_a1: 0.0,
+            steel_unload_alpha: 0.0,
             mphi_axial_kn: 0.0,
             mphi_phi_max: 0.06,
             mphi_axis: 2,
@@ -429,6 +455,7 @@ impl FibreSettings {
             },
             mp_r0: self.mp_r0,
             mp_a1: self.mp_a1,
+            unload_alpha: self.steel_unload_alpha,
         };
         generate_section(&g, concrete, steel).map_err(|e| format!("{e}"))
     }
@@ -447,6 +474,10 @@ pub struct HysteresisSettings {
     pub pinch_moment: f64,
     /// Preview loop amplitude as a multiple of theta_y.
     pub loop_amplitude_ratio: f64,
+    /// 0.20b bilinear-kinematic unloading degradation exponent
+    /// [0, 2]; 0 = elastic unloading (generic partial default).
+    /// Clough/Takeda keep using `alpha`.
+    pub unload_alpha: f64,
 }
 
 impl Default for HysteresisSettings {
@@ -457,6 +488,7 @@ impl Default for HysteresisSettings {
             pinch_theta: 0.5,
             pinch_moment: 0.25,
             loop_amplitude_ratio: 4.0,
+            unload_alpha: 0.0,
         }
     }
 }
@@ -473,6 +505,7 @@ impl HysteresisSettings {
             alpha: self.alpha,
             pinch_theta: self.pinch_theta,
             pinch_moment: self.pinch_moment,
+            unload_alpha: self.unload_alpha,
         }
     }
 }
@@ -539,6 +572,22 @@ pub struct NonlinearSettings {
     pub inelastic_materials: Vec<InelasticMaterialDef>,
     /// NL: named plastic-material library with member assignment.
     pub plastic_materials: Vec<PlasticMaterialDef>,
+    /// 0.20b P-M interaction mode: 0 = check + warn,
+    /// 1 = coupled capacity scaling (default), 2 = off (warned
+    /// every run).  Elliptical surface, generic partial caliber.
+    pub pm_mode: u8,
+    /// 0.20b P-M reference axial yield stress (MPa) for hinge
+    /// members without a plastic material (N_ref = fy_ref*A);
+    /// plastic members use their material fy.  Default 355 MPa
+    /// is a generic partial value, GUI-editable.
+    pub pm_reference_fy_mpa: f64,
+    /// 0.20b check-mode P-M utilization warning threshold.
+    pub pm_warn_ratio: f64,
+    /// 0.20b coupled-mode capacity-factor floor in (0, 1].
+    pub pm_min_factor: f64,
+    /// 0.20b energy-balance residual-ratio warning threshold
+    /// (generic partial default 0.01).
+    pub energy_residual_threshold: f64,
 }
 
 fn default_th_history_max_points() -> u32 {
@@ -577,6 +626,11 @@ impl Default for NonlinearSettings {
             hinge_properties: Vec::new(),
             inelastic_materials: Vec::new(),
             plastic_materials: Vec::new(),
+            pm_mode: 1,
+            pm_reference_fy_mpa: 355.0,
+            pm_warn_ratio: 1.0,
+            pm_min_factor: 0.05,
+            energy_residual_threshold: 0.01,
         }
     }
 }
@@ -594,6 +648,53 @@ impl NonlinearSettings {
     /// nonlinear build (static, stages, time history, fibre
     /// preview / pushover through their own entries).
     pub fn validate_libraries(&self) -> Result<(), String> {
+        // 0.20b scalar settings: illegal values refuse by name
+        // (class + value + fix hint), never clamp silently.
+        if self.pm_mode > 2
+            || !(self.pm_reference_fy_mpa > 0.0)
+            || !self.pm_reference_fy_mpa.is_finite()
+            || !(self.pm_warn_ratio > 0.0)
+            || !self.pm_warn_ratio.is_finite()
+            || !(self.pm_min_factor > 0.0 && self.pm_min_factor <= 1.0)
+            || !self.pm_min_factor.is_finite()
+            || !(self.energy_residual_threshold >= 0.0)
+            || !self.energy_residual_threshold.is_finite()
+        {
+            return Err(trf!(
+                "nonlinear P-M/energy settings illegal (pm_mode {} must be 0 check / 1 coupled / 2 off; reference fy {} MPa > 0; warn ratio {} > 0; min factor {} in (0, 1]; energy threshold {} >= 0) — fix them in the Nonlinear dialog",
+                "非线性 P-M/能量设置非法（pm_mode {} 须为 0 校核 / 1 耦合 / 2 关闭；参考 fy {} MPa > 0；警告比 {} > 0；最小系数 {} 在 (0, 1]；能量阈值 {} >= 0）——请在非线性对话框中修正",
+                self.pm_mode,
+                self.pm_reference_fy_mpa,
+                self.pm_warn_ratio,
+                self.pm_min_factor,
+                self.energy_residual_threshold
+            ));
+        }
+        if !(0.0..=2.0).contains(&self.hysteresis.alpha)
+            || !(0.0..=2.0).contains(&self.hysteresis.unload_alpha)
+            || !(0.0..=1.0).contains(&self.hysteresis.pinch_theta)
+            || !(0.0..=1.0).contains(&self.hysteresis.pinch_moment)
+            || !self.hysteresis.alpha.is_finite()
+            || !self.hysteresis.unload_alpha.is_finite()
+        {
+            return Err(trf!(
+                "hinge hysteresis settings illegal (alpha {} and unload_alpha {} in [0, 2]; pinching ratios {}/{} in [0, 1]) — fix them in the Nonlinear dialog",
+                "铰滞回设置非法（alpha {} 与 unload_alpha {} 在 [0, 2]；捏拢比 {}/{} 在 [0, 1]）——请在非线性对话框中修正",
+                self.hysteresis.alpha,
+                self.hysteresis.unload_alpha,
+                self.hysteresis.pinch_theta,
+                self.hysteresis.pinch_moment
+            ));
+        }
+        if !(0.0..=2.0).contains(&self.fibre.steel_unload_alpha)
+            || !self.fibre.steel_unload_alpha.is_finite()
+        {
+            return Err(trf!(
+                "fibre steel unloading degradation exponent {} must be in [0, 2] — fix it in the Fibre Section dialog",
+                "纤维钢卸载退化指数 {} 须在 [0, 2]——请在纤维截面对话框中修正",
+                self.fibre.steel_unload_alpha
+            ));
+        }
         fn check_names<'a>(
             kind_en: &str,
             kind_zh: &str,
@@ -694,6 +795,7 @@ impl NonlinearSettings {
                 },
                 mp_r0: m.mp_r0,
                 mp_a1: m.mp_a1,
+                unload_alpha: m.steel_unload_alpha,
             };
             if m.steel_model > 1 || concrete.validate().is_err() || steel.validate().is_err() {
                 return Err(trf!(
@@ -736,6 +838,14 @@ impl NonlinearSettings {
                     "塑性材料“{}”：硬化比须在 [0, 1)，当前 {}——请在非线性对话框中修正该条目",
                     m.name,
                     m.hardening_ratio
+                ));
+            }
+            if !(0.0..=2.0).contains(&m.unload_alpha) || !m.unload_alpha.is_finite() {
+                return Err(trf!(
+                    "plastic material '{}': unloading degradation exponent must be in [0, 2], got {} — fix the entry in the Nonlinear dialog",
+                    "塑性材料“{}”：卸载退化指数须在 [0, 2]，当前 {}——请在非线性对话框中修正该条目",
+                    m.name,
+                    m.unload_alpha
                 ));
             }
             if m.model != 0 {
@@ -852,6 +962,19 @@ pub struct NonlinearHingeRow {
     pub state: String,
     /// Dissipated hysteresis energy (J; F2).
     pub dissipated_j: f64,
+    /// 0.20b P-M: member axial force at the final point (kN).
+    #[serde(default)]
+    pub axial_kn: f64,
+    /// 0.20b P-M interaction utilization at the final point.
+    #[serde(default)]
+    pub pm_utilization: f64,
+    /// 0.20b coupled capacity factor (1 in check/off mode).
+    #[serde(default = "default_one_f64")]
+    pub pm_factor: f64,
+}
+
+fn default_one_f64() -> f64 {
+    1.0
 }
 
 /// Per-fibre-element result row (model ids, GUI units; F2).
@@ -941,6 +1064,14 @@ pub struct NonlinearOutput {
     #[serde(default)]
     pub plastics: Vec<NonlinearPlasticRow>,
     pub stages: Vec<NonlinearStageRow>,
+    /// 0.20b P-M headline (maximum utilization over the run;
+    /// stage mode: maximum over stages).
+    #[serde(default)]
+    pub pm_status: PmStatus,
+    /// 0.20b energy balance (stage mode: works/deltas summed,
+    /// ratio recomputed).
+    #[serde(default)]
+    pub energy: EnergyBalance,
     pub warnings: Vec<String>,
     /// Final full displacement vector (global DOF order).
     pub final_displacements: Vec<f64>,
@@ -1100,6 +1231,15 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
         None => Vec::new(),
     };
 
+    // 0.20b P-M reference stress per member id: plastic material
+    // fy wins, else the settings reference fy.
+    let pm_stress_for = |member_id: u32| -> f64 {
+        s.plastic_materials
+            .iter()
+            .find(|def| def.member_ids.contains(&member_id))
+            .map(|def| def.fy_mpa * 1.0e6)
+            .unwrap_or(s.pm_reference_fy_mpa * 1.0e6)
+    };
     // Hinges.
     let mut hinges: Vec<HingeAssignment> = Vec::new();
     let mut hinge_ids: Vec<u32> = Vec::new();
@@ -1117,6 +1257,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
                         end,
                         axis,
                         backbone: s.backbone(s.my_knm),
+                        axial_yield_stress: pm_stress_for(m.id.0),
                     });
                     hinge_ids.push(m.id.0);
                 }
@@ -1168,6 +1309,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
                 end,
                 axis,
                 backbone: s.backbone_for_assignment(a)?,
+                axial_yield_stress: pm_stress_for(a.member_id),
             });
             hinge_ids.push(a.member_id);
         }
@@ -1299,6 +1441,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
                 fy: def.fy_mpa * 1.0e6,
                 hardening_ratio: def.hardening_ratio,
                 model: PlasticModel::Bilinear,
+                unload_alpha: def.unload_alpha,
             });
             plastic_ids.push((id, def.name.clone()));
         }
@@ -1308,10 +1451,20 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
             .iter()
             .any(|h| plastics.iter().any(|pl| pl.member == h.member))
     {
-        warnings.push(trf!(
-            "plastic material and hinge share a member: axial plasticity and hinge moment do not interact (no P-M coupling, partial)",
-            "塑性材料与铰同单元：轴向塑性与铰弯矩不耦合（无 P-M 耦合，partial）"
-        ));
+        warnings.push(match s.pm_mode {
+            1 => trf!(
+                "plastic material and hinge share a member: hinge capacity couples to the plastic axial force through the P-M elliptical scaling (partial)",
+                "塑性材料与铰同单元：铰承载力经 P-M 椭圆缩放与塑性轴力耦合（partial）"
+            ),
+            2 => trf!(
+                "plastic material and hinge share a member: axial plasticity and hinge moment do not interact (P-M off by setting, partial)",
+                "塑性材料与铰同单元：轴向塑性与铰弯矩不耦合（P-M 已按设置关闭，partial）"
+            ),
+            _ => trf!(
+                "plastic material and hinge share a member: axial plasticity and hinge moment do not interact in the solve; P-M utilization is checked and reported (partial)",
+                "塑性材料与铰同单元：求解中轴向塑性与铰弯矩不耦合；P-M 利用率已校核并报告（partial）"
+            ),
+        });
     }
 
     let control = if s.control_node != 0 {
@@ -1360,6 +1513,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
                         k2: d.weight / d.radius.max(1.0e-9),
                         qd: d.mu * d.weight,
                         dy: d.dy,
+                        unload_alpha: d.unload_alpha,
                         ..Default::default()
                     },
                     2 => DeviceLink {
@@ -1370,6 +1524,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
                         c_damp: d.c_damp,
                         alpha_exp: d.alpha_exp,
                         f_max: d.f_max,
+                        unload_alpha: d.unload_alpha,
                         ..Default::default()
                     },
                     _ => DeviceLink {
@@ -1381,6 +1536,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
                         k2: d.k2,
                         qd: d.qd,
                         dy: d.dy,
+                        unload_alpha: d.unload_alpha,
                         ..Default::default()
                     },
                 };
@@ -1417,6 +1573,14 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
         hysteresis: s.hysteresis.params(),
         devices,
         plastics,
+        pm_mode: match s.pm_mode {
+            0 => PmMode::Check,
+            2 => PmMode::Off,
+            _ => PmMode::Coupled,
+        },
+        pm_warn_ratio: s.pm_warn_ratio,
+        pm_min_factor: s.pm_min_factor,
+        energy_residual_threshold: s.energy_residual_threshold,
         initial_state: None,
     };
     Ok(BuiltNonlinear {
@@ -1547,6 +1711,54 @@ pub fn run_nonlinear_settings(
         ));
     }
     let last = results.last().expect("at least one result");
+    // 0.20b bilingual named warnings reaching the result layer
+    // (the solver warnings above carry the same facts in English).
+    {
+        let merged_energy = EnergyBalance::finish(
+            results.iter().map(|r| r.energy.external_work).sum(),
+            results.iter().map(|r| r.energy.stored_delta).sum(),
+            results.iter().map(|r| r.energy.dissipated_delta).sum(),
+            s.energy_residual_threshold,
+        );
+        if merged_energy.exceeded {
+            warnings.push(trf!(
+                "energy balance residual ratio {:.4} exceeds threshold {:.4} (external work {:.1} J, stored+dissipated {:.1} J) — refine the steps (partial)",
+                "能量平衡残差比 {:.4} 超过阈值 {:.4}（外力功 {:.1} J，储能+耗能 {:.1} J）——请加密步数（partial）",
+                merged_energy.residual_ratio,
+                merged_energy.threshold,
+                merged_energy.external_work,
+                merged_energy.stored_delta + merged_energy.dissipated_delta
+            ));
+        }
+        if s.pm_mode == 0 {
+            if let Some(pm) = results
+                .iter()
+                .map(|r| r.pm_status)
+                .max_by(|a, b| {
+                    a.max_utilization
+                        .partial_cmp(&b.max_utilization)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .filter(|pm| pm.max_utilization > s.pm_warn_ratio)
+            {
+                warnings.push(trf!(
+                    "P-M interaction utilization {:.3} exceeds {:.3} (member index {}, N = {:.1} kN, M = {:.1} kN·m) — enable coupled mode or revise the section (partial)",
+                    "P-M 相互作用利用率 {:.3} 超过 {:.3}（单元序号 {}，N = {:.1} kN，M = {:.1} kN·m）——请启用耦合模式或修改截面（partial）",
+                    pm.max_utilization,
+                    s.pm_warn_ratio,
+                    pm.member,
+                    pm.axial_force / 1000.0,
+                    pm.moment / 1000.0
+                ));
+            }
+        }
+        if s.pm_mode == 2 && !last.hinge_status.is_empty() {
+            warnings.push(trf!(
+                "P-M interaction is OFF by setting: hinge moments solve uncoupled from axial force (partial)",
+                "P-M 相互作用已按设置关闭：铰弯矩与轴力不耦合求解（partial）"
+            ));
+        }
+    }
     let (peak_disp, peak_lambda) = curve
         .iter()
         .max_by(|a, b| a[1].partial_cmp(&b[1]).unwrap_or(std::cmp::Ordering::Equal))
@@ -1570,6 +1782,9 @@ pub fn run_nonlinear_settings(
             }
             .to_string(),
             dissipated_j: h.dissipated,
+            axial_kn: h.axial_force / 1000.0,
+            pm_utilization: h.pm_utilization,
+            pm_factor: h.pm_factor,
         })
         .collect();
     let gaps = last
@@ -1637,6 +1852,22 @@ pub fn run_nonlinear_settings(
             }
         })
         .collect();
+    // 0.20b merged P-M headline + energy balance over stages.
+    let pm_status = results
+        .iter()
+        .map(|r| r.pm_status)
+        .max_by(|a, b| {
+            a.max_utilization
+                .partial_cmp(&b.max_utilization)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or_default();
+    let energy = EnergyBalance::finish(
+        results.iter().map(|r| r.energy.external_work).sum(),
+        results.iter().map(|r| r.energy.stored_delta).sum(),
+        results.iter().map(|r| r.energy.dissipated_delta).sum(),
+        s.energy_residual_threshold,
+    );
     Ok(NonlinearOutput {
         settings: s.clone(),
         curve,
@@ -1654,6 +1885,8 @@ pub fn run_nonlinear_settings(
         devices: device_rows,
         plastics: plastic_rows,
         stages: stage_rows,
+        pm_status,
+        energy,
         warnings,
         final_displacements: last.final_state.displacement.clone(),
     })
@@ -1691,6 +1924,11 @@ pub struct NonlinearThOutput {
     /// Selectable hysteresis loops (PP2b; empty when recording
     /// was off or no hinge/device/fibre was assigned).
     pub hysteresis: Vec<HysteresisEntry>,
+    /// 0.20b P-M headline (final sample; partial) + energy balance.
+    #[serde(default)]
+    pub pm_status: structural_analysis::PmStatus,
+    #[serde(default)]
+    pub energy: structural_analysis::EnergyBalance,
     pub warnings: Vec<String>,
 }
 
@@ -1770,6 +2008,16 @@ impl NonlinearThOutput {
             },
             if self.result.failed {
                 trf!(" (stopped: no convergence)", "（已停止：不收敛）")
+            } else {
+                String::new()
+            }
+        ) + &trf!(
+            " · P-M max utilization {:.3} · energy residual ratio {:.4}{}",
+            " · P-M 最大利用率 {:.3} · 能量残差比 {:.4}{}",
+            self.pm_status.max_utilization,
+            self.energy.residual_ratio,
+            if self.energy.exceeded {
+                trf!(" (exceeded threshold)", "（超过阈值）")
             } else {
                 String::new()
             }
@@ -1885,6 +2133,21 @@ pub fn run_nonlinear_th(
             warnings.push(w.clone());
         }
     }
+    // 0.20b bilingual P-M / energy headlines for TH too.
+    if result.energy.exceeded {
+        warnings.push(trf!(
+            "energy balance residual ratio {:.4} exceeds the threshold {:.4} — refine the time step / increments (partial energy caliber)",
+            "能量平衡残差比 {:.4} 超过阈值 {:.4}——请加密时间步/增量步（能量口径 partial）",
+            result.energy.residual_ratio,
+            result.energy.threshold
+        ));
+    }
+    if s.pm_mode == 2 && !result.hinge_status.is_empty() {
+        warnings.push(trf!(
+            "P-M interaction is OFF: hinge capacities ignore axial force (uncoupled, partial)",
+            "P-M 相关已关闭：铰承载力忽略轴力（未耦合，partial）"
+        ));
+    }
     let fibres = result
         .fibre_status
         .iter()
@@ -1982,12 +2245,15 @@ pub fn run_nonlinear_th(
             }
         }
     }
+    let (pm_status, energy) = (result.pm_status.clone(), result.energy.clone());
     Ok(NonlinearThOutput {
         result,
         devices,
         plastics,
         fibres,
         hysteresis,
+        pm_status,
+        energy,
         warnings,
     })
 }
@@ -1998,19 +2264,46 @@ pub fn nonlinear_csv(out: &NonlinearOutput) -> String {
     for p in &out.curve {
         s.push_str(&format!("{:.8e},{:.8e}\n", p[0], p[1]));
     }
-    s.push_str("\nhinge,member_id,end,axis,theta_rad,moment_kNm,state\n");
+    s.push_str(
+        "\nhinge,member_id,end,axis,theta_rad,moment_kNm,state,axial_kN,pm_utilization,pm_factor\n",
+    );
     for (i, h) in out.hinges.iter().enumerate() {
         s.push_str(&format!(
-            "{},{},{},{},{:.8e},{:.4},{}\n",
+            "{},{},{},{},{:.8e},{:.4},{},{:.4},{:.6},{:.6}\n",
             i + 1,
             h.member_id,
             h.end,
             h.axis,
             h.theta,
             h.moment_knm,
-            h.state
+            h.state,
+            h.axial_kn,
+            h.pm_utilization,
+            h.pm_factor
         ));
     }
+    s.push_str(&format!(
+        "\nenergy,external_work_J,stored_delta_J,dissipated_delta_J,residual_J,residual_ratio,threshold,exceeded\nenergy,{:.4},{:.4},{:.4},{:.4},{:.6},{:.6},{}\n",
+        out.energy.external_work,
+        out.energy.stored_delta,
+        out.energy.dissipated_delta,
+        out.energy.residual,
+        out.energy.residual_ratio,
+        out.energy.threshold,
+        out.energy.exceeded
+    ));
+    s.push_str(&format!(
+        "\npm,max_utilization,hinge_index,member_index,end,axis,axial_kN,moment_kNm,factor,floored_hinges\npm,{:.6},{},{},{},{},{:.4},{:.4},{:.6},{}\n",
+        out.pm_status.max_utilization,
+        out.pm_status.hinge_index,
+        out.pm_status.member,
+        out.pm_status.end,
+        out.pm_status.axis,
+        out.pm_status.axial_force / 1000.0,
+        out.pm_status.moment / 1000.0,
+        out.pm_status.factor,
+        out.pm_status.floored_hinges
+    ));
     s.push_str("\ngap,node_i,node_j,kind,active,force_kN,closure_mm,friction_kN\n");
     if !out.fibres.is_empty() {
         s.push_str("\nfibre,member_id,max_curvature_1_m,max_moment_kNm,axial_kN,yielded_fibres,total_fibres\n");
@@ -2170,6 +2463,58 @@ pub fn nonlinear_report(s: &NonlinearSettings, out: &NonlinearOutput) -> String 
             s.hysteresis.pinch_moment
         ));
     }
+    r.push_str(&trf!(
+        "- P-M interaction (0.20b, partial): mode {}, reference fy = {:.0} MPa, warn ratio = {:.2}, min factor = {:.3}; max utilization = {:.3}{}\n",
+        "- P-M 相互作用（0.20b，partial）：模式 {}，参考 fy = {:.0} MPa，警告比 = {:.2}，最小系数 = {:.3}；最大利用率 = {:.3}{}\n",
+        match s.pm_mode {
+            0 => trf!("check + warn", "校核+警告"),
+            2 => trf!("off (warned)", "关闭（已警告）"),
+            _ => trf!("coupled scaling", "耦合缩放"),
+        },
+        s.pm_reference_fy_mpa,
+        s.pm_warn_ratio,
+        s.pm_min_factor,
+        out.pm_status.max_utilization,
+        if out.pm_status.floored_hinges > 0 {
+            trf!(
+                ", {} hinge(s) at the factor floor",
+                "，{} 个铰触及系数下限",
+                out.pm_status.floored_hinges
+            )
+        } else {
+            String::new()
+        }
+    ));
+    r.push_str(&trf!(
+        "- Energy balance (0.20b, partial caliber): external work {:.1} J, stored Δ {:.1} J, dissipated Δ {:.1} J, residual ratio {:.4} (threshold {:.4}){}\n",
+        "- 能量平衡（0.20b，partial 口径）：外力功 {:.1} J，储能变化 {:.1} J，耗能变化 {:.1} J，残差比 {:.4}（阈值 {:.4}）{}\n",
+        out.energy.external_work,
+        out.energy.stored_delta,
+        out.energy.dissipated_delta,
+        out.energy.residual_ratio,
+        out.energy.threshold,
+        if out.energy.exceeded {
+            trf!(" — EXCEEDED, refine steps", "——已超限，请加密步数")
+        } else {
+            String::new()
+        }
+    ));
+    if s.hysteresis.unload_alpha > 0.0
+        || s.fibre.steel_unload_alpha > 0.0
+        || s.plastic_materials.iter().any(|m| m.unload_alpha > 0.0)
+    {
+        r.push_str(&trf!(
+            "- Unloading degradation (0.20b, partial): hinge alpha_un = {:.3}, fibre steel alpha_un = {:.3}, plastic alpha_un = {}\n",
+            "- 卸载退化（0.20b，partial）：铰 alpha_un = {:.3}，纤维钢 alpha_un = {:.3}，塑性 alpha_un = {}\n",
+            s.hysteresis.unload_alpha,
+            s.fibre.steel_unload_alpha,
+            s.plastic_materials
+                .iter()
+                .map(|m| format!("{}:{:.3}", m.name, m.unload_alpha))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     r.push_str(&format!("- {}\n", out.summary()));
     r.push_str(&trf!(
         "- Converged steps {}, Newton iterations {}, gap switches {}{}\n\n",
@@ -2250,8 +2595,8 @@ pub fn nonlinear_report(s: &NonlinearSettings, out: &NonlinearOutput) -> String 
     }
     if !out.plastics.is_empty() {
         r.push_str(&trf!(
-            "\n## Plastic axial members (NL, partial: no P-M coupling)\n\n| Member | Material | Axial (kN) | Elongation (mm) | Plastic elongation (mm) | Ny (kN) | Yielded |\n|---|---|---|---|---|---|---|\n",
-            "\n## 塑性轴向单元（NL，partial：无 P-M 耦合）\n\n| 单元 | 材料 | 轴力 (kN) | 伸长 (mm) | 塑性伸长 (mm) | Ny (kN) | 已屈服 |\n|---|---|---|---|---|---|---|\n"
+            "\n## Plastic axial members (NL, partial)\n\n| Member | Material | Axial (kN) | Elongation (mm) | Plastic elongation (mm) | Ny (kN) | Yielded |\n|---|---|---|---|---|---|---|\n",
+            "\n## 塑性轴向单元（NL，partial）\n\n| 单元 | 材料 | 轴力 (kN) | 伸长 (mm) | 塑性伸长 (mm) | Ny (kN) | 已屈服 |\n|---|---|---|---|---|---|---|\n"
         ));
         for pl in &out.plastics {
             r.push_str(&format!(
@@ -2275,8 +2620,8 @@ pub fn nonlinear_report(s: &NonlinearSettings, out: &NonlinearOutput) -> String 
         ));
     }
     r.push_str(&trf!(
-        "\n## Limits (partial)\n\nFrame members only; small-displacement stiffness (no P-Δ/corotational); member loads lumped to equivalent nodal loads; simplified friction without slip history; fibre elements displacement-based (shear/torsion elastic, no bond slip, confinement is a factor not stirrup geometry); hysteresis rules simplified (no inner-loop memory or cyclic degradation); time-history remains linear (no fibre/hysteresis dynamics).\n",
-        "\n## 局限（partial）\n\n仅框架杆件；小位移刚度（无 P-Δ/共转更新）；杆件荷载集总为等效节点荷载；简化摩擦无滑移历史；纤维单元为位移型（剪切/扭转弹性、无粘结滑移、约束为系数而非箍筋几何）；滞回规则简化（无内环记忆与循环退化）；时程分析仍为线性（无纤维/滞回动力）。\n"
+        "\n## Limits (partial)\n\nFrame members only; small-displacement stiffness (no P-Δ/corotational); member loads lumped to equivalent nodal loads; simplified friction without slip history; fibre elements displacement-based (shear/torsion elastic, no bond slip, confinement is a factor not stirrup geometry); hysteresis rules simplified (no inner-loop memory, no cyclic strength degradation; unloading degradation opt-in per law); P-M hinge coupling is an elliptical capacity scaling (dM/dN tangent omitted), fibre sections couple inherently; energy residual is a partial caliber (trapezoidal external work vs constitutive stored+dissipated).\n",
+        "\n## 局限（partial）\n\n仅框架杆件；小位移刚度（无 P-Δ/共转更新）；杆件荷载集总为等效节点荷载；简化摩擦无滑移历史；纤维单元为位移型（剪切/扭转弹性、无粘结滑移、约束为系数而非箍筋几何）；滞回规则简化（无内环记忆与循环强度退化；卸载退化按律可选）；铰 P-M 耦合为椭圆承载力缩放（省略 dM/dN 切线项），纤维截面天然耦合；能量残差为 partial 口径（梯形外力功 vs 本构储能+耗能）。\n"
     ));
     if !out.warnings.is_empty() {
         r.push_str(&trf!("\n## Warnings\n\n", "\n## 警告\n\n"));

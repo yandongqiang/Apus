@@ -2725,3 +2725,18 @@
 {"en": "Solid rectangle torsion beta, ratio 6 (partial)", "zh": "实心矩形扭转 β，长短边比 6（partial）"}
 {"en": "Solid rectangle torsion alpha, ratio 10 (partial)", "zh": "实心矩形扭转 α，长短边比 10（partial）"}
 {"en": "Solid rectangle torsion beta, ratio 10 (partial)", "zh": "实心矩形扭转 β，长短边比 10（partial）"}
+{"en": "Unloading degradation αun (0 = elastic, partial)", "zh": "卸载退化 αun（0 = 弹性卸载，partial）"}
+{"en": "Steel unloading degradation αun (0 = elastic, partial)", "zh": "钢筋卸载退化 αun（0 = 弹性卸载，partial）"}
+{"en": "Bilinear unloading degradation αun (0 = elastic, partial)", "zh": "双线性卸载退化 αun（0 = 弹性卸载，partial）"}
+{"en": "Device unloading degradation αun (0 = elastic, partial)", "zh": "装置卸载退化 αun（0 = 弹性卸载，partial）"}
+{"en": "P-M interaction + energy balance (0.20b, partial)", "zh": "P-M 相关 + 能量平衡（0.20b，partial）"}
+{"en": "P-M mode", "zh": "P-M 模式"}
+{"en": "Coupled scaling", "zh": "耦合折减"}
+{"en": "Check + warn", "zh": "验算 + 警告"}
+{"en": "Off (warned)", "zh": "关闭（带警告）"}
+{"en": "Elliptical interaction sqrt((N/Nref)²+(M/My)²); Nref = reference fy·A (plastic members use their material fy). Coupled mode scales hinge My/Mu by sqrt(1-(N/Nref)²) with the floor below (partial).", "zh": "椭圆相关 sqrt((N/Nref)²+(M/My)²)；Nref = 参考 fy·A（塑性构件用其材料 fy）。耦合模式按 sqrt(1-(N/Nref)²) 折减铰 My/Mu，下限见下（partial）。"}
+{"en": "P-M reference fy (MPa, partial default)", "zh": "P-M 参考 fy（MPa，partial 默认）"}
+{"en": "P-M warn utilization (check mode)", "zh": "P-M 警告利用率（验算模式）"}
+{"en": "P-M min capacity factor", "zh": "P-M 最小承载力系数"}
+{"en": "Energy residual warn ratio", "zh": "能量残差警告比"}
+{"en": " — exceeded, refine steps", "zh": "——已超限，请加密步数"}

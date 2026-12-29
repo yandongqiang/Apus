@@ -1371,11 +1371,11 @@ pub const TABS: &[NxTab] = &[
                         "Common Parameters",
                         &[
                             todo("General Design Tables", 9).note("deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
-                            todo("Definition of Frame", 9).note("deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
+                            todo("Definition of Frame", 9).note("deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled (0.19b census: braced/unbraced frame definition exists as partial under Building Design for frame effective-length K, but no rating consumer reads it); kept as a placeholder so the ribbon shape matches Civil NX"),
                             todo("Member Assignment", 9).note("deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
-                            todo("Unbraced Length(L,Lb)", 9).note("deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
-                            todo("Effective Length Factor (K)", 9).note("deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
-                            todo("Limiting Slenderness Ratio", 9).note("deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled; kept as a placeholder so the ribbon shape matches Civil NX"),
+                            todo("Unbraced Length(L,Lb)", 9).note("deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled (0.19b census: unbraced/effective lengths exist as partial under Steel Design member parameters, but no rating consumer reads them); kept as a placeholder so the ribbon shape matches Civil NX"),
+                            todo("Effective Length Factor (K)", 9).note("deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled (0.19b census: Kx/Ky exist as partial under Steel Design member parameters incl. frame-K from connectivity, but no rating consumer reads them); kept as a placeholder so the ribbon shape matches Civil NX"),
+                            todo("Limiting Slenderness Ratio", 9).note("deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled (0.19b census: GB 50017 allowable-slenderness limits exist as partial under Steel Design parameters, but no rating consumer reads them); kept as a placeholder so the ribbon shape matches Civil NX"),
                         ],
                     ),
                     panel(
@@ -1418,7 +1418,7 @@ pub const TABS: &[NxTab] = &[
                             part("Customize", C::Preferences, 9, "mapped to Preferences (general / view / render / snap / units / AI / updates in one dialog); partial: shortcut rebinding and Ribbon customisation not done"),
                             part("API Settings", C::AiSettings, 9, "mapped to AI Settings (provider preset, base URL, model, masked key in the local settings file only); partial: no general API/plug-in settings, key plaintext in local settings (no OS keychain yet)"),
                             part("Connect", C::Io(Io::ImportMgt), 9, "mapped to Import/Export file interchange (MGT/MCT, DXF, CSV/TSV, IFC); partial: no live connection or IPC to other software"),
-                            todo("Plug-in", 9).note("deferred / not planned (yan decision 2026-12-25): no plug-in infrastructure; extension is via templates and the MCT/AI command schema (preview-confirm, one undo step), never in-process native DLL plug-ins; kept as a placeholder so the ribbon shape matches Civil NX"),
+                            todo("Plug-in", 9).note("deferred (0.19b census 2026-12-29): no plug-in infrastructure and none to be added without a separate security assessment (in-process native code loading is a trust-boundary change); extension stays via templates and the MCT/AI command schema (preview-confirm, one undo step), never in-process native DLL plug-ins; kept as a placeholder so the ribbon shape matches Civil NX"),
                         ],
                     ),
                     panel(

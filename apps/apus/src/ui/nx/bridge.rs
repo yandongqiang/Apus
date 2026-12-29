@@ -9,8 +9,9 @@ use crate::ViewportApp;
 use crate::ui::dock::DockableWindow;
 use apus::app_state::{AnalysisStatus, AppMessage};
 use apus::bridge_wizards::{
-    CompositeWizardInput, DeckCastSequence, PscBoxWizardInput, PscConstruction, RcSlabWizardInput,
-    WizardSummary, composite_wizard, psc_box_wizard, rc_slab_wizard,
+    CompositeWizardInput, DeckCastSequence, PscBoxWizardInput, PscConstruction,
+    RcFrameBoxWizardInput, RcSlabWizardInput, WizardSummary, composite_wizard, psc_box_wizard,
+    rc_frame_box_wizard, rc_slab_wizard,
 };
 use apus::edit_model::EditModel;
 use apus::i18n::{tr, trs};
@@ -30,6 +31,8 @@ use super::p8::xy_plot;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BridgeTool {
     RcSlab,
+    RcFrameBox,
+    DeckOverhang,
     PscBox,
     PscOption,
     CompositeOption,
@@ -44,8 +47,10 @@ pub enum BridgeTool {
 
 impl BridgeTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [BridgeTool; 11] = [
+    pub const ALL: [BridgeTool; 13] = [
         BridgeTool::RcSlab,
+        BridgeTool::RcFrameBox,
+        BridgeTool::DeckOverhang,
         BridgeTool::PscBox,
         BridgeTool::PscOption,
         BridgeTool::CompositeOption,
@@ -61,6 +66,8 @@ impl BridgeTool {
     pub const fn label(self) -> &'static str {
         match self {
             BridgeTool::RcSlab => "R.C. Slab Bridge Wizard",
+            BridgeTool::RcFrameBox => "R.C. Frame/Box Wizard",
+            BridgeTool::DeckOverhang => "Deck Overhang Loads",
             BridgeTool::PscBox => "PSC Box Bridge",
             BridgeTool::PscOption => "PSC Bridge Option",
             BridgeTool::CompositeOption => "Composite Option",
@@ -91,6 +98,15 @@ impl BridgeTool {
             BridgeTool::FcmCamberControl | BridgeTool::FcmCamberGraph | BridgeTool::FcmCamberTable
         )
     }
+    /// Wizard-foundation ownership kind, if this tool generates
+    /// ownership-marked objects (regeneration replaces only those).
+    pub const fn ownership_kind(self) -> Option<&'static str> {
+        match self {
+            BridgeTool::RcSlab => Some("rc_slab"),
+            BridgeTool::RcFrameBox | BridgeTool::DeckOverhang => Some("rc_frame_box"),
+            _ => None,
+        }
+    }
     pub const fn is_composite(self) -> bool {
         matches!(
             self,
@@ -110,6 +126,8 @@ pub struct BridgeDraft {
     pub composite_spans_text: String,
     pub rc_slab: RcSlabWizardInput,
     pub rc_slab_spans_text: String,
+    pub rc_frame_box: RcFrameBoxWizardInput,
+    pub rc_frame_box_spans_text: String,
     pub camber: PrecamberData,
     pub confirm_replace: bool,
     pub solve_after: bool,
@@ -126,23 +144,26 @@ impl ViewportApp {
     pub(crate) fn open_bridge_tool(&mut self, tool: BridgeTool) {
         let units = self.display_units();
         let l = units.factor(Quantity::Length);
-        let (psc, composite, rc_slab, camber) = match self.project.model.as_ref() {
+        let (psc, composite, rc_slab, rc_frame_box, camber) = match self.project.model.as_ref() {
             Some(m) => (
                 m.loads().bridge.psc.clone(),
                 m.loads().bridge.composite.clone(),
                 m.loads().bridge.rc_slab.clone(),
+                m.loads().bridge.rc_frame_box.clone(),
                 m.loads().precamber.clone(),
             ),
             None => (
                 PscBoxWizardInput::default(),
                 CompositeWizardInput::default(),
                 RcSlabWizardInput::default(),
+                RcFrameBoxWizardInput::default(),
                 PrecamberData::default(),
             ),
         };
         let step = match tool {
             BridgeTool::PscOption => 2,
             BridgeTool::CompositeOption => 2,
+            BridgeTool::DeckOverhang => 3,
             BridgeTool::GeneralCamberGraph | BridgeTool::FcmCamberGraph => 1,
             BridgeTool::GeneralCamberTable | BridgeTool::FcmCamberTable => 2,
             _ => 0,
@@ -153,9 +174,11 @@ impl ViewportApp {
             psc_spans_text: wz::format_lengths(&psc.spans, l),
             composite_spans_text: wz::format_lengths(&composite.spans, l),
             rc_slab_spans_text: wz::format_lengths(&rc_slab.spans, l),
+            rc_frame_box_spans_text: wz::format_lengths(&rc_frame_box.spans, l),
             psc,
             composite,
             rc_slab,
+            rc_frame_box,
             camber,
             confirm_replace: false,
             solve_after: true,
@@ -217,6 +240,9 @@ fn build_preview(
     if d.tool == BridgeTool::RcSlab {
         d.rc_slab.spans = parse_spans(&d.rc_slab_spans_text, units)?;
         rc_slab_wizard(base, &d.rc_slab, d.confirm_replace)
+    } else if matches!(d.tool, BridgeTool::RcFrameBox | BridgeTool::DeckOverhang) {
+        d.rc_frame_box.spans = parse_spans(&d.rc_frame_box_spans_text, units)?;
+        rc_frame_box_wizard(base, &d.rc_frame_box, d.confirm_replace)
     } else if d.tool.is_composite() {
         d.composite.spans = parse_spans(&d.composite_spans_text, units)?;
         composite_wizard(&d.composite)
@@ -313,6 +339,13 @@ const RC_SLAB_STEPS: [&str; 5] = [
     "Slab thickness",
     "Bearings",
     "Loads and lanes",
+    "Preview and generate",
+];
+const RC_FRAME_BOX_STEPS: [&str; 5] = [
+    "Spans and frame",
+    "Piers and soil",
+    "Loads and lanes",
+    "Deck overhang loads",
     "Preview and generate",
 ];
 const COMPOSITE_STEPS: [&str; 5] = [
@@ -969,6 +1002,133 @@ fn rc_slab_step_ui(ui: &mut egui::Ui, d: &mut BridgeDraft, units: UnitSystem) {
     }
 }
 
+fn rc_frame_box_step_ui(ui: &mut egui::Ui, d: &mut BridgeDraft, units: UnitSystem) {
+    let def = RcFrameBoxWizardInput::default();
+    let s = &mut d.rc_frame_box;
+    match d.step {
+        0 => grid(ui, "rc_frame_box_step0", |ui| {
+            spans_row(ui, &mut d.rc_frame_box_spans_text, &def.spans, units);
+            len_row(ui, "Deck width", &mut s.width, def.width, units);
+            len_row(ui, "Beam depth", &mut s.beam_depth, def.beam_depth, units);
+            len_row(
+                ui,
+                "Segment length",
+                &mut s.segment_length,
+                def.segment_length,
+                units,
+            );
+            num_row(
+                ui,
+                "Concrete grade",
+                &mut s.concrete_grade,
+                def.concrete_grade,
+                1.0,
+                "",
+            );
+        }),
+        1 => grid(ui, "rc_frame_box_step1", |ui| {
+            len_row(
+                ui,
+                "Pier height",
+                &mut s.pier_height,
+                def.pier_height,
+                units,
+            );
+            len_row(
+                ui,
+                "Pier thickness",
+                &mut s.pier_thickness,
+                def.pier_thickness,
+                units,
+            );
+            check_row(
+                ui,
+                "Rigid pier-girder joint",
+                &mut s.rigid_joint,
+                def.rigid_joint,
+            );
+            num_row(
+                ui,
+                "Soil spring (0 = fixed)",
+                &mut s.soil_spring_kn_m,
+                def.soil_spring_kn_m,
+                1000.0,
+                " kN/m",
+            );
+        }),
+        2 => grid(ui, "rc_frame_box_step2", |ui| {
+            num_row(
+                ui,
+                "Superimposed dead load",
+                &mut s.sidl_kn_m,
+                def.sidl_kn_m,
+                1.0,
+                " kN/m",
+            );
+            int_row(ui, "Lane count", &mut s.lane_count, def.lane_count, 1..=8);
+            len_row(ui, "Lane width", &mut s.lane_width, def.lane_width, units);
+            check_row(ui, "Highway Class II", &mut s.class_ii, def.class_ii);
+            num_row(ui, "gamma_G", &mut s.gamma_g, def.gamma_g, 0.01, "");
+            num_row(ui, "gamma_Q", &mut s.gamma_q, def.gamma_q, 0.01, "");
+            num_row(ui, "psi_f", &mut s.psi_f, def.psi_f, 0.01, "");
+        }),
+        3 => {
+            ui.label(tr(
+                "Formwork + construction live load + eccentric torsion only; wet deck weight is in DL/SIDL and is not double-counted. The overhang case is an independent load group, excluded from combinations unless switched in below.",
+            ));
+            grid(ui, "rc_frame_box_step3", |ui| {
+                len_row(
+                    ui,
+                    "Deck overhang",
+                    &mut s.overhang_length,
+                    def.overhang_length,
+                    units,
+                );
+                num_row(
+                    ui,
+                    "Formwork load",
+                    &mut s.formwork_kn_m,
+                    def.formwork_kn_m,
+                    0.1,
+                    " kN/m",
+                );
+                num_row(
+                    ui,
+                    "Construction live load",
+                    &mut s.construction_live_kn_m,
+                    def.construction_live_kn_m,
+                    0.1,
+                    " kN/m",
+                );
+                len_row(
+                    ui,
+                    "Overhang eccentricity",
+                    &mut s.overhang_eccentricity,
+                    def.overhang_eccentricity,
+                    units,
+                );
+                check_row(
+                    ui,
+                    "Overhang loaded on both sides",
+                    &mut s.overhang_both_sides,
+                    def.overhang_both_sides,
+                );
+                check_row(
+                    ui,
+                    "Include overhang in combinations",
+                    &mut s.include_overhang_in_combos,
+                    def.include_overhang_in_combos,
+                );
+            });
+        }
+        _ => {
+            ui.label(tr(
+                "Generation replaces only the objects this wizard owns; other model data is kept.",
+            ));
+        }
+    }
+}
+
 fn summary_ui(ui: &mut egui::Ui, s: &WizardSummary) {
     egui::Grid::new("bridge_summary")
         .num_columns(4)
@@ -1334,7 +1494,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     };
     let preview_ok = preview.as_ref().map(|p| p.is_ok()).unwrap_or(false);
     let can_generate =
-        preview_ok && (tool == BridgeTool::RcSlab || !has_model || d.confirm_replace);
+        preview_ok && (tool.ownership_kind().is_some() || !has_model || d.confirm_replace);
     // The footer records a step delta instead of borrowing `d` (the body
     // closure owns the mutable draft borrow).
     let step_now = d.step;
@@ -1414,6 +1574,8 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
             } else {
                 let steps = if tool == BridgeTool::RcSlab {
                     &RC_SLAB_STEPS
+                } else if matches!(tool, BridgeTool::RcFrameBox | BridgeTool::DeckOverhang) {
+                    &RC_FRAME_BOX_STEPS
                 } else if tool.is_composite() {
                     &COMPOSITE_STEPS
                 } else {
@@ -1427,6 +1589,8 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 ui.separator();
                 if tool == BridgeTool::RcSlab {
                     rc_slab_step_ui(ui, &mut d, units);
+                } else if matches!(tool, BridgeTool::RcFrameBox | BridgeTool::DeckOverhang) {
+                    rc_frame_box_step_ui(ui, &mut d, units);
                 } else if tool.is_composite() {
                     composite_step_ui(ui, &mut d, units);
                 } else {
@@ -1441,7 +1605,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         }
                         None => {}
                     }
-                    if tool == BridgeTool::RcSlab {
+                    if tool.ownership_kind().is_some() {
                         ui.checkbox(
                             &mut d.confirm_replace,
                             tr("Regenerate owned objects; discard manual edits to them if any"),
@@ -1452,7 +1616,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                                 .bridge
                                 .ownership
                                 .iter()
-                                .find(|o| o.kind == "rc_slab")
+                                .find(|o| Some(o.kind.as_str()) == tool.ownership_kind())
                         {
                             ui.label(theme::header(tr("Last generation report")));
                             for line in &o.report.load_items {

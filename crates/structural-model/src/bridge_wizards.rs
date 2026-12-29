@@ -151,6 +151,8 @@ pub struct BridgeWizardData {
     pub composite: CompositeWizardInput,
     #[serde(default)]
     pub rc_slab: RcSlabWizardInput,
+    #[serde(default)]
+    pub rc_frame_box: RcFrameBoxWizardInput,
     /// 0.18a wizard-foundation ownership records (one per wizard
     /// kind that generated into this model).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1000,6 +1002,7 @@ pub fn psc_box_wizard(input: &PscBoxWizardInput) -> Result<GeneratedBridge, Stri
                 psc: input.clone(),
                 composite: l.bridge.composite.clone(),
                 rc_slab: l.bridge.rc_slab.clone(),
+                rc_frame_box: l.bridge.rc_frame_box.clone(),
                 ownership: l.bridge.ownership.clone(),
                 girder_lines: vec![girder_line.clone()],
                 support_stations: sup_x.clone(),
@@ -2006,6 +2009,7 @@ pub fn composite_wizard(input: &CompositeWizardInput) -> Result<GeneratedBridge,
                 psc: l.bridge.psc.clone(),
                 composite: input.clone(),
                 rc_slab: l.bridge.rc_slab.clone(),
+                rc_frame_box: l.bridge.rc_frame_box.clone(),
                 ownership: l.bridge.ownership.clone(),
                 girder_lines: girder_lines.clone(),
                 support_stations: sup_x.clone(),
@@ -2677,6 +2681,7 @@ pub fn rc_slab_wizard(
         load_cases: 2,
         combinations: owned_combos.len(),
         surface_lanes: lane_ids.len(),
+        lanes: 0,
         vehicles: 1,
         moving_cases: 1,
         surface_channels: channel_keys.len(),
@@ -2743,6 +2748,7 @@ pub fn rc_slab_wizard(
         load_cases: vec![dl.0, sidl.0],
         combinations: owned_combos,
         surface_lanes: lane_ids,
+        lanes: Vec::new(),
         vehicles: vec![vehicle_id],
         moving_cases: vec![moving_id],
         surface_channels: channel_keys,
@@ -2788,6 +2794,744 @@ pub fn rc_slab_wizard(
         model,
         summary,
         girder_lines: Vec::new(),
+        support_stations: sup_x,
+    })
+}
+
+// ── R.C. frame/box wizard + deck overhang loads (0.18b) ─────────────────
+//
+// Second consumer of the wizard foundation.  Draft by 齐德龙
+// (frame_box_overhang.rs, 242 lines, SHA-256 b846a05f…) audited
+// against the 0.18a foundation: its parameter set, validation,
+// pier-stiffness and overhang hand formulas and all-partial
+// provenance are adopted; its standalone ownership enum is dropped
+// (the foundation record supersedes it), its unnamed DraftError is
+// replaced by named bilingual refusals, and single-span/no-lane/
+// no-combination scope is widened to the slab wizard's pattern
+// (spans, SIDL, lanes, ULS/FRQ/QP).  His file:line evidence was
+// from the 74ef1ac package; integration was checked against
+// current main + 0.18a (foundation interface, moving-id allocation,
+// member-load fingerprint coverage added in this round).
+//
+// Deck Overhang Loads caliber (locked): formwork + construction
+// live load + eccentric torsion increment only.  The wet deck
+// weight is NOT included (`wet_deck_included` is always false in
+// the report): it belongs to DL self weight / SIDL, and counting
+// it here would double-count.  The overhang load is its own load
+// case, excluded from combinations by default; including it is an
+// explicit GUI switch, named in the generation report either way.
+//
+// Partial: single spine beam (no transverse grillage / box cells),
+// piers/walls at every support line, soil spring is one diagonal
+// stiffness (kx = kz) at pier bases, no construction stages,
+// combination factors and overhang defaults are unverified wizard
+// defaults (provenance in the report).
+
+/// Deck-overhang hand quantities (SI in, N/m and N·m/m out).
+/// Adopted from the audited draft; `wet_deck_included` is always
+/// false — wet deck weight stays in DL/SIDL, never double-counted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeckOverhangLoads {
+    pub line_load_n_m: f64,
+    pub torque_n_m_per_m: f64,
+    pub wet_deck_included: bool,
+}
+
+pub fn deck_overhang_loads(
+    formwork_kn_m: f64,
+    construction_live_kn_m: f64,
+    eccentricity_m: f64,
+) -> DeckOverhangLoads {
+    let line = (formwork_kn_m + construction_live_kn_m) * 1e3;
+    DeckOverhangLoads {
+        line_load_n_m: line,
+        torque_n_m_per_m: line * eccentricity_m,
+        wet_deck_included: false,
+    }
+}
+
+/// Pier lateral stiffness hand-check quantity, k = 12EI/h³
+/// (both ends fixed).  Report对照 only; the solver computes the
+/// real frame stiffness.
+pub fn pier_lateral_stiffness_n_m(e_pa: f64, width: f64, thickness: f64, height: f64) -> f64 {
+    let inertia = width * thickness.powi(3) / 12.0;
+    12.0 * e_pa * inertia / height.powi(3)
+}
+
+/// R.C. frame/box wizard inputs (SI: m, kN/m where noted).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RcFrameBoxWizardInput {
+    pub spans: Vec<f64>,
+    pub width: f64,
+    pub beam_depth: f64,
+    pub pier_height: f64,
+    pub pier_thickness: f64,
+    pub segment_length: f64,
+    pub concrete_grade: f64,
+    /// Pier–girder rigid joint; false pins pier-top ry
+    /// (frame-plane hinge; transverse rz stays rigid).
+    pub rigid_joint: bool,
+    /// Soil spring at pier bases (kN/m, kx = kz); 0 = fixed bases.
+    pub soil_spring_kn_m: f64,
+    pub sidl_kn_m: f64,
+    pub lane_count: u32,
+    pub lane_width: f64,
+    pub class_ii: bool,
+    /// Deck overhang (cantilever) length each side (m).
+    pub overhang_length: f64,
+    pub formwork_kn_m: f64,
+    pub construction_live_kn_m: f64,
+    /// Resultant eccentricity from the spine centreline (m).
+    pub overhang_eccentricity: f64,
+    /// Both sides loaded: vertical load doubles, torsion cancels.
+    pub overhang_both_sides: bool,
+    /// Explicit switch: include the overhang case in combinations.
+    /// Default false (independent construction load group).
+    pub include_overhang_in_combos: bool,
+    pub gamma_g: f64,
+    pub gamma_q: f64,
+    pub psi_f: f64,
+}
+
+impl Default for RcFrameBoxWizardInput {
+    fn default() -> Self {
+        Self {
+            spans: vec![16.0, 20.0, 16.0],
+            width: 12.0,
+            beam_depth: 1.2,
+            pier_height: 6.0,
+            pier_thickness: 0.8,
+            segment_length: 2.0,
+            concrete_grade: 40.0,
+            rigid_joint: true,
+            soil_spring_kn_m: 0.0,
+            sidl_kn_m: 40.0,
+            lane_count: 2,
+            lane_width: 3.5,
+            class_ii: false,
+            overhang_length: 2.0,
+            formwork_kn_m: 1.5,
+            construction_live_kn_m: 2.5,
+            overhang_eccentricity: 1.0,
+            overhang_both_sides: false,
+            include_overhang_in_combos: false,
+            gamma_g: 1.2,
+            gamma_q: 1.4,
+            psi_f: 0.7,
+        }
+    }
+}
+
+impl RcFrameBoxWizardInput {
+    pub fn validate(&self) -> Result<(), String> {
+        check_spans(&self.spans)?;
+        for (n, v) in [
+            ("deck width", self.width),
+            ("beam depth", self.beam_depth),
+            ("pier height", self.pier_height),
+            ("pier thickness", self.pier_thickness),
+            ("segment length", self.segment_length),
+            ("lane width", self.lane_width),
+            ("overhang length", self.overhang_length),
+        ] {
+            pos(n, v)?;
+        }
+        for (n, v) in [
+            ("soil spring stiffness", self.soil_spring_kn_m),
+            ("superimposed dead load", self.sidl_kn_m),
+            ("formwork load", self.formwork_kn_m),
+            ("construction live load", self.construction_live_kn_m),
+            ("overhang eccentricity", self.overhang_eccentricity),
+        ] {
+            nonneg(n, v)?;
+        }
+        let min_span = self.spans.iter().cloned().fold(f64::INFINITY, f64::min);
+        if self.beam_depth >= min_span {
+            return err(trf!(
+                "beam depth must be less than the shortest span",
+                "梁高必须小于最小跨径"
+            ));
+        }
+        if self.pier_thickness >= min_span {
+            return err(trf!(
+                "pier thickness must be less than the shortest span",
+                "墩厚必须小于最小跨径"
+            ));
+        }
+        if self.overhang_eccentricity > self.overhang_length + self.width / 2.0 {
+            return err(trf!(
+                "overhang eccentricity exceeds overhang length plus half deck width",
+                "悬臂荷载偏心距超过悬臂长加半幅桥宽"
+            ));
+        }
+        if self.lane_count == 0 || self.lane_count > 8 {
+            return err(trf!(
+                "lane count must be within [1, 8]",
+                "车道数须在 [1, 8] 内"
+            ));
+        }
+        if self.lane_count as f64 * self.lane_width > self.width {
+            return err(trf!(
+                "lanes ({} × {} m) exceed the deck width {} m",
+                "车道（{} × {} m）超出桥面宽度 {} m",
+                self.lane_count,
+                self.lane_width,
+                self.width
+            ));
+        }
+        for (n, v, lo, hi) in [
+            ("gamma_G", self.gamma_g, 0.5, 2.0),
+            ("gamma_Q", self.gamma_q, 0.5, 2.5),
+            ("psi_f", self.psi_f, 0.0, 1.0),
+        ] {
+            frac(n, v, lo, hi)?;
+        }
+        let grade = format!("C{}", self.concrete_grade.round() as i64);
+        if material_db_lookup("JTG 3362-2018", &grade).is_none() {
+            return err(trf!(
+                "concrete grade {grade} is not in the JTG 3362 database",
+                "混凝土等级 {grade} 不在 JTG 3362 材料库中"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Generate (or regenerate) the R.C. frame/box bridge into `model`,
+/// replacing exactly the objects the previous frame/box generation
+/// owned.  See [`rc_slab_wizard`] for the regeneration contract.
+pub fn rc_frame_box_wizard(
+    model: &EditModel,
+    input: &RcFrameBoxWizardInput,
+    confirm_discard_edits: bool,
+) -> Result<GeneratedBridge, String> {
+    use crate::edit_model::{EndFixity, NodalLoadSpec};
+    use crate::wizard_foundation::{
+        DefaultProvenance, GenerationReport, WizardOwnership, prepare_regeneration,
+    };
+
+    input.validate()?;
+    let (mut model, discarded) =
+        prepare_regeneration(model, "rc_frame_box", confirm_discard_edits)?;
+    let mut warnings: Vec<String> = Vec::new();
+    if !discarded.is_empty() {
+        warnings.push(trf!(
+            "manual edits to wizard-owned objects were discarded on regeneration: {}",
+            "重新生成时已丢弃对向导所有对象的手工修改：{}",
+            discarded.join("; ")
+        ));
+    }
+    warnings.push(trf!(
+        "single spine beam with piers/walls at every support line; no transverse grillage or box cells (partial)",
+        "单脊梁模型，墩/墙位于每条支承线；无横向格栅与箱室（partial）"
+    ));
+    warnings.push(trf!(
+        "deck overhang load counts formwork + construction live load + eccentric torsion only; wet deck weight is in DL/SIDL and is not double-counted",
+        "悬臂板荷载只计模板+施工活载+偏心扭矩增量；桥面板湿重在 DL/SIDL 中，不重复计"
+    ));
+    if input.overhang_both_sides {
+        warnings.push(trf!(
+            "overhang loaded on both sides: vertical load doubles and eccentric torsion cancels",
+            "悬臂两侧同时加载：竖向荷载加倍，偏心扭矩抵消"
+        ));
+    }
+    if input.soil_spring_kn_m > 0.0 {
+        warnings.push(trf!(
+            "soil spring is one diagonal stiffness (kx = kz) at pier bases; no embedment or group effect (partial)",
+            "土弹簧为墩底单刚度（kx = kz）；无埋深与群桩效应（partial）"
+        ));
+    }
+    let non_owned_elements = model.members().len() + model.plates().plates.len();
+    if non_owned_elements > 0 {
+        warnings.push(trf!(
+            "the owned DL case self weight also includes {} pre-existing non-owned element(s)",
+            "向导 DL 工况自重同时包含 {} 个既有非向导单元",
+            non_owned_elements
+        ));
+    }
+
+    let sup_x = support_xs(&input.spans);
+    let total = *sup_x.last().unwrap();
+    let sts = stations(&input.spans, input.segment_length, 4, &[]);
+
+    let grade = format!("C{}", input.concrete_grade.round() as i64);
+    let row = material_db_lookup("JTG 3362-2018", &grade).unwrap();
+    let mat_names: Vec<String> = model.materials().iter().map(|m| m.name.clone()).collect();
+    let mut mat_prop = MaterialProp::from_db(model.next_material_id(), row);
+    mat_prop.name = unique_name(&mat_names, &format!("{grade} (RC frame/box)"));
+    let (e_pa, density) = (mat_prop.e, mat_prop.density);
+    let mat = model.add_material(mat_prop).map_err(|e| e.message())?;
+
+    let sec_names: Vec<String> = model.sections().iter().map(|s| s.name.clone()).collect();
+    let beam_sec = model
+        .add_section(
+            &unique_name(&sec_names, "Frame beam"),
+            SectionShape::User(UserShape::SolidRect {
+                b: input.width,
+                h: input.beam_depth,
+            }),
+        )
+        .map_err(|e| e.message())?;
+    let sec_names: Vec<String> = model.sections().iter().map(|s| s.name.clone()).collect();
+    let pier_sec = model
+        .add_section(
+            &unique_name(&sec_names, "Frame pier"),
+            SectionShape::User(UserShape::SolidRect {
+                b: input.width,
+                h: input.pier_thickness,
+            }),
+        )
+        .map_err(|e| e.message())?;
+
+    let mut owned_nodes: Vec<u32> = Vec::new();
+    let mut beam_nodes: Vec<NodeId> = Vec::new();
+    for st in &sts {
+        let id = model.add_node(st.x, 0.0, 0.0).map_err(|e| e.message())?;
+        owned_nodes.push(id.0);
+        beam_nodes.push(id);
+    }
+    let mut owned_members: Vec<u32> = Vec::new();
+    let mut girder: Vec<MemberId> = Vec::new();
+    for w in beam_nodes.windows(2) {
+        let id = model.add_member(w[0], w[1]).map_err(|e| e.message())?;
+        model
+            .assign_properties(&[id], Some(mat), Some(beam_sec))
+            .map_err(|e| e.message())?;
+        owned_members.push(id.0);
+        girder.push(id);
+    }
+    // Piers/walls at every support line.
+    let mut n_supports = 0usize;
+    for (i, st) in sts.iter().enumerate() {
+        if st.support.is_none() {
+            continue;
+        }
+        let base = model
+            .add_node(st.x, 0.0, -input.pier_height)
+            .map_err(|e| e.message())?;
+        owned_nodes.push(base.0);
+        let pier = model
+            .add_member(beam_nodes[i], base)
+            .map_err(|e| e.message())?;
+        model
+            .assign_properties(&[pier], Some(mat), Some(pier_sec))
+            .map_err(|e| e.message())?;
+        if !input.rigid_joint {
+            model
+                .set_member_releases(
+                    pier,
+                    [
+                        EndFixity::Rigid,
+                        EndFixity::Pin,
+                        EndFixity::Rigid,
+                        EndFixity::Rigid,
+                        EndFixity::Rigid,
+                        EndFixity::Rigid,
+                    ],
+                )
+                .map_err(|e| e.message())?;
+        }
+        owned_members.push(pier.0);
+        if input.soil_spring_kn_m > 0.0 {
+            // Transverse + torsional restraint rigid; longitudinal
+            // and vertical on the soil spring.
+            model
+                .set_support(
+                    base,
+                    SupportSpec::custom([None, Some(0.0), None, Some(0.0), Some(0.0), Some(0.0)]),
+                )
+                .map_err(|e| e.message())?;
+            let k = input.soil_spring_kn_m * 1e3;
+            model
+                .edit_boundary(|d| {
+                    d.point_springs.push(crate::boundary::PointSpring {
+                        node: base.0,
+                        k: [k, 0.0, k, 0.0, 0.0, 0.0],
+                        kind: crate::boundary::SpringKind::Linear,
+                    })
+                })
+                .map_err(|e| e.message())?;
+        } else {
+            model
+                .set_support(base, SupportSpec::fixed())
+                .map_err(|e| e.message())?;
+        }
+        n_supports += 1;
+    }
+
+    // Load cases: DL / SIDL / Deck overhang (independent group).
+    let case_names: Vec<String> = model.load_cases().iter().map(|c| c.name.clone()).collect();
+    let dl = model
+        .add_load_case(&unique_name(&case_names, "DL (RC frame/box)"))
+        .map_err(|e| e.message())?;
+    model
+        .set_case_self_weight(dl, true)
+        .map_err(|e| e.message())?;
+    let case_names: Vec<String> = model.load_cases().iter().map(|c| c.name.clone()).collect();
+    let sidl = model
+        .add_load_case(&unique_name(&case_names, "SIDL (RC frame/box)"))
+        .map_err(|e| e.message())?;
+    model.set_active_case(sidl).map_err(|e| e.message())?;
+    for &id in &girder {
+        model
+            .set_member_uniform_load(
+                id,
+                MemberUniformLoad3D {
+                    qx: 0.0,
+                    qy: 0.0,
+                    qz: -input.sidl_kn_m * 1e3,
+                },
+            )
+            .map_err(|e| e.message())?;
+    }
+    let case_names: Vec<String> = model.load_cases().iter().map(|c| c.name.clone()).collect();
+    let overhang_case = model
+        .add_load_case(&unique_name(&case_names, "Deck overhang"))
+        .map_err(|e| e.message())?;
+    let oh = deck_overhang_loads(
+        input.formwork_kn_m,
+        input.construction_live_kn_m,
+        input.overhang_eccentricity,
+    );
+    let sides = if input.overhang_both_sides { 2.0 } else { 1.0 };
+    model
+        .set_active_case(overhang_case)
+        .map_err(|e| e.message())?;
+    for &id in &girder {
+        model
+            .set_member_uniform_load(
+                id,
+                MemberUniformLoad3D {
+                    qx: 0.0,
+                    qy: 0.0,
+                    qz: -oh.line_load_n_m * sides,
+                },
+            )
+            .map_err(|e| e.message())?;
+    }
+    if !input.overhang_both_sides && oh.torque_n_m_per_m != 0.0 {
+        // Eccentric torsion as lumped nodal mx by tributary length.
+        for (i, st) in sts.iter().enumerate() {
+            let left = if i == 0 { 0.0 } else { st.x - sts[i - 1].x };
+            let right = if i + 1 == sts.len() {
+                0.0
+            } else {
+                sts[i + 1].x - st.x
+            };
+            let trib = 0.5 * (left + right);
+            model
+                .set_nodal_load(
+                    beam_nodes[i],
+                    NodalLoadSpec::new(0.0, 0.0, 0.0, -oh.torque_n_m_per_m * trib, 0.0, 0.0),
+                )
+                .map_err(|e| e.message())?;
+        }
+    }
+    model
+        .set_active_case(LoadCaseId(0))
+        .map_err(|e| e.message())?;
+
+    // Traffic lanes on the spine chain (ids allocated after any
+    // existing moving data — generation into a non-empty model).
+    let (lane_ids, vehicle_ids, moving_ids) = {
+        let mv = &model.loads().moving;
+        let next_lane = mv.lanes.iter().map(|l| l.id).max().unwrap_or(0) + 1;
+        let next_vehicle = mv.vehicles.iter().map(|v| v.id).max().unwrap_or(0) + 1;
+        let next_case = mv.cases.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let chain: Vec<u32> = girder.iter().map(|m| m.0).collect();
+        let class = if input.class_ii {
+            JtgClass::II
+        } else {
+            JtgClass::I
+        };
+        let mut lanes: Vec<TrafficLane> = Vec::new();
+        for (k, ecc) in lane_eccentricities(input.lane_count, input.lane_width)
+            .into_iter()
+            .enumerate()
+        {
+            lanes.push(TrafficLane {
+                id: next_lane + k as u32,
+                name: format!("Frame lane {}", k + 1),
+                members: chain.clone(),
+                eccentricity: ecc,
+                width: input.lane_width,
+                direction: LaneDirection::Both,
+                subdivisions: 4,
+            });
+        }
+        let lane_ids: Vec<u32> = lanes.iter().map(|l| l.id).collect();
+        let vehicle_ids = vec![next_vehicle, next_vehicle + 1];
+        let moving_ids = vec![next_case, next_case + 1];
+        model
+            .edit_loads(|l| {
+                let mv = &mut l.moving;
+                mv.lanes.extend(lanes);
+                mv.vehicles.push(Vehicle {
+                    id: vehicle_ids[0],
+                    name: if input.class_ii {
+                        "CH-CD (Class II)".into()
+                    } else {
+                        "CH-CD (Class I)".into()
+                    },
+                    kind: VehicleKind::JtgLane { class },
+                    wheel_track: 1.8,
+                });
+                mv.vehicles.push(Vehicle {
+                    id: vehicle_ids[1],
+                    name: "CH-CL (550 kN)".into(),
+                    kind: VehicleKind::JtgTruck,
+                    wheel_track: 1.8,
+                });
+                for (id, name, vehicle) in [
+                    (moving_ids[0], "MV-FrameLane", vehicle_ids[0]),
+                    (moving_ids[1], "MV-FrameTruck", vehicle_ids[1]),
+                ] {
+                    mv.cases.push(MovingLoadCase {
+                        id,
+                        name: name.into(),
+                        vehicle,
+                        lanes: lane_ids.clone(),
+                        min_lanes: 1,
+                        max_lanes: lane_ids.len() as u32,
+                        scale: 1.0,
+                        span: 0.0,
+                        lane_factors: true,
+                        surface_lanes: Vec::new(),
+                        vehicle_class: None,
+                    });
+                }
+                l.analysis.eigen = Some(crate::dynamics::EigenControl {
+                    n_modes: 6,
+                    ..Default::default()
+                });
+            })
+            .map_err(|e| e.message())?;
+        (lane_ids, vehicle_ids, moving_ids)
+    };
+
+    // Combinations; overhang excluded unless explicitly switched in.
+    let combo_names: Vec<String> = model
+        .combinations()
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    let mut owned_combos: Vec<u32> = Vec::new();
+    for (base, g, q) in [
+        ("ULS (RC frame/box)", input.gamma_g, Some(input.gamma_q)),
+        ("FRQ (RC frame/box)", 1.0, Some(input.psi_f)),
+        ("QP (RC frame/box)", 1.0, None),
+    ] {
+        let id = model
+            .add_load_combination(&unique_name(&combo_names, base))
+            .map_err(|e| e.message())?;
+        let mut terms = vec![
+            ComboTerm {
+                case: dl,
+                factor: g,
+            },
+            ComboTerm {
+                case: sidl,
+                factor: g,
+            },
+        ];
+        if input.include_overhang_in_combos {
+            terms.push(ComboTerm {
+                case: overhang_case,
+                factor: g,
+            });
+        }
+        model
+            .set_combination_terms(id, terms)
+            .map_err(|e| e.message())?;
+        if let Some(q) = q {
+            model
+                .edit_loads(|l| {
+                    l.combos.push(ComboExt {
+                        combo: id.0,
+                        kind: ComboKind::Add,
+                        sub: Vec::new(),
+                        dyn_terms: moving_ids
+                            .iter()
+                            .map(|&mid| DynTerm {
+                                source: DynSource::Moving,
+                                id: mid,
+                                factor: q,
+                            })
+                            .collect(),
+                    })
+                })
+                .map_err(|e| e.message())?;
+        }
+        owned_combos.push(id.0);
+    }
+
+    let g = model.gravity();
+    let beam_weight = input.width * input.beam_depth * total * density * g;
+    let pier_weight = input.width
+        * input.pier_thickness
+        * input.pier_height
+        * (input.spans.len() + 1) as f64
+        * density
+        * g;
+    let k_pier =
+        pier_lateral_stiffness_n_m(e_pa, input.width, input.pier_thickness, input.pier_height);
+    let report = GenerationReport {
+        kind: "rc_frame_box".into(),
+        nodes: owned_nodes.len(),
+        members: owned_members.len(),
+        plates: 0,
+        materials: 1,
+        sections: 2,
+        supports: n_supports,
+        load_cases: 3,
+        combinations: owned_combos.len(),
+        surface_lanes: 0,
+        lanes: lane_ids.len(),
+        vehicles: vehicle_ids.len(),
+        moving_cases: moving_ids.len(),
+        surface_channels: 0,
+        load_items: vec![
+            format!(
+                "DL self weight: beam {:.1} kN + piers {:.1} kN (SIDL and overhang exclude it)",
+                beam_weight / 1e3,
+                pier_weight / 1e3
+            ),
+            format!(
+                "SIDL {:.1} kN/m x {:.1} m = {:.1} kN (surfacing + barriers; beam self weight not included)",
+                input.sidl_kn_m,
+                total,
+                input.sidl_kn_m * total
+            ),
+            format!(
+                "Deck overhang: (formwork {:.2} + construction live {:.2}) kN/m x {} side(s) = {:.2} kN/m, eccentric torsion {:.2} kN·m/m; wet deck weight NOT included (in DL/SIDL, wet_deck_included=false); {} combinations",
+                input.formwork_kn_m,
+                input.construction_live_kn_m,
+                sides as u32,
+                oh.line_load_n_m * sides / 1e3,
+                if input.overhang_both_sides {
+                    0.0
+                } else {
+                    oh.torque_n_m_per_m / 1e3
+                },
+                if input.include_overhang_in_combos {
+                    "included in"
+                } else {
+                    "excluded from (independent load group)"
+                }
+            ),
+            format!(
+                "Pier lateral stiffness hand check 12EI/h^3 = {:.3} MN/m per pier (report only)",
+                k_pier / 1e6
+            ),
+        ],
+        defaults: vec![
+            DefaultProvenance {
+                field: "concrete material".into(),
+                value: grade.clone(),
+                source: "JTG 3362-2018 material database".into(),
+            },
+            DefaultProvenance {
+                field: "beam depth / span".into(),
+                value: format!("{:.2} m", input.beam_depth),
+                source: "wizard default, experience ratio (partial, editable)".into(),
+            },
+            DefaultProvenance {
+                field: "soil spring".into(),
+                value: if input.soil_spring_kn_m > 0.0 {
+                    format!("{:.0} kN/m (kx = kz)", input.soil_spring_kn_m)
+                } else {
+                    "none (fixed bases)".into()
+                },
+                source: "user input; wizard assumes no ground stiffness (partial)".into(),
+            },
+            DefaultProvenance {
+                field: "formwork load".into(),
+                value: format!("{:.2} kN/m", input.formwork_kn_m),
+                source: "wizard default (partial, editable)".into(),
+            },
+            DefaultProvenance {
+                field: "construction live load".into(),
+                value: format!("{:.2} kN/m", input.construction_live_kn_m),
+                source: "wizard default (partial, editable)".into(),
+            },
+            DefaultProvenance {
+                field: "overhang eccentricity".into(),
+                value: format!("{:.2} m", input.overhang_eccentricity),
+                source: "wizard default, resultant simplification (partial, editable)".into(),
+            },
+            DefaultProvenance {
+                field: "combination factors".into(),
+                value: format!(
+                    "gamma_G {:.2}, gamma_Q {:.2}, psi_f {:.2}",
+                    input.gamma_g, input.gamma_q, input.psi_f
+                ),
+                source: "wizard default, same values as PSC D60 defaults (partial, editable)"
+                    .into(),
+            },
+        ],
+        warnings: warnings.clone(),
+    };
+    let mut ownership = WizardOwnership {
+        kind: "rc_frame_box".into(),
+        nodes: owned_nodes,
+        members: owned_members,
+        plates: Vec::new(),
+        materials: vec![mat.0],
+        sections: vec![beam_sec.0, pier_sec.0],
+        load_cases: vec![dl.0, sidl.0, overhang_case.0],
+        combinations: owned_combos,
+        surface_lanes: Vec::new(),
+        lanes: lane_ids.clone(),
+        vehicles: vehicle_ids,
+        moving_cases: moving_ids,
+        surface_channels: Vec::new(),
+        fingerprint: String::new(),
+        report: report.clone(),
+    };
+    model
+        .edit_loads(|l| {
+            l.bridge.kind = "rc_frame_box".into();
+            l.bridge.rc_frame_box = input.clone();
+            l.bridge.support_stations = sup_x.clone();
+            l.bridge.girder_lines = vec![girder.iter().map(|m| m.0).collect()];
+            l.bridge.ownership.retain(|o| o.kind != "rc_frame_box");
+            l.bridge.ownership.push(ownership.clone());
+        })
+        .map_err(|e| e.message())?;
+    ownership.seal(&model)?;
+    let fp = ownership.fingerprint.clone();
+    model
+        .edit_loads(|l| {
+            if let Some(o) = l
+                .bridge
+                .ownership
+                .iter_mut()
+                .find(|o| o.kind == "rc_frame_box")
+            {
+                o.fingerprint = fp;
+            }
+        })
+        .map_err(|e| e.message())?;
+
+    let summary = WizardSummary {
+        nodes: report.nodes,
+        members: report.members,
+        sections: report.sections,
+        materials: report.materials,
+        supports: report.supports,
+        tendons: 0,
+        stages: 0,
+        lanes: lane_ids.len(),
+        load_cases: report.load_cases,
+        combinations: report.combinations,
+        total_length: total,
+        warnings,
+    };
+    Ok(GeneratedBridge {
+        model,
+        summary,
+        girder_lines: vec![girder.iter().map(|m| m.0).collect()],
         support_stations: sup_x,
     })
 }
@@ -3080,6 +3824,191 @@ mod tests {
             ..Default::default()
         };
         assert!(rc_slab_wizard(&EditModel::new(), &bad, false).is_err());
+    }
+
+    #[test]
+    fn rc_frame_box_generates_reconciles_and_balances() {
+        // Draft hand benchmarks adopted: overhang 1.5+2.5=4.0 kN/m,
+        // torque 4.0x1.0=4.0 kN·m/m, wet deck excluded; pier
+        // k=12EI/h^3 with E=34.5GPa,b=8,t=0.8,h=6 -> 6.542e8 N/m.
+        let oh = deck_overhang_loads(1.5, 2.5, 1.0);
+        assert_eq!(oh.line_load_n_m, 4000.0);
+        assert_eq!(oh.torque_n_m_per_m, 4000.0);
+        assert!(!oh.wet_deck_included);
+        let k = pier_lateral_stiffness_n_m(34.5e9, 8.0, 0.8, 6.0);
+        assert!((k - 6.542e8).abs() / 6.542e8 < 1e-3, "k={k}");
+
+        let input = RcFrameBoxWizardInput::default();
+        let built = rc_frame_box_wizard(&EditModel::new(), &input, false).unwrap();
+        let m = &built.model;
+        let o = &m.loads().bridge.ownership[0];
+        assert_eq!(o.kind, "rc_frame_box");
+        assert!(
+            o.report.reconcile(o).is_empty(),
+            "{:?}",
+            o.report.reconcile(o)
+        );
+        assert_eq!(o.report.load_cases, 3);
+        assert_eq!(o.report.lanes, 2);
+        assert!(
+            o.report
+                .load_items
+                .iter()
+                .any(|s| s.contains("wet_deck_included=false"))
+        );
+        assert!(
+            o.report
+                .load_items
+                .iter()
+                .any(|s| s.contains("excluded from"))
+        );
+        // Overhang case excluded from every combination by default.
+        let oh_case = o.load_cases[2];
+        for c in m.combinations() {
+            assert!(
+                c.terms.iter().all(|t| t.case.0 != oh_case),
+                "overhang must default out of combinations"
+            );
+        }
+        // Hand weights: total 52 m.
+        let density = m.materials()[0].density;
+        let dl_weight = (input.width * input.beam_depth * 52.0
+            + input.width * input.pier_thickness * input.pier_height * 4.0)
+            * density
+            * m.gravity();
+        let sidl_weight = input.sidl_kn_m * 1e3 * 52.0;
+        let oh_weight = 4000.0 * 52.0;
+        let proj = solve(built.model);
+        let an = proj.analysis.as_ref().unwrap();
+        let rz = |case: usize| -> f64 {
+            let r = &an.cases[case].result;
+            (0..r.n_nodes).map(|i| r.reactions[i * 6 + 2]).sum()
+        };
+        // Cases: 0 default DL, 1 owned DL, 2 SIDL, 3 overhang.
+        assert!(
+            (rz(1) - dl_weight).abs() / dl_weight < 0.01,
+            "DL {} vs {dl_weight}",
+            rz(1)
+        );
+        assert!(
+            (rz(2) - sidl_weight).abs() / sidl_weight < 0.01,
+            "SIDL {} vs {sidl_weight}",
+            rz(2)
+        );
+        assert!(
+            (rz(3) - oh_weight).abs() / oh_weight < 0.01,
+            "OH {} vs {oh_weight}",
+            rz(3)
+        );
+        // Eccentric torsion equilibrium: sum of Mx reactions
+        // balances torque/m x length.
+        let r = &an.cases[3].result;
+        let mx: f64 = (0..r.n_nodes).map(|i| r.reactions[i * 6 + 3]).sum();
+        assert!(
+            (mx.abs() - 4000.0 * 52.0).abs() / (4000.0 * 52.0) < 0.02,
+            "Mx reactions {mx} vs hand {}",
+            4000.0 * 52.0
+        );
+    }
+
+    #[test]
+    fn rc_frame_box_overhang_combo_switch_and_soil_spring() {
+        let input = RcFrameBoxWizardInput {
+            include_overhang_in_combos: true,
+            soil_spring_kn_m: 500_000.0,
+            rigid_joint: false,
+            ..Default::default()
+        };
+        let built = rc_frame_box_wizard(&EditModel::new(), &input, false).unwrap();
+        let m = &built.model;
+        let o = &m.loads().bridge.ownership[0];
+        let oh_case = o.load_cases[2];
+        assert_eq!(m.boundary().point_springs.len(), 4);
+        for c in m.combinations() {
+            assert!(
+                c.terms.iter().any(|t| t.case.0 == oh_case),
+                "switch on: overhang in every combination"
+            );
+        }
+        // On/off difference is exactly the overhang term (hand):
+        // ULS factor gamma_G on (1.5+2.5) kN/m x 52 m.
+        let uls = &m.combinations()[0];
+        let term = uls.terms.iter().find(|t| t.case.0 == oh_case).unwrap();
+        assert!((term.factor * 4000.0 * 52.0 - 1.2 * 208_000.0).abs() < 1.0);
+        let proj = solve(built.model);
+        assert!(proj.analysis.is_some());
+    }
+
+    #[test]
+    fn rc_frame_box_regeneration_zero_residue_and_manual_load_gate() {
+        let input = RcFrameBoxWizardInput {
+            soil_spring_kn_m: 500_000.0,
+            ..Default::default()
+        };
+        let built = rc_frame_box_wizard(&EditModel::new(), &input, false).unwrap();
+        let mut m = built.model;
+        let keep = m.add_node(500.0, 500.0, 0.0).unwrap();
+        let smaller = RcFrameBoxWizardInput {
+            spans: vec![10.0],
+            ..input.clone()
+        };
+        let rebuilt = rc_frame_box_wizard(&m, &smaller, false).unwrap();
+        let m2 = &rebuilt.model;
+        assert!(m2.node(keep).is_some());
+        let o = &m2.loads().bridge.ownership[0];
+        assert_eq!(m2.members().len(), o.members.len());
+        assert_eq!(m2.loads().moving.lanes.len(), 2, "no lane residue");
+        assert_eq!(m2.loads().moving.cases.len(), 2);
+        assert_eq!(m2.combinations().len(), 3);
+        assert_eq!(m2.load_cases().len(), 4);
+        assert_eq!(m2.boundary().point_springs.len(), 2, "no spring residue");
+        // Manual edit to an owned member load refuses regeneration.
+        let mut m3 = m2.clone();
+        let sidl = LoadCaseId(o.load_cases[1]);
+        m3.set_active_case(sidl).unwrap();
+        m3.set_member_uniform_load(
+            MemberId(o.members[0]),
+            MemberUniformLoad3D {
+                qx: 0.0,
+                qy: 0.0,
+                qz: -999.0,
+            },
+        )
+        .unwrap();
+        let err = match rc_frame_box_wizard(&m3, &smaller, false) {
+            Ok(_) => panic!("manual load edit must refuse regeneration"),
+            Err(e) => e,
+        };
+        assert!(err.contains("manual edits"), "{err}");
+        assert!(rc_frame_box_wizard(&m3, &smaller, true).is_ok());
+        // Renumbering is not a manual edit.
+        let mut m4 = m2.clone();
+        m4.renumber_nodes(crate::edit_model::NumberingOrder::Yxz, 100);
+        assert!(rc_frame_box_wizard(&m4, &smaller, false).is_ok());
+    }
+
+    #[test]
+    fn rc_frame_box_validation_rejects_bad_inputs() {
+        for bad in [
+            RcFrameBoxWizardInput {
+                beam_depth: 25.0,
+                ..Default::default()
+            },
+            RcFrameBoxWizardInput {
+                overhang_eccentricity: 99.0,
+                ..Default::default()
+            },
+            RcFrameBoxWizardInput {
+                soil_spring_kn_m: -1.0,
+                ..Default::default()
+            },
+            RcFrameBoxWizardInput {
+                formwork_kn_m: -1.0,
+                ..Default::default()
+            },
+        ] {
+            assert!(rc_frame_box_wizard(&EditModel::new(), &bad, false).is_err());
+        }
     }
 
     #[test]

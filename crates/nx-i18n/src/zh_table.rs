@@ -15742,4 +15742,31 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("gamma_G", "γG 永久作用分项系数"),
     ("gamma_Q", "γQ 汽车荷载分项系数"),
     ("psi_f", "ψf 频遇值系数"),
+    ("Spans and frame", "跨径与框架"),
+    ("Piers and soil", "墩墙与地基"),
+    ("Deck overhang loads", "悬臂板荷载"),
+    ("Beam depth", "梁高"),
+    ("Rigid pier-girder joint", "墩梁固结"),
+    ("Soil spring (0 = fixed)", "土弹簧刚度（0 = 固结地基）"),
+    ("Formwork load", "模板荷载"),
+    ("Construction live load", "施工活载"),
+    ("Overhang eccentricity", "悬臂荷载偏心距"),
+    ("Overhang loaded on both sides", "悬臂两侧同时加载"),
+    ("Include overhang in combinations", "悬臂工况计入组合"),
+    (
+        "Formwork + construction live load + eccentric torsion only; wet deck weight is in DL/SIDL and is not double-counted. The overhang case is an independent load group, excluded from combinations unless switched in below.",
+        "只计模板+施工活载+偏心扭矩增量；桥面板湿重在 DL/SIDL 中，不重复计。悬臂工况为独立荷载组，默认不进组合，下方开关打开才计入。",
+    ),
+    (
+        "generate_rc_frame_box spans must have 1-12 entries",
+        "generate_rc_frame_box 跨径须为 1-12 跨",
+    ),
+    (
+        "0.18b on the wizard foundation: span arrangement, spine beam with piers/walls at every support line, rigid or pinned pier-girder joint, optional soil spring at pier bases, DL + SIDL + deck-overhang cases separately accounted, traffic lanes, ULS/FRQ/QP combinations; ownership-marked regeneration, manual edits (incl. owned loads/springs) refuse until confirmed, defaults carry provenance; partial: single spine beam, diagonal soil spring only, no construction stages, unverified wizard defaults",
+        "0.18b 向导地基复用：跨径布置、脊梁+每条支承线墩/墙、墩梁固结或铰接、墩底土弹簧可选、DL + SIDL + 悬臂工况分开计账、交通车道、ULS/FRQ/QP 组合；所有权标记重生成，手工修改（含所有荷载/弹簧）未确认具名拒绝，默认值带 provenance；partial：单脊梁、土弹簧仅对角刚度、无施工阶段、向导默认值未核实",
+    ),
+    (
+        "0.18b in the Frame/Box wizard: formwork + construction live load + eccentric torsion increment only, wet deck weight stays in DL/SIDL (not double-counted, wet_deck_included=false in the generation report); independent load case excluded from combinations by default, explicit switch to include; partial: defaults unverified, torsion lumped at spine nodes",
+        "0.18b 位于框架/箱涵向导内：只计模板+施工活载+偏心扭矩增量，桥面板湿重在 DL/SIDL 中不重复计（生成报告 wet_deck_included=false）；独立工况默认不进组合，显式开关计入；partial：默认值未核实，扭矩集中于脊梁节点",
+    ),
 ];

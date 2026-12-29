@@ -2203,6 +2203,30 @@ pub enum AiCommand {
         #[serde(default)]
         delete: Option<bool>,
     },
+    /// 0.18a R.C. slab bridge wizard (partial): generate or
+    /// regenerate the ownership-marked slab into the model.
+    /// Omitted fields keep the persisted wizard input (or wizard
+    /// defaults).  Regeneration replaces only owned objects;
+    /// manual edits to them refuse unless
+    /// `confirm_discard_edits: true`.
+    GenerateRcSlab {
+        #[serde(default)]
+        spans: Option<Vec<f64>>,
+        #[serde(default)]
+        width: Option<f64>,
+        #[serde(default)]
+        thickness: Option<f64>,
+        #[serde(default)]
+        pier_thickness: Option<f64>,
+        #[serde(default)]
+        sidl_kpa: Option<f64>,
+        #[serde(default)]
+        lane_count: Option<u32>,
+        #[serde(default)]
+        lane_width: Option<f64>,
+        #[serde(default)]
+        confirm_discard_edits: Option<bool>,
+    },
     LinearConstraint {
         #[serde(default)]
         id: Option<u32>,
@@ -3343,6 +3367,7 @@ impl AiCommand {
             AiCommand::LinearConstraint { .. } => "linear_constraint",
             AiCommand::SetPlateRelease { .. } => "set_plate_release",
             AiCommand::SetPanelZone { .. } => "set_panel_zone",
+            AiCommand::GenerateRcSlab { .. } => "generate_rc_slab",
             AiCommand::NodalLoad { .. } => "nodal_load",
             AiCommand::ElementLoad { .. } => "element_load",
             AiCommand::DeleteElements { .. } => "delete_elements",
@@ -3506,6 +3531,17 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "fy_mpa",
             "coefficients",
             "delete",
+        ],
+        "generate_rc_slab" => &[
+            "op",
+            "spans",
+            "width",
+            "thickness",
+            "pier_thickness",
+            "sidl_kpa",
+            "lane_count",
+            "lane_width",
+            "confirm_discard_edits",
         ],
         "nodal_load" => &["op", "node", "fx", "fy", "fz", "mx", "my", "mz"],
         "element_load" => &["op", "element", "qx", "qy", "qz"],
@@ -4467,6 +4503,36 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
                 }
             }
             let _ = (geom_mm, g_mpa, fy_mpa, coefficients, delete);
+            Ok(())
+        }
+        AiCommand::GenerateRcSlab {
+            spans,
+            width,
+            thickness,
+            pier_thickness,
+            sidl_kpa,
+            lane_width,
+            ..
+        } => {
+            if let Some(spans) = spans {
+                if spans.is_empty() || spans.len() > 12 {
+                    return Err(tr("generate_rc_slab spans must have 1-12 entries").to_string());
+                }
+                for s in spans {
+                    finite(*s, "span", 300.0)?;
+                }
+            }
+            for (v, n) in [
+                (width, "width"),
+                (thickness, "thickness"),
+                (pier_thickness, "pier_thickness"),
+                (sidl_kpa, "sidl_kpa"),
+                (lane_width, "lane_width"),
+            ] {
+                if let Some(v) = v {
+                    finite(*v, n, MAX_LOAD)?;
+                }
+            }
             Ok(())
         }
         AiCommand::LinearConstraint {
@@ -7562,6 +7628,64 @@ pub fn apply_batch_with_mesh(
                     "{} 个单元的节点域（partial）",
                     elements.len()
                 ));
+            }
+            AiCommand::GenerateRcSlab {
+                spans,
+                width,
+                thickness,
+                pier_thickness,
+                sidl_kpa,
+                lane_count,
+                lane_width,
+                confirm_discard_edits,
+            } => {
+                let mut input = m.loads().bridge.rc_slab.clone();
+                if let Some(v) = spans {
+                    input.spans = v.clone();
+                }
+                if let Some(v) = width {
+                    input.width = *v;
+                }
+                if let Some(v) = thickness {
+                    input.thickness = *v;
+                }
+                if let Some(v) = pier_thickness {
+                    input.pier_thickness = *v;
+                }
+                if let Some(v) = sidl_kpa {
+                    input.sidl_kpa = *v;
+                }
+                if let Some(v) = lane_count {
+                    input.lane_count = *v;
+                }
+                if let Some(v) = lane_width {
+                    input.lane_width = *v;
+                }
+                let built = structural_model::bridge_wizards::rc_slab_wizard(
+                    &m,
+                    &input,
+                    *confirm_discard_edits == Some(true),
+                )
+                .map_err(step)?;
+                let s = &built.summary;
+                let plates = built
+                    .model
+                    .loads()
+                    .bridge
+                    .ownership
+                    .iter()
+                    .find(|o| o.kind == "rc_slab")
+                    .map(|o| o.report.plates)
+                    .unwrap_or(0);
+                lines.push(trf!(
+                    "R.C. slab wizard: {} nodes, {} plates, {} supports, {} lanes (partial)",
+                    "钢筋混凝土板桥向导：{} 个节点，{} 个板单元，{} 个支座，{} 条车道（partial）",
+                    s.nodes,
+                    plates,
+                    s.supports,
+                    s.lanes
+                ));
+                m = built.model;
             }
             AiCommand::LinearConstraint {
                 id,
@@ -14191,6 +14315,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - set_end_release {{elements: [ids/refs], fixity: [rx_i,ry_i,rz_i,rx_j,ry_j,rz_j] each \"rigid\"|\"pin\"|\"spring\"|null (null keeps), stiffness_kn_m_rad?: [6 values or nulls] (kN·m/rad, required where fixity is \"spring\")}} (rotational semi-rigid ends; translational/warping unsupported)\n\
 - linear_constraint {{slave_node, slave_dof: \"dx\"|\"dy\"|\"dz\"|\"rx\"|\"ry\"|\"rz\", terms: [{{node, dof, coeff}}], id?: existing constraint id to replace, delete?: true with id or slave_node+slave_dof}} (u[slave] = sum coeff*u[term], node local axes when set else global, no constant term; exact elimination, chains with rigid links resolve, cycles / doubly constrained slaves rejected; construction stages / nonlinear / pushover ignore them)\n\
 - set_plate_release {{plates: [plate ids], edges: [edge1,edge2,edge3,edge4] each true (released) | false (rigid) | null (keep); edge i runs node i to node i+1 in element node order, triangles have edges 1-3}} (weak-form corner hinge, partial: mid-edge normal moment need not vanish on coarse meshes; no edge springs; a released edge held by nothing else is a rotation mechanism)\n\
+- generate_rc_slab {{spans: [m], width, thickness, pier_thickness, sidl_kpa, lane_count, lane_width, confirm_discard_edits}} (R.C. slab bridge wizard, partial; regeneration replaces only wizard-owned objects, manual edits refuse unless confirm_discard_edits)\n\
 - set_panel_zone {{elements: [element ids], mode: shear_spring|rigid_offset|combined, end: start|end|both, axis: ry|rz, geom_mm: [dc,tw,tcf,td,db,tfb], g_mpa, fy_mpa, coefficients: [ca,cr,cy,alpha], delete}} (panel-zone shear spring, partial coefficients; default shear_spring softens, rigid_offset stiffens, combined warns)\n\
 - nodal_load {{node, fx?, fy?, fz?, mx?, my?, mz?}} (active load case, global axes; all zero clears)\n\
 - element_load {{element, qx?, qy?, qz?}} (uniform, local axes; all zero clears)\n\

@@ -381,6 +381,16 @@ impl CompositeData {
         self.members.iter().find(|a| a.member == member)
     }
     pub fn validate(&self) -> Result<(), String> {
+        // 0.20a: illegal coefficients refused by name, no clamp.
+        {
+            let mut c0 = self.coeff;
+            crate::validate_coeff_values(
+                "composite",
+                &design_codes::composite::CompositeCoefficients::provenance(),
+                c0.fields_mut(),
+            )?;
+        }
+
         if !(1..=2).contains(&self.axis) {
             return Err(trf!(
                 "bending axis must be 1 (local y) or 2 (local z)",
@@ -480,6 +490,16 @@ impl CompositeResults {
     pub fn report_markdown(&self, data: &CompositeData) -> String {
         let mut s = String::new();
         s.push_str("# Composite bridge design check — JTG/T D64-01 / GB 50917 style\n\n");
+        // 0.20a: user-modified coefficients are marked with
+        // value + code default + provenance (empty at defaults).
+        {
+            let mut c0 = data.coeff;
+            s.push_str(&crate::modified_coeff_markdown(
+                "composite",
+                &design_codes::composite::CompositeCoefficients::provenance(),
+                c0.fields_mut(),
+            ));
+        }
         s.push_str(&format!(
             "Sections defined: {} · members checked: {} · NG members: {} · skipped: {}\n\n",
             data.sections.len(),

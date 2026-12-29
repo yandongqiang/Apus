@@ -15864,4 +15864,444 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled (0.19b census: GB 50017 allowable-slenderness limits exist as partial under Steel Design parameters, but no rating consumer reads them); kept as a placeholder so the ribbon shape matches Civil NX",
         "延后/不计划（yan 2026-12-14 决定）：Rating 未实现且未排期（0.19b 普查：GB 50017 容许长细比限值在 Steel Design 参数下已有 partial，但无 Rating 消费方读取）；保留占位使 Ribbon 形状与 Civil NX 一致",
     ),
+    (
+        "Flange width-thickness limit S1 ×εk (Table 3.5.1)",
+        "翼缘宽厚比限值 S1（×εk，表3.5.1）",
+    ),
+    (
+        "Box flange width-thickness limit S1 ×εk (Table 3.5.1, partial)",
+        "箱形翼缘宽厚比限值 S1（×εk，表3.5.1，partial）",
+    ),
+    (
+        "Pipe D/t limit S1 ×εk² (Table 3.5.1, partial)",
+        "圆管径厚比限值 S1（×εk²，表3.5.1，partial）",
+    ),
+    (
+        "Flange width-thickness limit S2 ×εk (Table 3.5.1)",
+        "翼缘宽厚比限值 S2（×εk，表3.5.1）",
+    ),
+    (
+        "Box flange width-thickness limit S2 ×εk (Table 3.5.1, partial)",
+        "箱形翼缘宽厚比限值 S2（×εk，表3.5.1，partial）",
+    ),
+    (
+        "Pipe D/t limit S2 ×εk² (Table 3.5.1, partial)",
+        "圆管径厚比限值 S2（×εk²，表3.5.1，partial）",
+    ),
+    (
+        "Flange width-thickness limit S3 ×εk (Table 3.5.1)",
+        "翼缘宽厚比限值 S3（×εk，表3.5.1）",
+    ),
+    (
+        "Box flange width-thickness limit S3 ×εk (Table 3.5.1, partial)",
+        "箱形翼缘宽厚比限值 S3（×εk，表3.5.1，partial）",
+    ),
+    (
+        "Pipe D/t limit S3 ×εk² (Table 3.5.1, partial)",
+        "圆管径厚比限值 S3（×εk²，表3.5.1，partial）",
+    ),
+    (
+        "Flange width-thickness limit S4 ×εk (Table 3.5.1)",
+        "翼缘宽厚比限值 S4（×εk，表3.5.1）",
+    ),
+    (
+        "Box flange width-thickness limit S4 ×εk (Table 3.5.1, partial)",
+        "箱形翼缘宽厚比限值 S4（×εk，表3.5.1，partial）",
+    ),
+    (
+        "Pipe D/t limit S4 ×εk² (Table 3.5.1, partial)",
+        "圆管径厚比限值 S4（×εk²，表3.5.1，partial）",
+    ),
+    (
+        "Buckling curve a alpha1 (Table D.0.5)",
+        "屈曲曲线 a α1（表D.0.5）",
+    ),
+    (
+        "Buckling curve a alpha2 (Table D.0.5)",
+        "屈曲曲线 a α2（表D.0.5）",
+    ),
+    (
+        "Buckling curve a alpha3 (Table D.0.5)",
+        "屈曲曲线 a α3（表D.0.5）",
+    ),
+    (
+        "Buckling curve b alpha1 (Table D.0.5)",
+        "屈曲曲线 b α1（表D.0.5）",
+    ),
+    (
+        "Buckling curve b alpha2 (Table D.0.5)",
+        "屈曲曲线 b α2（表D.0.5）",
+    ),
+    (
+        "Buckling curve b alpha3 (Table D.0.5)",
+        "屈曲曲线 b α3（表D.0.5）",
+    ),
+    (
+        "Buckling curve c alpha1 (Table D.0.5)",
+        "屈曲曲线 c α1（表D.0.5）",
+    ),
+    (
+        "Buckling curve c alpha2 (Table D.0.5)",
+        "屈曲曲线 c α2（表D.0.5）",
+    ),
+    (
+        "Buckling curve c alpha3 (Table D.0.5)",
+        "屈曲曲线 c α3（表D.0.5）",
+    ),
+    (
+        "Buckling curve d alpha1 (Table D.0.5)",
+        "屈曲曲线 d α1（表D.0.5）",
+    ),
+    (
+        "Buckling curve d alpha2 (Table D.0.5)",
+        "屈曲曲线 d α2（表D.0.5）",
+    ),
+    (
+        "Buckling curve d alpha3 (Table D.0.5)",
+        "屈曲曲线 d α3（表D.0.5）",
+    ),
+    (
+        "Tg site I0, group 1 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地I0·第1组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site I0, group 2 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地I0·第2组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site I0, group 3 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地I0·第3组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site I1, group 1 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地I1·第1组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site I1, group 2 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地I1·第2组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site I1, group 3 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地I1·第3组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site II, group 1 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地II·第1组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site II, group 2 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地II·第2组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site II, group 3 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地II·第3组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site III, group 1 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地III·第1组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site III, group 2 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地III·第2组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site III, group 3 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地III·第3组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site IV, group 1 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地IV·第1组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site IV, group 2 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地IV·第2组（s，表5.1.4-2）",
+    ),
+    (
+        "Tg site IV, group 3 (s, Table 5.1.4-2)",
+        "特征周期 Tg 场地IV·第3组（s，表5.1.4-2）",
+    ),
+    (
+        "Stirrup lambda-v grade 1, axial ratio 0.3 (Table 6.3.9)",
+        "配箍特征值 λv 1级·轴压比0.3（表6.3.9）",
+    ),
+    (
+        "Stirrup lambda-v grade 1, axial ratio 0.5 (Table 6.3.9)",
+        "配箍特征值 λv 1级·轴压比0.5（表6.3.9）",
+    ),
+    (
+        "Stirrup lambda-v grade 1, axial ratio 0.7 (Table 6.3.9)",
+        "配箍特征值 λv 1级·轴压比0.7（表6.3.9）",
+    ),
+    (
+        "Stirrup lambda-v grade 1, axial ratio 0.9 (Table 6.3.9)",
+        "配箍特征值 λv 1级·轴压比0.9（表6.3.9）",
+    ),
+    (
+        "Column stirrup spacing multiple grade 1 (x d)",
+        "柱箍筋加密区间距倍数 1级（×d）",
+    ),
+    (
+        "Column stirrup spacing cap grade 1 (mm)",
+        "柱箍筋加密区间距上限 1级（mm）",
+    ),
+    (
+        "Column stirrup min diameter grade 1 (mm)",
+        "柱箍筋最小直径 1级（mm）",
+    ),
+    (
+        "Beam stirrup spacing multiple grade 1 (x d)",
+        "梁箍筋加密区间距倍数 1级（×d）",
+    ),
+    (
+        "Beam stirrup spacing cap grade 1 (mm)",
+        "梁箍筋加密区间距上限 1级（mm）",
+    ),
+    (
+        "Beam stirrup min diameter grade 1 (mm)",
+        "梁箍筋最小直径 1级（mm）",
+    ),
+    (
+        "Stirrup lambda-v grade 2, axial ratio 0.3 (Table 6.3.9)",
+        "配箍特征值 λv 2级·轴压比0.3（表6.3.9）",
+    ),
+    (
+        "Stirrup lambda-v grade 2, axial ratio 0.5 (Table 6.3.9)",
+        "配箍特征值 λv 2级·轴压比0.5（表6.3.9）",
+    ),
+    (
+        "Stirrup lambda-v grade 2, axial ratio 0.7 (Table 6.3.9)",
+        "配箍特征值 λv 2级·轴压比0.7（表6.3.9）",
+    ),
+    (
+        "Stirrup lambda-v grade 2, axial ratio 0.9 (Table 6.3.9)",
+        "配箍特征值 λv 2级·轴压比0.9（表6.3.9）",
+    ),
+    (
+        "Column stirrup spacing multiple grade 2 (x d)",
+        "柱箍筋加密区间距倍数 2级（×d）",
+    ),
+    (
+        "Column stirrup spacing cap grade 2 (mm)",
+        "柱箍筋加密区间距上限 2级（mm）",
+    ),
+    (
+        "Column stirrup min diameter grade 2 (mm)",
+        "柱箍筋最小直径 2级（mm）",
+    ),
+    (
+        "Beam stirrup spacing multiple grade 2 (x d)",
+        "梁箍筋加密区间距倍数 2级（×d）",
+    ),
+    (
+        "Beam stirrup spacing cap grade 2 (mm)",
+        "梁箍筋加密区间距上限 2级（mm）",
+    ),
+    (
+        "Beam stirrup min diameter grade 2 (mm)",
+        "梁箍筋最小直径 2级（mm）",
+    ),
+    (
+        "Stirrup lambda-v grade 3, axial ratio 0.3 (Table 6.3.9)",
+        "配箍特征值 λv 3级·轴压比0.3（表6.3.9）",
+    ),
+    (
+        "Stirrup lambda-v grade 3, axial ratio 0.5 (Table 6.3.9)",
+        "配箍特征值 λv 3级·轴压比0.5（表6.3.9）",
+    ),
+    (
+        "Stirrup lambda-v grade 3, axial ratio 0.7 (Table 6.3.9)",
+        "配箍特征值 λv 3级·轴压比0.7（表6.3.9）",
+    ),
+    (
+        "Stirrup lambda-v grade 3, axial ratio 0.9 (Table 6.3.9)",
+        "配箍特征值 λv 3级·轴压比0.9（表6.3.9）",
+    ),
+    (
+        "Column stirrup spacing multiple grade 3 (x d)",
+        "柱箍筋加密区间距倍数 3级（×d）",
+    ),
+    (
+        "Column stirrup spacing cap grade 3 (mm)",
+        "柱箍筋加密区间距上限 3级（mm）",
+    ),
+    (
+        "Column stirrup min diameter grade 3 (mm)",
+        "柱箍筋最小直径 3级（mm）",
+    ),
+    (
+        "Beam stirrup spacing multiple grade 3 (x d)",
+        "梁箍筋加密区间距倍数 3级（×d）",
+    ),
+    (
+        "Beam stirrup spacing cap grade 3 (mm)",
+        "梁箍筋加密区间距上限 3级（mm）",
+    ),
+    (
+        "Beam stirrup min diameter grade 3 (mm)",
+        "梁箍筋最小直径 3级（mm）",
+    ),
+    (
+        "Stirrup lambda-v grade 4, axial ratio 0.3 (Table 6.3.9)",
+        "配箍特征值 λv 4级·轴压比0.3（表6.3.9）",
+    ),
+    (
+        "Stirrup lambda-v grade 4, axial ratio 0.5 (Table 6.3.9)",
+        "配箍特征值 λv 4级·轴压比0.5（表6.3.9）",
+    ),
+    (
+        "Stirrup lambda-v grade 4, axial ratio 0.7 (Table 6.3.9)",
+        "配箍特征值 λv 4级·轴压比0.7（表6.3.9）",
+    ),
+    (
+        "Stirrup lambda-v grade 4, axial ratio 0.9 (Table 6.3.9)",
+        "配箍特征值 λv 4级·轴压比0.9（表6.3.9）",
+    ),
+    (
+        "Column stirrup spacing multiple grade 4 (x d)",
+        "柱箍筋加密区间距倍数 4级（×d）",
+    ),
+    (
+        "Column stirrup spacing cap grade 4 (mm)",
+        "柱箍筋加密区间距上限 4级（mm）",
+    ),
+    (
+        "Column stirrup min diameter grade 4 (mm)",
+        "柱箍筋最小直径 4级（mm）",
+    ),
+    (
+        "Beam stirrup spacing multiple grade 4 (x d)",
+        "梁箍筋加密区间距倍数 4级（×d）",
+    ),
+    (
+        "Beam stirrup spacing cap grade 4 (mm)",
+        "梁箍筋加密区间距上限 4级（mm）",
+    ),
+    (
+        "Beam stirrup min diameter grade 4 (mm)",
+        "梁箍筋最小直径 4级（mm）",
+    ),
+    (
+        "Single-device equivalent damping cap (partial)",
+        "单装置等效阻尼比上限（partial）",
+    ),
+    (
+        "Notch area ratio A0/A, notch not at edge (§5.1.3)",
+        "缺口面积比 A0/A，非边缘缺口（§5.1.3）",
+    ),
+    (
+        "kmod service class 1/2, permanent (Table 3.1)",
+        "kmod 使用环境1/2·永久（表3.1）",
+    ),
+    (
+        "kmod service class 1/2, long-term (Table 3.1)",
+        "kmod 使用环境1/2·长期（表3.1）",
+    ),
+    (
+        "kmod service class 1/2, medium-term (Table 3.1)",
+        "kmod 使用环境1/2·中期（表3.1）",
+    ),
+    (
+        "kmod service class 1/2, short-term (Table 3.1)",
+        "kmod 使用环境1/2·短期（表3.1）",
+    ),
+    (
+        "kmod service class 1/2, instantaneous (Table 3.1)",
+        "kmod 使用环境1/2·瞬时（表3.1）",
+    ),
+    (
+        "kmod service class 3, permanent (Table 3.1)",
+        "kmod 使用环境3·永久（表3.1）",
+    ),
+    (
+        "kmod service class 3, long-term (Table 3.1)",
+        "kmod 使用环境3·长期（表3.1）",
+    ),
+    (
+        "kmod service class 3, medium-term (Table 3.1)",
+        "kmod 使用环境3·中期（表3.1）",
+    ),
+    (
+        "kmod service class 3, short-term (Table 3.1)",
+        "kmod 使用环境3·短期（表3.1）",
+    ),
+    (
+        "kmod service class 3, instantaneous (Table 3.1)",
+        "kmod 使用环境3·瞬时（表3.1）",
+    ),
+    (
+        "kdef service class 1 (Table 3.2)",
+        "kdef 使用环境1（表3.2）",
+    ),
+    (
+        "kdef service class 2 (Table 3.2)",
+        "kdef 使用环境2（表3.2）",
+    ),
+    (
+        "kdef service class 3 (Table 3.2)",
+        "kdef 使用环境3（表3.2）",
+    ),
+    (
+        "Bearing recommendation: rubber up to (kN, partial)",
+        "支座选型：板式橡胶上限（kN，partial）",
+    ),
+    (
+        "Bearing recommendation: pot up to (kN, partial)",
+        "支座选型：盆式上限（kN，partial）",
+    ),
+    (
+        "Solid rectangle torsion alpha, ratio 1 (partial)",
+        "实心矩形扭转 α，长短边比 1（partial）",
+    ),
+    (
+        "Solid rectangle torsion beta, ratio 1 (partial)",
+        "实心矩形扭转 β，长短边比 1（partial）",
+    ),
+    (
+        "Solid rectangle torsion alpha, ratio 1.5 (partial)",
+        "实心矩形扭转 α，长短边比 1.5（partial）",
+    ),
+    (
+        "Solid rectangle torsion beta, ratio 1.5 (partial)",
+        "实心矩形扭转 β，长短边比 1.5（partial）",
+    ),
+    (
+        "Solid rectangle torsion alpha, ratio 2 (partial)",
+        "实心矩形扭转 α，长短边比 2（partial）",
+    ),
+    (
+        "Solid rectangle torsion beta, ratio 2 (partial)",
+        "实心矩形扭转 β，长短边比 2（partial）",
+    ),
+    (
+        "Solid rectangle torsion alpha, ratio 3 (partial)",
+        "实心矩形扭转 α，长短边比 3（partial）",
+    ),
+    (
+        "Solid rectangle torsion beta, ratio 3 (partial)",
+        "实心矩形扭转 β，长短边比 3（partial）",
+    ),
+    (
+        "Solid rectangle torsion alpha, ratio 4 (partial)",
+        "实心矩形扭转 α，长短边比 4（partial）",
+    ),
+    (
+        "Solid rectangle torsion beta, ratio 4 (partial)",
+        "实心矩形扭转 β，长短边比 4（partial）",
+    ),
+    (
+        "Solid rectangle torsion alpha, ratio 6 (partial)",
+        "实心矩形扭转 α，长短边比 6（partial）",
+    ),
+    (
+        "Solid rectangle torsion beta, ratio 6 (partial)",
+        "实心矩形扭转 β，长短边比 6（partial）",
+    ),
+    (
+        "Solid rectangle torsion alpha, ratio 10 (partial)",
+        "实心矩形扭转 α，长短边比 10（partial）",
+    ),
+    (
+        "Solid rectangle torsion beta, ratio 10 (partial)",
+        "实心矩形扭转 β，长短边比 10（partial）",
+    ),
 ];

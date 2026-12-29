@@ -471,6 +471,24 @@ impl PscDesignData {
             .or(m.section_id.map(|s| s.0))
     }
     pub fn validate(&self) -> Result<(), String> {
+        // 0.20a: illegal coefficients refused by name, no clamp.
+        {
+            let mut c0 = self.coeffs;
+            crate::validate_coeff_values(
+                "psc_design",
+                &design_codes::psc_design::DesignCoefficients::provenance(),
+                c0.fields_mut(),
+            )?;
+        }
+        {
+            let mut c1 = self.d60;
+            crate::validate_coeff_values(
+                "jtg_d60_factors",
+                &D60Factors::provenance(),
+                c1.fields_mut(),
+            )?;
+        }
+
         if !(1..=2).contains(&self.axis) {
             return Err("bending axis must be 1 (local y) or 2 (local z)".into());
         }
@@ -1195,6 +1213,24 @@ impl PscResults {
     pub fn report_markdown(&self, data: &PscDesignData) -> String {
         let mut s = String::new();
         s.push_str("# PSC Design Report (JTG 3362-2018)\n\n");
+        // 0.20a: user-modified coefficients are marked with
+        // value + code default + provenance (empty at defaults).
+        {
+            let mut c0 = data.coeffs;
+            s.push_str(&crate::modified_coeff_markdown(
+                "psc_design",
+                &design_codes::psc_design::DesignCoefficients::provenance(),
+                c0.fields_mut(),
+            ));
+        }
+        {
+            let mut c1 = data.d60;
+            s.push_str(&crate::modified_coeff_markdown(
+                "jtg_d60_factors",
+                &D60Factors::provenance(),
+                c1.fields_mut(),
+            ));
+        }
         s.push_str(&format!(
             "- Member class: {}\n- {}\n- Environment class: {}\n- γ0 = {}\n- Checks: {} rows, {} NG\n\n",
             data.member_class().label(),

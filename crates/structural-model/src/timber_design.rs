@@ -77,6 +77,7 @@ coeff_mirror!(
         lambda_limit_comp,
         lambda_limit_tens,
         defl_limit_den,
+        notch_ratio,
     ]
 );
 
@@ -97,6 +98,19 @@ coeff_mirror!(
         lambda_limit,
         defl_limit_den,
         creep_mult,
+        kmod_sc12_permanent,
+        kmod_sc12_long,
+        kmod_sc12_medium,
+        kmod_sc12_short,
+        kmod_sc12_instant,
+        kmod_sc3_permanent,
+        kmod_sc3_long,
+        kmod_sc3_medium,
+        kmod_sc3_short,
+        kmod_sc3_instant,
+        kdef_sc1,
+        kdef_sc2,
+        kdef_sc3,
     ]
 );
 
@@ -266,11 +280,15 @@ impl TimberData {
         if self.kmod_override > 0.0 {
             self.kmod_override
         } else {
-            timber::kmod_solid(self.service_class, self.duration())
+            timber::kmod_solid(
+                self.service_class,
+                self.duration(),
+                &self.ec5_coeff.to_crate(),
+            )
         }
     }
     pub fn kdef(&self) -> f64 {
-        timber::kdef_solid(self.service_class)
+        timber::kdef_solid(self.service_class, &self.ec5_coeff.to_crate())
     }
     /// EC5 final-deformation multiplier (1 + kdef, or the editable
     /// coefficient when set).
@@ -297,6 +315,24 @@ impl TimberData {
         self.grades.iter().find(|g| g.material == material)
     }
     pub fn validate(&self) -> Result<(), String> {
+        // 0.20a: illegal coefficients refused by name, no clamp.
+        {
+            let mut c0 = self.gb_coeff;
+            crate::validate_coeff_values(
+                "timber_gb",
+                &design_codes::timber::GbCoefficients::provenance(),
+                c0.fields_mut(),
+            )?;
+        }
+        {
+            let mut c1 = self.ec5_coeff;
+            crate::validate_coeff_values(
+                "timber_ec5",
+                &design_codes::timber::Ec5Coefficients::provenance(),
+                c1.fields_mut(),
+            )?;
+        }
+
         for p in &self.members {
             if !(p.kx > 0.0 && p.ky > 0.0 && p.net_ratio > 0.0 && p.net_ratio <= 1.0) {
                 return Err(trf!(
@@ -466,6 +502,24 @@ impl TimberResults {
     pub fn report_markdown(&self, data: &TimberData) -> String {
         let mut s = String::new();
         s.push_str(&format!("# Timber design check — {}\n\n", self.code_label));
+        // 0.20a: user-modified coefficients are marked with
+        // value + code default + provenance (empty at defaults).
+        {
+            let mut c0 = data.gb_coeff;
+            s.push_str(&crate::modified_coeff_markdown(
+                "timber_gb",
+                &design_codes::timber::GbCoefficients::provenance(),
+                c0.fields_mut(),
+            ));
+        }
+        {
+            let mut c1 = data.ec5_coeff;
+            s.push_str(&crate::modified_coeff_markdown(
+                "timber_ec5",
+                &design_codes::timber::Ec5Coefficients::provenance(),
+                c1.fields_mut(),
+            ));
+        }
         s.push_str(
             "Load combinations are user-defined and are not generated or \
              verified here; select the combinations of the chosen code.\n\n",
@@ -476,7 +530,7 @@ impl TimberResults {
                 data.service_class,
                 data.duration().label(),
                 data.kmod(),
-                timber::kdef_solid(data.service_class)
+                timber::kdef_solid(data.service_class, &data.ec5_coeff.to_crate())
             ));
         }
         s.push_str(&format!(
@@ -696,7 +750,7 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<TimberResults, Stri
                 if ec5_c.creep_mult > 0.0 {
                     ec5_c.creep_mult
                 } else {
-                    1.0 + timber::kdef_solid(data.service_class)
+                    1.0 + timber::kdef_solid(data.service_class, &data.ec5_coeff.to_crate())
                 },
             ),
         };

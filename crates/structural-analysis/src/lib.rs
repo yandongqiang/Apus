@@ -134,6 +134,7 @@ pub mod frame;
 pub mod frame3d;
 pub mod load;
 pub mod mechanism;
+pub mod panel_zone;
 pub mod postprocessing;
 pub mod progress;
 pub mod shell;
@@ -186,6 +187,10 @@ pub use crate::frame3d::{
     Taper3D, TaperVariation, constraint_multipliers,
 };
 pub use crate::load::{LoadCase, LoadCombination, LoadCombinationTerm, LoadSource};
+pub use crate::panel_zone::{
+    PanelZoneCoefficients, PanelZoneError, PanelZoneInput, PanelZoneMode, PanelZoneSpring,
+    add_to_end_flexibility, coefficient_provenance, panel_zone_spring, series_stiffness,
+};
 pub use crate::postprocessing::{
     Envelope, EnvelopeSample, Extremum, NodeDisplacementSample, NodeReactionSample,
     SectionForceSources, Truss3DAxialForceSample, Truss3DEnvelope, Truss3DNodeDisplacementSample,

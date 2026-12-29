@@ -63,6 +63,7 @@ pub mod moving_mvb;
 pub mod moving_surface;
 pub mod nonlinear;
 pub mod one_way;
+pub mod panel_zone;
 pub mod persistence;
 pub mod plate;
 pub mod precamber;

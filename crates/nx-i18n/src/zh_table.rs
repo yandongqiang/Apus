@@ -4783,6 +4783,10 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Pan", "平移"),
     ("Panel", "面板"),
     ("Panel Zone Effects", "节点域效应"),
+    (
+        "set_panel_zone needs at least one element",
+        "set_panel_zone 至少需要一个单元",
+    ),
     ("Parabolic", "抛物线"),
     ("Parabolic (point triples)", "抛物线（三点一组）"),
     ("Part", "部分"),
@@ -15654,5 +15658,39 @@ pub(super) static ZH: &[(&str, &str)] = &[
     (
         "NL: named inelastic-material sets in the Nonlinear dialog (concrete+steel fibre parameter set, GUI-editable + Reset, partial defaults); the fibre section references a set by name (empty = embedded parameters, geometry unchanged), dangling/duplicate/illegal entries refused by name; partial: fibre division stays in the Fibre Section dialog, material laws as there, MGT/JSON not carried (named warning)",
         "NL：非线性对话框命名非弹性材料集（混凝土+钢筋纤维参数集，GUI 可编辑 + Reset，partial 默认值）；纤维截面按名引用材料集（空 = 内嵌参数，几何不变），悬空/重名/非法条目具名拒绝；partial：纤维划分仍在纤维截面对话框，材料律同该对话框，MGT/JSON 不携带（具名警告）",
+    ),
+    // PZ panel zone (docs/i18n/zh/extra.jsonl).
+    ("Shear spring (softening)", "剪切弹簧（变柔）"),
+    ("Rigid offset (stiffening)", "刚性偏置（变刚）"),
+    ("Combined (warning)", "叠加（警告）"),
+    ("Both ends", "两端"),
+    (
+        "Panel zone (partial): shear spring adds joint flexibility (structure softens, default); rigid offset stiffens; Combined may double-count. Coefficients are partial/unverified and GUI-editable.",
+        "节点域（partial）：剪切弹簧增加节点柔度（结构变柔，默认）；刚性偏置变刚；叠加可能重复计入。系数 partial/未核实，可在 GUI 修改。",
+    ),
+    ("Column depth dc", "柱高 dc"),
+    ("Column web tw", "柱腹板 tw"),
+    ("Column flange tcf", "柱翼缘 tcf"),
+    ("Doubler td", "补强板 td"),
+    ("Beam depth db", "梁高 db"),
+    ("Beam flange tfb", "梁翼缘 tfb"),
+    ("Shear modulus G", "剪切模量 G"),
+    ("Yield strength Fy", "屈服强度 Fy"),
+    (
+        "ca shear area factor (partial)",
+        "ca 剪切面积系数（partial）",
+    ),
+    ("cr rotation factor (partial)", "cr 转角折算系数（partial）"),
+    (
+        "cy shear yield factor (partial)",
+        "cy 剪切屈服系数（partial）",
+    ),
+    (
+        "alpha post-yield ratio (partial)",
+        "alpha 屈服后刚度比（partial）",
+    ),
+    (
+        "PZ shear-spring panel zone (partial): mode shear_spring default softening / rigid_offset stiffening / combined warning, per-element end+axis assignment, four GUI-editable partial coefficients with provenance, series with semi-rigid ends, pin ends skipped with warning; nonlinear yield skeleton reported only, MGT/JSON not carried (counted warning), Civil rigid-offset semantics unverified",
+        "PZ 节点域剪切弹簧（partial）：模式 shear_spring 默认变柔 / rigid_offset 变刚 / combined 警告，按单元端+轴指定，四系数 GUI 可编辑带 provenance，与半刚性端串联，铰端跳过具名警告；非线性屈服骨架仅报告，MGT/JSON 不携带（计数警告），Civil 刚性偏置语义未核实",
     ),
 ];

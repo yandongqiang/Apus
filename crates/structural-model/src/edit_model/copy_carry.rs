@@ -971,6 +971,15 @@ impl EditModel {
                     self.boundary.end_offsets.push(no);
                 }
             }
+            for a in &b.panel_zone.assignments {
+                if let Some(dst) = dst_member(a.member) {
+                    let mut na = *a;
+                    na.member = dst;
+                    if !self.boundary.panel_zone.assignments.contains(&na) {
+                        self.boundary.panel_zone.assignments.push(na);
+                    }
+                }
+            }
             // Structure groups: copies join the same group.
             for (gi, g) in l.stage.structure_groups.iter().enumerate() {
                 for &src in &g.ids {

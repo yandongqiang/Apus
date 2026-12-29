@@ -11,7 +11,29 @@ the feature surface is still growing; anything labelled **partial** must be
 independently checked before use in real design work. Partial coefficients
 are labelled in the UI/reports and are all GUI-editable.
 
-## [Unreleased]
+## [0.17.0] - 2026-12-29
+
+### PZ Panel Zone 节点域（0.17.0 第二轮，partial）
+
+- **Panel Zone Effects**：齐德龙草案审核定版集成（SI 主接口
+  N/m/Pa、显式校验具名 Result、空串联/越界端封静默路径）。
+  模式三选一：剪切弹簧（默认，串联附加柔度、结构变柔明示）、
+  刚性偏置（变刚，不加弹簧）、叠加（具名警告可能重复计入）。
+  按构件端（i/j/两端）+轴（ry/rz）指定，几何 mm/G·Fy MPa
+  录入，Kθ/My/θy 预览；四系数（ca/cr/cy/alpha）GUI 可编辑
+  带 provenance+Reset，全部 partial 未核实。求解与半刚性端
+  串联合成有效杆端弹簧，铰端跳过具名警告；手算基准
+  Kθ=184.07 MN·m/rad、My=494.84 kN·m、θy=0.002688 rad，
+  门式框架侧移变柔对照、刚性偏置模式逐值不变对照。
+- **同步面**：additive serde 旧文件兼容、id 登记（改号/合并/
+  复制/分割/删除级联）、MGT/JSON 不携带具名计数警告、AI
+  `set_panel_zone`（预览确认、悬空拒绝）、zh 词条齐全。
+  注册表 Panel Zone Effects 占位→partial，160/369/46（575），
+  命令 437（+1），表格 119。
+- **partial**：系数未对照规范/文献原文核实；柱轴力、翼缘/
+  加劲肋屈服后贡献、双向弯矩、楼板组合未包含；屈服骨架
+  仅报告/预览，未进非线性求解；Civil 刚性偏置语义未核实。
+
 
 ### NL 非弹性/塑性命名库 + 无质量 DOF 凝聚（0.17.0 第一轮，partial）
 
@@ -54,7 +76,7 @@ are labelled in the UI/reports and are all GUI-editable.
   删除级联）；AI `set_analysis` nonlinear 增三库字段
   （替换表、预览确认、悬空拒绝）；zh 词条齐全。
   注册表 160/368/47（575），命令 436 不变，表格 119。
-  Panel Zone 未动。
+  Panel Zone 本轮未动（PZ 节见上）。
 
 
 ### GUI 图标补全 + 选项卡间距（G-a/G-b/G-c，齐德龙 patch 咚咚锵审核集成）

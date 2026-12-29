@@ -152,6 +152,9 @@ fn full_model() -> EditModel {
         i: [0.1, 0.0, 0.0],
         j: [0.2, 0.0, 0.0],
     });
+    b.panel_zone
+        .assignments
+        .push(crate::panel_zone::PanelZoneAssignment::typical(M));
     b.soil_springs.push(crate::boundary::SoilSpringDef {
         members: vec![M],
         ..Default::default()

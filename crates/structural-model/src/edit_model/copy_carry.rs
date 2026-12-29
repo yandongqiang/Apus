@@ -1095,6 +1095,35 @@ impl EditModel {
                     self.loads.nonlinear.fibre.member_ids.push(dst);
                 }
             }
+            // NL: plastic-material copies join the same named
+            // material's member list (library entry is shared).
+            for def in &l.nonlinear.plastic_materials {
+                let copied: Vec<u32> = def
+                    .member_ids
+                    .iter()
+                    .filter_map(|&src| dst_member(src))
+                    .collect();
+                if copied.is_empty() {
+                    continue;
+                }
+                if let Some(dst_def) = self
+                    .loads
+                    .nonlinear
+                    .plastic_materials
+                    .iter_mut()
+                    .find(|d| d.name == def.name)
+                {
+                    for dst in copied {
+                        if !dst_def.member_ids.contains(&dst) {
+                            dst_def.member_ids.push(dst);
+                        }
+                    }
+                } else {
+                    let mut nd = def.clone();
+                    nd.member_ids = copied;
+                    self.loads.nonlinear.plastic_materials.push(nd);
+                }
+            }
 
             // ── warned-not-carried classes ──────────────────────────
             if member_map.keys().any(|m| tapered_members.contains(&m.0)) {

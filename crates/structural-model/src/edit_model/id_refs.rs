@@ -346,6 +346,13 @@ pub const MEMBER_ID_REF_CLASSES: &[IdRefClass] = &[
         RepointDedupList,
         Carried,
     ),
+    // NL plastic-material assignment lists (membership list:
+    // copies join the same named material).
+    member_class(
+        "loads.nonlinear.plastic_materials.member_ids",
+        RepointDedupList,
+        Carried,
+    ),
     // TH2a member-force result functions (element id; the
     // general-link-force channel stores a general-link id in the
     // same field and is remapped by the merge path, not here).
@@ -712,6 +719,11 @@ impl EditModel {
         }
         for m in &mut l.nonlinear.fibre.member_ids {
             f("loads.nonlinear.fibre.member_ids", m);
+        }
+        for def in &mut l.nonlinear.plastic_materials {
+            for m in &mut def.member_ids {
+                f("loads.nonlinear.plastic_materials.member_ids", m);
+            }
         }
         for r in &mut l.dynamic.result_functions {
             if r.channel == ResultChannel::MemberForce {
@@ -1271,6 +1283,9 @@ impl EditModel {
         l.psc.shear_extra.sort_unstable();
         l.psc.shear_extra.dedup();
         dedup_list(&mut l.nonlinear.fibre.member_ids);
+        for def in &mut l.nonlinear.plastic_materials {
+            dedup_list(&mut def.member_ids);
+        }
     }
 }
 

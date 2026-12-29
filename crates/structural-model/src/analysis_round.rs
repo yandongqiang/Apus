@@ -1815,6 +1815,7 @@ pub fn run_pushover_selected(
                         end,
                         axis,
                         my_knm: 0.0,
+                        property: String::new(),
                     })
                 })
             })
@@ -1912,7 +1913,8 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
                 "已开启纤维推覆，但纤维指定为关闭——请在纤维截面对话框中启用"
             ));
         }
-        let section = nl.fibre.build_section()?;
+        nl.validate_libraries()?;
+        let section = nl.effective_fibre()?.build_section()?;
         let mut fibres = Vec::new();
         let wanted: Vec<usize> = if nl.fibre.assign_mode == 1 {
             (0..model.members().len()).collect()
@@ -2015,6 +2017,7 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
     // Nonlinear backbone applies (per-hinge My override, Mu scaled
     // with it); the Pushover dialog backbone fields then do not.
     let nl = model.loads().nonlinear.clone();
+    nl.validate_libraries()?;
     let mut hinge_warnings: Vec<String> = Vec::new();
     let hinges: Option<Vec<PushoverHingeSpec>> = if nl.hinge_mode == 1 {
         if !s.use_nonlinear_hinges {
@@ -2067,8 +2070,8 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
                     ));
                     continue;
                 }
-                let my_knm = if a.my_knm > 0.0 { a.my_knm } else { nl.my_knm };
-                let bb = nl.backbone(my_knm);
+                // NL: named hinge property / My override priority.
+                let bb = nl.backbone_for_assignment(a)?;
                 specs.push(PushoverHingeSpec {
                     member: mi,
                     end,

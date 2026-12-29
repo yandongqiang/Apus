@@ -19,22 +19,33 @@
 //! axial–moment interaction), simplified Coulomb friction without slip
 //! history.  Backbone defaults are partial (no verified FEMA 356 table);
 //! every value is GUI-editable with reset.
+//!
+//! NL named libraries (partial): [`HingePropertyDef`] hinge
+//! properties referenced by assignments (`property`, empty =
+//! global backbone, My override wins), [`InelasticMaterialDef`]
+//! fibre material sets referenced by the fibre section
+//! (`material_set`, empty = embedded parameters), and
+//! [`PlasticMaterialDef`] bilinear axial plastic materials with
+//! member assignment (no P-M coupling; fibre conflict refused).
+//! Dangling/duplicate/illegal entries are refused by name
+//! ([`NonlinearSettings::validate_libraries`]).
 
 use serde::{Deserialize, Serialize};
 use structural_analysis::{
     ConcreteParams, ControlMode, DeviceKind, DeviceLink, EigenOptions, FibreAssignment,
     FibreGeometry, FibreSection, FibreShape, FrameModel3D, FrameSolver3D, GapKind, GapLink,
     HingeAssignment, HingeBackbone, HingeState, HysteresisModel, HysteresisParams, MassInput,
-    NonlinearOptions, NonlinearThOptions, NonlinearThResult, SteelModel, SteelParams, ThExcitation,
-    generate_section, hysteresis_loop, modal_analysis_with, moment_curvature, nonlinear_frame,
-    nonlinear_stages, nonlinear_time_history, pm_interaction, rayleigh_from_freqs,
+    NonlinearOptions, NonlinearThOptions, NonlinearThResult, PlasticAssignment, PlasticModel,
+    SteelModel, SteelParams, ThExcitation, generate_section, hysteresis_loop, modal_analysis_with,
+    moment_curvature, nonlinear_frame, nonlinear_stages, nonlinear_time_history, pm_interaction,
+    rayleigh_from_freqs,
 };
 
 use crate::edit_model::{EditModel, LoadCaseId, MemberId, NodalLoadSpec, NodeId};
 use nx_i18n::trf;
 
 /// One explicitly assigned hinge (selected-members mode).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HingeAssignDef {
     pub member_id: u32,
@@ -42,9 +53,18 @@ pub struct HingeAssignDef {
     pub end: u8,
     /// Local bending axis: 1 = y, 2 = z.
     pub axis: u8,
-    /// Yield-moment override M_y (kN·m); 0 = the default backbone M_y.
-    /// M_u scales with the override (0 default M_u ⇒ 1.1·M_y).
+    /// Yield-moment override M_y (kN·m); 0 = the backbone M_y.
+    /// Priority (NL): the override wins over the named property's
+    /// M_y (M_u scales with the ratio); with no override the
+    /// property backbone applies as entered; with no property the
+    /// global backbone applies (pre-NL behaviour).
     pub my_knm: f64,
+    /// NL: named hinge property from
+    /// [`NonlinearSettings::hinge_properties`]; empty = the
+    /// global backbone (old files load unchanged).  A non-empty
+    /// name that is not in the library is refused by name at run
+    /// time, never silently replaced by the global backbone.
+    pub property: String,
 }
 
 impl Default for HingeAssignDef {
@@ -54,6 +74,178 @@ impl Default for HingeAssignDef {
             end: 0,
             axis: 2,
             my_knm: 0.0,
+            property: String::new(),
+        }
+    }
+}
+
+/// NL: one named inelastic-hinge property (Inelastic Hinge
+/// Properties library entry).  GUI units; defaults are the
+/// generic partial backbone values, every value editable.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HingePropertyDef {
+    pub name: String,
+    /// Yield moment M_y (kN·m, > 0).
+    pub my_knm: f64,
+    /// Ultimate moment M_u (kN·m); 0 = 1.1·M_y, else >= M_y.
+    pub mu_knm: f64,
+    /// Yield rotation θy (rad, > 0).
+    pub theta_y: f64,
+    /// Ultimate rotation θu (rad, >= θy).
+    pub theta_u: f64,
+    /// Residual moment ratio of M_u in [0, 1] (1 = plateau).
+    pub residual_ratio: f64,
+}
+
+impl Default for HingePropertyDef {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            my_knm: 100.0,
+            mu_knm: 0.0,
+            theta_y: 0.005,
+            theta_u: 0.02,
+            residual_ratio: 1.0,
+        }
+    }
+}
+
+impl HingePropertyDef {
+    pub fn backbone(&self) -> HingeBackbone {
+        let mu_knm = if self.mu_knm > 0.0 {
+            self.mu_knm
+        } else {
+            1.1 * self.my_knm
+        };
+        HingeBackbone {
+            my: self.my_knm * 1000.0,
+            mu: mu_knm.max(self.my_knm) * 1000.0,
+            theta_y: self.theta_y,
+            theta_u: self.theta_u,
+            residual_ratio: self.residual_ratio,
+        }
+    }
+}
+
+/// NL: one named inelastic-material set (Inelastic Material
+/// library entry): the concrete + steel parameter set of the
+/// fibre section, reusable by name.  Field names / units mirror
+/// [`FibreSettings`] so a set applies onto it field by field;
+/// geometry and assignment stay on the fibre settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InelasticMaterialDef {
+    pub name: String,
+    pub fck_mpa: f64,
+    pub ec_gpa: f64,
+    pub eps_c0: f64,
+    pub eps_cu: f64,
+    pub ft_mpa: f64,
+    pub confinement: f64,
+    pub concrete_residual: f64,
+    pub tension_factor: f64,
+    pub fy_mpa: f64,
+    pub es_gpa: f64,
+    pub hardening_ratio: f64,
+    /// 0 bilinear kinematic, 1 Menegotto-Pinto.
+    pub steel_model: u8,
+    pub mp_r0: f64,
+    pub mp_a1: f64,
+}
+
+impl Default for InelasticMaterialDef {
+    fn default() -> Self {
+        let f = FibreSettings::default();
+        Self {
+            name: String::new(),
+            fck_mpa: f.fck_mpa,
+            ec_gpa: f.ec_gpa,
+            eps_c0: f.eps_c0,
+            eps_cu: f.eps_cu,
+            ft_mpa: f.ft_mpa,
+            confinement: f.confinement,
+            concrete_residual: f.concrete_residual,
+            tension_factor: f.tension_factor,
+            fy_mpa: f.fy_mpa,
+            es_gpa: f.es_gpa,
+            hardening_ratio: f.hardening_ratio,
+            steel_model: f.steel_model,
+            mp_r0: f.mp_r0,
+            mp_a1: f.mp_a1,
+        }
+    }
+}
+
+impl InelasticMaterialDef {
+    /// Capture the material parameters of a fibre definition.
+    pub fn from_fibre(name: &str, f: &FibreSettings) -> Self {
+        Self {
+            name: name.to_string(),
+            fck_mpa: f.fck_mpa,
+            ec_gpa: f.ec_gpa,
+            eps_c0: f.eps_c0,
+            eps_cu: f.eps_cu,
+            ft_mpa: f.ft_mpa,
+            confinement: f.confinement,
+            concrete_residual: f.concrete_residual,
+            tension_factor: f.tension_factor,
+            fy_mpa: f.fy_mpa,
+            es_gpa: f.es_gpa,
+            hardening_ratio: f.hardening_ratio,
+            steel_model: f.steel_model,
+            mp_r0: f.mp_r0,
+            mp_a1: f.mp_a1,
+        }
+    }
+    /// Apply this set onto a fibre definition (material fields
+    /// only; geometry / assignment / preview fields untouched).
+    pub fn apply_to(&self, f: &mut FibreSettings) {
+        f.fck_mpa = self.fck_mpa;
+        f.ec_gpa = self.ec_gpa;
+        f.eps_c0 = self.eps_c0;
+        f.eps_cu = self.eps_cu;
+        f.ft_mpa = self.ft_mpa;
+        f.confinement = self.confinement;
+        f.concrete_residual = self.concrete_residual;
+        f.tension_factor = self.tension_factor;
+        f.fy_mpa = self.fy_mpa;
+        f.es_gpa = self.es_gpa;
+        f.hardening_ratio = self.hardening_ratio;
+        f.steel_model = self.steel_model;
+        f.mp_r0 = self.mp_r0;
+        f.mp_a1 = self.mp_a1;
+    }
+}
+
+/// NL: one named plastic material (Plastic Material library
+/// entry) plus its member assignment.  The solver replaces each
+/// listed member's elastic axial stiffness with a bilinear axial
+/// spring (Ny = fy·A, hardening tangent, elastic unloading with
+/// residual plastic elongation; no P–M coupling, partial).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlasticMaterialDef {
+    pub name: String,
+    /// Yield strength fy (MPa, > 0).  Default 355 MPa is a
+    /// generic partial value, GUI-editable.
+    pub fy_mpa: f64,
+    /// Post-yield tangent ratio Et/E in [0, 1).
+    pub hardening_ratio: f64,
+    /// Constitutive model: 0 = bilinear kinematic (only model).
+    pub model: u8,
+    /// Assigned member ids.
+    pub member_ids: Vec<u32>,
+}
+
+impl Default for PlasticMaterialDef {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            fy_mpa: 355.0,
+            hardening_ratio: 0.01,
+            model: 0,
+            member_ids: Vec::new(),
         }
     }
 }
@@ -144,6 +336,11 @@ pub struct FibreSettings {
     pub mphi_axial_kn: f64,
     pub mphi_phi_max: f64,
     pub mphi_axis: u8,
+    /// NL: named inelastic-material set from
+    /// [`NonlinearSettings::inelastic_materials`]; empty = the
+    /// embedded parameters above (old files load unchanged).
+    /// A non-empty dangling name is refused by name at run time.
+    pub material_set: String,
 }
 
 impl Default for FibreSettings {
@@ -182,6 +379,7 @@ impl Default for FibreSettings {
             mphi_axial_kn: 0.0,
             mphi_phi_max: 0.06,
             mphi_axis: 2,
+            material_set: String::new(),
         }
     }
 }
@@ -335,6 +533,12 @@ pub struct NonlinearSettings {
     /// fibre series; 0 = off).  Default 10 000.
     #[serde(default = "default_th_history_max_points")]
     pub th_history_max_points: u32,
+    /// NL: named inelastic-hinge property library.
+    pub hinge_properties: Vec<HingePropertyDef>,
+    /// NL: named inelastic-material (fibre parameter) library.
+    pub inelastic_materials: Vec<InelasticMaterialDef>,
+    /// NL: named plastic-material library with member assignment.
+    pub plastic_materials: Vec<PlasticMaterialDef>,
 }
 
 fn default_th_history_max_points() -> u32 {
@@ -370,6 +574,9 @@ impl Default for NonlinearSettings {
             use_devices: true,
             th_substep_depth: 5,
             th_history_max_points: 10_000,
+            hinge_properties: Vec::new(),
+            inelastic_materials: Vec::new(),
+            plastic_materials: Vec::new(),
         }
     }
 }
@@ -377,6 +584,241 @@ impl Default for NonlinearSettings {
 impl NonlinearSettings {
     pub fn is_default(&self) -> bool {
         self == &Self::default()
+    }
+
+    /// NL: validate the three named libraries and every
+    /// reference into them.  Empty names, duplicate names,
+    /// illegal parameters and dangling references are refused
+    /// by name (class + entry + fix hint) — never silently
+    /// replaced by a default.  Called at the start of every
+    /// nonlinear build (static, stages, time history, fibre
+    /// preview / pushover through their own entries).
+    pub fn validate_libraries(&self) -> Result<(), String> {
+        fn check_names<'a>(
+            kind_en: &str,
+            kind_zh: &str,
+            names: impl Iterator<Item = &'a str>,
+        ) -> Result<(), String> {
+            let mut seen: Vec<&str> = Vec::new();
+            for name in names {
+                if name.trim().is_empty() {
+                    return Err(trf!(
+                        "{kind_en} library: an entry has an empty name — give every entry a unique name in the Nonlinear dialog",
+                        "{kind_zh}库：有条目名称为空——请在非线性对话框中为每个条目填写唯一名称"
+                    ));
+                }
+                if seen.contains(&name) {
+                    return Err(trf!(
+                        "{kind_en} library: duplicate name '{name}' — rename one of the entries in the Nonlinear dialog",
+                        "{kind_zh}库：名称“{name}”重复——请在非线性对话框中改名其中一条"
+                    ));
+                }
+                seen.push(name);
+            }
+            Ok(())
+        }
+        check_names(
+            "inelastic hinge property",
+            "非弹性铰特性",
+            self.hinge_properties.iter().map(|h| h.name.as_str()),
+        )?;
+        for h in &self.hinge_properties {
+            let ok = [h.my_knm, h.mu_knm, h.theta_y, h.theta_u, h.residual_ratio]
+                .iter()
+                .all(|v| v.is_finite())
+                && h.my_knm > 0.0
+                && (h.mu_knm == 0.0 || h.mu_knm >= h.my_knm)
+                && h.theta_y > 0.0
+                && h.theta_u >= h.theta_y
+                && (0.0..=1.0).contains(&h.residual_ratio);
+            if !ok {
+                return Err(trf!(
+                    "inelastic hinge property '{}': need My > 0, Mu = 0 (=1.1My) or Mu >= My, 0 < theta_y <= theta_u, residual ratio in [0, 1] (got My={}, Mu={}, theta_y={}, theta_u={}, residual={}) — fix the entry in the Nonlinear dialog",
+                    "非弹性铰特性“{}”：需 My > 0、Mu = 0（=1.1My）或 Mu >= My、0 < θy <= θu、残余比在 [0, 1]（当前 My={}，Mu={}，θy={}，θu={}，残余比={}）——请在非线性对话框中修正该条目",
+                    h.name,
+                    h.my_knm,
+                    h.mu_knm,
+                    h.theta_y,
+                    h.theta_u,
+                    h.residual_ratio
+                ));
+            }
+        }
+        for a in &self.assignments {
+            if !a.property.is_empty() && !self.hinge_properties.iter().any(|h| h.name == a.property)
+            {
+                return Err(trf!(
+                    "hinge assignment (member {} end {} axis {}) references inelastic hinge property '{}', which is not in the library — add it in the Nonlinear dialog or clear the reference (refusing to silently use the global backbone)",
+                    "铰指定（单元 {} 端 {} 轴 {}）引用了非弹性铰特性“{}”，但库中没有该条目——请在非线性对话框中添加，或清除引用（拒绝静默改用全局骨架）",
+                    a.member_id,
+                    a.end,
+                    a.axis,
+                    a.property
+                ));
+            }
+            if a.my_knm < 0.0 || !a.my_knm.is_finite() {
+                return Err(trf!(
+                    "hinge assignment (member {} end {} axis {}): My override must be >= 0 (0 = backbone My), got {} — fix the assignment",
+                    "铰指定（单元 {} 端 {} 轴 {}）：My 覆盖值须 >= 0（0 = 骨架 My），当前 {}——请修正指定",
+                    a.member_id,
+                    a.end,
+                    a.axis,
+                    a.my_knm
+                ));
+            }
+        }
+        check_names(
+            "inelastic material",
+            "非弹性材料",
+            self.inelastic_materials.iter().map(|m| m.name.as_str()),
+        )?;
+        for m in &self.inelastic_materials {
+            let concrete = ConcreteParams {
+                fck: m.fck_mpa * 1.0e6,
+                ec: m.ec_gpa * 1.0e9,
+                eps_c0: m.eps_c0,
+                eps_cu: m.eps_cu,
+                ft: m.ft_mpa * 1.0e6,
+                confinement: m.confinement,
+                residual_ratio: m.concrete_residual,
+                tension_ultimate_factor: m.tension_factor,
+            };
+            let steel = SteelParams {
+                fy: m.fy_mpa * 1.0e6,
+                es: m.es_gpa * 1.0e9,
+                hardening_ratio: m.hardening_ratio,
+                model: if m.steel_model == 1 {
+                    SteelModel::MenegottoPinto
+                } else {
+                    SteelModel::BilinearKinematic
+                },
+                mp_r0: m.mp_r0,
+                mp_a1: m.mp_a1,
+            };
+            if m.steel_model > 1 || concrete.validate().is_err() || steel.validate().is_err() {
+                return Err(trf!(
+                    "inelastic material '{}': illegal concrete/steel parameters (need fck/Ec/eps_c0 > 0, eps_cu >= eps_c0, ft >= 0, confinement >= 1, residual in [0, 1], tension factor >= 1; steel fy/Es > 0, hardening in [0, 1), model 0/1, mp_r0 > 0, mp_a1 >= 0) — fix the entry in the Nonlinear dialog",
+                    "非弹性材料“{}”：混凝土/钢筋参数非法（需 fck/Ec/eps_c0 > 0、eps_cu >= eps_c0、ft >= 0、约束系数 >= 1、残余比在 [0, 1]、受拉系数 >= 1；钢筋 fy/Es > 0、硬化比在 [0, 1)、模型 0/1、mp_r0 > 0、mp_a1 >= 0）——请在非线性对话框中修正该条目",
+                    m.name
+                ));
+            }
+        }
+        if !self.fibre.material_set.is_empty()
+            && !self
+                .inelastic_materials
+                .iter()
+                .any(|m| m.name == self.fibre.material_set)
+        {
+            return Err(trf!(
+                "fibre section references inelastic material '{}', which is not in the library — add it in the Nonlinear dialog or clear the reference (refusing to silently use the embedded parameters)",
+                "纤维截面引用了非弹性材料“{}”，但库中没有该条目——请在非线性对话框中添加，或清除引用（拒绝静默改用内嵌参数）",
+                self.fibre.material_set
+            ));
+        }
+        check_names(
+            "plastic material",
+            "塑性材料",
+            self.plastic_materials.iter().map(|m| m.name.as_str()),
+        )?;
+        let mut plastic_members: Vec<(u32, &str)> = Vec::new();
+        for m in &self.plastic_materials {
+            if !(m.fy_mpa > 0.0) || !m.fy_mpa.is_finite() {
+                return Err(trf!(
+                    "plastic material '{}': fy must be > 0 MPa, got {} — fix the entry in the Nonlinear dialog",
+                    "塑性材料“{}”：fy 须 > 0 MPa，当前 {}——请在非线性对话框中修正该条目",
+                    m.name,
+                    m.fy_mpa
+                ));
+            }
+            if !(0.0..1.0).contains(&m.hardening_ratio) || !m.hardening_ratio.is_finite() {
+                return Err(trf!(
+                    "plastic material '{}': hardening ratio must be in [0, 1), got {} — fix the entry in the Nonlinear dialog",
+                    "塑性材料“{}”：硬化比须在 [0, 1)，当前 {}——请在非线性对话框中修正该条目",
+                    m.name,
+                    m.hardening_ratio
+                ));
+            }
+            if m.model != 0 {
+                return Err(trf!(
+                    "plastic material '{}': model {} is not supported (0 = bilinear kinematic only, partial) — set the model to bilinear",
+                    "塑性材料“{}”：模型 {} 不支持（仅 0 = 双线性随动硬化，partial）——请将模型设为双线性",
+                    m.name,
+                    m.model
+                ));
+            }
+            for &id in &m.member_ids {
+                if let Some((_, other)) = plastic_members.iter().find(|(mid, _)| *mid == id) {
+                    return Err(trf!(
+                        "plastic material: member {} is assigned to both '{}' and '{}' — keep one plastic material per member",
+                        "塑性材料：单元 {} 同时指定给“{}”和“{}”——每单元保留一种塑性材料",
+                        id,
+                        other,
+                        m.name
+                    ));
+                }
+                plastic_members.push((id, m.name.as_str()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Backbone of one hinge assignment (NL priority: My
+    /// override > named property > global backbone; Mu scales
+    /// with an override).  Dangling property = named error.
+    pub(crate) fn backbone_for_assignment(
+        &self,
+        a: &HingeAssignDef,
+    ) -> Result<HingeBackbone, String> {
+        if a.property.is_empty() {
+            let my = if a.my_knm > 0.0 {
+                a.my_knm
+            } else {
+                self.my_knm
+            };
+            return Ok(self.backbone(my));
+        }
+        let prop = self
+            .hinge_properties
+            .iter()
+            .find(|h| h.name == a.property)
+            .ok_or_else(|| {
+                trf!(
+                    "hinge assignment (member {} end {} axis {}) references inelastic hinge property '{}', which is not in the library — add it in the Nonlinear dialog or clear the reference",
+                    "铰指定（单元 {} 端 {} 轴 {}）引用了非弹性铰特性“{}”，但库中没有该条目——请在非线性对话框中添加，或清除引用",
+                    a.member_id,
+                    a.end,
+                    a.axis,
+                    a.property
+                )
+            })?;
+        let mut bb = prop.backbone();
+        if a.my_knm > 0.0 {
+            let ratio = a.my_knm / prop.my_knm;
+            bb.my = a.my_knm * 1000.0;
+            bb.mu = (bb.mu * ratio).max(bb.my);
+        }
+        Ok(bb)
+    }
+
+    /// Fibre settings with the named inelastic-material set
+    /// applied (NL); empty reference = embedded parameters.
+    pub fn effective_fibre(&self) -> Result<FibreSettings, String> {
+        let mut f = self.fibre.clone();
+        if !f.material_set.is_empty() {
+            let set = self
+                .inelastic_materials
+                .iter()
+                .find(|m| m.name == f.material_set)
+                .ok_or_else(|| {
+                    trf!(
+                        "fibre section references inelastic material '{}', which is not in the library — add it in the Nonlinear dialog or clear the reference",
+                        "纤维截面引用了非弹性材料“{}”，但库中没有该条目——请在非线性对话框中添加，或清除引用",
+                        f.material_set
+                    )
+                })?;
+            set.apply_to(&mut f);
+        }
+        Ok(f)
     }
 
     /// Backbone for a hinge whose M_y is `my_knm` (kN·m).
@@ -450,6 +892,19 @@ pub struct NonlinearDeviceRow {
     pub dissipated_j: f64,
 }
 
+/// Per-plastic-member result row (NL; model ids, GUI units).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NonlinearPlasticRow {
+    pub member_id: u32,
+    pub material: String,
+    pub axial_kn: f64,
+    pub elongation_mm: f64,
+    pub plastic_elongation_mm: f64,
+    pub yield_kn: f64,
+    pub yielded: bool,
+    pub dissipated_j: f64,
+}
+
 /// One construction stage's headline numbers (stage mode).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NonlinearStageRow {
@@ -482,6 +937,9 @@ pub struct NonlinearOutput {
     pub fibres: Vec<NonlinearFibreRow>,
     /// Device link status (F4).
     pub devices: Vec<NonlinearDeviceRow>,
+    /// Plastic axial member status (NL; empty when none assigned).
+    #[serde(default)]
+    pub plastics: Vec<NonlinearPlasticRow>,
     pub stages: Vec<NonlinearStageRow>,
     pub warnings: Vec<String>,
     /// Final full displacement vector (global DOF order).
@@ -561,6 +1019,8 @@ struct BuiltNonlinear {
     hinge_ids: Vec<u32>,
     gap_defs: Vec<GapDef>,
     fibre_ids: Vec<u32>,
+    /// (member id, plastic material name) per plastic assignment.
+    plastic_ids: Vec<(u32, String)>,
     device_meta: Vec<(u32, usize)>,
     warnings: Vec<String>,
     pattern_case: LoadCaseId,
@@ -603,6 +1063,9 @@ fn mechanism_summary(mechanisms: &[bool], names: &[String]) -> (bool, Option<Str
 }
 
 fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonlinear, String> {
+    // NL: named-library validation first (dangling / duplicate /
+    // illegal entries refuse by name before any solver work).
+    s.validate_libraries()?;
     // CSb Boundary Change: a nonlinear assignment governs
     // (boundary-changed clone; load-case assignments are not
     // composed on top — hinge skipping then follows the
@@ -700,12 +1163,11 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
                 ));
                 continue;
             }
-            let my = if a.my_knm > 0.0 { a.my_knm } else { s.my_knm };
             hinges.push(HingeAssignment {
                 member: mi,
                 end,
                 axis,
-                backbone: s.backbone(my),
+                backbone: s.backbone_for_assignment(a)?,
             });
             hinge_ids.push(a.member_id);
         }
@@ -750,7 +1212,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
     let mut fibres: Vec<FibreAssignment> = Vec::new();
     let mut fibre_ids: Vec<u32> = Vec::new();
     if s.fibre.assign_mode != 0 {
-        let section = s.fibre.build_section()?;
+        let section = s.effective_fibre()?.build_section()?;
         let wanted: Vec<usize> = if s.fibre.assign_mode == 1 {
             (0..model.members().len()).collect()
         } else {
@@ -806,6 +1268,50 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
                 hinge_ids = kept.iter().map(|&i| hinge_ids[i]).collect();
             }
         }
+    }
+
+    // NL plastic materials: named axial bilinear springs on the
+    // assigned members.  A dangling member id or a fibre member
+    // refuses by name (axial plasticity must not silently drop
+    // or double-count).
+    let mut plastics: Vec<PlasticAssignment> = Vec::new();
+    let mut plastic_ids: Vec<(u32, String)> = Vec::new();
+    for def in &s.plastic_materials {
+        for &id in &def.member_ids {
+            let Some(mi) = model.member_index(MemberId(id)) else {
+                return Err(trf!(
+                    "plastic material '{}': member {} not found — fix the assignment in the Nonlinear dialog (refusing to silently drop it)",
+                    "塑性材料“{}”：未找到单元 {}——请在非线性对话框中修正指定（拒绝静默丢弃）",
+                    def.name,
+                    id
+                ));
+            };
+            if fibres.iter().any(|f| f.member == mi) {
+                return Err(trf!(
+                    "plastic material '{}': member {} also carries a fibre section — axial plasticity would double-count; remove one of the assignments",
+                    "塑性材料“{}”：单元 {} 同时带纤维截面——轴向塑性会重复计算；请移除其中一种指定",
+                    def.name,
+                    id
+                ));
+            }
+            plastics.push(PlasticAssignment {
+                member: mi,
+                fy: def.fy_mpa * 1.0e6,
+                hardening_ratio: def.hardening_ratio,
+                model: PlasticModel::Bilinear,
+            });
+            plastic_ids.push((id, def.name.clone()));
+        }
+    }
+    if !plastics.is_empty()
+        && hinges
+            .iter()
+            .any(|h| plastics.iter().any(|pl| pl.member == h.member))
+    {
+        warnings.push(trf!(
+            "plastic material and hinge share a member: axial plasticity and hinge moment do not interact (no P-M coupling, partial)",
+            "塑性材料与铰同单元：轴向塑性与铰弯矩不耦合（无 P-M 耦合，partial）"
+        ));
     }
 
     let control = if s.control_node != 0 {
@@ -910,6 +1416,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
         fibres,
         hysteresis: s.hysteresis.params(),
         devices,
+        plastics,
         initial_state: None,
     };
     Ok(BuiltNonlinear {
@@ -918,6 +1425,7 @@ fn build_nonlinear(model: &EditModel, s: &NonlinearSettings) -> Result<BuiltNonl
         hinge_ids,
         gap_defs,
         fibre_ids,
+        plastic_ids,
         device_meta,
         warnings,
         pattern_case,
@@ -935,6 +1443,7 @@ pub fn run_nonlinear_settings(
         hinge_ids,
         gap_defs,
         fibre_ids,
+        plastic_ids,
         device_meta,
         mut warnings,
         pattern_case,
@@ -1110,6 +1619,24 @@ pub fn run_nonlinear_settings(
             }
         })
         .collect();
+    let plastic_rows = last
+        .plastic_status
+        .iter()
+        .enumerate()
+        .map(|(i, pl)| {
+            let (member_id, material) = plastic_ids.get(i).cloned().unwrap_or((0, String::new()));
+            NonlinearPlasticRow {
+                member_id,
+                material,
+                axial_kn: pl.axial_force / 1000.0,
+                elongation_mm: pl.elongation * 1000.0,
+                plastic_elongation_mm: pl.plastic_elongation * 1000.0,
+                yield_kn: pl.yield_force / 1000.0,
+                yielded: pl.yielded,
+                dissipated_j: pl.dissipated,
+            }
+        })
+        .collect();
     Ok(NonlinearOutput {
         settings: s.clone(),
         curve,
@@ -1125,6 +1652,7 @@ pub fn run_nonlinear_settings(
         gaps,
         fibres: fibre_rows,
         devices: device_rows,
+        plastics: plastic_rows,
         stages: stage_rows,
         warnings,
         final_displacements: last.final_state.displacement.clone(),
@@ -1155,6 +1683,9 @@ pub struct HysteresisEntry {
 pub struct NonlinearThOutput {
     pub result: NonlinearThResult,
     pub devices: Vec<NonlinearDeviceRow>,
+    /// Plastic axial final status rows (NL).
+    #[serde(default)]
+    pub plastics: Vec<NonlinearPlasticRow>,
     /// Fibre final status rows (PP2b).
     pub fibres: Vec<NonlinearFibreRow>,
     /// Selectable hysteresis loops (PP2b; empty when recording
@@ -1367,6 +1898,28 @@ pub fn run_nonlinear_th(
             total_fibres: f.total_fibres,
         })
         .collect();
+    let plastics = result
+        .plastic_status
+        .iter()
+        .enumerate()
+        .map(|(i, pl)| {
+            let (member_id, material) = built
+                .plastic_ids
+                .get(i)
+                .cloned()
+                .unwrap_or((0, String::new()));
+            NonlinearPlasticRow {
+                member_id,
+                material,
+                axial_kn: pl.axial_force / 1000.0,
+                elongation_mm: pl.elongation * 1000.0,
+                plastic_elongation_mm: pl.plastic_elongation * 1000.0,
+                yield_kn: pl.yield_force / 1000.0,
+                yielded: pl.yielded,
+                dissipated_j: pl.dissipated,
+            }
+        })
+        .collect();
     let mut hysteresis: Vec<HysteresisEntry> = Vec::new();
     for (i, h) in result.hinge_status.iter().enumerate() {
         if result
@@ -1432,6 +1985,7 @@ pub fn run_nonlinear_th(
     Ok(NonlinearThOutput {
         result,
         devices,
+        plastics,
         fibres,
         hysteresis,
         warnings,
@@ -1470,6 +2024,23 @@ pub fn nonlinear_csv(out: &NonlinearOutput) -> String {
                 f.axial_kn,
                 f.yielded_fibres,
                 f.total_fibres
+            ));
+        }
+    }
+    if !out.plastics.is_empty() {
+        s.push_str("\nplastic,member_id,material,axial_kN,elongation_mm,plastic_elongation_mm,yield_kN,yielded,dissipated_J\n");
+        for (i, pl) in out.plastics.iter().enumerate() {
+            s.push_str(&format!(
+                "{},{},{},{:.4},{:.4},{:.4},{:.4},{},{:.4}\n",
+                i + 1,
+                pl.member_id,
+                pl.material.replace(',', ";"),
+                pl.axial_kn,
+                pl.elongation_mm,
+                pl.plastic_elongation_mm,
+                pl.yield_kn,
+                pl.yielded,
+                pl.dissipated_j
             ));
         }
     }
@@ -1546,6 +2117,46 @@ pub fn nonlinear_report(s: &NonlinearSettings, out: &NonlinearOutput) -> String 
                 trf!(" (Menegotto-Pinto)", "（Menegotto-Pinto）")
             } else {
                 String::new()
+            }
+        ));
+    }
+    if !s.hinge_properties.is_empty()
+        || !s.inelastic_materials.is_empty()
+        || !s.plastic_materials.is_empty()
+    {
+        r.push_str(&trf!(
+            "- Named libraries (NL, partial): {} inelastic hinge propert(ies), {} inelastic material set(s), {} plastic material(s){}{}\n",
+            "- 命名库（NL，partial）：{} 个非弹性铰特性、{} 个非弹性材料集、{} 个塑性材料{}{}\n",
+            s.hinge_properties.len(),
+            s.inelastic_materials.len(),
+            s.plastic_materials.len(),
+            if s.fibre.material_set.is_empty() {
+                String::new()
+            } else {
+                trf!(
+                    "; fibre material set '{}'",
+                    "；纤维材料集“{}”",
+                    s.fibre.material_set
+                )
+            },
+            if s.plastic_materials.is_empty() {
+                String::new()
+            } else {
+                trf!(
+                    " ({})",
+                    "（{}）",
+                    s.plastic_materials
+                        .iter()
+                        .map(|m| format!(
+                            "{}: fy={:.0} MPa, hardening={:.3}, {} member(s)",
+                            m.name,
+                            m.fy_mpa,
+                            m.hardening_ratio,
+                            m.member_ids.len()
+                        ))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )
             }
         ));
     }
@@ -1637,6 +2248,24 @@ pub fn nonlinear_report(s: &NonlinearSettings, out: &NonlinearOutput) -> String 
             ));
         }
     }
+    if !out.plastics.is_empty() {
+        r.push_str(&trf!(
+            "\n## Plastic axial members (NL, partial: no P-M coupling)\n\n| Member | Material | Axial (kN) | Elongation (mm) | Plastic elongation (mm) | Ny (kN) | Yielded |\n|---|---|---|---|---|---|---|\n",
+            "\n## 塑性轴向单元（NL，partial：无 P-M 耦合）\n\n| 单元 | 材料 | 轴力 (kN) | 伸长 (mm) | 塑性伸长 (mm) | Ny (kN) | 已屈服 |\n|---|---|---|---|---|---|---|\n"
+        ));
+        for pl in &out.plastics {
+            r.push_str(&format!(
+                "| {} | {} | {:.2} | {:.3} | {:.3} | {:.2} | {} |\n",
+                pl.member_id,
+                pl.material,
+                pl.axial_kn,
+                pl.elongation_mm,
+                pl.plastic_elongation_mm,
+                pl.yield_kn,
+                pl.yielded
+            ));
+        }
+    }
     let diss: f64 = out.hinges.iter().map(|h| h.dissipated_j).sum();
     if diss > 0.0 {
         r.push_str(&trf!(
@@ -1685,7 +2314,8 @@ pub struct FibrePreview {
 /// Compute the fibre preview from the nonlinear settings (section
 /// definition + hinge backbone for the loop).
 pub fn fibre_preview(s: &NonlinearSettings) -> Result<FibrePreview, String> {
-    let section = s.fibre.build_section()?;
+    s.validate_libraries()?;
+    let section = s.effective_fibre()?.build_section()?;
     let axis = if s.fibre.mphi_axis == 1 { 1 } else { 2 };
     let curve = moment_curvature(
         &section,

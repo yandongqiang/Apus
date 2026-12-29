@@ -650,6 +650,32 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
     // the X2 classes above.  The GUI export additionally needs
     // an explicit confirmation when this block is non-empty.
     warnings.extend(l.cs_ps.uncarried_warnings(verb));
+    // NL named libraries sit inside the nonlinear block above
+    // (so the block warning fires); name each class with its
+    // count too, like the CS/PS classes.
+    if !l.nonlinear.hinge_properties.is_empty() {
+        warnings.push(format!(
+            "{} inelastic hinge propert(ies) not {verb} (subset has no record for them)",
+            l.nonlinear.hinge_properties.len()
+        ));
+    }
+    if !l.nonlinear.inelastic_materials.is_empty() {
+        warnings.push(format!(
+            "{} inelastic material set(s) not {verb} (subset has no record for them)",
+            l.nonlinear.inelastic_materials.len()
+        ));
+    }
+    if !l.nonlinear.plastic_materials.is_empty() {
+        warnings.push(format!(
+            "{} plastic material(s) ({} assigned member(s)) not {verb} (subset has no record for them)",
+            l.nonlinear.plastic_materials.len(),
+            l.nonlinear
+                .plastic_materials
+                .iter()
+                .map(|m| m.member_ids.len())
+                .sum::<usize>()
+        ));
+    }
     if !l.pushover_increment.is_default() {
         warnings.push(format!(
             "pushover increment function ({} point(s)) not {verb} (subset has no record for it)",
@@ -9490,6 +9516,41 @@ mod tests {
             w.iter().any(|x| x.contains("pushover increment function")),
             "{w:?}"
         );
+        // NL named libraries: counted per class, never silent.
+        let mut m = base();
+        let member = m.members()[0].id.0;
+        m.edit_loads(|d| {
+            d.nonlinear
+                .hinge_properties
+                .push(crate::nonlinear::HingePropertyDef {
+                    name: "H1".into(),
+                    ..Default::default()
+                });
+            d.nonlinear
+                .inelastic_materials
+                .push(crate::nonlinear::InelasticMaterialDef {
+                    name: "M1".into(),
+                    ..Default::default()
+                });
+            d.nonlinear
+                .plastic_materials
+                .push(crate::nonlinear::PlasticMaterialDef {
+                    name: "P1".into(),
+                    member_ids: vec![member],
+                    ..Default::default()
+                });
+        })
+        .unwrap();
+        let (_, w) = export_mgt(&m).unwrap();
+        assert!(
+            w.iter().any(|x| x.contains("inelastic hinge propert")),
+            "{w:?}"
+        );
+        assert!(
+            w.iter().any(|x| x.contains("inelastic material set")),
+            "{w:?}"
+        );
+        assert!(w.iter().any(|x| x.contains("plastic material")), "{w:?}");
     }
 
     #[test]

@@ -64,6 +64,12 @@
 //!   Coulomb cap `μ·|axial force|`; when capped the tangential
 //!   tangent is taken as zero (secant-style iteration), and there is
 //!   no slip history.
+//! * Plastic-material members (NL) replace the elastic axial
+//!   stiffness with a bilinear axial spring (`Ny = fy·A`,
+//!   kinematic hardening, elastic unloading with residual
+//!   plastic elongation; state relayed in [`NonlinearState`]).
+//!   Axial only — no axial–moment (P-M) coupling (partial);
+//!   fibre members cannot also be plastic (refused by name).
 //! * Node local axes are ignored (warned).  Dense system, capped at
 //!   [`super::MAX_DENSE_DOF`] augmented DOFs.
 
@@ -377,6 +383,109 @@ pub struct FibreStatus {
 }
 
 // ---------------------------------------------------------------------------
+// Plastic axial material (NL: Plastic Material)
+// ---------------------------------------------------------------------------
+
+/// Axial plastic constitutive model of a [`PlasticAssignment`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum PlasticModel {
+    /// Bilinear kinematic hardening: elastic slope `k = EA/L`,
+    /// yield force `Ny = fy·A`, post-yield tangent
+    /// `hardening_ratio·k`, elastic unloading with residual
+    /// plastic elongation (Bauschinger effect included).
+    #[default]
+    Bilinear,
+}
+
+/// A named plastic material assigned to one member (NL): the
+/// member's elastic axial stiffness is replaced by a bilinear
+/// axial spring (`Ny = fy·A` from the member section area);
+/// bending / shear / torsion stay elastic and there is no
+/// axial–moment (P–M) coupling (partial, warned by the caller
+/// when hinges share the member).  A member cannot carry both a
+/// fibre section and a plastic material (refused by name).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlasticAssignment {
+    /// Member index in the model.
+    pub member: usize,
+    /// Yield strength fy (Pa, > 0).
+    pub fy: f64,
+    /// Post-yield tangent ratio Et/E in [0, 1); 0 = perfectly
+    /// plastic plateau.
+    pub hardening_ratio: f64,
+    pub model: PlasticModel,
+}
+
+impl PlasticAssignment {
+    fn validate(&self, idx: usize, model: &FrameModel3D) -> Result<(), FemError> {
+        if self.member >= model.n_members() {
+            return Err(FemError::InvalidInput(format!(
+                "plastic material {idx}: member {} out of range — fix the assignment",
+                self.member
+            )));
+        }
+        if !(self.fy > 0.0) || !self.fy.is_finite() {
+            return Err(FemError::InvalidInput(format!(
+                "plastic material {idx} (member {}): fy must be > 0 and finite, got {} Pa — fix fy",
+                self.member, self.fy
+            )));
+        }
+        if !(0.0..1.0).contains(&self.hardening_ratio) || !self.hardening_ratio.is_finite() {
+            return Err(FemError::InvalidInput(format!(
+                "plastic material {idx} (member {}): hardening ratio must be in [0, 1), got {} — fix the hardening ratio",
+                self.member, self.hardening_ratio
+            )));
+        }
+        let m = &model.members[self.member];
+        if m.taper.is_some() {
+            return Err(FemError::InvalidInput(format!(
+                "plastic material {idx}: member {} is tapered — the axial plastic spring is prismatic (partial); split the member or remove the assignment",
+                self.member
+            )));
+        }
+        if m.offsets.iter().flatten().any(|v| *v != 0.0) {
+            return Err(FemError::InvalidInput(format!(
+                "plastic material {idx}: member {} has rigid end offsets — not supported for plastic axial members (partial); remove the offsets or the assignment",
+                self.member
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Committed plastic history of one assignment (stage / time
+/// -history relay through [`NonlinearState`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PlasticState {
+    /// Residual plastic elongation δp (m).
+    pub plastic_elongation: f64,
+    /// Kinematic back-force α (N).
+    pub back_force: f64,
+    /// Latched: the member has yielded at some committed step.
+    pub yielded: bool,
+    /// Accumulated plastic dissipation (J).
+    pub dissipated: f64,
+}
+
+/// Per-plastic-member result, aligned with
+/// [`NonlinearOptions::plastics`].
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub struct PlasticStatus {
+    pub member: usize,
+    /// Axial force N (N, tension +).
+    pub axial_force: f64,
+    /// Total elongation δ (m).
+    pub elongation: f64,
+    /// Residual plastic elongation δp (m).
+    pub plastic_elongation: f64,
+    /// Yield force Ny = fy·A (N).
+    pub yield_force: f64,
+    pub yielded: bool,
+    /// Accumulated plastic dissipation (J).
+    pub dissipated: f64,
+}
+
+// ---------------------------------------------------------------------------
 // Gap links
 // ---------------------------------------------------------------------------
 
@@ -636,6 +745,11 @@ pub struct NonlinearState {
     /// member ends and warns, partial).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fibre_internal_displacement: Vec<Vec<[f64; 6]>>,
+    /// Committed plastic-axial states (NL), aligned with the
+    /// plastic assignments.  Empty = virgin (states stored
+    /// before NL, or no plastic members).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plastic_states: Vec<PlasticState>,
 }
 
 /// Collect fibre internal-node displacements from the free-DOF
@@ -743,6 +857,8 @@ pub struct NonlinearOptions {
     pub hysteresis: HysteresisParams,
     /// Assigned isolation / damping devices (F4).
     pub devices: Vec<DeviceLink>,
+    /// Assigned plastic axial materials (NL, opt-in).
+    pub plastics: Vec<PlasticAssignment>,
     /// Start from a previous converged state (stage carry-over).
     pub initial_state: Option<NonlinearState>,
 }
@@ -765,6 +881,7 @@ impl Default for NonlinearOptions {
             fibres: Vec::new(),
             hysteresis: HysteresisParams::default(),
             devices: Vec::new(),
+            plastics: Vec::new(),
             initial_state: None,
         }
     }
@@ -785,6 +902,9 @@ pub struct NonlinearResult {
     pub fibre_status: Vec<FibreStatus>,
     /// Per-device status (F4), aligned with the device links.
     pub device_status: Vec<DeviceStatus>,
+    /// Per-plastic-member status (NL), aligned with the
+    /// plastic assignments.
+    pub plastic_status: Vec<PlasticStatus>,
     /// Converged increments actually taken (sub-steps included).
     pub converged_steps: usize,
     /// Total Newton iterations over all attempts.
@@ -902,6 +1022,74 @@ struct GapEval {
     friction_tangent: Option<[[f64; 3]; 3]>,
 }
 
+struct PlasticInternal {
+    assignment: PlasticAssignment,
+    /// Elastic axial stiffness k = EA/L (N/m).
+    k: f64,
+    /// Yield force Ny = fy·A (N).
+    ny: f64,
+    /// Elongation δ = a·u + c0 (sparse, free-DOF space).
+    a: Vec<(usize, f64)>,
+    c0: f64,
+    state: PlasticState,
+}
+
+#[derive(Clone, Copy)]
+struct PlasticEval {
+    elongation: f64,
+    force: f64,
+    kt: f64,
+    state: PlasticState,
+}
+
+impl PlasticInternal {
+    /// Bilinear kinematic return mapping at elongation `delta`
+    /// from the committed state.  Post-yield tangent is exactly
+    /// `hardening_ratio·k`; unloading is elastic at `k` and keeps
+    /// the residual plastic elongation.
+    fn eval_at(&self, delta: f64) -> PlasticEval {
+        let b = self.assignment.hardening_ratio;
+        let st = self.state;
+        let n_trial = self.k * (delta - st.plastic_elongation);
+        let xi = n_trial - st.back_force;
+        if xi.abs() <= self.ny {
+            return PlasticEval {
+                elongation: delta,
+                force: n_trial,
+                kt: self.k,
+                state: st,
+            };
+        }
+        // Hardening modulus H with k·H/(k+H) = b·k.
+        let h = if b > 0.0 { b * self.k / (1.0 - b) } else { 0.0 };
+        let sgn = xi.signum();
+        let dgamma = (xi.abs() - self.ny) / (self.k + h);
+        let state = PlasticState {
+            plastic_elongation: st.plastic_elongation + sgn * dgamma,
+            back_force: st.back_force + h * sgn * dgamma,
+            yielded: true,
+            dissipated: st.dissipated + self.ny * dgamma,
+        };
+        PlasticEval {
+            elongation: delta,
+            force: self.k * (delta - state.plastic_elongation),
+            kt: b * self.k,
+            state,
+        }
+    }
+    fn status(&self, ev: &PlasticEval) -> PlasticStatus {
+        PlasticStatus {
+            member: self.assignment.member,
+            axial_force: ev.force,
+            elongation: ev.elongation,
+            plastic_elongation: ev.state.plastic_elongation,
+            yield_force: self.ny,
+            yielded: ev.state.yielded,
+            dissipated: ev.state.dissipated,
+        }
+    }
+}
+
 struct Solver {
     nf: usize,
     k_free: Vec<Vec<f64>>,
@@ -916,6 +1104,7 @@ struct Solver {
     gaps: Vec<GapInternal>,
     fibres: Vec<FibreInternal>,
     devices: Vec<DeviceInternal>,
+    plastics: Vec<PlasticInternal>,
     hysteresis: HysteresisParams,
     /// F4 time history: device deformation rate =
     /// `coeff * deform + offset[i]`; `None` in static runs (viscous
@@ -1026,6 +1215,16 @@ impl Solver {
             .collect()
     }
 
+    fn plastic_eval(&self, u: &[f64]) -> Vec<PlasticEval> {
+        self.plastics
+            .iter()
+            .map(|pl| {
+                let delta: f64 = pl.c0 + pl.a.iter().map(|&(fi, c)| c * u[fi]).sum::<f64>();
+                pl.eval_at(delta)
+            })
+            .collect()
+    }
+
     fn commit(&mut self, u: &[f64]) {
         let hinge_evals = self.hinge_eval(u);
         for (h, ev) in self.hinges.iter_mut().zip(&hinge_evals) {
@@ -1036,6 +1235,10 @@ impl Solver {
             for (sub, sev) in f.subs.iter_mut().zip(ev.subs) {
                 sub.states = sev.states;
             }
+        }
+        let plastic_evals = self.plastic_eval(u);
+        for (pl, ev) in self.plastics.iter_mut().zip(&plastic_evals) {
+            pl.state = ev.state;
         }
         let device_evals = self.device_eval(u);
         for (d, ev) in self.devices.iter_mut().zip(&device_evals) {
@@ -1121,6 +1324,7 @@ impl Solver {
         Vec<GapEval>,
         Vec<FibreEval>,
         Vec<DeviceEval>,
+        Vec<PlasticEval>,
     ) {
         let mut r = matvec(&self.k_free, u);
         for i in 0..self.nf {
@@ -1190,7 +1394,20 @@ impl Solver {
                 r[fi] += c * ev.force;
             }
         }
-        (r, hinge_evals, gap_evals, fibre_evals, device_evals)
+        let plastic_evals = self.plastic_eval(u);
+        for (pl, ev) in self.plastics.iter().zip(&plastic_evals) {
+            for &(fi, c) in &pl.a {
+                r[fi] += c * ev.force;
+            }
+        }
+        (
+            r,
+            hinge_evals,
+            gap_evals,
+            fibre_evals,
+            device_evals,
+            plastic_evals,
+        )
     }
 
     /// Tangent matrix at the evaluated state.
@@ -1200,6 +1417,7 @@ impl Solver {
         gap_evals: &[GapEval],
         fibre_evals: &[FibreEval],
         device_evals: &[DeviceEval],
+        plastic_evals: &[PlasticEval],
     ) -> Vec<Vec<f64>> {
         let mut k = self.k_free.clone();
         for (h, ev) in self.hinges.iter().zip(hinge_evals) {
@@ -1246,6 +1464,13 @@ impl Solver {
         for (d, ev) in self.devices.iter().zip(device_evals) {
             for &(fi, ci) in &d.a {
                 for &(fj, cj) in &d.a {
+                    k[fi][fj] += ev.kt * ci * cj;
+                }
+            }
+        }
+        for (pl, ev) in self.plastics.iter().zip(plastic_evals) {
+            for &(fi, ci) in &pl.a {
+                for &(fj, cj) in &pl.a {
                     k[fi][fj] += ev.kt * ci * cj;
                 }
             }
@@ -1319,6 +1544,15 @@ fn assemble_solver(
         }
         v
     };
+    let plastic_members: Vec<bool> = {
+        let mut v = vec![false; model.n_members()];
+        for pl in &opts.plastics {
+            if pl.member < model.n_members() {
+                v[pl.member] = true;
+            }
+        }
+        v
+    };
     for (mi, m) in model.members.iter().enumerate() {
         let pi = model.nodes[m.node_i].coords();
         let pj = model.nodes[m.node_j].coords();
@@ -1332,6 +1566,15 @@ fn assemble_solver(
                     k_loc[r][c] -= kb[r][c];
                 }
             }
+        }
+        if plastic_members[mi] {
+            // NL: replace the elastic axial part with the plastic
+            // axial spring; bending/shear/torsion stay elastic.
+            let ka = m.section.E * m.section.area / m.length(pi, pj);
+            k_loc[0][0] -= ka;
+            k_loc[0][6] += ka;
+            k_loc[6][0] += ka;
+            k_loc[6][6] -= ka;
         }
         let t = m.transformation_matrix(pi, pj)?;
         let nodes = [m.node_i, m.node_j];
@@ -1627,6 +1870,38 @@ fn assemble_solver(
         });
     }
 
+    // Plastic axial kinematics in free-DOF space (NL):
+    // elongation delta = axis.(u_j - u_i), translations only.
+    let mut plastics: Vec<PlasticInternal> = Vec::new();
+    for pl in &opts.plastics {
+        let m = &model.members[pl.member];
+        let pi = model.nodes[m.node_i].coords();
+        let pj = model.nodes[m.node_j].coords();
+        let l = m.length(pi, pj);
+        let axis = [(pj.0 - pi.0) / l, (pj.1 - pi.1) / l, (pj.2 - pi.2) / l];
+        let mut a: Vec<(usize, f64)> = Vec::new();
+        let mut c0 = 0.0;
+        for comp in 0..3 {
+            c0 += axis[comp] * (prescribed[6 * m.node_j + comp] - prescribed[6 * m.node_i + comp]);
+            if axis[comp] != 0.0 {
+                if let Some(fi) = g2f[6 * m.node_j + comp] {
+                    a.push((fi, axis[comp]));
+                }
+                if let Some(fi) = g2f[6 * m.node_i + comp] {
+                    a.push((fi, -axis[comp]));
+                }
+            }
+        }
+        plastics.push(PlasticInternal {
+            assignment: *pl,
+            k: m.section.E * m.section.area / l,
+            ny: pl.fy * m.section.area,
+            a,
+            c0,
+            state: PlasticState::default(),
+        });
+    }
+
     let k_fixed_rows: Vec<(usize, Vec<f64>)> = (0..n_dof)
         .filter(|&g| fixed[g])
         .map(|g| (g, k_el[g].clone()))
@@ -1642,6 +1917,7 @@ fn assemble_solver(
         gaps,
         fibres,
         devices,
+        plastics,
         hysteresis: opts.hysteresis,
         device_rate: None,
     };
@@ -1654,6 +1930,28 @@ fn assemble_solver(
         hinge_aug,
         nf,
     })
+}
+
+/// NL: validate plastic assignments (shared by the static and
+/// time-history entries): ranges, duplicates, and the named
+/// fibre conflict (one axial nonlinearity per member).
+fn validate_plastics(model: &FrameModel3D, opts: &NonlinearOptions) -> Result<(), FemError> {
+    for (idx, pl) in opts.plastics.iter().enumerate() {
+        pl.validate(idx, model)?;
+        if opts.plastics[..idx].iter().any(|o| o.member == pl.member) {
+            return Err(FemError::InvalidInput(format!(
+                "plastic material {idx}: duplicate assignment at member {} — keep one plastic material per member",
+                pl.member
+            )));
+        }
+        if opts.fibres.iter().any(|f| f.member == pl.member) {
+            return Err(FemError::InvalidInput(format!(
+                "plastic material {idx}: member {} also carries a fibre section — axial plasticity would double-count; choose one nonlinearity per member",
+                pl.member
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Run the nonlinear solver (see module docs).
@@ -1756,6 +2054,7 @@ pub fn nonlinear_frame(
     for (idx, d) in opts.devices.iter().enumerate() {
         d.validate(idx, model.n_nodes())?;
     }
+    validate_plastics(model, opts)?;
     opts.hysteresis.validate()?;
     for (idx, f) in opts.fibres.iter().enumerate() {
         f.section.validate()?;
@@ -1818,6 +2117,8 @@ pub fn nonlinear_frame(
             || (!init.fibre_states.is_empty() && init.fibre_states.len() != opts.fibres.len())
             || (!init.device_hysteresis.is_empty()
                 && init.device_hysteresis.len() != opts.devices.len())
+            || (!init.plastic_states.is_empty()
+                && init.plastic_states.len() != opts.plastics.len())
             || !init.lambda.is_finite()
             || init.displacement.iter().any(|v| !v.is_finite());
         if bad {
@@ -1879,6 +2180,22 @@ pub fn nonlinear_frame(
             "viscous devices carry no force in static nonlinear runs (velocity-dependent; use nonlinear time history) (partial)"
                 .into(),
         );
+    }
+    if !opts.plastics.is_empty() {
+        result.warnings.push(
+            "plastic material: bilinear axial spring only (Ny = fy*A, hardening tangent, elastic unloading with residual plastic elongation); bending/shear/torsion elastic, no axial-moment (P-M) coupling (partial)"
+                .into(),
+        );
+        if opts
+            .hinges
+            .iter()
+            .any(|h| opts.plastics.iter().any(|pl| pl.member == h.member))
+        {
+            result.warnings.push(
+                "plastic material and hinge share a member: axial plasticity and hinge moment do not interact (no P-M coupling, partial)"
+                    .into(),
+            );
+        }
     }
     if opts.devices.iter().any(|d| d.kind == DeviceKind::Bilinear) {
         result.warnings.push(
@@ -2012,6 +2329,20 @@ pub fn nonlinear_frame(
                 d.prev_force = st.moment;
             }
         }
+        for (pi, pl) in solver.plastics.iter_mut().enumerate() {
+            if let Some(st) = init.plastic_states.get(pi) {
+                pl.state = *st;
+            }
+        }
+        if !opts.plastics.is_empty()
+            && init.plastic_states.is_empty()
+            && init.displacement.iter().any(|v| *v != 0.0)
+        {
+            result.warnings.push(
+                "initial_state carries no plastic-axial history — virgin plastic state at the carried displacement (partial)"
+                    .into(),
+            );
+        }
         if (!opts.fibres.is_empty() && init.fibre_states.is_empty())
             || (!opts.hinges.is_empty()
                 && opts.hysteresis.model != super::fibre::HysteresisModel::Backbone
@@ -2080,8 +2411,8 @@ pub fn nonlinear_frame(
             // the initial-tangent estimate of lambda at target_disp
             // (target_lambda is not used in arc-length control, so
             // its default cannot skew the scaling).
-            let (_, he, ge, fe, de) = solver.residual(&u, lambda);
-            let mut k = solver.tangent(&he, &ge, &fe, &de);
+            let (_, he, ge, fe, de, pe) = solver.residual(&u, lambda);
+            let mut k = solver.tangent(&he, &ge, &fe, &de, &pe);
             let mut p = solver.pattern.clone();
             let lambda_ref = match gauss_solve(&mut k, &mut p) {
                 Some(x) if x[control_f] != 0.0 && (span_disp / x[control_f]).is_finite() => {
@@ -2115,8 +2446,8 @@ pub fn nonlinear_frame(
             let dir: (Vec<f64>, f64) = match &arc_dir {
                 Some(d) => d.clone(),
                 None => {
-                    let (_, he, ge, fe, de) = solver.residual(&u, lambda);
-                    let mut k = solver.tangent(&he, &ge, &fe, &de);
+                    let (_, he, ge, fe, de, pe) = solver.residual(&u, lambda);
+                    let mut k = solver.tangent(&he, &ge, &fe, &de, &pe);
                     let mut p = solver.pattern.clone();
                     match gauss_solve(&mut k, &mut p) {
                         Some(x) => {
@@ -2136,8 +2467,8 @@ pub fn nonlinear_frame(
                     }
                 }
             };
-            let (r0, he, ge, fe, de) = solver.residual(&u, lambda);
-            let kt = solver.tangent(&he, &ge, &fe, &de);
+            let (r0, he, ge, fe, de, pe) = solver.residual(&u, lambda);
+            let kt = solver.tangent(&he, &ge, &fe, &de, &pe);
             let b: Vec<f64> = r0.iter().map(|v| -v).collect();
             match bordered_solve(&kt, &solver.pattern, &dir.0, arc_c * dir.1, &b, ds) {
                 Some((dx, dl)) if dx.iter().all(|v| v.is_finite()) && dl.is_finite() => {
@@ -2184,7 +2515,7 @@ pub fn nonlinear_frame(
             }
         };
         let converged_at = |u: &[f64], lambda: f64| -> bool {
-            let (r, _, _, _, _) = solver.residual(u, lambda);
+            let (r, _, _, _, _, _) = solver.residual(u, lambda);
             let rnorm = r.iter().map(|v| v * v).sum::<f64>().sqrt();
             if rnorm > opts.tolerance * solver.force_scale(lambda) {
                 return false;
@@ -2202,9 +2533,9 @@ pub fn nonlinear_frame(
         while !converged && iter < opts.max_iterations {
             iter += 1;
             result.iterations_total += 1;
-            let (r, he, ge, fe, de) = solver.residual(&u, lambda);
+            let (r, he, ge, fe, de, pe) = solver.residual(&u, lambda);
             let (g, crow, crow_l, weight) = constraint(&u, lambda);
-            let kt = solver.tangent(&he, &ge, &fe, &de);
+            let kt = solver.tangent(&he, &ge, &fe, &de, &pe);
             let b: Vec<f64> = r.iter().map(|v| -v).collect();
             let solved = match step {
                 Step::Load(_) => {
@@ -2259,7 +2590,7 @@ pub fn nonlinear_frame(
                                     y.iter().zip(&z).map(|(a, b)| a + dl * b).collect();
                                 let u_try: Vec<f64> =
                                     u.iter().zip(&dx).map(|(a, b)| a + b).collect();
-                                let (r_try, _, _, _, _) = solver.residual(&u_try, lambda + dl);
+                                let (r_try, _, _, _, _, _) = solver.residual(&u_try, lambda + dl);
                                 let merit = r_try.iter().map(|v| v * v).sum::<f64>().sqrt();
                                 let score = match &arc_ref {
                                     Some((dir_u, dir_l)) => {
@@ -2306,7 +2637,7 @@ pub fn nonlinear_frame(
                 break;
             }
             let merit = |u: &[f64], lambda: f64| -> f64 {
-                let (r, _, _, _, _) = solver.residual(u, lambda);
+                let (r, _, _, _, _, _) = solver.residual(u, lambda);
                 let rnorm = r.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let (g, _, _, _) = constraint(u, lambda);
                 (rnorm * rnorm + (weight * g) * (weight * g)).sqrt()
@@ -2325,7 +2656,7 @@ pub fn nonlinear_frame(
             }
             converged = converged_at(&u, lambda);
             if std::env::var("NL_DEBUG").is_ok() && saved_u[control_f] < -0.0209 {
-                let (r, he, _, _, _) = solver.residual(&u, lambda);
+                let (r, he, _, _, _, _) = solver.residual(&u, lambda);
                 eprintln!(
                     "  step={step:?} iter {iter} disp={:.6} lambda={:.2} theta={:.6} rnorm={:.3e} g={:.3e} dl={:.2} scale={step_scale}",
                     u[control_f],
@@ -2485,6 +2816,12 @@ pub fn nonlinear_frame(
             dissipated: d.state.dissipated + d.viscous_dissipated,
         })
         .collect();
+    result.plastic_status = solver
+        .plastic_eval(&u)
+        .iter()
+        .zip(&solver.plastics)
+        .map(|(ev, pl)| pl.status(ev))
+        .collect();
     result.final_lambda = lambda;
     result.final_disp = u[control_f];
     result.final_state = NonlinearState {
@@ -2507,6 +2844,7 @@ pub fn nonlinear_frame(
             solver.hinges.len(),
             &opts.fibres,
         ),
+        plastic_states: solver.plastics.iter().map(|pl| pl.state).collect(),
     };
     Ok(result)
 }
@@ -2659,6 +2997,10 @@ pub struct NonlinearThResult {
     /// Per-fibre-element final status (PP2b; aligned with
     /// [`NonlinearOptions::fibres`]).
     pub fibre_status: Vec<FibreStatus>,
+    /// Per-plastic-member final status (NL; aligned with
+    /// [`NonlinearOptions::plastics`]).
+    #[serde(default)]
+    pub plastic_status: Vec<PlasticStatus>,
     /// Recorded hinge hysteresis (PP2b), aligned with
     /// [`NonlinearOptions::hinges`]; empty when recording is off.
     pub hinge_history: Vec<HysteresisSeries>,
@@ -2827,6 +3169,15 @@ fn nonlinear_member_force(
     }
     let mut k_loc = m.stiffness_with_releases(pi, pj).ok()?;
     let fibre_idx = solver.fibres.iter().position(|f| f.assignment.member == mi);
+    // NL: plastic axial member — drop the elastic axial entries
+    // and add the true plastic axial force below.
+    let plastic = solver.plastics.iter().find(|pl| pl.assignment.member == mi);
+    if plastic.is_some() {
+        k_loc[0][0] = 0.0;
+        k_loc[0][6] = 0.0;
+        k_loc[6][0] = 0.0;
+        k_loc[6][6] = 0.0;
+    }
     if fibre_idx.is_some() {
         let kb = fibre_elastic_part(m, pi, pj);
         for r in 0..12 {
@@ -2841,6 +3192,11 @@ fn nonlinear_member_force(
             f[i] += k_loc[i][j] * u_local[j];
         }
         f[i] -= equiv[i];
+    }
+    if let Some(pl) = plastic {
+        let ev = pl.eval_at(u_local[6] - u_local[0]);
+        f[0] -= ev.force;
+        f[6] += ev.force;
     }
     if let Some(fi) = fibre_idx {
         if let Some(ev) = fibre_evals.get(fi) {
@@ -3128,6 +3484,7 @@ pub fn nonlinear_time_history(
     for (idx, d) in nl.devices.iter().enumerate() {
         d.validate(idx, model.n_nodes())?;
     }
+    validate_plastics(model, nl)?;
     for f in &nl.fibres {
         f.section.validate()?;
         if f.member >= model.n_members()
@@ -3355,6 +3712,17 @@ pub fn nonlinear_time_history(
             d.prev_force = st.moment;
         }
     }
+    for (pi, pl) in solver.plastics.iter_mut().enumerate() {
+        if let Some(st) = init.plastic_states.get(pi) {
+            pl.state = *st;
+        }
+    }
+    if !nl.plastics.is_empty() {
+        warnings.push(
+            "plastic material in nonlinear time history: bilinear axial spring, no P-M coupling (partial)"
+                .into(),
+        );
+    }
     solver.commit(&u);
 
     let mut vel = vec![0.0; nf];
@@ -3364,8 +3732,8 @@ pub fn nonlinear_time_history(
         }
     }
     // Rayleigh damping on the initial tangent.
-    let (_, he, ge, fe, de) = solver.residual(&u, 0.0);
-    let k_init = solver.tangent(&he, &ge, &fe, &de);
+    let (_, he, ge, fe, de, pe) = solver.residual(&u, 0.0);
+    let k_init = solver.tangent(&he, &ge, &fe, &de, &pe);
     let mut c_mat = vec![vec![0.0; nf]; nf];
     for i in 0..nf {
         for j in 0..nf {
@@ -3375,7 +3743,7 @@ pub fn nonlinear_time_history(
     // Initial acceleration from equilibrium (regularised on massless
     // augmented rows).
     let (f_exc0, _) = exc_force(0.0);
-    let (r0, _, _, _, _) = solver.residual(&u, 0.0);
+    let (r0, _, _, _, _, _) = solver.residual(&u, 0.0);
     let cv0 = matvec(&c_mat, &vel);
     let rhs0: Vec<f64> = (0..nf).map(|i| f_exc0[i] - r0[i] - cv0[i]).collect();
     let mean_diag = (0..nf).map(|i| m_mat[i][i].abs()).sum::<f64>() / nf.max(1) as f64;
@@ -3652,7 +4020,7 @@ pub fn nonlinear_time_history(
                     .collect();
                 solver.device_rate = Some((a1, offsets));
             }
-            let (r_int, he, ge, fe, de) = solver.residual(&u_t, 0.0);
+            let (r_int, he, ge, fe, de, pe) = solver.residual(&u_t, 0.0);
             let ma = matvec(m_mat, &acc_t);
             let cv = matvec(c_mat, &vel_t);
             let resid: Vec<f64> = (0..nf)
@@ -3668,7 +4036,7 @@ pub fn nonlinear_time_history(
                 solver.device_rate = None;
                 return true;
             }
-            let kt = solver.tangent(&he, &ge, &fe, &de);
+            let kt = solver.tangent(&he, &ge, &fe, &de, &pe);
             let mut k_eff = vec![vec![0.0; nf]; nf];
             for i in 0..nf {
                 for j in 0..nf {
@@ -3879,6 +4247,12 @@ pub fn nonlinear_time_history(
             status
         })
         .collect();
+    result.plastic_status = solver
+        .plastic_eval(&u)
+        .iter()
+        .zip(&solver.plastics)
+        .map(|(ev, pl)| pl.status(ev))
+        .collect();
     result.dissipated_total = result
         .hinge_status
         .iter()
@@ -3888,6 +4262,11 @@ pub fn nonlinear_time_history(
             .device_status
             .iter()
             .map(|d| d.dissipated)
+            .sum::<f64>()
+        + result
+            .plastic_status
+            .iter()
+            .map(|pl| pl.dissipated)
             .sum::<f64>();
     result.final_state = NonlinearState {
         displacement: full(&u),
@@ -3909,6 +4288,7 @@ pub fn nonlinear_time_history(
             solver.hinges.len(),
             &nl.fibres,
         ),
+        plastic_states: solver.plastics.iter().map(|pl| pl.state).collect(),
     };
     Ok(result)
 }
@@ -5408,5 +5788,180 @@ mod tests {
                 "fibre {i} strain jump on relay: {a:?} -> {b:?}"
             );
         }
+    }
+
+    /// NL plastic axial benchmark: single bar along +X, tip ux
+    /// free only.  E=2e11, A=0.01, L=3 => k=EA/L=6.6667e8 N/m;
+    /// fy=250 MPa => Ny=fy*A=2.5e6 N, delta_y=Ny/k=0.00375 m.
+    /// Pattern is a unit tip force, so lambda = axial force N.
+    fn plastic_bar() -> FrameModel3D {
+        let mut model = FrameModel3D::new();
+        model.add_node(0.0, 0.0, 0.0).unwrap();
+        model.add_node(L, 0.0, 0.0).unwrap();
+        model.add_member(0, 1, section(), [0.0, 0.0, 1.0]).unwrap();
+        model.fix_node(0).unwrap();
+        for dof in [Dof3D::Uy, Dof3D::Uz, Dof3D::Rx, Dof3D::Ry, Dof3D::Rz] {
+            model.fix_dof(1, dof, 0.0).unwrap();
+        }
+        model
+    }
+
+    fn plastic_opts(model: &FrameModel3D, b: f64, target: f64) -> NonlinearOptions {
+        NonlinearOptions {
+            pattern: tip_pattern(model, 0, 1.0),
+            control_dof: 6,
+            target_disp: target,
+            steps: 40,
+            plastics: vec![PlasticAssignment {
+                member: 0,
+                fy: 250.0e6,
+                hardening_ratio: b,
+                model: PlasticModel::Bilinear,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn plastic_axial_bar_yield_plateau_and_hardening() {
+        let model = plastic_bar();
+        let (k, ny) = (E * 0.01 / L, 250.0e6 * 0.01);
+        let dy = ny / k;
+        // Perfectly plastic: lambda-delta closed form
+        // N = min(k*delta, Ny); plateau at Ny past delta_y.
+        let r = nonlinear_frame(&model, &plastic_opts(&model, 0.0, 0.01)).unwrap();
+        assert!(!r.mechanism, "warnings {:?}", r.warnings);
+        for [d, lam] in &r.curve {
+            let exact = (k * d).min(ny);
+            assert!(
+                (lam - exact).abs() < 1e-6 * ny,
+                "delta {d}: lambda {lam} vs closed form {exact}"
+            );
+        }
+        let st = r.plastic_status[0];
+        assert!(st.yielded && (st.yield_force - ny).abs() < 1e-6 * ny);
+        assert!((st.axial_force - ny).abs() < 1e-6 * ny);
+        assert!(
+            (st.plastic_elongation - (0.01 - dy)).abs() < 1e-9,
+            "residual plastic elongation {} vs {}",
+            st.plastic_elongation,
+            0.01 - dy
+        );
+        // Hardening b=0.1: N(0.01) = Ny + b*k*(0.01-dy)
+        // = 2.5e6 + 416667 = 2916667 N; delta_p = 0.005625 m.
+        let r = nonlinear_frame(&model, &plastic_opts(&model, 0.1, 0.01)).unwrap();
+        let exact = ny + 0.1 * k * (0.01 - dy);
+        assert!(
+            (r.final_lambda - exact).abs() < 1e-6 * ny,
+            "hardening lambda {} vs {exact}",
+            r.final_lambda
+        );
+        // Hardening slope from the last two curve points = b*k.
+        let n = r.curve.len();
+        let slope =
+            (r.curve[n - 1][1] - r.curve[n - 2][1]) / (r.curve[n - 1][0] - r.curve[n - 2][0]);
+        assert!(
+            (slope - 0.1 * k).abs() < 1e-6 * k,
+            "hardening slope {slope} vs {}",
+            0.1 * k
+        );
+        assert!((r.plastic_status[0].plastic_elongation - 0.005625).abs() < 1e-9);
+        assert!(r.plastic_status[0].dissipated > 0.0);
+    }
+
+    #[test]
+    fn plastic_axial_unload_residual_and_relay() {
+        let model = plastic_bar();
+        let (k, ny) = (E * 0.01 / L, 250.0e6 * 0.01);
+        // Load to 0.01 (b=0.1), relay the state, unload to the
+        // residual plastic elongation 0.005625: N returns to 0
+        // along the elastic slope, delta_p unchanged.
+        let r1 = nonlinear_frame(&model, &plastic_opts(&model, 0.1, 0.01)).unwrap();
+        assert_eq!(r1.final_state.plastic_states.len(), 1);
+        let mut o2 = plastic_opts(&model, 0.1, 0.005625);
+        o2.initial_state = Some(r1.final_state.clone());
+        let r2 = nonlinear_frame(&model, &o2).unwrap();
+        assert!(
+            r2.final_lambda.abs() < 1e-6 * ny,
+            "unloaded lambda {} (residual elongation carries no force)",
+            r2.final_lambda
+        );
+        assert!((r2.plastic_status[0].plastic_elongation - 0.005625).abs() < 1e-9);
+        assert!(r2.plastic_status[0].yielded, "yielded flag latches");
+        // Continue to delta=0: reverse yield at delta=0.0025
+        // (N=alpha-Ny=-2083333), then b*k slope to
+        // N(0) = -2250000 N, delta_p = 0.003375 m.
+        let mut o3 = plastic_opts(&model, 0.1, 0.0);
+        o3.initial_state = Some(r2.final_state.clone());
+        let r3 = nonlinear_frame(&model, &o3).unwrap();
+        assert!(
+            (r3.final_lambda + 2.25e6).abs() < 1e-6 * ny,
+            "reverse-yield lambda {} vs -2.25e6",
+            r3.final_lambda
+        );
+        assert!((r3.plastic_status[0].plastic_elongation - 0.003375).abs() < 1e-9);
+        let _ = k;
+        // Elastic regression anchor: below yield the plastic bar
+        // is exactly the elastic bar (lambda = k*delta).
+        let r = nonlinear_frame(&model, &plastic_opts(&model, 0.1, 0.001)).unwrap();
+        assert!((r.final_lambda - k * 0.001).abs() < 1e-9 * k);
+        assert!(!r.plastic_status[0].yielded);
+        assert_eq!(r.plastic_status[0].plastic_elongation, 0.0);
+    }
+
+    #[test]
+    fn plastic_validation_and_hinge_warning() {
+        let model = plastic_bar();
+        // fy <= 0 and hardening outside [0,1) refuse by name.
+        let mut o = plastic_opts(&model, 0.1, 0.01);
+        o.plastics[0].fy = 0.0;
+        let e = nonlinear_frame(&model, &o).unwrap_err().to_string();
+        assert!(e.contains("fy must be > 0"), "{e}");
+        let mut o = plastic_opts(&model, 1.0, 0.01);
+        o.plastics[0].hardening_ratio = 1.0;
+        let e = nonlinear_frame(&model, &o).unwrap_err().to_string();
+        assert!(e.contains("hardening ratio"), "{e}");
+        // Duplicate assignment refuses.
+        let mut o = plastic_opts(&model, 0.1, 0.01);
+        o.plastics.push(o.plastics[0]);
+        let e = nonlinear_frame(&model, &o).unwrap_err().to_string();
+        assert!(e.contains("duplicate"), "{e}");
+        // Fibre + plastic on one member refuses (double count).
+        let mut o = plastic_opts(&model, 0.1, 0.01);
+        o.fibres = vec![FibreAssignment {
+            member: 0,
+            section: steel_rect_fibre(),
+            ip_count: 5,
+            sub_elements: 2,
+        }];
+        let e = nonlinear_frame(&model, &o).unwrap_err().to_string();
+        assert!(e.contains("fibre section"), "{e}");
+        // Hinge + plastic on one member: allowed, P-M warning.
+        let model = cantilever();
+        let o = NonlinearOptions {
+            pattern: tip_pattern(&model, 2, -1.0),
+            control_dof: 8,
+            target_disp: -0.01,
+            steps: 10,
+            hinges: vec![HingeAssignment {
+                member: 0,
+                end: 0,
+                axis: 2,
+                backbone: HingeBackbone::new(9.0e4, 9.9e4, 0.005, 0.02),
+            }],
+            plastics: vec![PlasticAssignment {
+                member: 0,
+                fy: 250.0e6,
+                hardening_ratio: 0.01,
+                model: PlasticModel::Bilinear,
+            }],
+            ..Default::default()
+        };
+        let r = nonlinear_frame(&model, &o).unwrap();
+        assert!(
+            r.warnings.iter().any(|w| w.contains("no P-M coupling")),
+            "hinge+plastic must warn: {:?}",
+            r.warnings
+        );
     }
 }

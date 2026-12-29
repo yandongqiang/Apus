@@ -572,6 +572,21 @@ pub const DEEP_LINK_ANCHORS: &[DeepLinkAnchor] = &[
         "Assign Pushover Hinge Properties",
         "analysis.nonlinear.hinge_assignment"
     ),
+    anchor!(
+        C::AnalysisRound(An::Nonlinear),
+        "Inelastic Hinge",
+        "analysis.nonlinear.hinge_properties"
+    ),
+    anchor!(
+        C::AnalysisRound(An::Nonlinear),
+        "Inelastic Material",
+        "analysis.nonlinear.inelastic_materials"
+    ),
+    anchor!(
+        C::AnalysisRound(An::Nonlinear),
+        "Plastic Material",
+        "analysis.nonlinear.plastic_materials"
+    ),
     // Plate / wall RC assignment (building.rs)
     anchor!(
         C::Building(Bd::PlateWall),
@@ -1121,6 +1136,8 @@ mod tests {
     /// MVb: the three Lane Supports entries share the LaneSupports
     /// dialog: 68 / 121 (EXT1 Save/Load Results are single-label
     /// commands and do not change the census).
+    /// NL: Inelastic Hinge / Inelastic Material / Plastic Material
+    /// join the Nonlinear dialog: 68 / 124.
     #[test]
     fn deep_link_head_labels_are_all_registered() {
         let multi: Vec<usize> = Command::ALL
@@ -1131,7 +1148,7 @@ mod tests {
         assert_eq!(multi.len(), 68, "multi-label commands");
         assert_eq!(
             multi.iter().map(|n| n - 1).sum::<usize>(),
-            121,
+            124,
             "redundant labels"
         );
         let dialog_src = [
@@ -1464,7 +1481,12 @@ mod tests {
         // Set-Back + Steel/SRC Optimal Design deferred notes
         // (placeholders kept) -> 160/365/50 (575), commands 436
         // (+4 CSa).
-        assert_eq!((d, p, t), (160, 365, 50), "registry status counts");
+        // NL (0.17.0 first round): Inelastic Hinge / Inelastic
+        // Material / Plastic Material todo -> partial (named
+        // libraries in the Nonlinear dialog; Panel Zone stays
+        // todo) -> 160/368/47 (575), commands 436 (no new
+        // command).
+        assert_eq!((d, p, t), (160, 368, 47), "registry status counts");
     }
 
     #[test]

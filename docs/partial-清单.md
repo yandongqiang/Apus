@@ -1,6 +1,6 @@
 # partial 清单（用户版）
 
-命令注册表 575 项：160 已实现、368 部分实现（partial）、47 占位，命令 436 条、表格 119 种（2026-12-28 NL 后：Inelastic Hinge/Inelastic Material/Plastic Material 3 项占位转 partial、直接时程无质量 DOF 改 DAE 凝聚正解；CSb 后：Tendon Location/Prestress Beam Loads/Pre-Composite 3 项占位转 partial、Composite 求解生效、Boundary 延后 4 类收口；CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
+命令注册表 575 项：160 已实现、369 部分实现（partial）、46 占位，命令 437 条、表格 119 种（2026-12-29 PZ 后：Panel Zone Effects 占位转 partial、0.17.0 折叠；2026-12-28 NL 后：Inelastic Hinge/Inelastic Material/Plastic Material 3 项占位转 partial、直接时程无质量 DOF 改 DAE 凝聚正解；CSb 后：Tendon Location/Prestress Beam Loads/Pre-Composite 3 项占位转 partial、Composite 求解生效、Boundary 延后 4 类收口；CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
 本页说明 partial 的含义与主要复核点；逐项状态以软件内注册表标注
 为准。
 
@@ -23,6 +23,14 @@
 
 ## 主要 partial 领域
 
+- **PZ Panel Zone 节点域（0.17.0 第二轮）**：剪切弹簧模式
+  （默认，变柔）/刚性偏置（变刚）/叠加警告三选一，按构件
+  端+轴指定，四系数 GUI 可编辑带 provenance+Reset，与半
+  刚性端串联，铰端跳过警告。**partial：四系数未对照规范/
+  文献原文核实；柱轴力、翼缘/加劲肋屈服后贡献、双向弯矩、
+  楼板组合未包含；屈服骨架仅报告未进非线性求解；Civil
+  刚性偏置语义未核实；MGT/JSON 不携带（计数警告）。**
+
 - **NL 非弹性/塑性命名库 + 无质量 DOF 凝聚（0.17.0
   第一轮）**：Inelastic Hinge 命名铰特性库（My/Mu/θy/θu/
   残余比，铰指定按名引用，My 覆盖优先、空引用走全局
@@ -41,7 +49,7 @@
   （与铰同构件警告）、与纤维同构件拒绝、变截面/刚性
   偏置构件拒绝；非线性时程的无质量 DOF 仍为零口径
   （partial 警告保留）；Civil NX 原生字段未核实；
-  Panel Zone 未动（占位保留）。**
+  Panel Zone 见下条。**
 
 - **IFa 初始力几何刚度型**：逐构件轴向 N0（拉 +）仅进入
   几何刚度——屈曲常数项（默认不随 λ 缩放）、P-Delta

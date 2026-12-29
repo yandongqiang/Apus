@@ -2508,3 +2508,22 @@
 {"en": "NL: named plastic-material library in the Nonlinear dialog (fy MPa / hardening ratio / bilinear model, GUI-editable + Reset, generic partial defaults) with member assignment; solver replaces the member axial stiffness with a bilinear axial spring (Ny=fy*A, hardening tangent, elastic unloading with residual plastic elongation, state relayed across stages/TH); partial: axial only, no P-M coupling (hinge on same member warned), fibre conflict refused by name, MGT/JSON not carried (named warning)", "zh": "NL：非线性对话框命名塑性材料库（fy MPa/硬化比/双线性模型，GUI 可编辑 + Reset，通用 partial 默认值）+ 构件指定；求解器将构件轴向刚度替换为双线性轴向弹簧（Ny=fy·A、硬化切线、卸载弹性带残余塑性伸长，状态跨阶段/时程接力）；partial：仅轴向、无 P-M 耦合（与铰同构件警告）、与纤维冲突具名拒绝、MGT/JSON 不携带（具名警告）"}
 {"en": "NL: named inelastic-hinge property library in the Nonlinear dialog (My/Mu/theta_y/theta_u/residual, GUI-editable + Reset, partial defaults); hinge assignments reference a property by name (empty = global backbone, My override wins and scales Mu), dangling/duplicate/illegal entries refused by name; partial: no FEMA 356 table verified, backbone/hysteresis limits as in the Nonlinear dialog, MGT/JSON not carried (named warning)", "zh": "NL：非线性对话框命名非弹性铰特性库（My/Mu/θy/θu/残余比，GUI 可编辑 + Reset，partial 默认值）；铰指定按名引用特性（空 = 全局骨架，My 覆盖优先且 Mu 按比缩放），悬空/重名/非法条目具名拒绝；partial：无 FEMA 356 表核实，骨架/滞回局限同非线性对话框，MGT/JSON 不携带（具名警告）"}
 {"en": "NL: named inelastic-material sets in the Nonlinear dialog (concrete+steel fibre parameter set, GUI-editable + Reset, partial defaults); the fibre section references a set by name (empty = embedded parameters, geometry unchanged), dangling/duplicate/illegal entries refused by name; partial: fibre division stays in the Fibre Section dialog, material laws as there, MGT/JSON not carried (named warning)", "zh": "NL：非线性对话框命名非弹性材料集（混凝土+钢筋纤维参数集，GUI 可编辑 + Reset，partial 默认值）；纤维截面按名引用材料集（空 = 内嵌参数，几何不变），悬空/重名/非法条目具名拒绝；partial：纤维划分仍在纤维截面对话框，材料律同该对话框，MGT/JSON 不携带（具名警告）"}
+{"en": "Shear spring (softening)", "zh": "剪切弹簧（变柔）"}
+{"en": "Rigid offset (stiffening)", "zh": "刚性偏置（变刚）"}
+{"en": "Combined (warning)", "zh": "叠加（警告）"}
+{"en": "Both ends", "zh": "两端"}
+{"en": "Panel zone (partial): shear spring adds joint flexibility (structure softens, default); rigid offset stiffens; Combined may double-count. Coefficients are partial/unverified and GUI-editable.", "zh": "节点域（partial）：剪切弹簧增加节点柔度（结构变柔，默认）；刚性偏置变刚；叠加可能重复计入。系数 partial/未核实，可在 GUI 修改。"}
+{"en": "Column depth dc", "zh": "柱高 dc"}
+{"en": "Column web tw", "zh": "柱腹板 tw"}
+{"en": "Column flange tcf", "zh": "柱翼缘 tcf"}
+{"en": "Doubler td", "zh": "补强板 td"}
+{"en": "Beam depth db", "zh": "梁高 db"}
+{"en": "Beam flange tfb", "zh": "梁翼缘 tfb"}
+{"en": "Shear modulus G", "zh": "剪切模量 G"}
+{"en": "Yield strength Fy", "zh": "屈服强度 Fy"}
+{"en": "ca shear area factor (partial)", "zh": "ca 剪切面积系数（partial）"}
+{"en": "cr rotation factor (partial)", "zh": "cr 转角折算系数（partial）"}
+{"en": "cy shear yield factor (partial)", "zh": "cy 剪切屈服系数（partial）"}
+{"en": "alpha post-yield ratio (partial)", "zh": "alpha 屈服后刚度比（partial）"}
+{"en": "PZ shear-spring panel zone (partial): mode shear_spring default softening / rigid_offset stiffening / combined warning, per-element end+axis assignment, four GUI-editable partial coefficients with provenance, series with semi-rigid ends, pin ends skipped with warning; nonlinear yield skeleton reported only, MGT/JSON not carried (counted warning), Civil rigid-offset semantics unverified", "zh": "PZ 节点域剪切弹簧（partial）：模式 shear_spring 默认变柔 / rigid_offset 变刚 / combined 警告，按单元端+轴指定，四系数 GUI 可编辑带 provenance，与半刚性端串联，铰端跳过具名警告；非线性屈服骨架仅报告，MGT/JSON 不携带（计数警告），Civil 刚性偏置语义未核实"}
+{"en": "set_panel_zone needs at least one element", "zh": "set_panel_zone 至少需要一个单元"}

@@ -650,6 +650,13 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
     // the X2 classes above.  The GUI export additionally needs
     // an explicit confirmation when this block is non-empty.
     warnings.extend(l.cs_ps.uncarried_warnings(verb));
+    // PZ panel-zone data: no record in the subset.
+    if !model.boundary().panel_zone.is_default() {
+        warnings.push(format!(
+            "{} panel-zone assignment(s) not {verb} (subset has no record for them)",
+            model.boundary().panel_zone.assignments.len()
+        ));
+    }
     // NL named libraries sit inside the nonlinear block above
     // (so the block warning fires); name each class with its
     // count too, like the CS/PS classes.
@@ -3131,7 +3138,7 @@ pub fn export_midas_json(model: &EditModel) -> Result<(String, Vec<String>), Str
     // carries them in *APUS-* extension sections; JSON has no such
     // extension here) — counted per class, never silent.
     let b = model.boundary();
-    let boundary_classes: [(&str, usize); 13] = [
+    let boundary_classes: [(&str, usize); 14] = [
         ("point spring(s)", b.point_springs.len()),
         ("general spring(s)", b.general_springs.len()),
         ("elastic link(s)", b.elastic_links.len()),
@@ -3140,6 +3147,7 @@ pub fn export_midas_json(model: &EditModel) -> Result<(String, Vec<String>), Str
         ("general link propertie(s)", b.general_link_properties.len()),
         ("linear constraint(s)", b.linear_constraints.len()),
         ("beam end offset(s)", b.end_offsets.len()),
+        ("panel-zone assignment(s)", b.panel_zone.assignments.len()),
         ("node local axes definition(s)", b.node_axes.len()),
         ("seismic device(s)", b.seismic_devices.len()),
         ("surface spring definition(s)", b.surface_springs.len()),

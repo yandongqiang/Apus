@@ -2617,7 +2617,15 @@ impl EditModel {
                         .section
                         .with_shear_areas(asy, asz)
                         .map_err(|e| EditError::FrameModelBuild(format!("{e}")))?;
-                    (s, member.releases)
+                    // PZ: panel-zone shear spring in series with the
+                    // end fixity (pin ends skipped; warnings surface
+                    // via PanelZoneData::solver_warnings in app_state).
+                    let (rel, _pz_w) = self
+                        .boundary
+                        .panel_zone
+                        .effective_releases(member.id.0, member.releases)
+                        .map_err(EditError::InvalidOperation)?;
+                    (s, rel)
                 }
             };
             let idx = model

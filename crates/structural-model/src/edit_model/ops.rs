@@ -1033,6 +1033,25 @@ impl EditModel {
             if let Some(o) = j_offset {
                 self.boundary.end_offsets.push(o);
             }
+            // PZ: Start stays on first piece, End moves to last,
+            // Both splits into Start (first) + End (last).
+            let mut pz_extra = Vec::new();
+            for a in &mut self.boundary.panel_zone.assignments {
+                if a.member == id.0 {
+                    match a.end {
+                        crate::panel_zone::PanelZoneEnd::End => a.member = last,
+                        crate::panel_zone::PanelZoneEnd::Both => {
+                            a.end = crate::panel_zone::PanelZoneEnd::Start;
+                            let mut na = *a;
+                            na.member = last;
+                            na.end = crate::panel_zone::PanelZoneEnd::End;
+                            pz_extra.push(na);
+                        }
+                        crate::panel_zone::PanelZoneEnd::Start => {}
+                    }
+                }
+            }
+            self.boundary.panel_zone.assignments.extend(pz_extra);
         }
         ids
     }
@@ -1497,6 +1516,35 @@ impl EditModel {
                 true
             }
         });
+        // PZ outer-end assignments transfer to merged element.
+        let mut pz: Vec<crate::panel_zone::PanelZoneAssignment> = Vec::new();
+        self.boundary.panel_zone.assignments.retain(|x| {
+            if x.member == a.0 || x.member == b.0 {
+                let keep = match x.end {
+                    crate::panel_zone::PanelZoneEnd::Start => x.member == first_id.0,
+                    crate::panel_zone::PanelZoneEnd::End => x.member == last_id.0,
+                    crate::panel_zone::PanelZoneEnd::Both => true,
+                };
+                if keep {
+                    let mut nx = *x;
+                    nx.member = a.0;
+                    if x.end == crate::panel_zone::PanelZoneEnd::Both {
+                        nx.end = if x.member == first_id.0 {
+                            crate::panel_zone::PanelZoneEnd::Start
+                        } else {
+                            crate::panel_zone::PanelZoneEnd::End
+                        };
+                    }
+                    if !pz.contains(&nx) {
+                        pz.push(nx);
+                    }
+                }
+                false
+            } else {
+                true
+            }
+        });
+        self.boundary.panel_zone.assignments.extend(pz);
         // Hinges at the interior joint drop with the joint; outer
         // end hinges transfer.
         let mut hinges: Vec<crate::nonlinear::HingeAssignDef> = Vec::new();

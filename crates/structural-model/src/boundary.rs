@@ -782,6 +782,12 @@ pub struct BoundaryData {
     /// Next linear-constraint number (never reused).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub next_linear_constraint_id: u32,
+    /// PZ panel-zone effects (0.17.0, partial; additive).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::panel_zone::PanelZoneData::is_default"
+    )]
+    pub panel_zone: crate::panel_zone::PanelZoneData,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -956,6 +962,7 @@ impl BoundaryData {
     /// Drop everything that references member `m`.
     pub fn remove_member(&mut self, m: u32) {
         self.end_offsets.retain(|o| o.member != m);
+        self.panel_zone.remove_member(m);
         self.remove_soil_members(&[m]);
     }
 
@@ -1049,6 +1056,7 @@ impl BoundaryData {
                 return Err("element-axis end offsets must be ≥ 0".into());
             }
         }
+        self.panel_zone.validate(members)?;
         let mut dev_ids = std::collections::HashSet::new();
         for d in &self.seismic_devices {
             node(d.node_i)?;

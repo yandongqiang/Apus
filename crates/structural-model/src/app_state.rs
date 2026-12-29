@@ -1684,7 +1684,14 @@ pub fn compute_analysis(
     // are refused by name up front (current Civil NX manual).
     edit.validate_external_pretension()?;
     // CSa Boundary Change / External Type warnings for this run.
+    edit.boundary()
+        .panel_zone
+        .validate(&edit.members().iter().map(|m| m.id.0).collect::<Vec<_>>())?;
     let mut run_warnings: Vec<String> = edit.loads().cs_ps.solver_warnings();
+    run_warnings.extend(edit.boundary().panel_zone.solver_warnings(|m| {
+        edit.member(crate::edit_model::MemberId(m))
+            .map(|x| x.releases)
+    }));
     // Assignments to analyses without a solver hook yet warn once
     // here (their plan is never resolved by a solver entry).
     // P-Delta is hooked but its entry has no warnings channel,

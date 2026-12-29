@@ -273,6 +273,11 @@ pub const MEMBER_ID_REF_CLASSES: &[IdRefClass] = &[
     member_class("member_uniform_loads", Repoint, Carried),
     member_class("member_point_loads", Repoint, Carried),
     member_class("boundary.end_offsets.member", SurvivorWins, Carried),
+    member_class(
+        "boundary.panel_zone.assignments.member",
+        SurvivorWins,
+        Carried,
+    ),
     member_class("boundary.soil_springs.members", RepointDedupList, Carried),
     member_class("loads.trapezoids.member", Repoint, Carried),
     member_class("loads.element_temps.member", Repoint, Carried),
@@ -594,6 +599,9 @@ impl EditModel {
         }
         for o in &mut self.boundary.end_offsets {
             f("boundary.end_offsets.member", &mut o.member);
+        }
+        for a in &mut self.boundary.panel_zone.assignments {
+            f("boundary.panel_zone.assignments.member", &mut a.member);
         }
         for d in &mut self.boundary.soil_springs {
             for m in &mut d.members {
@@ -1144,6 +1152,10 @@ impl EditModel {
         survivor_wins!(
             self.boundary.end_offsets,
             |o: &crate::boundary::EndOffset| o.member
+        );
+        survivor_wins!(
+            self.boundary.panel_zone.assignments,
+            |a: &crate::panel_zone::PanelZoneAssignment| a.member
         );
         survivor_wins!(
             self.loads.stage.cable_install.cables,

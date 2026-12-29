@@ -1047,7 +1047,7 @@ mod tests {
 
     /// GUI round G1: the workflow display order is a permutation of all
     /// tabs (none removed), grouped 建模→荷载→分析→设计→结果→工具， and every
-    /// one of the 441 palette commands stays reachable (palette lists the
+    /// one of the 442 palette commands stays reachable (palette lists the
     /// whole registry; Ribbon location resolves for the wired majority).
     #[test]
     fn workflow_display_order_keeps_every_tab_and_command() {
@@ -1067,9 +1067,9 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 441 commands reachable through the palette registry
+        // All 442 commands reachable through the palette registry
         // (IFa +2 / IFb +4 initial-force entries).
-        assert_eq!(Command::ALL.len(), 441);
+        assert_eq!(Command::ALL.len(), 442);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
@@ -1494,8 +1494,10 @@ mod tests {
         // Overhang Loads todo -> partial, commands 440 (+2):
         // 160/372/43 (575).  0.18c: Steel/SRC Optimal Design
         // todo -> partial (suggestion level, no write-back),
-        // commands 441 (+1): 160/373/42 (575).
-        assert_eq!((d, p, t), (160, 373, 42), "registry status counts");
+        // commands 441 (+1): 160/373/42 (575).  0.19a:
+        // Prestressed Composite Bridge Wizard todo -> partial,
+        // commands 442 (+1): 160/374/41 (575).
+        assert_eq!((d, p, t), (160, 374, 41), "registry status counts");
     }
 
     #[test]

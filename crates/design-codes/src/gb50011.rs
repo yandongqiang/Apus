@@ -299,6 +299,63 @@ pub struct Coefficients {
     pub grade_height_frame_wall: f64,
     pub grade_height_wall: f64,
     pub grade_height_frame_core: f64,
+    // GUI-editable since 0.20a (were embedded table bodies, partial):
+    // Table 5.1.4-2 Tg, Table 6.3.9 λv anchors, Tables 6.3.7/6.3.2-2 stirrup limits.
+    pub tg_i0_g1: f64,
+    pub tg_i0_g2: f64,
+    pub tg_i0_g3: f64,
+    pub tg_i1_g1: f64,
+    pub tg_i1_g2: f64,
+    pub tg_i1_g3: f64,
+    pub tg_ii_g1: f64,
+    pub tg_ii_g2: f64,
+    pub tg_ii_g3: f64,
+    pub tg_iii_g1: f64,
+    pub tg_iii_g2: f64,
+    pub tg_iii_g3: f64,
+    pub tg_iv_g1: f64,
+    pub tg_iv_g2: f64,
+    pub tg_iv_g3: f64,
+    pub lambda_v_g1_mu03: f64,
+    pub lambda_v_g1_mu05: f64,
+    pub lambda_v_g1_mu07: f64,
+    pub lambda_v_g1_mu09: f64,
+    pub lambda_v_g2_mu03: f64,
+    pub lambda_v_g2_mu05: f64,
+    pub lambda_v_g2_mu07: f64,
+    pub lambda_v_g2_mu09: f64,
+    pub lambda_v_g3_mu03: f64,
+    pub lambda_v_g3_mu05: f64,
+    pub lambda_v_g3_mu07: f64,
+    pub lambda_v_g3_mu09: f64,
+    pub lambda_v_g4_mu03: f64,
+    pub lambda_v_g4_mu05: f64,
+    pub lambda_v_g4_mu07: f64,
+    pub lambda_v_g4_mu09: f64,
+    pub col_stirrup_g1_spacing_d_mult: f64,
+    pub col_stirrup_g1_spacing_cap_mm: f64,
+    pub col_stirrup_g1_dia_min_mm: f64,
+    pub col_stirrup_g2_spacing_d_mult: f64,
+    pub col_stirrup_g2_spacing_cap_mm: f64,
+    pub col_stirrup_g2_dia_min_mm: f64,
+    pub col_stirrup_g3_spacing_d_mult: f64,
+    pub col_stirrup_g3_spacing_cap_mm: f64,
+    pub col_stirrup_g3_dia_min_mm: f64,
+    pub col_stirrup_g4_spacing_d_mult: f64,
+    pub col_stirrup_g4_spacing_cap_mm: f64,
+    pub col_stirrup_g4_dia_min_mm: f64,
+    pub beam_stirrup_g1_spacing_d_mult: f64,
+    pub beam_stirrup_g1_spacing_cap_mm: f64,
+    pub beam_stirrup_g1_dia_min_mm: f64,
+    pub beam_stirrup_g2_spacing_d_mult: f64,
+    pub beam_stirrup_g2_spacing_cap_mm: f64,
+    pub beam_stirrup_g2_dia_min_mm: f64,
+    pub beam_stirrup_g3_spacing_d_mult: f64,
+    pub beam_stirrup_g3_spacing_cap_mm: f64,
+    pub beam_stirrup_g3_dia_min_mm: f64,
+    pub beam_stirrup_g4_spacing_d_mult: f64,
+    pub beam_stirrup_g4_spacing_cap_mm: f64,
+    pub beam_stirrup_g4_dia_min_mm: f64,
 }
 
 impl Default for Coefficients {
@@ -393,6 +450,61 @@ impl Default for Coefficients {
             grade_height_frame_wall: 60.0,
             grade_height_wall: 80.0,
             grade_height_frame_core: 60.0,
+            tg_i0_g1: 0.2,
+            tg_i0_g2: 0.25,
+            tg_i0_g3: 0.3,
+            tg_i1_g1: 0.25,
+            tg_i1_g2: 0.3,
+            tg_i1_g3: 0.35,
+            tg_ii_g1: 0.35,
+            tg_ii_g2: 0.4,
+            tg_ii_g3: 0.45,
+            tg_iii_g1: 0.45,
+            tg_iii_g2: 0.55,
+            tg_iii_g3: 0.65,
+            tg_iv_g1: 0.65,
+            tg_iv_g2: 0.75,
+            tg_iv_g3: 0.9,
+            lambda_v_g1_mu03: 0.12,
+            lambda_v_g1_mu05: 0.15,
+            lambda_v_g1_mu07: 0.18,
+            lambda_v_g1_mu09: 0.22,
+            lambda_v_g2_mu03: 0.1,
+            lambda_v_g2_mu05: 0.13,
+            lambda_v_g2_mu07: 0.16,
+            lambda_v_g2_mu09: 0.2,
+            lambda_v_g3_mu03: 0.09,
+            lambda_v_g3_mu05: 0.12,
+            lambda_v_g3_mu07: 0.15,
+            lambda_v_g3_mu09: 0.18,
+            lambda_v_g4_mu03: 0.08,
+            lambda_v_g4_mu05: 0.1,
+            lambda_v_g4_mu07: 0.13,
+            lambda_v_g4_mu09: 0.16,
+            col_stirrup_g1_spacing_d_mult: 6.0,
+            col_stirrup_g1_spacing_cap_mm: 100.0,
+            col_stirrup_g1_dia_min_mm: 10.0,
+            col_stirrup_g2_spacing_d_mult: 8.0,
+            col_stirrup_g2_spacing_cap_mm: 100.0,
+            col_stirrup_g2_dia_min_mm: 8.0,
+            col_stirrup_g3_spacing_d_mult: 8.0,
+            col_stirrup_g3_spacing_cap_mm: 150.0,
+            col_stirrup_g3_dia_min_mm: 8.0,
+            col_stirrup_g4_spacing_d_mult: 8.0,
+            col_stirrup_g4_spacing_cap_mm: 150.0,
+            col_stirrup_g4_dia_min_mm: 6.0,
+            beam_stirrup_g1_spacing_d_mult: 6.0,
+            beam_stirrup_g1_spacing_cap_mm: 100.0,
+            beam_stirrup_g1_dia_min_mm: 8.0,
+            beam_stirrup_g2_spacing_d_mult: 8.0,
+            beam_stirrup_g2_spacing_cap_mm: 100.0,
+            beam_stirrup_g2_dia_min_mm: 8.0,
+            beam_stirrup_g3_spacing_d_mult: 8.0,
+            beam_stirrup_g3_spacing_cap_mm: 150.0,
+            beam_stirrup_g3_dia_min_mm: 8.0,
+            beam_stirrup_g4_spacing_d_mult: 8.0,
+            beam_stirrup_g4_spacing_cap_mm: 150.0,
+            beam_stirrup_g4_dia_min_mm: 6.0,
         }
     }
 }
@@ -784,6 +896,261 @@ impl Coefficients {
                 "m",
                 d.grade_height_frame_core,
             ),
+            p("tg_i0_g1", "特征周期 Tg 场地I0·第1组", "s", d.tg_i0_g1),
+            p("tg_i0_g2", "特征周期 Tg 场地I0·第2组", "s", d.tg_i0_g2),
+            p("tg_i0_g3", "特征周期 Tg 场地I0·第3组", "s", d.tg_i0_g3),
+            p("tg_i1_g1", "特征周期 Tg 场地I1·第1组", "s", d.tg_i1_g1),
+            p("tg_i1_g2", "特征周期 Tg 场地I1·第2组", "s", d.tg_i1_g2),
+            p("tg_i1_g3", "特征周期 Tg 场地I1·第3组", "s", d.tg_i1_g3),
+            p("tg_ii_g1", "特征周期 Tg 场地II·第1组", "s", d.tg_ii_g1),
+            p("tg_ii_g2", "特征周期 Tg 场地II·第2组", "s", d.tg_ii_g2),
+            p("tg_ii_g3", "特征周期 Tg 场地II·第3组", "s", d.tg_ii_g3),
+            p("tg_iii_g1", "特征周期 Tg 场地III·第1组", "s", d.tg_iii_g1),
+            p("tg_iii_g2", "特征周期 Tg 场地III·第2组", "s", d.tg_iii_g2),
+            p("tg_iii_g3", "特征周期 Tg 场地III·第3组", "s", d.tg_iii_g3),
+            p("tg_iv_g1", "特征周期 Tg 场地IV·第1组", "s", d.tg_iv_g1),
+            p("tg_iv_g2", "特征周期 Tg 场地IV·第2组", "s", d.tg_iv_g2),
+            p("tg_iv_g3", "特征周期 Tg 场地IV·第3组", "s", d.tg_iv_g3),
+            p(
+                "lambda_v_g1_mu03",
+                "配箍特征值 λv 1级·μN=0.3",
+                "",
+                d.lambda_v_g1_mu03,
+            ),
+            p(
+                "lambda_v_g1_mu05",
+                "配箍特征值 λv 1级·μN=0.5",
+                "",
+                d.lambda_v_g1_mu05,
+            ),
+            p(
+                "lambda_v_g1_mu07",
+                "配箍特征值 λv 1级·μN=0.7",
+                "",
+                d.lambda_v_g1_mu07,
+            ),
+            p(
+                "lambda_v_g1_mu09",
+                "配箍特征值 λv 1级·μN=0.9",
+                "",
+                d.lambda_v_g1_mu09,
+            ),
+            p(
+                "lambda_v_g2_mu03",
+                "配箍特征值 λv 2级·μN=0.3",
+                "",
+                d.lambda_v_g2_mu03,
+            ),
+            p(
+                "lambda_v_g2_mu05",
+                "配箍特征值 λv 2级·μN=0.5",
+                "",
+                d.lambda_v_g2_mu05,
+            ),
+            p(
+                "lambda_v_g2_mu07",
+                "配箍特征值 λv 2级·μN=0.7",
+                "",
+                d.lambda_v_g2_mu07,
+            ),
+            p(
+                "lambda_v_g2_mu09",
+                "配箍特征值 λv 2级·μN=0.9",
+                "",
+                d.lambda_v_g2_mu09,
+            ),
+            p(
+                "lambda_v_g3_mu03",
+                "配箍特征值 λv 3级·μN=0.3",
+                "",
+                d.lambda_v_g3_mu03,
+            ),
+            p(
+                "lambda_v_g3_mu05",
+                "配箍特征值 λv 3级·μN=0.5",
+                "",
+                d.lambda_v_g3_mu05,
+            ),
+            p(
+                "lambda_v_g3_mu07",
+                "配箍特征值 λv 3级·μN=0.7",
+                "",
+                d.lambda_v_g3_mu07,
+            ),
+            p(
+                "lambda_v_g3_mu09",
+                "配箍特征值 λv 3级·μN=0.9",
+                "",
+                d.lambda_v_g3_mu09,
+            ),
+            p(
+                "lambda_v_g4_mu03",
+                "配箍特征值 λv 4级·μN=0.3",
+                "",
+                d.lambda_v_g4_mu03,
+            ),
+            p(
+                "lambda_v_g4_mu05",
+                "配箍特征值 λv 4级·μN=0.5",
+                "",
+                d.lambda_v_g4_mu05,
+            ),
+            p(
+                "lambda_v_g4_mu07",
+                "配箍特征值 λv 4级·μN=0.7",
+                "",
+                d.lambda_v_g4_mu07,
+            ),
+            p(
+                "lambda_v_g4_mu09",
+                "配箍特征值 λv 4级·μN=0.9",
+                "",
+                d.lambda_v_g4_mu09,
+            ),
+            p(
+                "col_stirrup_g1_spacing_d_mult",
+                "柱箍筋加密区间距倍数 1级 (×d)",
+                "",
+                d.col_stirrup_g1_spacing_d_mult,
+            ),
+            p(
+                "col_stirrup_g1_spacing_cap_mm",
+                "柱箍筋加密区间距上限 1级",
+                "mm",
+                d.col_stirrup_g1_spacing_cap_mm,
+            ),
+            p(
+                "col_stirrup_g1_dia_min_mm",
+                "柱箍筋最小直径 1级",
+                "mm",
+                d.col_stirrup_g1_dia_min_mm,
+            ),
+            p(
+                "col_stirrup_g2_spacing_d_mult",
+                "柱箍筋加密区间距倍数 2级 (×d)",
+                "",
+                d.col_stirrup_g2_spacing_d_mult,
+            ),
+            p(
+                "col_stirrup_g2_spacing_cap_mm",
+                "柱箍筋加密区间距上限 2级",
+                "mm",
+                d.col_stirrup_g2_spacing_cap_mm,
+            ),
+            p(
+                "col_stirrup_g2_dia_min_mm",
+                "柱箍筋最小直径 2级",
+                "mm",
+                d.col_stirrup_g2_dia_min_mm,
+            ),
+            p(
+                "col_stirrup_g3_spacing_d_mult",
+                "柱箍筋加密区间距倍数 3级 (×d)",
+                "",
+                d.col_stirrup_g3_spacing_d_mult,
+            ),
+            p(
+                "col_stirrup_g3_spacing_cap_mm",
+                "柱箍筋加密区间距上限 3级",
+                "mm",
+                d.col_stirrup_g3_spacing_cap_mm,
+            ),
+            p(
+                "col_stirrup_g3_dia_min_mm",
+                "柱箍筋最小直径 3级",
+                "mm",
+                d.col_stirrup_g3_dia_min_mm,
+            ),
+            p(
+                "col_stirrup_g4_spacing_d_mult",
+                "柱箍筋加密区间距倍数 4级 (×d)",
+                "",
+                d.col_stirrup_g4_spacing_d_mult,
+            ),
+            p(
+                "col_stirrup_g4_spacing_cap_mm",
+                "柱箍筋加密区间距上限 4级",
+                "mm",
+                d.col_stirrup_g4_spacing_cap_mm,
+            ),
+            p(
+                "col_stirrup_g4_dia_min_mm",
+                "柱箍筋最小直径 4级",
+                "mm",
+                d.col_stirrup_g4_dia_min_mm,
+            ),
+            p(
+                "beam_stirrup_g1_spacing_d_mult",
+                "梁箍筋加密区间距倍数 1级 (×d)",
+                "",
+                d.beam_stirrup_g1_spacing_d_mult,
+            ),
+            p(
+                "beam_stirrup_g1_spacing_cap_mm",
+                "梁箍筋加密区间距上限 1级",
+                "mm",
+                d.beam_stirrup_g1_spacing_cap_mm,
+            ),
+            p(
+                "beam_stirrup_g1_dia_min_mm",
+                "梁箍筋最小直径 1级",
+                "mm",
+                d.beam_stirrup_g1_dia_min_mm,
+            ),
+            p(
+                "beam_stirrup_g2_spacing_d_mult",
+                "梁箍筋加密区间距倍数 2级 (×d)",
+                "",
+                d.beam_stirrup_g2_spacing_d_mult,
+            ),
+            p(
+                "beam_stirrup_g2_spacing_cap_mm",
+                "梁箍筋加密区间距上限 2级",
+                "mm",
+                d.beam_stirrup_g2_spacing_cap_mm,
+            ),
+            p(
+                "beam_stirrup_g2_dia_min_mm",
+                "梁箍筋最小直径 2级",
+                "mm",
+                d.beam_stirrup_g2_dia_min_mm,
+            ),
+            p(
+                "beam_stirrup_g3_spacing_d_mult",
+                "梁箍筋加密区间距倍数 3级 (×d)",
+                "",
+                d.beam_stirrup_g3_spacing_d_mult,
+            ),
+            p(
+                "beam_stirrup_g3_spacing_cap_mm",
+                "梁箍筋加密区间距上限 3级",
+                "mm",
+                d.beam_stirrup_g3_spacing_cap_mm,
+            ),
+            p(
+                "beam_stirrup_g3_dia_min_mm",
+                "梁箍筋最小直径 3级",
+                "mm",
+                d.beam_stirrup_g3_dia_min_mm,
+            ),
+            p(
+                "beam_stirrup_g4_spacing_d_mult",
+                "梁箍筋加密区间距倍数 4级 (×d)",
+                "",
+                d.beam_stirrup_g4_spacing_d_mult,
+            ),
+            p(
+                "beam_stirrup_g4_spacing_cap_mm",
+                "梁箍筋加密区间距上限 4级",
+                "mm",
+                d.beam_stirrup_g4_spacing_cap_mm,
+            ),
+            p(
+                "beam_stirrup_g4_dia_min_mm",
+                "梁箍筋最小直径 4级",
+                "mm",
+                d.beam_stirrup_g4_dia_min_mm,
+            ),
         ]
     }
 }
@@ -828,11 +1195,11 @@ pub fn alpha_max(c: &Coefficients, i: Intensity, rare: bool) -> f64 {
 pub fn tg(c: &Coefficients, site: SiteClass, group: u8, rare: bool) -> f64 {
     // rows I0/I1/II/III/IV, columns group 1/2/3
     let table = [
-        [0.20, 0.25, 0.30],
-        [0.25, 0.30, 0.35],
-        [0.35, 0.40, 0.45],
-        [0.45, 0.55, 0.65],
-        [0.65, 0.75, 0.90],
+        [c.tg_i0_g1, c.tg_i0_g2, c.tg_i0_g3],
+        [c.tg_i1_g1, c.tg_i1_g2, c.tg_i1_g3],
+        [c.tg_ii_g1, c.tg_ii_g2, c.tg_ii_g3],
+        [c.tg_iii_g1, c.tg_iii_g2, c.tg_iii_g3],
+        [c.tg_iv_g1, c.tg_iv_g2, c.tg_iv_g3],
     ];
     let base = table[site.index()][(group.clamp(1, 3) - 1) as usize];
     if rare { base + c.tg_rare_add } else { base }
@@ -1002,54 +1369,54 @@ pub struct StirrupLimits {
 }
 
 /// Column stirrup limits by grade (Table 6.3.7, partial).
-pub fn column_stirrup_limits(g: Grade) -> StirrupLimits {
+pub fn column_stirrup_limits(c: &Coefficients, g: Grade) -> StirrupLimits {
     match g {
         1 => StirrupLimits {
-            spacing_d_mult: 6.0,
-            spacing_cap_mm: 100.0,
-            dia_min_mm: 10.0,
+            spacing_d_mult: c.col_stirrup_g1_spacing_d_mult,
+            spacing_cap_mm: c.col_stirrup_g1_spacing_cap_mm,
+            dia_min_mm: c.col_stirrup_g1_dia_min_mm,
         },
         2 => StirrupLimits {
-            spacing_d_mult: 8.0,
-            spacing_cap_mm: 100.0,
-            dia_min_mm: 8.0,
+            spacing_d_mult: c.col_stirrup_g2_spacing_d_mult,
+            spacing_cap_mm: c.col_stirrup_g2_spacing_cap_mm,
+            dia_min_mm: c.col_stirrup_g2_dia_min_mm,
         },
         3 => StirrupLimits {
-            spacing_d_mult: 8.0,
-            spacing_cap_mm: 150.0,
-            dia_min_mm: 8.0,
+            spacing_d_mult: c.col_stirrup_g3_spacing_d_mult,
+            spacing_cap_mm: c.col_stirrup_g3_spacing_cap_mm,
+            dia_min_mm: c.col_stirrup_g3_dia_min_mm,
         },
         _ => StirrupLimits {
-            spacing_d_mult: 8.0,
-            spacing_cap_mm: 150.0,
-            dia_min_mm: 6.0,
+            spacing_d_mult: c.col_stirrup_g4_spacing_d_mult,
+            spacing_cap_mm: c.col_stirrup_g4_spacing_cap_mm,
+            dia_min_mm: c.col_stirrup_g4_dia_min_mm,
         },
     }
 }
 
 /// Beam stirrup limits by grade (Table 6.3.2-2, partial); spacing also
 /// limited to hb/4 (handled by the caller with the section depth).
-pub fn beam_stirrup_limits(g: Grade) -> StirrupLimits {
+pub fn beam_stirrup_limits(c: &Coefficients, g: Grade) -> StirrupLimits {
     match g {
         1 => StirrupLimits {
-            spacing_d_mult: 6.0,
-            spacing_cap_mm: 100.0,
-            dia_min_mm: 8.0,
+            spacing_d_mult: c.beam_stirrup_g1_spacing_d_mult,
+            spacing_cap_mm: c.beam_stirrup_g1_spacing_cap_mm,
+            dia_min_mm: c.beam_stirrup_g1_dia_min_mm,
         },
         2 => StirrupLimits {
-            spacing_d_mult: 8.0,
-            spacing_cap_mm: 100.0,
-            dia_min_mm: 8.0,
+            spacing_d_mult: c.beam_stirrup_g2_spacing_d_mult,
+            spacing_cap_mm: c.beam_stirrup_g2_spacing_cap_mm,
+            dia_min_mm: c.beam_stirrup_g2_dia_min_mm,
         },
         3 => StirrupLimits {
-            spacing_d_mult: 8.0,
-            spacing_cap_mm: 150.0,
-            dia_min_mm: 8.0,
+            spacing_d_mult: c.beam_stirrup_g3_spacing_d_mult,
+            spacing_cap_mm: c.beam_stirrup_g3_spacing_cap_mm,
+            dia_min_mm: c.beam_stirrup_g3_dia_min_mm,
         },
         _ => StirrupLimits {
-            spacing_d_mult: 8.0,
-            spacing_cap_mm: 150.0,
-            dia_min_mm: 6.0,
+            spacing_d_mult: c.beam_stirrup_g4_spacing_d_mult,
+            spacing_cap_mm: c.beam_stirrup_g4_spacing_cap_mm,
+            dia_min_mm: c.beam_stirrup_g4_dia_min_mm,
         },
     }
 }
@@ -1057,13 +1424,39 @@ pub fn beam_stirrup_limits(g: Grade) -> StirrupLimits {
 /// Minimum stirrup volumetric ratio ρv,min = λv·fc/fyv with λv from the
 /// axial compression ratio and grade (Table 6.3.9 simplified to a
 /// linear ramp, partial).  Returns the ratio (dimensionless).
-pub fn stirrup_volumetric_min(g: Grade, axial_ratio: f64, fc_mpa: f64, fyv_mpa: f64) -> f64 {
+pub fn stirrup_volumetric_min(
+    c: &Coefficients,
+    g: Grade,
+    axial_ratio: f64,
+    fc_mpa: f64,
+    fyv_mpa: f64,
+) -> f64 {
     // λv anchors at μN = 0.3 / 0.5 / 0.7 / 0.9 (partial simplification).
     let anchors: [f64; 4] = match g {
-        1 => [0.12, 0.15, 0.18, 0.22],
-        2 => [0.10, 0.13, 0.16, 0.20],
-        3 => [0.09, 0.12, 0.15, 0.18],
-        _ => [0.08, 0.10, 0.13, 0.16],
+        1 => [
+            c.lambda_v_g1_mu03,
+            c.lambda_v_g1_mu05,
+            c.lambda_v_g1_mu07,
+            c.lambda_v_g1_mu09,
+        ],
+        2 => [
+            c.lambda_v_g2_mu03,
+            c.lambda_v_g2_mu05,
+            c.lambda_v_g2_mu07,
+            c.lambda_v_g2_mu09,
+        ],
+        3 => [
+            c.lambda_v_g3_mu03,
+            c.lambda_v_g3_mu05,
+            c.lambda_v_g3_mu07,
+            c.lambda_v_g3_mu09,
+        ],
+        _ => [
+            c.lambda_v_g4_mu03,
+            c.lambda_v_g4_mu05,
+            c.lambda_v_g4_mu07,
+            c.lambda_v_g4_mu09,
+        ],
     };
     let mu = axial_ratio.clamp(0.3, 0.9);
     let t = (mu - 0.3) / 0.2;
@@ -1239,12 +1632,15 @@ mod tests {
     #[test]
     fn detailing_limits() {
         let c = Coefficients::default();
-        let s = column_stirrup_limits(1);
+        let s = column_stirrup_limits(&Coefficients::default(), 1);
         assert_eq!(s.spacing_cap_mm, 100.0);
         assert_eq!(s.dia_min_mm, 10.0);
-        assert_eq!(beam_stirrup_limits(4).dia_min_mm, 6.0);
+        assert_eq!(
+            beam_stirrup_limits(&Coefficients::default(), 4).dia_min_mm,
+            6.0
+        );
         // ρv,min grade 2, μN=0.5 → λv=0.13, fc=19.1, fyv=360
-        let rv = stirrup_volumetric_min(2, 0.5, 19.1, 360.0);
+        let rv = stirrup_volumetric_min(&Coefficients::default(), 2, 0.5, 19.1, 360.0);
         close(rv, 0.13 * 19.1 / 360.0, 1e-9);
         close(column_rho_min(&c, 2, false), 0.008, 1e-12);
         close(column_rho_min(&c, 2, true), 0.010, 1e-12);

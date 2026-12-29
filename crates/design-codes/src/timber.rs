@@ -202,9 +202,9 @@ pub const GB_KL_PRESETS: [f64; 6] = [0.65, 0.8, 1.2, 1.0, 2.1, 2.4];
 /// §5.1.3 notch area ratio A0/A: 0 none → 1, 1 notch not at edge →
 /// 0.9, 2/3 edge notch (symmetric/asymmetric) → An/A = net_ratio.
 /// Bolt holes may be ignored for stability (item 5).
-pub fn gb_notch_a0_ratio(notch: u8, net_ratio: f64) -> f64 {
+pub fn gb_notch_a0_ratio(notch: u8, net_ratio: f64, c: &GbCoefficients) -> f64 {
     match notch {
-        1 => 0.9,
+        1 => c.notch_ratio,
         2 | 3 => net_ratio,
         _ => 1.0,
     }
@@ -258,6 +258,9 @@ pub struct GbCoefficients {
     pub lambda_limit_tens: f64,
     /// Deflection limit denominator L/n.
     pub defl_limit_den: f64,
+    /// §5.1.3 notch area ratio A0/A for a notch not at the edge
+    /// (0.9; GUI-editable since 0.20a, was hard-coded).
+    pub notch_ratio: f64,
 }
 
 impl Default for GbCoefficients {
@@ -282,6 +285,7 @@ impl Default for GbCoefficients {
             lambda_limit_comp: 120.0,
             lambda_limit_tens: 200.0,
             defl_limit_den: 250.0,
+            notch_ratio: 0.9,
         }
     }
 }
@@ -451,6 +455,14 @@ impl GbCoefficients {
                 Partial,
                 "GB 50005 deflection limits (floor beams L/250 default; user value)",
             ),
+            p(
+                "notch_ratio",
+                "缺口面积比 A0/A（非边缘缺口）",
+                "",
+                d.notch_ratio,
+                VerifiedSecondary,
+                "GB 50005-2017 §5.1.3 (notch not at edge: A0 = 0.9A)",
+            ),
         ]
     }
 
@@ -554,7 +566,7 @@ pub fn gb_check_member(
         .unwrap_or_else(|| gb_category_for_grade(grade.name));
     let phi = gb_phi(lam, category, c);
     // §5.1.3 notch area A0 for the stability check.
-    let a0 = sec.a * gb_notch_a0_ratio(par.notch, sec.a_net / sec.a);
+    let a0 = sec.a * gb_notch_a0_ratio(par.notch, sec.a_net / sec.a, c);
     if par.notch == 3 {
         warnings
             .push("asymmetric edge notch: §5.1.3 requires eccentric-compression check (partial)");
@@ -836,20 +848,32 @@ impl LoadDuration {
 
 /// kmod for solid timber (EN 1995-1-1 Table 3.1): service class
 /// 1/2/3 × load-duration class.
-pub fn kmod_solid(service_class: u8, duration: LoadDuration) -> f64 {
+pub fn kmod_solid(service_class: u8, duration: LoadDuration, c: &Ec5Coefficients) -> f64 {
     let i = duration as usize;
     match service_class {
-        3 => [0.50, 0.55, 0.65, 0.70, 0.90][i],
-        _ => [0.60, 0.70, 0.80, 0.90, 1.10][i],
+        3 => [
+            c.kmod_sc3_permanent,
+            c.kmod_sc3_long,
+            c.kmod_sc3_medium,
+            c.kmod_sc3_short,
+            c.kmod_sc3_instant,
+        ][i],
+        _ => [
+            c.kmod_sc12_permanent,
+            c.kmod_sc12_long,
+            c.kmod_sc12_medium,
+            c.kmod_sc12_short,
+            c.kmod_sc12_instant,
+        ][i],
     }
 }
 
 /// kdef for solid timber (EN 1995-1-1 Table 3.2).
-pub fn kdef_solid(service_class: u8) -> f64 {
+pub fn kdef_solid(service_class: u8, c: &Ec5Coefficients) -> f64 {
     match service_class {
-        1 => 0.6,
-        3 => 2.0,
-        _ => 0.8,
+        1 => c.kdef_sc1,
+        3 => c.kdef_sc3,
+        _ => c.kdef_sc2,
     }
 }
 
@@ -881,6 +905,22 @@ pub struct Ec5Coefficients {
     /// Creep multiplier on the SLS deflection ratio; 0 = auto
     /// (1 + kdef of the service class).
     pub creep_mult: f64,
+    /// kmod table (EN 1995-1-1 Table 3.1, solid timber): service
+    /// classes 1/2 and 3 × load-duration class (GUI-editable since
+    /// 0.20a, was an embedded table).
+    pub kmod_sc12_permanent: f64,
+    pub kmod_sc12_long: f64,
+    pub kmod_sc12_medium: f64,
+    pub kmod_sc12_short: f64,
+    pub kmod_sc12_instant: f64,
+    pub kmod_sc3_permanent: f64,
+    pub kmod_sc3_long: f64,
+    pub kmod_sc3_medium: f64,
+    pub kmod_sc3_short: f64,
+    pub kmod_sc3_instant: f64,
+    pub kdef_sc1: f64,
+    pub kdef_sc2: f64,
+    pub kdef_sc3: f64,
 }
 
 impl Default for Ec5Coefficients {
@@ -898,6 +938,19 @@ impl Default for Ec5Coefficients {
             lambda_limit: 150.0,
             defl_limit_den: 250.0,
             creep_mult: 0.0,
+            kmod_sc12_permanent: 0.6,
+            kmod_sc12_long: 0.7,
+            kmod_sc12_medium: 0.8,
+            kmod_sc12_short: 0.9,
+            kmod_sc12_instant: 1.1,
+            kmod_sc3_permanent: 0.5,
+            kmod_sc3_long: 0.55,
+            kmod_sc3_medium: 0.65,
+            kmod_sc3_short: 0.7,
+            kmod_sc3_instant: 0.9,
+            kdef_sc1: 0.6,
+            kdef_sc2: 0.8,
+            kdef_sc3: 2.0,
         }
     }
 }
@@ -1010,6 +1063,110 @@ impl Ec5Coefficients {
                 d.creep_mult,
                 Partial,
                 "EN 1995-1-1 §2.2.3/§7.2 final deformation (simplified multiplier)",
+            ),
+            p(
+                "kmod_sc12_permanent",
+                "kmod 使用环境1/2·永久",
+                "",
+                d.kmod_sc12_permanent,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.1 (solid timber)",
+            ),
+            p(
+                "kmod_sc12_long",
+                "kmod 使用环境1/2·长期",
+                "",
+                d.kmod_sc12_long,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.1 (solid timber)",
+            ),
+            p(
+                "kmod_sc12_medium",
+                "kmod 使用环境1/2·中期",
+                "",
+                d.kmod_sc12_medium,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.1 (solid timber)",
+            ),
+            p(
+                "kmod_sc12_short",
+                "kmod 使用环境1/2·短期",
+                "",
+                d.kmod_sc12_short,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.1 (solid timber)",
+            ),
+            p(
+                "kmod_sc12_instant",
+                "kmod 使用环境1/2·瞬时",
+                "",
+                d.kmod_sc12_instant,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.1 (solid timber)",
+            ),
+            p(
+                "kmod_sc3_permanent",
+                "kmod 使用环境3·永久",
+                "",
+                d.kmod_sc3_permanent,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.1 (solid timber)",
+            ),
+            p(
+                "kmod_sc3_long",
+                "kmod 使用环境3·长期",
+                "",
+                d.kmod_sc3_long,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.1 (solid timber)",
+            ),
+            p(
+                "kmod_sc3_medium",
+                "kmod 使用环境3·中期",
+                "",
+                d.kmod_sc3_medium,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.1 (solid timber)",
+            ),
+            p(
+                "kmod_sc3_short",
+                "kmod 使用环境3·短期",
+                "",
+                d.kmod_sc3_short,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.1 (solid timber)",
+            ),
+            p(
+                "kmod_sc3_instant",
+                "kmod 使用环境3·瞬时",
+                "",
+                d.kmod_sc3_instant,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.1 (solid timber)",
+            ),
+            p(
+                "kdef_sc1",
+                "kdef 使用环境1",
+                "",
+                d.kdef_sc1,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.2 (solid timber)",
+            ),
+            p(
+                "kdef_sc2",
+                "kdef 使用环境2",
+                "",
+                d.kdef_sc2,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.2 (solid timber)",
+            ),
+            p(
+                "kdef_sc3",
+                "kdef 使用环境3",
+                "",
+                d.kdef_sc3,
+                VerifiedSecondary,
+                "EN 1995-1-1 Table 3.2 (solid timber)",
             ),
         ]
     }

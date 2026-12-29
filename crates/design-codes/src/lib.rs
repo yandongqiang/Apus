@@ -25,10 +25,13 @@
 //! | [`frame_length`] | Frame column effective-length K from joint stiffness ratios ψ (GB 50010 §6.2.20 style, stability functions) |
 //!
 //! Every code value carries a default (the code value) and a verification
-//! status; the app exposes each one for editing.
+//! status; the app exposes each one for editing.  The census of every
+//! coefficient (GUI-editable sets + explicit named constant exceptions)
+//! lives in [`coefficient_registry`] (0.20a).
 
 pub mod aisc360;
 pub mod bridge_design;
+pub mod coefficient_registry;
 pub mod composite;
 pub mod connections;
 pub mod en1993;

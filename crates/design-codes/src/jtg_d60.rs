@@ -7,6 +7,8 @@
 //! Moved from `structural_analysis::moving::jtg_d60` in the crate-restructure
 //! round; content unchanged.
 
+use crate::time_dependent::{ParamInfo, VerificationStatus};
+
 /// Highway load class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HighwayClass {
@@ -82,6 +84,184 @@ impl Default for Params {
 }
 
 impl Params {
+    /// Provenance of every editable value (0.20a census: this set
+    /// previously had editable fields but no provenance table).
+    /// Lane/longitudinal table entries are expanded per row.
+    pub fn provenance() -> Vec<ParamInfo> {
+        use VerificationStatus::{Partial, VerifiedSecondary};
+        let d = Params::default();
+        let p = |key, label, unit, default, status, source| ParamInfo {
+            key,
+            label,
+            unit,
+            default,
+            status,
+            source,
+        };
+        const S431: &str = "JTG D60-2015 §4.3.1-4 (quoted)";
+        const S432: &str = "JTG D60-2015 §4.3.2 (quoted)";
+        let mut v = vec![
+            p(
+                "qk",
+                "车道荷载 qk（公路-I级）",
+                "kN/m",
+                d.qk,
+                VerifiedSecondary,
+                S431,
+            ),
+            p(
+                "pk_lo",
+                "集中荷载 Pk（L0≤下限）",
+                "kN",
+                d.pk_lo,
+                VerifiedSecondary,
+                S431,
+            ),
+            p(
+                "pk_hi",
+                "集中荷载 Pk（L0≥上限）",
+                "kN",
+                d.pk_hi,
+                VerifiedSecondary,
+                S431,
+            ),
+            p(
+                "pk_span_lo",
+                "Pk 跨径下限",
+                "m",
+                d.pk_span_lo,
+                VerifiedSecondary,
+                S431,
+            ),
+            p(
+                "pk_span_hi",
+                "Pk 跨径上限",
+                "m",
+                d.pk_span_hi,
+                VerifiedSecondary,
+                S431,
+            ),
+            p(
+                "class_ii_ratio",
+                "公路-II级/公路-I级 比值",
+                "",
+                d.class_ii_ratio,
+                VerifiedSecondary,
+                "JTG B01-2014; CJJ 11-2011 §10.0.2",
+            ),
+            p(
+                "pk_shear_factor",
+                "剪力效应 Pk 放大系数",
+                "",
+                d.pk_shear_factor,
+                VerifiedSecondary,
+                "JTG D60 §4.3.1; CJJ 11-2011 §10.0.2",
+            ),
+            p(
+                "mu_a",
+                "冲击系数 μ 公式系数 a",
+                "",
+                d.mu_a,
+                VerifiedSecondary,
+                S432,
+            ),
+            p(
+                "mu_b",
+                "冲击系数 μ 公式系数 b",
+                "",
+                d.mu_b,
+                VerifiedSecondary,
+                S432,
+            ),
+            p(
+                "mu_f_lo",
+                "冲击系数频率下限",
+                "Hz",
+                d.mu_f_lo,
+                VerifiedSecondary,
+                S432,
+            ),
+            p(
+                "mu_f_hi",
+                "冲击系数频率上限",
+                "Hz",
+                d.mu_f_hi,
+                VerifiedSecondary,
+                S432,
+            ),
+            p(
+                "mu_lo",
+                "冲击系数 μ（低频）",
+                "",
+                d.mu_lo,
+                VerifiedSecondary,
+                S432,
+            ),
+            p(
+                "mu_hi",
+                "冲击系数 μ（高频）",
+                "",
+                d.mu_hi,
+                VerifiedSecondary,
+                S432,
+            ),
+        ];
+        const LANE_KEYS: [&str; 8] = [
+            "lane_factor_1",
+            "lane_factor_2",
+            "lane_factor_3",
+            "lane_factor_4",
+            "lane_factor_5",
+            "lane_factor_6",
+            "lane_factor_7",
+            "lane_factor_8",
+        ];
+        const LANE_LABELS: [&str; 8] = [
+            "横向车道布载系数 ξ1",
+            "横向车道布载系数 ξ2",
+            "横向车道布载系数 ξ3",
+            "横向车道布载系数 ξ4",
+            "横向车道布载系数 ξ5",
+            "横向车道布载系数 ξ6",
+            "横向车道布载系数 ξ7",
+            "横向车道布载系数 ξ8",
+        ];
+        for i in 0..8 {
+            v.push(p(
+                LANE_KEYS[i],
+                LANE_LABELS[i],
+                "",
+                d.lane_factors[i],
+                Partial,
+                "JTG D60 横向折减（ξ1=1.20 partial；ξ2..8 二手来源）",
+            ));
+        }
+        const LONG_KEYS: [&str; 5] = [
+            "longitudinal_150",
+            "longitudinal_400",
+            "longitudinal_600",
+            "longitudinal_800",
+            "longitudinal_1000",
+        ];
+        const LONG_LABELS: [&str; 5] = [
+            "纵向折减系数（L0≥150 m）",
+            "纵向折减系数（L0≥400 m）",
+            "纵向折减系数（L0≥600 m）",
+            "纵向折减系数（L0≥800 m）",
+            "纵向折减系数（L0≥1000 m）",
+        ];
+        for i in 0..5 {
+            v.push(p(
+                LONG_KEYS[i],
+                LONG_LABELS[i],
+                "",
+                d.longitudinal[i].1,
+                Partial,
+                "JTG D60 纵向折减（仅 2015 年前二手来源，partial）",
+            ));
+        }
+        v
+    }
     /// Lane load `(qk kN/m, Pk kN)` for the computed span `l0` (m).
     pub fn lane_load(&self, class: HighwayClass, l0: f64) -> (f64, f64) {
         let pk = if l0 <= self.pk_span_lo {

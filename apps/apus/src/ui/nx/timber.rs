@@ -117,6 +117,20 @@ fn en_label(key: &str) -> &str {
         "creep_mult" => "Deflection creep multiplier (0 = 1 + kdef)",
         // shared
         "defl_limit_den" => "Deflection limit L/n (serviceability)",
+        "notch_ratio" => "Notch area ratio A0/A, notch not at edge (§5.1.3)",
+        "kmod_sc12_permanent" => "kmod service class 1/2, permanent (Table 3.1)",
+        "kmod_sc12_long" => "kmod service class 1/2, long-term (Table 3.1)",
+        "kmod_sc12_medium" => "kmod service class 1/2, medium-term (Table 3.1)",
+        "kmod_sc12_short" => "kmod service class 1/2, short-term (Table 3.1)",
+        "kmod_sc12_instant" => "kmod service class 1/2, instantaneous (Table 3.1)",
+        "kmod_sc3_permanent" => "kmod service class 3, permanent (Table 3.1)",
+        "kmod_sc3_long" => "kmod service class 3, long-term (Table 3.1)",
+        "kmod_sc3_medium" => "kmod service class 3, medium-term (Table 3.1)",
+        "kmod_sc3_short" => "kmod service class 3, short-term (Table 3.1)",
+        "kmod_sc3_instant" => "kmod service class 3, instantaneous (Table 3.1)",
+        "kdef_sc1" => "kdef service class 1 (Table 3.2)",
+        "kdef_sc2" => "kdef service class 2 (Table 3.2)",
+        "kdef_sc3" => "kdef service class 3 (Table 3.2)",
         k => k,
     }
 }
@@ -343,7 +357,10 @@ fn parameters_ui(ui: &mut egui::Ui, d: &mut TimberDraft) {
                 "Resolved: kmod = {} · kdef = {} (solid timber, Tables 3.1/3.2)",
                 "当前取值：kmod = {} · kdef = {}（实木，表 3.1/3.2）",
                 fmt_num(d.data.kmod()),
-                fmt_num(timber::kdef_solid(d.data.service_class))
+                fmt_num(timber::kdef_solid(
+                    d.data.service_class,
+                    &d.data.ec5_coeff.to_crate()
+                ))
             )));
             let rows = Ec5Coefficients::provenance();
             theme::coeff_grid(

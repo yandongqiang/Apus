@@ -120,6 +120,13 @@ pub struct Coefficients {
     pub joint_gap_margin: f64,
     /// Joint gap minimum (mm, 40).
     pub joint_gap_min: f64,
+    /// Bearing-kind recommendation threshold: reaction ≤ this (kN)
+    /// recommends laminated rubber (partial rule of thumb; GUI-
+    /// editable since 0.20a, was hard-coded).
+    pub bearing_rubber_max_kn: f64,
+    /// Bearing-kind recommendation threshold: reaction ≤ this (kN)
+    /// recommends pot, above spherical (partial rule of thumb).
+    pub bearing_pot_max_kn: f64,
 }
 
 impl Default for Coefficients {
@@ -167,6 +174,8 @@ impl Default for Coefficients {
             movement_creep_strain: 2.0e-4,
             joint_gap_margin: 20.0,
             joint_gap_min: 40.0,
+            bearing_rubber_max_kn: 2000.0,
+            bearing_pot_max_kn: 10000.0,
         }
     }
 }
@@ -476,6 +485,20 @@ impl Coefficients {
                 "mm",
                 d.joint_gap_min,
                 SRC_BRG,
+            ),
+            p(
+                "bearing_rubber_max_kn",
+                "支座选型阈值 板式橡胶上限",
+                "kN",
+                d.bearing_rubber_max_kn,
+                SRC_MECH,
+            ),
+            p(
+                "bearing_pot_max_kn",
+                "支座选型阈值 盆式上限",
+                "kN",
+                d.bearing_pot_max_kn,
+                SRC_MECH,
             ),
         ]
     }
@@ -1024,13 +1047,13 @@ pub struct BearingCheck {
     pub recommended: BearingKind,
 }
 
-/// Recommended bearing kind by reaction (partial rule of thumb):
-/// ≤ 2000 kN rubber, ≤ 10000 kN pot, above spherical.
-pub fn recommend_bearing(reaction_kn: f64) -> BearingKind {
+/// Recommended bearing kind by reaction (partial rule of thumb,
+/// thresholds GUI-editable in [`Coefficients`]).
+pub fn recommend_bearing(reaction_kn: f64, c: &Coefficients) -> BearingKind {
     let r = reaction_kn.abs();
-    if r <= 2000.0 {
+    if r <= c.bearing_rubber_max_kn {
         BearingKind::LaminatedRubber
-    } else if r <= 10000.0 {
+    } else if r <= c.bearing_pot_max_kn {
         BearingKind::Pot
     } else {
         BearingKind::Spherical
@@ -1056,7 +1079,7 @@ pub fn bearing_check(
         } else {
             0.0
         },
-        recommended: recommend_bearing(reaction_kn),
+        recommended: recommend_bearing(reaction_kn, c),
     }
 }
 

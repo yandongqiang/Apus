@@ -244,7 +244,7 @@ fn bridge_bearing_rows() {
 #[test]
 fn provenance_all_partial_and_complete() {
     let prov = Coefficients::provenance();
-    assert_eq!(prov.len(), 20);
+    assert_eq!(prov.len(), 21); // 20 + 0.20a zeta_device_cap
     for p in &prov {
         assert_eq!(p.status, VerificationStatus::Partial, "{}", p.key);
         assert!(!p.label.is_empty() && !p.source.is_empty());

@@ -131,6 +131,8 @@ fn en_label(key: &str) -> &str {
         "movement_creep_strain" => "Movement creep strain",
         "joint_gap_margin" => "Joint gap installation margin per side (mm)",
         "joint_gap_min" => "Joint gap minimum (mm)",
+        "bearing_rubber_max_kn" => "Bearing recommendation: rubber up to (kN, partial)",
+        "bearing_pot_max_kn" => "Bearing recommendation: pot up to (kN, partial)",
         k => k,
     }
 }

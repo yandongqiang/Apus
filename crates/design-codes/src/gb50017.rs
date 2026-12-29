@@ -244,6 +244,32 @@ pub struct Coefficients {
     pub web_s4_b: f64,
     /// Web class S4 limit exponent n.
     pub web_s4_n: f64,
+    /// GUI-editable since 0.20a (were embedded table values):
+    pub e_mpa: f64,
+    pub flange_s1: f64,
+    pub flange_s2: f64,
+    pub flange_s3: f64,
+    pub flange_s4: f64,
+    pub box_flange_s1: f64,
+    pub box_flange_s2: f64,
+    pub box_flange_s3: f64,
+    pub box_flange_s4: f64,
+    pub pipe_s1: f64,
+    pub pipe_s2: f64,
+    pub pipe_s3: f64,
+    pub pipe_s4: f64,
+    pub curve_a_alpha1: f64,
+    pub curve_a_alpha2: f64,
+    pub curve_a_alpha3: f64,
+    pub curve_b_alpha1: f64,
+    pub curve_b_alpha2: f64,
+    pub curve_b_alpha3: f64,
+    pub curve_c_alpha1: f64,
+    pub curve_c_alpha2: f64,
+    pub curve_c_alpha3: f64,
+    pub curve_d_alpha1: f64,
+    pub curve_d_alpha2: f64,
+    pub curve_d_alpha3: f64,
 }
 
 impl Default for Coefficients {
@@ -278,6 +304,31 @@ impl Default for Coefficients {
             web_s4_a: 55.0,
             web_s4_b: 24.5,
             web_s4_n: 1.5,
+            e_mpa: 206000.0,
+            flange_s1: 9.0,
+            flange_s2: 11.0,
+            flange_s3: 13.0,
+            flange_s4: 15.0,
+            box_flange_s1: 30.0,
+            box_flange_s2: 35.0,
+            box_flange_s3: 40.0,
+            box_flange_s4: 45.0,
+            pipe_s1: 50.0,
+            pipe_s2: 70.0,
+            pipe_s3: 90.0,
+            pipe_s4: 100.0,
+            curve_a_alpha1: 0.41,
+            curve_a_alpha2: 0.986,
+            curve_a_alpha3: 0.152,
+            curve_b_alpha1: 0.65,
+            curve_b_alpha2: 0.965,
+            curve_b_alpha3: 0.3,
+            curve_c_alpha1: 0.73,
+            curve_c_alpha2: 1.216,
+            curve_c_alpha3: 0.302,
+            curve_d_alpha1: 1.35,
+            curve_d_alpha2: 1.375,
+            curve_d_alpha3: 0.432,
         }
     }
 }
@@ -527,6 +578,266 @@ impl Coefficients {
                 Partial,
                 "GB 50017-2017 Table 3.5.1 S4 web limit fitted through the α0=2 bending-row limit (partial; re-check against the printed standard)",
             ),
+            p(
+                "e_mpa",
+                "E 弹性模量",
+                "MPa",
+                d.e_mpa,
+                VerifiedSecondary,
+                "GB 50017-2017 E = 206 GPa",
+            ),
+            p(
+                "flange_s1",
+                "翼缘宽厚比限值 S1 (×εk)",
+                "",
+                d.flange_s1,
+                VerifiedSecondary,
+                "GB 50017-2017 Table 3.5.1 flange limits 9/11/13/15 εk (verified-secondary)",
+            ),
+            p(
+                "flange_s2",
+                "翼缘宽厚比限值 S2 (×εk)",
+                "",
+                d.flange_s2,
+                VerifiedSecondary,
+                "GB 50017-2017 Table 3.5.1 flange limits 9/11/13/15 εk (verified-secondary)",
+            ),
+            p(
+                "flange_s3",
+                "翼缘宽厚比限值 S3 (×εk)",
+                "",
+                d.flange_s3,
+                VerifiedSecondary,
+                "GB 50017-2017 Table 3.5.1 flange limits 9/11/13/15 εk (verified-secondary)",
+            ),
+            p(
+                "flange_s4",
+                "翼缘宽厚比限值 S4 (×εk)",
+                "",
+                d.flange_s4,
+                VerifiedSecondary,
+                "GB 50017-2017 Table 3.5.1 flange limits 9/11/13/15 εk (verified-secondary)",
+            ),
+            p(
+                "box_flange_s1",
+                "箱形翼缘宽厚比限值 S1 (×εk)",
+                "",
+                d.box_flange_s1,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 box flange limits 30/35/40/45 εk (partial; re-check against the printed standard)",
+            ),
+            p(
+                "box_flange_s2",
+                "箱形翼缘宽厚比限值 S2 (×εk)",
+                "",
+                d.box_flange_s2,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 box flange limits 30/35/40/45 εk (partial; re-check against the printed standard)",
+            ),
+            p(
+                "box_flange_s3",
+                "箱形翼缘宽厚比限值 S3 (×εk)",
+                "",
+                d.box_flange_s3,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 box flange limits 30/35/40/45 εk (partial; re-check against the printed standard)",
+            ),
+            p(
+                "box_flange_s4",
+                "箱形翼缘宽厚比限值 S4 (×εk)",
+                "",
+                d.box_flange_s4,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 box flange limits 30/35/40/45 εk (partial; re-check against the printed standard)",
+            ),
+            p(
+                "pipe_s1",
+                "圆管径厚比限值 S1 (×εk²)",
+                "",
+                d.pipe_s1,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 pipe D/t limits 50/70/90/100 εk² (partial)",
+            ),
+            p(
+                "pipe_s2",
+                "圆管径厚比限值 S2 (×εk²)",
+                "",
+                d.pipe_s2,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 pipe D/t limits 50/70/90/100 εk² (partial)",
+            ),
+            p(
+                "pipe_s3",
+                "圆管径厚比限值 S3 (×εk²)",
+                "",
+                d.pipe_s3,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 pipe D/t limits 50/70/90/100 εk² (partial)",
+            ),
+            p(
+                "pipe_s4",
+                "圆管径厚比限值 S4 (×εk²)",
+                "",
+                d.pipe_s4,
+                Partial,
+                "GB 50017-2017 Table 3.5.1 pipe D/t limits 50/70/90/100 εk² (partial)",
+            ),
+            p(
+                "curve_a_alpha1",
+                "屈曲曲线 a α1（表 D.0.5）",
+                "",
+                d.curve_a_alpha1,
+                VerifiedSecondary,
+                "GB 50017-2017 Table D.0.5 curve a coefficients (verified-secondary)",
+            ),
+            p(
+                "curve_a_alpha2",
+                "屈曲曲线 a α2（表 D.0.5）",
+                "",
+                d.curve_a_alpha2,
+                VerifiedSecondary,
+                "GB 50017-2017 Table D.0.5 curve a coefficients (verified-secondary)",
+            ),
+            p(
+                "curve_a_alpha3",
+                "屈曲曲线 a α3（表 D.0.5）",
+                "",
+                d.curve_a_alpha3,
+                VerifiedSecondary,
+                "GB 50017-2017 Table D.0.5 curve a coefficients (verified-secondary)",
+            ),
+            p(
+                "curve_b_alpha1",
+                "屈曲曲线 b α1（表 D.0.5）",
+                "",
+                d.curve_b_alpha1,
+                VerifiedSecondary,
+                "GB 50017-2017 Table D.0.5 curve b coefficients (verified-secondary)",
+            ),
+            p(
+                "curve_b_alpha2",
+                "屈曲曲线 b α2（表 D.0.5）",
+                "",
+                d.curve_b_alpha2,
+                VerifiedSecondary,
+                "GB 50017-2017 Table D.0.5 curve b coefficients (verified-secondary)",
+            ),
+            p(
+                "curve_b_alpha3",
+                "屈曲曲线 b α3（表 D.0.5）",
+                "",
+                d.curve_b_alpha3,
+                VerifiedSecondary,
+                "GB 50017-2017 Table D.0.5 curve b coefficients (verified-secondary)",
+            ),
+            p(
+                "curve_c_alpha1",
+                "屈曲曲线 c α1（表 D.0.5）",
+                "",
+                d.curve_c_alpha1,
+                Partial,
+                "GB 50017-2017 Table D.0.5 curve c coefficients (partial; back-checked)",
+            ),
+            p(
+                "curve_c_alpha2",
+                "屈曲曲线 c α2（表 D.0.5）",
+                "",
+                d.curve_c_alpha2,
+                Partial,
+                "GB 50017-2017 Table D.0.5 curve c coefficients (partial; back-checked)",
+            ),
+            p(
+                "curve_c_alpha3",
+                "屈曲曲线 c α3（表 D.0.5）",
+                "",
+                d.curve_c_alpha3,
+                Partial,
+                "GB 50017-2017 Table D.0.5 curve c coefficients (partial; back-checked)",
+            ),
+            p(
+                "curve_d_alpha1",
+                "屈曲曲线 d α1（表 D.0.5）",
+                "",
+                d.curve_d_alpha1,
+                Partial,
+                "GB 50017-2017 Table D.0.5 curve d coefficients (partial; back-checked)",
+            ),
+            p(
+                "curve_d_alpha2",
+                "屈曲曲线 d α2（表 D.0.5）",
+                "",
+                d.curve_d_alpha2,
+                Partial,
+                "GB 50017-2017 Table D.0.5 curve d coefficients (partial; back-checked)",
+            ),
+            p(
+                "curve_d_alpha3",
+                "屈曲曲线 d α3（表 D.0.5）",
+                "",
+                d.curve_d_alpha3,
+                Partial,
+                "GB 50017-2017 Table D.0.5 curve d coefficients (partial; back-checked)",
+            ),
+        ]
+    }
+
+    /// `(key, value)` mutable access (GUI grid / census / marking).
+    pub fn fields_mut(&mut self) -> Vec<(&'static str, &mut f64)> {
+        vec![
+            ("gamma_x_i", &mut self.gamma_x_i),
+            ("gamma_y_i", &mut self.gamma_y_i),
+            ("gamma_box", &mut self.gamma_box),
+            ("gamma_other", &mut self.gamma_other),
+            ("phi_b_corr_a", &mut self.phi_b_corr_a),
+            ("phi_b_corr_b", &mut self.phi_b_corr_b),
+            ("phi_b_approx_den", &mut self.phi_b_approx_den),
+            ("box_exempt_h_b0", &mut self.box_exempt_h_b0),
+            ("box_exempt_l1_b0", &mut self.box_exempt_l1_b0),
+            ("eta_closed", &mut self.eta_closed),
+            ("nex_factor", &mut self.nex_factor),
+            ("net_fracture", &mut self.net_fracture),
+            ("lambda_allow_comp", &mut self.lambda_allow_comp),
+            ("lambda_allow_tens", &mut self.lambda_allow_tens),
+            ("defl_limit_den", &mut self.defl_limit_den),
+            ("beta_b_default", &mut self.beta_b_default),
+            ("beta_m_default", &mut self.beta_m_default),
+            ("web_s1_a", &mut self.web_s1_a),
+            ("web_s1_b", &mut self.web_s1_b),
+            ("web_s1_n", &mut self.web_s1_n),
+            ("web_s2_a", &mut self.web_s2_a),
+            ("web_s2_b", &mut self.web_s2_b),
+            ("web_s2_n", &mut self.web_s2_n),
+            ("web_s3_a", &mut self.web_s3_a),
+            ("web_s3_b", &mut self.web_s3_b),
+            ("web_s3_n", &mut self.web_s3_n),
+            ("web_s4_a", &mut self.web_s4_a),
+            ("web_s4_b", &mut self.web_s4_b),
+            ("web_s4_n", &mut self.web_s4_n),
+            ("e_mpa", &mut self.e_mpa),
+            ("flange_s1", &mut self.flange_s1),
+            ("flange_s2", &mut self.flange_s2),
+            ("flange_s3", &mut self.flange_s3),
+            ("flange_s4", &mut self.flange_s4),
+            ("box_flange_s1", &mut self.box_flange_s1),
+            ("box_flange_s2", &mut self.box_flange_s2),
+            ("box_flange_s3", &mut self.box_flange_s3),
+            ("box_flange_s4", &mut self.box_flange_s4),
+            ("pipe_s1", &mut self.pipe_s1),
+            ("pipe_s2", &mut self.pipe_s2),
+            ("pipe_s3", &mut self.pipe_s3),
+            ("pipe_s4", &mut self.pipe_s4),
+            ("curve_a_alpha1", &mut self.curve_a_alpha1),
+            ("curve_a_alpha2", &mut self.curve_a_alpha2),
+            ("curve_a_alpha3", &mut self.curve_a_alpha3),
+            ("curve_b_alpha1", &mut self.curve_b_alpha1),
+            ("curve_b_alpha2", &mut self.curve_b_alpha2),
+            ("curve_b_alpha3", &mut self.curve_b_alpha3),
+            ("curve_c_alpha1", &mut self.curve_c_alpha1),
+            ("curve_c_alpha2", &mut self.curve_c_alpha2),
+            ("curve_c_alpha3", &mut self.curve_c_alpha3),
+            ("curve_d_alpha1", &mut self.curve_d_alpha1),
+            ("curve_d_alpha2", &mut self.curve_d_alpha2),
+            ("curve_d_alpha3", &mut self.curve_d_alpha3),
         ]
     }
 
@@ -728,7 +1039,7 @@ pub fn classify(
             let fr = if d.tf > 0.0 { outstand / d.tf } else { nan };
             let h0 = (d.h - 2.0 * d.tf).max(0.0);
             let wr = if d.tw > 0.0 { h0 / d.tw } else { nan };
-            let fl = [9.0, 11.0, 13.0, 15.0].map(|v| v * eps_k);
+            let fl = [c.flange_s1, c.flange_s2, c.flange_s3, c.flange_s4].map(|v| v * eps_k);
             // Web limits (a+b·α0^n)·εk from the editable coefficients.
             let wl = c.web_limits(a0, eps_k);
             let fc = if fr.is_nan() {
@@ -756,7 +1067,13 @@ pub fn classify(
             let h0 = (d.h - 2.0 * d.tf).max(0.0);
             let fr = if d.tf > 0.0 { b0 / d.tf } else { nan };
             let wr = if d.tw > 0.0 { h0 / d.tw } else { nan };
-            let fl = [30.0, 35.0, 40.0, 45.0].map(|v| v * eps_k);
+            let fl = [
+                c.box_flange_s1,
+                c.box_flange_s2,
+                c.box_flange_s3,
+                c.box_flange_s4,
+            ]
+            .map(|v| v * eps_k);
             let wl = c.web_limits(a0, eps_k);
             let fc = if fr.is_nan() {
                 SectionClass::S4
@@ -780,7 +1097,7 @@ pub fn classify(
             // D/t limits ≈ 50/70/90/100 εk² (partial).
             let r = if d.tf > 0.0 { d.h / d.tf } else { nan };
             let e2 = eps_k * eps_k;
-            let lim = [50.0, 70.0, 90.0, 100.0].map(|v| v * e2);
+            let lim = [c.pipe_s1, c.pipe_s2, c.pipe_s3, c.pipe_s4].map(|v| v * e2);
             Classification {
                 class: if r.is_nan() {
                     SectionClass::S4
@@ -796,7 +1113,7 @@ pub fn classify(
         ShapeKind::Angle => {
             // Leg outstand b/t; S3 ≈ 13εk like an I flange (partial).
             let r = if d.tf > 0.0 { d.b.max(d.h) / d.tf } else { nan };
-            let lim = [9.0, 11.0, 13.0, 15.0].map(|v| v * eps_k);
+            let lim = [c.flange_s1, c.flange_s2, c.flange_s3, c.flange_s4].map(|v| v * eps_k);
             Classification {
                 class: if r.is_nan() {
                     SectionClass::S4
@@ -857,25 +1174,35 @@ impl BucklingCurve {
     }
     /// Table D.0.5 coefficients (α1, α2, α3).  a/b verified-secondary;
     /// c/d partial (back-checked: λ=100 Q235 φc≈0.463, φd≈0.345).
-    fn alpha(self) -> (f64, f64, f64) {
+    fn alpha(self, c: &Coefficients) -> (f64, f64, f64) {
         match self {
-            BucklingCurve::A => (0.41, 0.986, 0.152),
-            BucklingCurve::B => (0.65, 0.965, 0.300),
-            BucklingCurve::C => (0.73, 1.216, 0.302),
-            BucklingCurve::D => (1.35, 1.375, 0.432),
+            BucklingCurve::A => (c.curve_a_alpha1, c.curve_a_alpha2, c.curve_a_alpha3),
+            BucklingCurve::B => (c.curve_b_alpha1, c.curve_b_alpha2, c.curve_b_alpha3),
+            BucklingCurve::C => (c.curve_c_alpha1, c.curve_c_alpha2, c.curve_c_alpha3),
+            BucklingCurve::D => (c.curve_d_alpha1, c.curve_d_alpha2, c.curve_d_alpha3),
         }
     }
 }
 
 /// Normalized slenderness λn = (λ/π)·√(fy/E).
 pub fn lambda_n(lambda: f64, fy: f64) -> f64 {
-    lambda / std::f64::consts::PI * (fy / E_STEEL).sqrt()
+    lambda_n_with(lambda, fy, E_STEEL)
+}
+
+/// [`lambda_n`] with a user-edited E (`Coefficients::e_mpa`).
+pub fn lambda_n_with(lambda: f64, fy: f64, e_mpa: f64) -> f64 {
+    lambda / std::f64::consts::PI * (fy / e_mpa).sqrt()
 }
 
 /// Stability coefficient φ from Eq. (D.0.5).
 pub fn phi(curve: BucklingCurve, lambda: f64, fy: f64) -> f64 {
-    let ln = lambda_n(lambda, fy);
-    let (a1, a2, a3) = curve.alpha();
+    phi_with(curve, lambda, fy, &Coefficients::default())
+}
+
+/// [`phi`] with user-edited coefficients (E + Table D.0.5 α values).
+pub fn phi_with(curve: BucklingCurve, lambda: f64, fy: f64, c: &Coefficients) -> f64 {
+    let ln = lambda_n_with(lambda, fy, c.e_mpa);
+    let (a1, a2, a3) = curve.alpha(c);
     if ln <= 0.215 {
         (1.0 - a1 * ln * ln).min(1.0)
     } else {
@@ -1229,8 +1556,8 @@ pub fn check_member(
     } else {
         0.0
     };
-    let phi_x = phi(par.curve_x, lam_x, fy);
-    let phi_y = phi(par.curve_y, lam_y, fy);
+    let phi_x = phi_with(par.curve_x, lam_x, fy, c);
+    let phi_y = phi_with(par.curve_y, lam_y, fy, c);
     let nc = (-fc.n).max(0.0); // compression magnitude
     let nt = fc.n.max(0.0);
     let mut checks = Vec::new();
@@ -1372,7 +1699,7 @@ pub fn check_member(
     }
     // §8.2.1 compression-bending stability.
     if nc > 0.0 && (fc.mx != 0.0 || fc.my != 0.0) {
-        let nex = std::f64::consts::PI.powi(2) * E_STEEL * sec.a
+        let nex = std::f64::consts::PI.powi(2) * c.e_mpa * sec.a
             / (c.nex_factor * lam_x.max(1.0).powi(2));
         let amp = (1.0 - 0.8 * nc / nex).max(0.05);
         // In-plane (8.2.1-1) + weak-axis moment term (§8.2.5 form,

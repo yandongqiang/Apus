@@ -1955,6 +1955,14 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
             control: structural_analysis::ControlMode::Displacement,
             fibres,
             hysteresis: nl.hysteresis.params(),
+            pm_mode: match nl.pm_mode {
+                0 => structural_analysis::PmMode::Check,
+                2 => structural_analysis::PmMode::Off,
+                _ => structural_analysis::PmMode::Coupled,
+            },
+            pm_warn_ratio: nl.pm_warn_ratio,
+            pm_min_factor: nl.pm_min_factor,
+            energy_residual_threshold: nl.energy_residual_threshold,
             ..Default::default()
         };
         let r = structural_analysis::nonlinear_frame(&frame, &opts).map_err(|e| format!("{e}"))?;
@@ -2112,6 +2120,12 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
         ..Default::default()
     };
     let mut result = pushover(&frame, &opts).map_err(|e| format!("{e}"))?;
+    if nl.pm_mode == 1 {
+        result.warnings.push(trf!(
+            "pushover backbone path does not apply the P-M capacity scaling (partial) — use the Nonlinear dialog for coupled P-M",
+            "推覆骨架路径不施加 P-M 承载力折减（partial）——耦合 P-M 请用非线性对话框"
+        ));
+    }
     result.warnings.splice(0..0, hinge_warnings);
     result.warnings.splice(0..0, bc_warnings.iter().cloned());
     result.capacity_gamma_phi = s.capacity_gamma_phi;
@@ -2194,6 +2208,13 @@ pub fn nonlinear_th_csv(out: &NonlinearThOutput, node: usize, dir: usize) -> Str
     for w in &out.warnings {
         s.push_str(&format!("# warning: {w}\n"));
     }
+    s.push_str(&format!(
+        "# pm_max_utilization,{:.6}\n# energy_residual_ratio,{:.6},threshold,{:.6},exceeded,{}\n",
+        out.pm_status.max_utilization,
+        out.energy.residual_ratio,
+        out.energy.threshold,
+        out.energy.exceeded
+    ));
     s.push_str(
         "time_s,disp_m,vel_m_s,accel_rel_m_s2,accel_abs_m_s2,ground_accel_m_s2,base_shear_x_N,base_shear_y_N,base_shear_z_N\n",
     );

@@ -682,8 +682,7 @@ fn isolation_ui(ui: &mut egui::Ui, d: &mut SeismicDraft, model: &EditModel) {
              reduction factor, bearing displacement / shear strain / \
              pressure, performance levels and bridge E1/E2 bearing \
              checks. Placed devices enter the linear solver at \
-             equivalent stiffness; the bilinear backbone is not yet in \
-             the nonlinear solver (partial).",
+             equivalent stiffness; the bilinear backbone runs in the nonlinear solver (partial).",
     )));
     theme::partial_badge(ui);
     let lw = theme::form_label_width(ui);
@@ -722,6 +721,18 @@ fn isolation_ui(ui: &mut egui::Ui, d: &mut SeismicDraft, model: &EditModel) {
         "Force cap f-max (N, 0 = none)",
         &mut d.iso.f_max,
         1000.0,
+    );
+    theme::form_row(
+        ui,
+        lw,
+        tr("Device unloading degradation αun (0 = elastic, partial)"),
+        |ui| {
+            ui.add(
+                egui::DragValue::new(&mut d.iso.unload_alpha)
+                    .speed(0.01)
+                    .range(0.0..=2.0),
+            );
+        },
     );
     ui.separator();
     num(
@@ -850,6 +861,7 @@ fn isolation_ui(ui: &mut egui::Ui, d: &mut SeismicDraft, model: &EditModel) {
                     dev.c_damp = d.iso.c_damp;
                     dev.alpha_exp = d.iso.alpha_exp;
                     dev.f_max = d.iso.f_max;
+                    dev.unload_alpha = d.iso.unload_alpha;
                     dev.design_disp = d.iso.design_disp_m;
                     d.devices.push(dev);
                     next += 1;

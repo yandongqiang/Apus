@@ -814,6 +814,14 @@ fn inelastic_material_library_ui(ui: &mut egui::Ui, s: &mut NonlinearSettings) {
             );
             ui.radio_value(&mut m.steel_model, 0, tr("Bilinear kinematic"));
             ui.radio_value(&mut m.steel_model, 1, "Menegotto-Pinto");
+            if m.steel_model == 0 {
+                ui.label(tr("Unloading degradation αun (0 = elastic, partial)"));
+                ui.add(
+                    egui::DragValue::new(&mut m.steel_unload_alpha)
+                        .range(0.0..=2.0)
+                        .speed(0.01),
+                );
+            }
             if m.steel_model == 1 {
                 ui.label("R0");
                 ui.add(
@@ -847,7 +855,7 @@ fn inelastic_material_library_ui(ui: &mut egui::Ui, s: &mut NonlinearSettings) {
 }
 
 /// NL: Plastic Material library editor (named bilinear axial
-/// materials + member assignment; no P-M coupling, partial).
+/// materials + member assignment; P-M via hinge scaling, partial).
 fn plastic_material_library_ui(ui: &mut egui::Ui, s: &mut NonlinearSettings) {
     theme::section_anchor(
         ui,
@@ -858,7 +866,7 @@ fn plastic_material_library_ui(ui: &mut egui::Ui, s: &mut NonlinearSettings) {
         "Plastic Material (named bilinear axial materials, partial)",
     )));
     ui.label(theme::small(tr(
-        "Each assigned member's elastic axial stiffness becomes a bilinear axial spring (Ny = fy·A, hardening tangent, elastic unloading with residual plastic elongation). Bending stays elastic; no axial-moment (P-M) coupling; a fibre member cannot also be plastic (refused by name). Default fy = 355 MPa is a generic partial value.",
+        "Each assigned member's elastic axial stiffness becomes a bilinear axial spring (Ny = fy·A, hardening tangent, elastic unloading with residual plastic elongation). Bending stays elastic; hinge capacity couples to the axial force through the P-M scaling below; a fibre member cannot also be plastic (refused by name). Default fy = 355 MPa is a generic partial value.",
     )));
     let mut remove: Option<usize> = None;
     for (i, m) in s.plastic_materials.iter_mut().enumerate() {
@@ -876,6 +884,12 @@ fn plastic_material_library_ui(ui: &mut egui::Ui, s: &mut NonlinearSettings) {
                 egui::DragValue::new(&mut m.hardening_ratio)
                     .range(0.0..=0.99)
                     .speed(0.005),
+            );
+            ui.label(tr("Unloading degradation αun (0 = elastic, partial)"));
+            ui.add(
+                egui::DragValue::new(&mut m.unload_alpha)
+                    .range(0.0..=2.0)
+                    .speed(0.01),
             );
             ui.label(tr("Model: bilinear kinematic"));
             if ui.button(tr("Remove")).clicked() {
@@ -1111,6 +1125,14 @@ fn fibre_section_ui(ui: &mut egui::Ui, lw: f32, d: &mut AnalysisDraft) {
     if f.steel_model == 1 {
         theme::num_range_row(ui, lw, "Menegotto-Pinto R0", &mut f.mp_r0, 1.0..=50.0);
         theme::num_range_row(ui, lw, "Isotropic hardening a1", &mut f.mp_a1, 0.0..=1.0);
+    } else {
+        theme::num_range_row(
+            ui,
+            lw,
+            "Steel unloading degradation αun (0 = elastic, partial)",
+            &mut f.steel_unload_alpha,
+            0.0..=2.0,
+        );
     }
     ui.separator();
     ui.label(theme::small(tr("Assignment")));
@@ -1148,6 +1170,15 @@ fn fibre_section_ui(ui: &mut egui::Ui, lw: f32, d: &mut AnalysisDraft) {
     });
     if h.model >= 2 {
         theme::num_range_row(ui, lw, "Unloading degradation α", &mut h.alpha, 0.0..=2.0);
+    }
+    if h.model == 1 {
+        theme::num_range_row(
+            ui,
+            lw,
+            "Bilinear unloading degradation αun (0 = elastic, partial)",
+            &mut h.unload_alpha,
+            0.0..=2.0,
+        );
     }
     if h.model == 3 {
         theme::num_range_row(ui, lw, "Pinching θ ratio", &mut h.pinch_theta, 0.0..=1.0);
@@ -3474,6 +3505,24 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     if s.hysteresis.model >= 2 {
                         theme::num_range_row(ui, lw, "Unloading degradation α", &mut s.hysteresis.alpha, 0.0..=2.0);
                     }
+                    if s.hysteresis.model == 1 {
+                        theme::num_range_row(ui, lw, "Bilinear unloading degradation αun (0 = elastic, partial)", &mut s.hysteresis.unload_alpha, 0.0..=2.0);
+                    }
+                    ui.separator();
+                    ui.label(theme::small(tr("P-M interaction + energy balance (0.20b, partial)")));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("P-M mode"));
+                        ui.radio_value(&mut s.pm_mode, 1, tr("Coupled scaling"));
+                        ui.radio_value(&mut s.pm_mode, 0, tr("Check + warn"));
+                        ui.radio_value(&mut s.pm_mode, 2, tr("Off (warned)"));
+                    });
+                    ui.label(theme::small(tr(
+                        "Elliptical interaction sqrt((N/Nref)²+(M/My)²); Nref = reference fy·A (plastic members use their material fy). Coupled mode scales hinge My/Mu by sqrt(1-(N/Nref)²) with the floor below (partial).",
+                    )));
+                    theme::num_range_row(ui, lw, "P-M reference fy (MPa, partial default)", &mut s.pm_reference_fy_mpa, 1.0..=2000.0);
+                    theme::num_range_row(ui, lw, "P-M warn utilization (check mode)", &mut s.pm_warn_ratio, 0.01..=10.0);
+                    theme::num_range_row(ui, lw, "P-M min capacity factor", &mut s.pm_min_factor, 0.001..=1.0);
+                    theme::num_range_row(ui, lw, "Energy residual warn ratio", &mut s.energy_residual_threshold, 0.0..=1.0);
                     if s.hysteresis.model == 3 {
                         theme::num_range_row(ui, lw, "Pinching θ ratio", &mut s.hysteresis.pinch_theta, 0.0..=1.0);
                         theme::num_range_row(ui, lw, "Pinching M ratio", &mut s.hysteresis.pinch_moment, 0.0..=1.0);
@@ -3561,6 +3610,18 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             out.converged_steps,
                             out.iterations_total,
                             out.gap_switches
+                        )));
+                        ui.label(theme::small(trf!(
+                            "P-M max utilization {:.3} · energy residual ratio {:.4} (threshold {:.4}){}",
+                            "P-M 最大利用率 {:.3} · 能量残差比 {:.4}（阈值 {:.4}）{}",
+                            out.pm_status.max_utilization,
+                            out.energy.residual_ratio,
+                            out.energy.threshold,
+                            if out.energy.exceeded {
+                                tr(" — exceeded, refine steps")
+                            } else {
+                                ""
+                            }
                         )));
                         for st in &out.stages {
                             ui.label(theme::small(trf!(

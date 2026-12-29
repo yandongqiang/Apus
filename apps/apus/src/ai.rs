@@ -3357,6 +3357,17 @@ pub enum AiCommand {
     },
     /// CSa CS/PS state query (auto-run, read-only).
     QueryCsPs {},
+    /// 0.18c suggestion-level optimal design report (auto-run,
+    /// read-only, NO write-back).  Optional setting overrides are
+    /// used for this report only and never saved to the model.
+    QueryOptimalDesign {
+        #[serde(default)]
+        target_ratio: Option<f64>,
+        #[serde(default)]
+        sensitivity_delta: Option<f64>,
+        #[serde(default)]
+        exponent: Option<f64>,
+    },
     /// Result sanity summary (PP4b, auto-run, read-only): equilibrium
     /// balance + magnitude outliers + adjacency jumps of the current
     /// result.  No paths / external data are accepted.
@@ -3380,6 +3391,7 @@ impl AiCommand {
                 | AiCommand::QueryMovingOptimization { .. }
                 | AiCommand::QueryInitialForces {}
                 | AiCommand::QueryCsPs {}
+                | AiCommand::QueryOptimalDesign { .. }
                 | AiCommand::ToolboxCheck { .. }
                 | AiCommand::ExportMgt {}
                 | AiCommand::ExportMidasJson {}
@@ -3468,6 +3480,7 @@ impl AiCommand {
             AiCommand::QueryInitialForces {} => "query_initial_forces",
             AiCommand::SetCsPs { .. } => "set_cs_ps",
             AiCommand::QueryCsPs {} => "query_cs_ps",
+            AiCommand::QueryOptimalDesign { .. } => "query_optimal_design",
         }
     }
 }
@@ -3865,6 +3878,7 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "clear",
         ],
         "query_cs_ps" => &["op"],
+        "query_optimal_design" => &["op", "target_ratio", "sensitivity_delta", "exponent"],
         "model_summary" => &["op"],
         "query_sanity" => &["op", "top_n"],
         "create_section" => &[
@@ -5279,6 +5293,23 @@ fn validate_command_shape(cmd: &AiCommand) -> Result<(), String> {
             Ok(())
         }
         AiCommand::QueryCsPs {} => Ok(()),
+        AiCommand::QueryOptimalDesign {
+            target_ratio,
+            sensitivity_delta,
+            exponent,
+        } => {
+            let mut s = structural_model::section_optimize::OptimizeSettings::default();
+            if let Some(v) = target_ratio {
+                s.target_ratio = *v;
+            }
+            if let Some(v) = sensitivity_delta {
+                s.sensitivity_delta = *v;
+            }
+            if let Some(v) = exponent {
+                s.exponent = *v;
+            }
+            structural_model::optimal_design::validate_settings(&s)
+        }
         AiCommand::SurfaceLane {
             name,
             plates,
@@ -9965,6 +9996,13 @@ pub fn apply_batch_with_mesh(
                 queries.push(cmd.clone());
                 lines.push(tr("Query: CS/PS data").to_string());
             }
+            AiCommand::QueryOptimalDesign { .. } => {
+                queries.push(cmd.clone());
+                lines.push(
+                    tr("Query: Steel/SRC optimal design report (suggestion only, no write-back)")
+                        .to_string(),
+                );
+            }
             AiCommand::SurfaceLane {
                 name,
                 plates,
@@ -13599,6 +13637,63 @@ pub fn run_query_with_moving(
             }
             out
         }
+        AiCommand::QueryOptimalDesign {
+            target_ratio,
+            sensitivity_delta,
+            exponent,
+        } => {
+            let mut s = model.loads().optimize.clone();
+            if let Some(v) = target_ratio {
+                s.target_ratio = *v;
+            }
+            if let Some(v) = sensitivity_delta {
+                s.sensitivity_delta = *v;
+            }
+            if let Some(v) = exponent {
+                s.exponent = *v;
+            }
+            match structural_model::optimal_design::run_optimal_report(model, &s) {
+                Ok(r) => {
+                    let mut out = r.summary();
+                    out.push('\n');
+                    for row in r.steel.iter().take(50) {
+                        out.push_str(&format!(
+                            "  steel member {} {} ratio {:.3} suggested area scale {:.3} coef+delta {:.3} coef-delta {:.3}: {}\n",
+                            row.member,
+                            row.section,
+                            row.ratio,
+                            row.suggested_area_scale,
+                            row.ratio_coef_up,
+                            row.ratio_coef_down,
+                            row.suggestion
+                        ));
+                    }
+                    for row in r.src.iter().take(50) {
+                        out.push_str(&format!(
+                            "  SRC member {} {} ratio {:.3} As req {:.0}/{:.0} Av/s {:.3}: {}\n",
+                            row.member,
+                            row.section,
+                            row.ratio,
+                            row.as_bot_mm2,
+                            row.as_top_mm2,
+                            row.av_s,
+                            row.suggestion
+                        ));
+                    }
+                    for p in &r.partial_coefficients {
+                        out.push_str(&format!("  partial coefficient: {p}\n"));
+                    }
+                    for w in &r.warnings {
+                        out.push_str(&format!("  warning: {w}\n"));
+                    }
+                    out
+                }
+                Err(e) => trf!(
+                    "Optimal design report unavailable: {e}",
+                    "优化设计报告不可用：{e}"
+                ),
+            }
+        }
         AiCommand::QueryCsPs {} => {
             let d = &model.loads().cs_ps;
             let mut out = trf!(
@@ -14523,6 +14618,7 @@ Commands (\"op\" plus fields; no other fields are allowed):\n\
 - set_initial_forces {{mode?: \"geometric_only\"(default)|\"equilibrium\", geometric?: [{{member: element id, n_kn: axial N0 kN, tension +}}] (replaces geometric table), element?: [{{member, f_kn?: [12 local end forces kN/kN*m] OR n_kn?/my_knm?/mz_knm? constant fill, stage?: construction stage name (absent = global baseline)}}] (replaces element table; unbalanced f0 and pin-released-end f0 rejected), global_factor?, p_delta_coupling?, p_delta_factor?, buckling?, buckling_factor?, modal_stress_stiffening?, modal_factor?, balance_force_tol?, balance_moment_tol?, equilibrium_modal_stiffening?: bool (default true), load_contribution?: [{{case, factor}}] (recorded, NOT applied — partial), clear?: true}} (geometric N0 enters geometric stiffness ONLY, NOT in design forces; equilibrium f0 is eigenstress f=k*u+f0 counted exactly once in cases/combinations/design, CS entries apply in their stage under the Initial source; partial — always relay whether results include initial forces and the design inclusion/exclusion; cable entries rejected when pretension stiffening is already counted; preview-confirm)\n\
 - query_initial_forces {{}} (auto-run query: coverage, baseline/CS entries, effective paths, warnings; relay no-effective-path and design inclusion/exclusion labelling)\n\
 - set_cs_ps {{composite_sections?: [{{name, member, part1_material?, part1_section?, part2_material?, part2_section?, effective_stage?: stage name, wet_concrete_bearer?: \"steel_part\"(default)|\"composite_section\", wet_concrete_factor?: default 1}}] (replaces table; recorded only — solver does NOT apply composite action yet, CSb; always relay that), time_loads?: [{{name, group: structure-group name, stage: activating stage name (must follow the members' activation stage; same stage rejected), age_offset_days: [0,36500]}}] (replaces; overlapping entries and creep-override overlap rejected — one creep path per member; stage durations stay the single elapsed-time source), boundary_changes?: [{{name, boundary_groups: [names], types?: [support|point_spring|general_spring|surface_spring|soil_spring|elastic_link|rigid_link|general_link|linear_constraint|seismic_device|node_axes|beam_end_release|plate_end_release|beam_end_offset|stiffness_reduction|gap_hook], stiffness_reduction_factor?: (0,1] default 1}}] (replaces; core types switch in CSa, stiffness-reduction/release/offset close in CSb, rest not in CSa — checked non-core types are named, relay them), boundary_assignments?: [{{set, case? XOR analysis?: construction_stage|p_delta|buckling|eigen|response_spectrum|time_history|pushover|moving_load|settlement|nonlinear, enabled?}}] (replaces; several enabled sets per target union; a set with no types checked switches nothing and is named; eigen/response_spectrum/moving_load hooks applied, other analysis assignments stored with named warning; PostCS final-stage baseline applies), external_cases?: [{{case, external_pretension?: bool default true}}] (replaces; external force pair, no stiffness redistribution; P-Delta/buckling/Gap-Hook refused at analysis), prestress_beam_loads?: [{{name, case, member, force_kn>0, e_end?: m, e_mid?: m, e_end_j?: m}}] (replaces; simplified parabolic tendon equivalent loads in the case, eccentricity positive DOWNWARD, upward w=8P(e_mid-e_end)/L^2 + end moments P*e_end + axial pair P; element already covered by a tendon profile rejected — double counting), tendon_locations?: [{{tendon: profile name, member, location: part1|part2|composite}}] (replaces; element must be in the tendon chain and carry a composite/pre-composite definition; recorded caliber only — equivalent loads NOT recomputed for the composite neutral-axis shift, relay that), pre_composite_sections?: [{{name, member, part1_material?, part1_section?, part2_material?, part2_section?}}] (replaces; composite from the member's activation stage, conflicts with a composite definition on the same element; static results exclude composite action), clear?: true}} (dangling stage/group/case references rejected by name; preview-confirm)\n\
+- query_optimal_design {{target_ratio?, sensitivity_delta?, exponent?}} (auto-run query: Steel/SRC suggestion-level optimal design report, partial; NO write-back — relay that suggestions are report text only and partial coefficients are listed)\n\
 - query_cs_ps {{}} (auto-run query: composite/time-load/boundary-change/external-type/prestress-beam-load/tendon-location/pre-composite state + warnings; relay composite not-applied, non-core boundary types and tendon-location not-recomputed caliber)\n\
 - surface_lane {{name?, plates: [plate ids], heading_deg? (default 0 = +X), offset? (m, left +), width? (default 3.5), direction?: \"forward\"|\"backward\"|\"both\", distribution_width? (default 0 = point wheel), delete?: true with name}} (MVa plate-deck surface lane, define/update by name; influence surfaces cover selected channels only — unselected components unavailable, never zero; partial: discrete placement, mesh-dependent peaks; preview-confirm)\n\
 - surface_channels {{channels: [{{kind: \"displacement\"|\"reaction\"|\"member_force\"|\"plate_centroid\", id, component}}] (replaces list; component: displacement/reaction 0-5, member_force 0-11 I then J, plate_centroid 0-7 Nx Ny Nxy Mx My Mxy Qx Qy, Mx>0 top tension), clear?: true}} (selected influence-surface channels, cap in model summary; preview-confirm)\n\

@@ -13,6 +13,37 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-29
+
+### 0.18c Steel/SRC Optimal Design 建议级 + 0.18.0 折叠（partial）
+
+- **Steel/SRC Optimal Design**（建议级，锁定处置：只报告、
+  不写回、无一键应用）：逐钢构件利用率（GB 50017 验算
+  控制比）、建议面积倍率（面积幂律预测
+  ratio ∝ (Aold/Anew)^exponent）、线性承载力系数
+  ±δ 敏感性（ratio ∝ 1/coefficient，partial 系数算错的
+  影响可见而非静默）；SRC 构件报告需配筋 As 底/顶与
+  Av/s + 同口径敏感性。partial 系数在报告中逐项透传
+  标注（GB 50017 provenance 表 + SRC 全 partial 明示）。
+  设置目标应力比/敏感性 δ/面积指数 GUI 可编辑带默认值
+  与 Reset（复用 OptimizeSettings，δ 为 additive 字段）；
+  非法设置具名拒绝不钳制。后台 job 运行，报告可导出
+  Markdown；AI `query_optimal_design`（只读自动运行，
+  参数覆盖仅本次报告不落模型）。
+- **基准**：手算 ratio 1.20/目标 0.90/指数 1 → 面积倍率
+  4/3、δ=0.10 → 1.20/1.1 与 1.20/0.9；报告利用率与
+  GB 50017 验算控制比逐构件一致；负基准——报告运行后
+  模型指纹逐字不变（无写回入口）。
+- 注册表 Steel/SRC Optimal Design 占位→partial，
+  160/373/42（575），命令 441（+1），表格 119。
+- **partial**：无截面/形状优化搜索（建议倍率非离散截面
+  选择；既有 F4 Section Optimization 建议+确认应用为
+  独立功能，本报告不调用）；面积幂律与线性系数敏感性
+  为近似（稳定/挠度控制构件敏感性口径未区分）；SRC
+  系数全 partial；MGT/JSON 不携带优化设置（既有
+  section optimisation 计数警告覆盖）；Civil NX 原生
+  Optimal Design 语义未核实。
+
 ### 0.18b R.C. Frame/Box 框架/箱涵向导 + Deck Overhang 悬臂板荷载（partial）
 
 - **R.C. Frame/Box Wizard**（向导地基第二个消费方）：跨径

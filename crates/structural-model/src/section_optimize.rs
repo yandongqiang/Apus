@@ -30,8 +30,17 @@ pub struct OptimizeSettings {
     pub max_iterations: u32,
     /// Ratio ∝ (A_old / A_new)^exponent prediction exponent.
     pub exponent: f64,
+    /// 0.18c optimal-design report: utilisation sensitivity delta
+    /// for a linear capacity coefficient (ratio at coef ×(1±δ)).
+    /// Additive serde field; absent in old projects → default.
+    #[serde(default = "default_sensitivity_delta")]
+    pub sensitivity_delta: f64,
     /// Candidate section ids (empty = whole section library).
     pub candidate_ids: Vec<u32>,
+}
+
+fn default_sensitivity_delta() -> f64 {
+    0.10
 }
 
 impl Default for OptimizeSettings {
@@ -40,6 +49,7 @@ impl Default for OptimizeSettings {
             target_ratio: 0.9,
             max_iterations: 8,
             exponent: 1.0,
+            sensitivity_delta: default_sensitivity_delta(),
             candidate_ids: Vec::new(),
         }
     }

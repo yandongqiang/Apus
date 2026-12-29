@@ -8,8 +8,8 @@
 MIDAS Civil NX 的使用习惯（独立复刻，非 MIDAS 官方产品，与 MIDAS 无关）。
 中文界面为默认，可实时切换 English；单文件便携运行，无需安装运行时。
 
-> **状态**：0.17.0。命令注册表 575 项中 160 已实现、
-> 372 部分实现、43 占位，命令 440 条，表格 119 种。标注 **partial** 的规范系数为二手来源核对、
+> **状态**：0.18.0。命令注册表 575 项中 160 已实现、
+> 373 部分实现、42 占位，命令 441 条，表格 119 种。标注 **partial** 的规范系数为二手来源核对、
 > 均可在 GUI 中修改，**未经复核请勿用于正式工程设计**。详见
 > [CHANGELOG](CHANGELOG.md) 的已知限制与
 > [用户手册](docs/README.md) / [partial 清单](docs/partial-清单.md)。
@@ -107,8 +107,8 @@ bridges and buildings, with a MIDAS Civil NX-style workflow (an independent
 re-implementation, not affiliated with MIDAS). Chinese UI by default with a
 live English switch; single portable executable, no runtime install needed.
 
-Version 0.17.0: of 575 registered commands, 160
-are implemented, 372 partial and 43 placeholders (440 commands, 119 tables). Coefficients labelled
+Version 0.18.0: of 575 registered commands, 160
+are implemented, 373 partial and 42 placeholders (441 commands, 119 tables). Coefficients labelled
 **partial** come from secondary sources, are GUI-editable, and must be
 independently checked before use in real design work — see
 [CHANGELOG.md](CHANGELOG.md) for known limitations.

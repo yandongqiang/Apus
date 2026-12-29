@@ -13,6 +13,33 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+### 0.18b R.C. Frame/Box 框架/箱涵向导 + Deck Overhang 悬臂板荷载（partial）
+
+- **R.C. Frame/Box Wizard**（向导地基第二个消费方）：跨径
+  布置、脊梁 + 每条支承线墩/墙、墩梁固结或铰接、墩底
+  土弹簧可选（kx = kz）、DL/SIDL/悬臂三工况分开计账、
+  交通车道 + JTG 车辆、ULS/FRQ/QP 组合。所有权标记
+  重生成全量替换零残留；地基指纹补齐所有构件均布荷载/
+  节点荷载/点弹簧与交通车道，手工改荷载/弹簧未确认
+  同样具名拒绝。AI `generate_rc_frame_box`（预览确认）。
+- **Deck Overhang Loads**：只计模板 + 施工活载 + 偏心
+  扭矩增量，桥面板湿重在 DL/SIDL 中不重复计（生成
+  报告 `wet_deck_included=false` 明示）；独立工况默认
+  不进组合，显式开关计入；两侧加载竖向加倍、扭矩抵消。
+- **基准**：悬臂线荷载/扭矩手算（1.5+2.5=4.0 kN/m、
+  4.0 kN·m/m）、墩抗侧刚度 12EI/h³ 手算、DL/SIDL/悬臂
+  反力与手算平衡、悬臂扭矩 Mx 反力平衡、组合开关差值
+  = γG×悬臂总量、重生成零残留（含车道/弹簧）、手工
+  改所有荷载拒绝、重编号不误报。
+- 注册表 R.C. Frame/Box + Deck Overhang 占位→partial，
+  160/372/43（575），命令 440（+2），表格 119。
+- **partial**：单脊梁（无横向格栅/箱室）；土弹簧仅对角
+  刚度（无埋深/群桩）；无施工阶段；模板/施工活载/
+  偏心/组合系数为未核实向导默认值（provenance 标注）；
+  扭矩集中于脊梁节点；MGT/JSON 不携带所有权记录
+  （计数警告）。
+
+
 ### 0.18a 向导地基 + R.C. Slab 板桥向导（partial）
 
 - **向导地基**（Frame/Box 与 Prestressed Composite 后续复用）：

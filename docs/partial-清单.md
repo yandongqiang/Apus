@@ -1,6 +1,6 @@
 # partial 清单（用户版）
 
-命令注册表 575 项：160 已实现、373 部分实现（partial）、42 占位，命令 441 条、表格 119 种（2026-12-29 0.18c 后：Steel/SRC Optimal Design 占位转 partial（建议级只报告不写回、无一键应用、敏感性与 partial 系数透传）、0.18.0 折叠；0.18b 后：R.C. Frame/Box Wizard + Deck Overhang Loads 占位转 partial（悬臂只计模板+施工活载+偏心扭矩、湿重不双计、独立工况默认不进组合）；0.18a 后：R.C. Slab Bridge Wizard 占位转 partial、向导地基所有权/重生成/生成报告，Wave/Import Analysis Result/Curved Bridge Info. 补 deferred note；PZ 后：Panel Zone Effects 占位转 partial、0.17.0 折叠；2026-12-28 NL 后：Inelastic Hinge/Inelastic Material/Plastic Material 3 项占位转 partial、直接时程无质量 DOF 改 DAE 凝聚正解；CSb 后：Tendon Location/Prestress Beam Loads/Pre-Composite 3 项占位转 partial、Composite 求解生效、Boundary 延后 4 类收口；CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
+命令注册表 575 项：160 已实现、374 部分实现（partial）、41 占位，命令 442 条、表格 119 种（2026-12-29 0.19a 后：Prestressed Composite Bridge Wizard 占位转 partial（预制预应力 T/I 梁+现浇桥面板、湿重只计一次承担方开关、恒定预应力无损失）；0.18c 后：Steel/SRC Optimal Design 占位转 partial（建议级只报告不写回、无一键应用、敏感性与 partial 系数透传）、0.18.0 折叠；0.18b 后：R.C. Frame/Box Wizard + Deck Overhang Loads 占位转 partial（悬臂只计模板+施工活载+偏心扭矩、湿重不双计、独立工况默认不进组合）；0.18a 后：R.C. Slab Bridge Wizard 占位转 partial、向导地基所有权/重生成/生成报告，Wave/Import Analysis Result/Curved Bridge Info. 补 deferred note；PZ 后：Panel Zone Effects 占位转 partial、0.17.0 折叠；2026-12-28 NL 后：Inelastic Hinge/Inelastic Material/Plastic Material 3 项占位转 partial、直接时程无质量 DOF 改 DAE 凝聚正解；CSb 后：Tendon Location/Prestress Beam Loads/Pre-Composite 3 项占位转 partial、Composite 求解生效、Boundary 延后 4 类收口；CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
 本页说明 partial 的含义与主要复核点；逐项状态以软件内注册表标注
 为准。
 
@@ -22,6 +22,22 @@
   不是软件错误，报告会给出所需配筋等修正量。
 
 ## 主要 partial 领域
+
+- **0.19a Prestressed Composite 预应力组合梁桥向导**：
+  预制预应力 T/I 主梁（数量/间距/截面尺寸 GUI 可编辑）+
+  现浇桥面板（纵向刚度以 CSb 组合截面部分 2 受荷条带计入
+  一次，横向分配靠横隔梁）、每片梁下弯束以入门级预应力
+  梁荷载计入（恒定有效力 P、抛物线偏心）、四阶段（架设+
+  预应力 → 浇筑湿重 → 组合生效+SIDL → 长期）、车道与
+  ULS/FRQ/QP 组合（含 gamma_P）。所有权覆盖阶段/结构组/
+  边界组/荷载组/TD 材料/组合截面定义/预应力条目，手工
+  修改未确认具名拒绝，生成报告对账且湿重承担方明示。
+  **partial：直桥无斜交、主梁内支点连续（无简支+连续桥面
+  构造与连续束）、放张与架设合并、横隔梁自架设生效、点
+  支座、预应力无摩擦/损失/锚具回缩、换算截面共轴（中性轴
+  偏移未模拟）、徐变收缩仅主梁材料、静力工况不含组合
+  作用、组合系数与默认值未核实；MGT/JSON 不携带所有权
+  记录与 CS/PS 定义（计数警告）。**
 
 - **0.18a 向导地基 + R.C. Slab 板桥向导**：所有权标记
   （生成对象全量记录）、重生成全量替换所有对象零残留、

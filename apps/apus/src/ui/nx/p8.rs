@@ -1487,7 +1487,13 @@ fn tendon_property_ui(ui: &mut egui::Ui, d: &mut CsDraft) {
                 code_row(
                     ui,
                     &prov,
-                    "time_ratio",
+                    [
+                        "time_ratio_2d",
+                        "time_ratio_10d",
+                        "time_ratio_20d",
+                        "time_ratio_30d",
+                        "time_ratio_40d",
+                    ][k],
                     &trf!(
                         "σl5 development at {dd} d (Table C.3.1)",
                         "{dd} d 时 σl5 发展系数（表 C.3.1）"

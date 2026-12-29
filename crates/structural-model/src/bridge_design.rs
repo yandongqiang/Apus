@@ -97,6 +97,8 @@ coeff_mirror!(
         movement_creep_strain,
         joint_gap_margin,
         joint_gap_min,
+        bearing_rubber_max_kn,
+        bearing_pot_max_kn,
     ]
 );
 
@@ -310,6 +312,16 @@ impl BridgeDesignData {
         *self == Self::default()
     }
     pub fn validate(&self) -> Result<(), String> {
+        // 0.20a: illegal coefficients refused by name, no clamp.
+        {
+            let mut c0 = self.coeff;
+            crate::validate_coeff_values(
+                "bridge_design",
+                &design_codes::bridge_design::Coefficients::provenance(),
+                c0.fields_mut(),
+            )?;
+        }
+
         if !(1..=2).contains(&self.axis) {
             return Err(trf!(
                 "bending axis must be 1 (local y) or 2 (local z)",
@@ -395,6 +407,16 @@ impl BridgeResults {
     pub fn report_markdown(&self, data: &BridgeDesignData) -> String {
         let mut s = String::new();
         s.push_str("# Bridge design deepening — fatigue / stiffeners / crack width / bearings\n\n");
+        // 0.20a: user-modified coefficients are marked with
+        // value + code default + provenance (empty at defaults).
+        {
+            let mut c0 = data.coeff;
+            s.push_str(&crate::modified_coeff_markdown(
+                "bridge_design",
+                &design_codes::bridge_design::Coefficients::provenance(),
+                c0.fields_mut(),
+            ));
+        }
         s.push_str(&format!(
             "Fatigue members: {} · stiffener members: {} · crack members: {} · bearings: {} · NG members: {} · skipped: {}\n\n",
             data.fatigue.len(),

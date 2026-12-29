@@ -89,10 +89,10 @@ fn gb_grade_table_and_phi_curve() {
     assert!((gb_phi(100.0, low, &c0) - 0.30).abs() < 1e-9);
     // Table 5.1.5 kl presets and §5.1.3 notch areas.
     assert_eq!(GB_KL_PRESETS, [0.65, 0.8, 1.2, 1.0, 2.1, 2.4]);
-    assert_eq!(gb_notch_a0_ratio(0, 0.8), 1.0);
-    assert_eq!(gb_notch_a0_ratio(1, 0.8), 0.9);
-    assert_eq!(gb_notch_a0_ratio(2, 0.8), 0.8);
-    assert_eq!(gb_notch_a0_ratio(3, 0.8), 0.8);
+    assert_eq!(gb_notch_a0_ratio(0, 0.8, &GbCoefficients::default()), 1.0);
+    assert_eq!(gb_notch_a0_ratio(1, 0.8, &GbCoefficients::default()), 0.9);
+    assert_eq!(gb_notch_a0_ratio(2, 0.8, &GbCoefficients::default()), 0.8);
+    assert_eq!(gb_notch_a0_ratio(3, 0.8, &GbCoefficients::default()), 0.8);
 }
 
 #[test]
@@ -160,12 +160,21 @@ fn ec5_tables_kmod_kdef_kh() {
         (c24.fm_k, c24.ft0_k, c24.fc0_k, c24.fv_k, c24.e0_05),
         (24.0, 14.5, 21.0, 4.0, 7_400.0)
     );
-    assert_eq!(kmod_solid(1, LoadDuration::MediumTerm), 0.80);
-    assert_eq!(kmod_solid(2, LoadDuration::Permanent), 0.60);
-    assert_eq!(kmod_solid(3, LoadDuration::Instantaneous), 0.90);
-    assert_eq!(kdef_solid(1), 0.6);
-    assert_eq!(kdef_solid(2), 0.8);
-    assert_eq!(kdef_solid(3), 2.0);
+    assert_eq!(
+        kmod_solid(1, LoadDuration::MediumTerm, &Ec5Coefficients::default()),
+        0.80
+    );
+    assert_eq!(
+        kmod_solid(2, LoadDuration::Permanent, &Ec5Coefficients::default()),
+        0.60
+    );
+    assert_eq!(
+        kmod_solid(3, LoadDuration::Instantaneous, &Ec5Coefficients::default()),
+        0.90
+    );
+    assert_eq!(kdef_solid(1, &Ec5Coefficients::default()), 0.6);
+    assert_eq!(kdef_solid(2, &Ec5Coefficients::default()), 0.8);
+    assert_eq!(kdef_solid(3, &Ec5Coefficients::default()), 2.0);
     let c = Ec5Coefficients::default();
     assert!((ec5_kh(100.0, &c) - 1.0845).abs() < 1e-3);
     assert_eq!(ec5_kh(300.0, &c), 1.0);

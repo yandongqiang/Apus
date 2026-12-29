@@ -34,6 +34,8 @@ pub mod bridge_wizards;
 pub mod building_design;
 pub mod cable;
 pub mod capture;
+#[cfg(test)]
+mod coefficient_census_tests;
 pub mod composite_design;
 pub mod concrete_design;
 pub mod connection_design;
@@ -127,6 +129,32 @@ pub use app_state::{AppMessage, MessageLevel, Project};
 /// potentially unconservative if N0 is a real preload).
 pub const INITIAL_FORCE_DESIGN_NOTE: &str = "> **Initial forces / 初始力**: in GeometricOnly mode N0 (if defined) enters geometric stiffness only and is **not included in design axial forces / reactions** （未计入设计轴力/反力，partial) — if N0 is a real preload, check design forces separately. In Equilibrium (eigenstress) mode the baseline initial forces **are included in design forces exactly once** （平衡型基准已计入设计内力且只计一次） and CS initial forces enter through Summation (CS) by default.\n\n";
 pub const DEFLECTION_CHORD_NOTE: &str = "> **Deflection caliber / 挠度口径**: deflection is the element-chord relative value （单元弦线相对值）. A span modelled as several collinear elements therefore **underestimates** the full-span deflection （分段建模会低估整跨挠度） — a known bias. The full-span curvature redo is deferred （整跨曲率重做后置）.\n\n";
+/// User-modified coefficient marking for design reports (0.20a):
+/// empty when every coefficient equals its code default, otherwise
+/// a bilingual block naming each edited coefficient with value,
+/// code default and provenance, so a changed coefficient never
+/// poses as the code value.
+pub fn modified_coeff_markdown(
+    module: &str,
+    rows: &[design_codes::time_dependent::ParamInfo],
+    fields: Vec<(&'static str, &mut f64)>,
+) -> String {
+    let values: Vec<(&str, f64)> = fields.iter().map(|(k, v)| (*k, **v)).collect();
+    design_codes::coefficient_registry::modified_markdown(module, rows, &values)
+}
+
+/// Named refusal for illegal user-edited coefficients (0.20a):
+/// non-finite or out-of-range values are refused at design run,
+/// never silently clamped.
+pub fn validate_coeff_values(
+    module: &str,
+    rows: &[design_codes::time_dependent::ParamInfo],
+    fields: Vec<(&'static str, &mut f64)>,
+) -> Result<(), String> {
+    let values: Vec<(&str, f64)> = fields.iter().map(|(k, v)| (*k, **v)).collect();
+    design_codes::coefficient_registry::validate_values(module, rows, &values)
+}
+
 pub use edit_history::EditHistory;
 pub use edit_model::{
     EditError, EditMember, EditModel, EditNode, EndFixity, MemberId, MemberPointLoad3D,

@@ -130,6 +130,8 @@ pub struct ToolboxResult {
     pub warnings: Vec<String>,
     /// Verification status of the material values used.
     pub material_status: VerificationStatus,
+    /// User-modified coefficient marking (0.20a; empty at defaults).
+    pub modified_coefficients: String,
 }
 
 impl ToolboxResult {
@@ -145,6 +147,7 @@ impl ToolboxResult {
         let mut s = String::new();
         s.push_str(&format!("# Structural toolbox check — {}\n\n", self.system));
         s.push_str(&format!("{}\n\n", self.input_echo));
+        s.push_str(&self.modified_coefficients);
         s.push_str("Units: section mm, actions kN / kN·m, stresses MPa. ");
         s.push_str("Ratio = demand / capacity, ≤ 1 passes.\n\n");
         s.push_str("| Check | Clause | Ratio | Demand | Capacity | Result |\n");
@@ -273,6 +276,23 @@ pub struct T2Coefficients {
     pub rc_local_alpha_80: f64,
     /// βcor = 1 when Acor ≤ k·Al (§6.6.3).
     pub rc_local_beta_cor_ratio: f64,
+    /// Solid-rectangle torsion α/β table by long/short ratio
+    /// (mechanics of materials, partial; GUI-editable since 0.20a,
+    /// was an embedded table; ratio axis is a constant exception).
+    pub rect_torsion_alpha_r1: f64,
+    pub rect_torsion_beta_r1: f64,
+    pub rect_torsion_alpha_r15: f64,
+    pub rect_torsion_beta_r15: f64,
+    pub rect_torsion_alpha_r2: f64,
+    pub rect_torsion_beta_r2: f64,
+    pub rect_torsion_alpha_r3: f64,
+    pub rect_torsion_beta_r3: f64,
+    pub rect_torsion_alpha_r4: f64,
+    pub rect_torsion_beta_r4: f64,
+    pub rect_torsion_alpha_r6: f64,
+    pub rect_torsion_beta_r6: f64,
+    pub rect_torsion_alpha_r10: f64,
+    pub rect_torsion_beta_r10: f64,
 }
 
 impl Default for T2Coefficients {
@@ -291,6 +311,20 @@ impl Default for T2Coefficients {
             rc_local_alpha: 1.0,
             rc_local_alpha_80: 0.85,
             rc_local_beta_cor_ratio: 1.25,
+            rect_torsion_alpha_r1: 0.208,
+            rect_torsion_beta_r1: 0.141,
+            rect_torsion_alpha_r15: 0.231,
+            rect_torsion_beta_r15: 0.196,
+            rect_torsion_alpha_r2: 0.246,
+            rect_torsion_beta_r2: 0.229,
+            rect_torsion_alpha_r3: 0.267,
+            rect_torsion_beta_r3: 0.263,
+            rect_torsion_alpha_r4: 0.282,
+            rect_torsion_beta_r4: 0.281,
+            rect_torsion_alpha_r6: 0.299,
+            rect_torsion_beta_r6: 0.299,
+            rect_torsion_alpha_r10: 0.312,
+            rect_torsion_beta_r10: 0.312,
         }
     }
 }
@@ -404,6 +438,104 @@ impl T2Coefficients {
                 Verified,
                 SRC_RC,
             ),
+            p(
+                "rect_torsion_alpha_r1",
+                "实心矩形扭转 α（长短边比 1.0）",
+                d.rect_torsion_alpha_r1,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_beta_r1",
+                "实心矩形扭转 β（长短边比 1.0）",
+                d.rect_torsion_beta_r1,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_alpha_r15",
+                "实心矩形扭转 α（长短边比 1.5）",
+                d.rect_torsion_alpha_r15,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_beta_r15",
+                "实心矩形扭转 β（长短边比 1.5）",
+                d.rect_torsion_beta_r15,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_alpha_r2",
+                "实心矩形扭转 α（长短边比 2.0）",
+                d.rect_torsion_alpha_r2,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_beta_r2",
+                "实心矩形扭转 β（长短边比 2.0）",
+                d.rect_torsion_beta_r2,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_alpha_r3",
+                "实心矩形扭转 α（长短边比 3.0）",
+                d.rect_torsion_alpha_r3,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_beta_r3",
+                "实心矩形扭转 β（长短边比 3.0）",
+                d.rect_torsion_beta_r3,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_alpha_r4",
+                "实心矩形扭转 α（长短边比 4.0）",
+                d.rect_torsion_alpha_r4,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_beta_r4",
+                "实心矩形扭转 β（长短边比 4.0）",
+                d.rect_torsion_beta_r4,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_alpha_r6",
+                "实心矩形扭转 α（长短边比 6.0）",
+                d.rect_torsion_alpha_r6,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_beta_r6",
+                "实心矩形扭转 β（长短边比 6.0）",
+                d.rect_torsion_beta_r6,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_alpha_r10",
+                "实心矩形扭转 α（长短边比 10.0）",
+                d.rect_torsion_alpha_r10,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
+            p(
+                "rect_torsion_beta_r10",
+                "实心矩形扭转 β（长短边比 10.0）",
+                d.rect_torsion_beta_r10,
+                Partial,
+                SRC_T2_PARTIAL,
+            ),
         ]
     }
 
@@ -422,6 +554,20 @@ impl T2Coefficients {
             ("rc_local_alpha", &mut self.rc_local_alpha),
             ("rc_local_alpha_80", &mut self.rc_local_alpha_80),
             ("rc_local_beta_cor_ratio", &mut self.rc_local_beta_cor_ratio),
+            ("rect_torsion_alpha_r1", &mut self.rect_torsion_alpha_r1),
+            ("rect_torsion_beta_r1", &mut self.rect_torsion_beta_r1),
+            ("rect_torsion_alpha_r15", &mut self.rect_torsion_alpha_r15),
+            ("rect_torsion_beta_r15", &mut self.rect_torsion_beta_r15),
+            ("rect_torsion_alpha_r2", &mut self.rect_torsion_alpha_r2),
+            ("rect_torsion_beta_r2", &mut self.rect_torsion_beta_r2),
+            ("rect_torsion_alpha_r3", &mut self.rect_torsion_alpha_r3),
+            ("rect_torsion_beta_r3", &mut self.rect_torsion_beta_r3),
+            ("rect_torsion_alpha_r4", &mut self.rect_torsion_alpha_r4),
+            ("rect_torsion_beta_r4", &mut self.rect_torsion_beta_r4),
+            ("rect_torsion_alpha_r6", &mut self.rect_torsion_alpha_r6),
+            ("rect_torsion_beta_r6", &mut self.rect_torsion_beta_r6),
+            ("rect_torsion_alpha_r10", &mut self.rect_torsion_alpha_r10),
+            ("rect_torsion_beta_r10", &mut self.rect_torsion_beta_r10),
         ]
     }
 }
@@ -575,6 +721,7 @@ pub fn steel_torsion_shear(
     d: &gb50017::PlateDims,
     t_nmm: f64,
     j_override: f64,
+    c: &T2Coefficients,
 ) -> Result<(f64, f64), String> {
     use gb50017::ShapeKind as K;
     use std::f64::consts::PI;
@@ -610,13 +757,13 @@ pub fn steel_torsion_shear(
             let (long, short) = if h >= b { (h, b) } else { (b, h) };
             // α/β table by long/short ratio (partial, secondary).
             let table = [
-                (1.0, 0.208, 0.141),
-                (1.5, 0.231, 0.196),
-                (2.0, 0.246, 0.229),
-                (3.0, 0.267, 0.263),
-                (4.0, 0.282, 0.281),
-                (6.0, 0.299, 0.299),
-                (10.0, 0.312, 0.312),
+                (1.0, c.rect_torsion_alpha_r1, c.rect_torsion_beta_r1),
+                (1.5, c.rect_torsion_alpha_r15, c.rect_torsion_beta_r15),
+                (2.0, c.rect_torsion_alpha_r2, c.rect_torsion_beta_r2),
+                (3.0, c.rect_torsion_alpha_r3, c.rect_torsion_beta_r3),
+                (4.0, c.rect_torsion_alpha_r4, c.rect_torsion_beta_r4),
+                (6.0, c.rect_torsion_alpha_r6, c.rect_torsion_beta_r6),
+                (10.0, c.rect_torsion_alpha_r10, c.rect_torsion_beta_r10),
             ];
             let r = long / short;
             let (alpha, beta) = if r >= 10.0 {
@@ -984,7 +1131,13 @@ pub fn check_steel(input: &SteelInput) -> Result<ToolboxResult, String> {
     let xw = (input.dims.b / 2.0 - input.dims.tw).max(0.0);
     let mut tau_torsion = 0.0;
     if input.t_knm != 0.0 {
-        match steel_torsion_shear(input.kind, &input.dims, input.t_knm * 1e6, input.j_mm4) {
+        match steel_torsion_shear(
+            input.kind,
+            &input.dims,
+            input.t_knm * 1e6,
+            input.j_mm4,
+            &input.t2,
+        ) {
             Ok((tau, j)) => {
                 tau_torsion = tau;
                 let cap = input.t2.steel_torsion_k * fv;
@@ -1248,6 +1401,28 @@ pub fn check_steel(input: &SteelInput) -> Result<ToolboxResult, String> {
         checks,
         warnings,
         material_status: grade.status,
+        modified_coefficients: {
+            let mut t2 = input.t2;
+            let mut coeff = input.coeff;
+            let mut m = crate::coefficient_registry::modified_markdown(
+                "toolbox_t2",
+                &T2Coefficients::provenance(),
+                &t2.fields_mut()
+                    .iter()
+                    .map(|(k, v)| (*k, **v))
+                    .collect::<Vec<_>>(),
+            );
+            m.push_str(&crate::coefficient_registry::modified_markdown(
+                "gb50017",
+                &gb50017::Coefficients::provenance(),
+                &coeff
+                    .fields_mut()
+                    .iter()
+                    .map(|(k, v)| (*k, **v))
+                    .collect::<Vec<_>>(),
+            ));
+            m
+        },
     })
 }
 
@@ -1820,6 +1995,28 @@ pub fn check_rc(input: &RcInput) -> Result<ToolboxResult, String> {
         checks,
         warnings,
         material_status: conc.status,
+        modified_coefficients: {
+            let mut t2 = input.t2;
+            let mut coeff = input.coeff;
+            let mut m = crate::coefficient_registry::modified_markdown(
+                "toolbox_t2",
+                &T2Coefficients::provenance(),
+                &t2.fields_mut()
+                    .iter()
+                    .map(|(k, v)| (*k, **v))
+                    .collect::<Vec<_>>(),
+            );
+            m.push_str(&crate::coefficient_registry::modified_markdown(
+                "gb50010",
+                &gb50010::Coefficients::provenance(),
+                &coeff
+                    .fields_mut()
+                    .iter()
+                    .map(|(k, v)| (*k, **v))
+                    .collect::<Vec<_>>(),
+            ));
+            m
+        },
     })
 }
 

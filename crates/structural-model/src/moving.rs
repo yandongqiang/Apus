@@ -537,6 +537,50 @@ impl JtgD60Settings {
         self == &Self::default()
     }
 
+    /// `(key, value)` for every editable coefficient, keyed exactly
+    /// as `jtg_d60::Params::provenance` (0.20a census / marking).
+    pub fn coefficient_values(&self) -> Vec<(&'static str, f64)> {
+        let mut v = vec![
+            ("qk", self.qk),
+            ("pk_lo", self.pk_lo),
+            ("pk_hi", self.pk_hi),
+            ("pk_span_lo", self.pk_span_lo),
+            ("pk_span_hi", self.pk_span_hi),
+            ("class_ii_ratio", self.class_ii_ratio),
+            ("pk_shear_factor", self.pk_shear_factor),
+            ("mu_a", self.mu_a),
+            ("mu_b", self.mu_b),
+            ("mu_f_lo", self.mu_f_lo),
+            ("mu_f_hi", self.mu_f_hi),
+            ("mu_lo", self.mu_lo),
+            ("mu_hi", self.mu_hi),
+        ];
+        const LANE_KEYS: [&str; 8] = [
+            "lane_factor_1",
+            "lane_factor_2",
+            "lane_factor_3",
+            "lane_factor_4",
+            "lane_factor_5",
+            "lane_factor_6",
+            "lane_factor_7",
+            "lane_factor_8",
+        ];
+        for (k, f) in LANE_KEYS.iter().zip(self.lane_factors) {
+            v.push((k, f));
+        }
+        const LONG_KEYS: [&str; 5] = [
+            "longitudinal_150",
+            "longitudinal_400",
+            "longitudinal_600",
+            "longitudinal_800",
+            "longitudinal_1000",
+        ];
+        for (k, pair) in LONG_KEYS.iter().zip(self.longitudinal.iter()) {
+            v.push((k, pair[1]));
+        }
+        v
+    }
+
     /// Validation messages (empty = OK).
     pub fn validate(&self) -> Vec<String> {
         self.to_params().validate()

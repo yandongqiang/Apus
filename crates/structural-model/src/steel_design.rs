@@ -88,6 +88,31 @@ coeff_mirror!([
     web_s4_a,
     web_s4_b,
     web_s4_n,
+    e_mpa,
+    flange_s1,
+    flange_s2,
+    flange_s3,
+    flange_s4,
+    box_flange_s1,
+    box_flange_s2,
+    box_flange_s3,
+    box_flange_s4,
+    pipe_s1,
+    pipe_s2,
+    pipe_s3,
+    pipe_s4,
+    curve_a_alpha1,
+    curve_a_alpha2,
+    curve_a_alpha3,
+    curve_b_alpha1,
+    curve_b_alpha2,
+    curve_b_alpha3,
+    curve_c_alpha1,
+    curve_c_alpha2,
+    curve_c_alpha3,
+    curve_d_alpha1,
+    curve_d_alpha2,
+    curve_d_alpha3,
 ]);
 
 // ── Input data ───────────────────────────────────────────────────────────
@@ -706,6 +731,16 @@ impl SteelResults {
     pub fn report_markdown(&self, data: &SteelDesignData) -> String {
         let mut s = String::new();
         s.push_str("# Steel design check — GB 50017-2017\n\n");
+        // 0.20a: user-modified coefficients are marked with
+        // value + code default + provenance (empty at defaults).
+        {
+            let mut c0 = data.coeff;
+            s.push_str(&crate::modified_coeff_markdown(
+                "gb50017",
+                &design_codes::gb50017::Coefficients::provenance(),
+                c0.fields_mut(),
+            ));
+        }
         s.push_str(&format!(
             "Members checked: {} · NG: {} · skipped (non-steel / excluded): {}\n\n",
             self.members.len(),

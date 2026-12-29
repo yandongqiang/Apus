@@ -486,6 +486,32 @@ impl BuildingDesignData {
         }
     }
     pub fn validate(&self) -> Result<(), String> {
+        // 0.20a: illegal coefficients refused by name, no clamp.
+        {
+            let mut c0 = self.coeff_src;
+            crate::validate_coeff_values(
+                "src_design",
+                &design_codes::src_design::Coefficients::provenance(),
+                c0.fields_mut(),
+            )?;
+        }
+        {
+            let mut c1 = self.coeff_plate;
+            crate::validate_coeff_values(
+                "plate_rc",
+                &design_codes::plate_rc::Coefficients::provenance(),
+                c1.fields_mut(),
+            )?;
+        }
+        {
+            let mut c2 = self.coeff_frame;
+            crate::validate_coeff_values(
+                "frame_length",
+                &design_codes::frame_length::Coefficients::provenance(),
+                c2.fields_mut(),
+            )?;
+        }
+
         if self.seismic_grade > 4 {
             return Err(trf!(
                 "seismic grade must be 0 (inherit) or 1..4",
@@ -974,6 +1000,32 @@ impl BuildingResults {
     pub fn report_markdown(&self, data: &BuildingDesignData) -> String {
         let mut s = String::new();
         s.push_str("# Building design — SRC (JGJ 138 style) + plate/wall RC + punching\n\n");
+        // 0.20a: user-modified coefficients are marked with
+        // value + code default + provenance (empty at defaults).
+        {
+            let mut c0 = data.coeff_src;
+            s.push_str(&crate::modified_coeff_markdown(
+                "src_design",
+                &design_codes::src_design::Coefficients::provenance(),
+                c0.fields_mut(),
+            ));
+        }
+        {
+            let mut c1 = data.coeff_plate;
+            s.push_str(&crate::modified_coeff_markdown(
+                "plate_rc",
+                &design_codes::plate_rc::Coefficients::provenance(),
+                c1.fields_mut(),
+            ));
+        }
+        {
+            let mut c2 = data.coeff_frame;
+            s.push_str(&crate::modified_coeff_markdown(
+                "frame_length",
+                &design_codes::frame_length::Coefficients::provenance(),
+                c2.fields_mut(),
+            ));
+        }
         s.push_str(&format!(
             "SRC members: {} · plates: {} · punching columns: {} · NG: {} · skipped: {}\n\n",
             self.src_members.len(),

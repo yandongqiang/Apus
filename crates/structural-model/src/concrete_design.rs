@@ -854,6 +854,16 @@ impl ConcreteResults {
     pub fn report_markdown(&self, data: &ConcreteDesignData) -> String {
         let mut s = String::new();
         s.push_str("# RC design check — GB 50010-2010 (2015 edition)\n\n");
+        // 0.20a: user-modified coefficients are marked with
+        // value + code default + provenance (empty at defaults).
+        {
+            let mut c0 = data.coeff;
+            s.push_str(&crate::modified_coeff_markdown(
+                "gb50010",
+                &design_codes::gb50010::Coefficients::provenance(),
+                c0.fields_mut(),
+            ));
+        }
         s.push_str(&format!(
             "Members checked: {} · NG: {} · skipped (non-concrete / excluded): {}\n\n",
             self.members.len(),

@@ -46,10 +46,9 @@ use std::f64::consts::PI;
 
 const SRC: &str = "GB 50011 / JGJ 297 isolation & damping value from secondary sources / memory — partial, re-check against the printed standard";
 
-/// Cap on a single device's equivalent damping ratio from the
-/// equivalent-linearisation formulas (partial, guards the `D → D_y`
-/// singularity of the bilinear expression).
-const ZETA_DEVICE_CAP: f64 = 0.50;
+/// Default cap on a single device's equivalent damping ratio
+/// (GUI-editable as `Coefficients::zeta_device_cap`, 0.20a).
+pub const ZETA_DEVICE_CAP_DEFAULT: f64 = 0.50;
 
 // ── Device kinds ─────────────────────────────────────────────────────────
 
@@ -164,7 +163,14 @@ pub struct DeviceResponse {
 
 /// Bilinear equivalent linearisation shared by LRB / metallic (`qd`,
 /// `k2`, `dy` as given) and FPS (`qd = μW`, `k2 = W/R`).
-fn bilinear_response(k_ref: f64, k2: f64, qd: f64, dy: f64, d_abs: f64) -> DeviceResponse {
+fn bilinear_response(
+    k_ref: f64,
+    k2: f64,
+    qd: f64,
+    dy: f64,
+    d_abs: f64,
+    zeta_cap: f64,
+) -> DeviceResponse {
     let dy = dy.max(0.0);
     if d_abs <= dy || d_abs <= 0.0 {
         // Elastic (pre-yield / pre-slip): secant is the initial slope.
@@ -179,7 +185,7 @@ fn bilinear_response(k_ref: f64, k2: f64, qd: f64, dy: f64, d_abs: f64) -> Devic
     }
     let k_eff = k2 + qd / d_abs;
     let zeta = if k_eff > 0.0 {
-        (2.0 * qd * (d_abs - dy) / (PI * k_eff * d_abs * d_abs)).clamp(0.0, ZETA_DEVICE_CAP)
+        (2.0 * qd * (d_abs - dy) / (PI * k_eff * d_abs * d_abs)).clamp(0.0, zeta_cap)
     } else {
         0.0
     };
@@ -200,10 +206,21 @@ fn bilinear_response(k_ref: f64, k2: f64, qd: f64, dy: f64, d_abs: f64) -> Devic
 /// amplitude `d` (m, sign ignored) and velocity amplitude `velocity`
 /// (m/s, only used by the viscous damper).
 pub fn device_response(p: &DeviceParams, d: f64, velocity: f64) -> DeviceResponse {
+    device_response_with(p, d, velocity, ZETA_DEVICE_CAP_DEFAULT)
+}
+
+/// [`device_response`] with a user-edited device damping cap
+/// (`Coefficients::zeta_device_cap`).
+pub fn device_response_with(
+    p: &DeviceParams,
+    d: f64,
+    velocity: f64,
+    zeta_cap: f64,
+) -> DeviceResponse {
     let d_abs = d.abs();
     match p.kind {
         DeviceKind::LeadRubber | DeviceKind::MetallicDamper => {
-            bilinear_response(p.k1, p.k2, p.qd, p.dy, d_abs)
+            bilinear_response(p.k1, p.k2, p.qd, p.dy, d_abs, zeta_cap)
         }
         DeviceKind::FrictionPendulum => {
             let k_pend = if p.radius > 0.0 {
@@ -214,7 +231,7 @@ pub fn device_response(p: &DeviceParams, d: f64, velocity: f64) -> DeviceRespons
             let qd = p.mu * p.weight;
             let dy = if p.dy > 0.0 { p.dy } else { 0.001 };
             let k_ref = k_pend + qd / dy;
-            bilinear_response(k_ref, k_pend, qd, dy, d_abs)
+            bilinear_response(k_ref, k_pend, qd, dy, d_abs, zeta_cap)
         }
         DeviceKind::ViscousDamper => {
             let mut force = p.c_damp * velocity.abs().powf(p.alpha_exp);
@@ -321,6 +338,11 @@ pub struct Coefficients {
     pub spec_rise_start_factor: f64,
     /// Long-period branch starts at this multiple of Tg.
     pub spec_long_period_factor: f64,
+    /// Cap on a single device's equivalent damping ratio from the
+    /// equivalent-linearisation formulas (partial, guards the
+    /// `D → D_y` singularity; GUI-editable since 0.20a, was a
+    /// hard-coded constant).
+    pub zeta_device_cap: f64,
 }
 
 impl Default for Coefficients {
@@ -346,6 +368,7 @@ impl Default for Coefficients {
             spec_rise_time_s: 0.1,
             spec_rise_start_factor: 0.45,
             spec_long_period_factor: 5.0,
+            zeta_device_cap: ZETA_DEVICE_CAP_DEFAULT,
         }
     }
 }
@@ -462,6 +485,12 @@ impl Coefficients {
                 "反应谱长周期段起点（×Tg）",
                 "",
                 d.spec_long_period_factor,
+            ),
+            p(
+                "zeta_device_cap",
+                "单装置等效阻尼比上限",
+                "",
+                d.zeta_device_cap,
             ),
         ]
     }
@@ -644,7 +673,7 @@ pub fn check_isolation(
     let mut alpha_iso = 0.0;
     for _ in 0..50 {
         let velocity = 2.0 * PI / period * d;
-        let resp = device_response(device, d, velocity);
+        let resp = device_response_with(device, d, velocity, coeff.zeta_device_cap);
         k_total = n * resp.k_eff;
         if k_total <= 0.0 || mass <= 0.0 {
             break;

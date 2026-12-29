@@ -295,6 +295,7 @@ fn steel_torsion_local_hand_checked() {
         },
         20e6,
         0.0,
+        &T2Coefficients::default(),
     )
     .unwrap();
     close(tau, 20e6 / (2.0 * 55296.0 * 8.0), 1e-12, "box Bredt tau");
@@ -310,6 +311,7 @@ fn steel_torsion_local_hand_checked() {
         },
         5e6,
         0.0,
+        &T2Coefficients::default(),
     )
     .unwrap();
     close(j_i, 277504.0, 1e-12, "I-section J");
@@ -325,6 +327,7 @@ fn steel_torsion_local_hand_checked() {
         },
         10e6,
         0.0,
+        &T2Coefficients::default(),
     )
     .unwrap();
     let j_exp = std::f64::consts::PI / 32.0 * (200f64.powi(4) - 184f64.powi(4));

@@ -180,8 +180,14 @@ fn bearing_and_movement_hand_check() {
     let b = bearing_check(BearingKind::Pot, 3000.0, 0.0, &c);
     approx(b.required_area, 3000.0 * 1000.0 / 30.0, 1e-9);
     assert_eq!(b.recommended, BearingKind::Pot);
-    assert_eq!(recommend_bearing(1500.0), BearingKind::LaminatedRubber);
-    assert_eq!(recommend_bearing(20000.0), BearingKind::Spherical);
+    assert_eq!(
+        recommend_bearing(1500.0, &Coefficients::default()),
+        BearingKind::LaminatedRubber
+    );
+    assert_eq!(
+        recommend_bearing(20000.0, &Coefficients::default()),
+        BearingKind::Spherical
+    );
     let m = movement(
         &MovementInput {
             length: 30_000.0,
@@ -199,6 +205,6 @@ fn bearing_and_movement_hand_check() {
 #[test]
 fn provenance_covers_all_fields() {
     let prov = Coefficients::provenance();
-    assert_eq!(prov.len(), 42);
+    assert_eq!(prov.len(), 44); // 42 + 0.20a bearing thresholds
     assert!(prov.iter().all(|p| p.status == VerificationStatus::Partial));
 }

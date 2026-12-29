@@ -197,6 +197,24 @@ impl ConnectionData {
         }
     }
     pub fn validate(&self) -> Result<(), String> {
+        // 0.20a: illegal coefficients refused by name, no clamp.
+        {
+            let mut c0 = self.gb_coeff;
+            crate::validate_coeff_values(
+                "connections_gb",
+                &design_codes::connections::GbConnCoefficients::provenance(),
+                c0.fields_mut(),
+            )?;
+        }
+        {
+            let mut c1 = self.aisc_coeff;
+            crate::validate_coeff_values(
+                "connections_aisc",
+                &design_codes::connections::AiscConnCoefficients::provenance(),
+                c1.fields_mut(),
+            )?;
+        }
+
         for c in &self.connections {
             if c.bolt_count == 0 && c.kind >= 2 {
                 return Err(trf!(
@@ -267,12 +285,30 @@ impl ConnResults {
         }
         out
     }
-    pub fn report_markdown(&self, _data: &ConnectionData) -> String {
+    pub fn report_markdown(&self, data: &ConnectionData) -> String {
         let mut s = String::new();
         s.push_str(&format!(
             "# Connection design check — {}\n\n",
             self.code_label
         ));
+        // 0.20a: user-modified coefficients are marked with
+        // value + code default + provenance (empty at defaults).
+        {
+            let mut c0 = data.gb_coeff;
+            s.push_str(&crate::modified_coeff_markdown(
+                "connections_gb",
+                &design_codes::connections::GbConnCoefficients::provenance(),
+                c0.fields_mut(),
+            ));
+        }
+        {
+            let mut c1 = data.aisc_coeff;
+            s.push_str(&crate::modified_coeff_markdown(
+                "connections_aisc",
+                &design_codes::connections::AiscConnCoefficients::provenance(),
+                c1.fields_mut(),
+            ));
+        }
         s.push_str(
             "Connection layouts are user-summarised (weld size/lengths, bolt \
              diameter/count/planes); bolt-group eccentricity and prying \

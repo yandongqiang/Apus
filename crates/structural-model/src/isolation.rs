@@ -63,6 +63,7 @@ coeff_mirror!([
     spec_rise_time_s,
     spec_rise_start_factor,
     spec_long_period_factor,
+    zeta_device_cap,
 ]);
 
 /// Isolation / damping design input (persisted, additive).
@@ -190,6 +191,16 @@ impl IsolationData {
         self.design_disp_m = d.design_disp;
     }
     pub fn validate(&self) -> Result<(), String> {
+        // 0.20a: illegal coefficients refused by name, no clamp.
+        {
+            let mut c0 = self.coeff;
+            crate::validate_coeff_values(
+                "isolation",
+                &design_codes::isolation::Coefficients::provenance(),
+                c0.fields_mut(),
+            )?;
+        }
+
         let pos = [
             (self.total_weight_n, "total weight"),
             (self.bearing_area_m2, "bearing area"),
@@ -235,6 +246,16 @@ impl IsolationOutcome {
     pub fn report_markdown(&self, data: &IsolationData) -> String {
         let mut s = String::new();
         s.push_str("# 隔震减震验算 Isolation / damping check (F3, partial)\n\n");
+        // 0.20a: user-modified coefficients are marked with
+        // value + code default + provenance (empty at defaults).
+        {
+            let mut c0 = data.coeff;
+            s.push_str(&crate::modified_coeff_markdown(
+                "isolation",
+                &design_codes::isolation::Coefficients::provenance(),
+                c0.fields_mut(),
+            ));
+        }
         s.push_str(
             "> 全部系数为 partial（二手来源，GB 50011 / JGJ 297 风格等效线性化），\
              请按规范原文与产品检测报告复核。All coefficients partial; \

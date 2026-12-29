@@ -66,6 +66,8 @@ pub struct OptimalReport {
     pub src: Vec<SrcOptimalRow>,
     /// Partial/unverified coefficients passed through, labelled.
     pub partial_coefficients: Vec<String>,
+    /// User-modified coefficient marking (0.20a; empty at defaults).
+    pub modified_coefficients: String,
     pub warnings: Vec<String>,
 }
 
@@ -91,6 +93,7 @@ impl OptimalReport {
              linear capacity coefficient (ratio ∝ 1/coefficient). Re-run the \
              code check after any manual section change.\n\n",
         );
+        s.push_str(&self.modified_coefficients);
         s.push_str(&format!(
             "Target ratio {:.3} · exponent {:.3} · sensitivity ±{:.1}%\n\n",
             self.target_ratio,
@@ -368,6 +371,21 @@ pub fn run_optimal_report_with(
         steel,
         src,
         partial_coefficients,
+        modified_coefficients: {
+            let mut steel_coeff = model.loads().steel.coeff;
+            let mut src_coeff = model.loads().building.coeff_src;
+            let mut m = crate::modified_coeff_markdown(
+                "gb50017",
+                &design_codes::gb50017::Coefficients::provenance(),
+                steel_coeff.fields_mut(),
+            );
+            m.push_str(&crate::modified_coeff_markdown(
+                "src_design",
+                &design_codes::src_design::Coefficients::provenance(),
+                src_coeff.fields_mut(),
+            ));
+            m
+        },
         warnings,
     })
 }

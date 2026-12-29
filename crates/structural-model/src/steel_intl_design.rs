@@ -320,6 +320,24 @@ impl SteelIntlData {
         self.grades.iter().find(|g| g.material == material)
     }
     pub fn validate(&self) -> Result<(), String> {
+        // 0.20a: illegal coefficients refused by name, no clamp.
+        {
+            let mut c0 = self.aisc_coeff;
+            crate::validate_coeff_values(
+                "aisc360",
+                &design_codes::aisc360::Coefficients::provenance(),
+                c0.fields_mut(),
+            )?;
+        }
+        {
+            let mut c1 = self.ec3_coeff;
+            crate::validate_coeff_values(
+                "en1993",
+                &design_codes::en1993::Coefficients::provenance(),
+                c1.fields_mut(),
+            )?;
+        }
+
         for p in &self.members {
             if !(p.kx > 0.0
                 && p.ky > 0.0
@@ -573,6 +591,24 @@ impl IntlResults {
             "# Steel design check — {} ({})\n\n",
             self.code_label, self.method_label
         ));
+        // 0.20a: user-modified coefficients are marked with
+        // value + code default + provenance (empty at defaults).
+        {
+            let mut c0 = data.aisc_coeff;
+            s.push_str(&crate::modified_coeff_markdown(
+                "aisc360",
+                &design_codes::aisc360::Coefficients::provenance(),
+                c0.fields_mut(),
+            ));
+        }
+        {
+            let mut c1 = data.ec3_coeff;
+            s.push_str(&crate::modified_coeff_markdown(
+                "en1993",
+                &design_codes::en1993::Coefficients::provenance(),
+                c1.fields_mut(),
+            ));
+        }
         s.push_str(
             "Load combinations are user-defined: LRFD and ASD use different \
              combination sets (ASCE 7), EC3 combinations follow EN 1990. \

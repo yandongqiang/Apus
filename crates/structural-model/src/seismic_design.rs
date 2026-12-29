@@ -154,6 +154,61 @@ coeff_mirror!([
     grade_height_frame_wall,
     grade_height_wall,
     grade_height_frame_core,
+    tg_i0_g1,
+    tg_i0_g2,
+    tg_i0_g3,
+    tg_i1_g1,
+    tg_i1_g2,
+    tg_i1_g3,
+    tg_ii_g1,
+    tg_ii_g2,
+    tg_ii_g3,
+    tg_iii_g1,
+    tg_iii_g2,
+    tg_iii_g3,
+    tg_iv_g1,
+    tg_iv_g2,
+    tg_iv_g3,
+    lambda_v_g1_mu03,
+    lambda_v_g1_mu05,
+    lambda_v_g1_mu07,
+    lambda_v_g1_mu09,
+    lambda_v_g2_mu03,
+    lambda_v_g2_mu05,
+    lambda_v_g2_mu07,
+    lambda_v_g2_mu09,
+    lambda_v_g3_mu03,
+    lambda_v_g3_mu05,
+    lambda_v_g3_mu07,
+    lambda_v_g3_mu09,
+    lambda_v_g4_mu03,
+    lambda_v_g4_mu05,
+    lambda_v_g4_mu07,
+    lambda_v_g4_mu09,
+    col_stirrup_g1_spacing_d_mult,
+    col_stirrup_g1_spacing_cap_mm,
+    col_stirrup_g1_dia_min_mm,
+    col_stirrup_g2_spacing_d_mult,
+    col_stirrup_g2_spacing_cap_mm,
+    col_stirrup_g2_dia_min_mm,
+    col_stirrup_g3_spacing_d_mult,
+    col_stirrup_g3_spacing_cap_mm,
+    col_stirrup_g3_dia_min_mm,
+    col_stirrup_g4_spacing_d_mult,
+    col_stirrup_g4_spacing_cap_mm,
+    col_stirrup_g4_dia_min_mm,
+    beam_stirrup_g1_spacing_d_mult,
+    beam_stirrup_g1_spacing_cap_mm,
+    beam_stirrup_g1_dia_min_mm,
+    beam_stirrup_g2_spacing_d_mult,
+    beam_stirrup_g2_spacing_cap_mm,
+    beam_stirrup_g2_dia_min_mm,
+    beam_stirrup_g3_spacing_d_mult,
+    beam_stirrup_g3_spacing_cap_mm,
+    beam_stirrup_g3_dia_min_mm,
+    beam_stirrup_g4_spacing_d_mult,
+    beam_stirrup_g4_spacing_cap_mm,
+    beam_stirrup_g4_dia_min_mm,
 ]);
 
 // ── Input data ───────────────────────────────────────────────────────────
@@ -260,6 +315,16 @@ impl SeismicData {
             })
     }
     pub fn validate(&self) -> Result<(), String> {
+        // 0.20a: illegal coefficients refused by name, no clamp.
+        {
+            let mut c0 = self.coeff;
+            crate::validate_coeff_values(
+                "gb50011",
+                &design_codes::gb50011::Coefficients::provenance(),
+                c0.fields_mut(),
+            )?;
+        }
+
         if !(1..=3).contains(&self.group) {
             return Err(trf!(
                 "design earthquake group must be 1, 2 or 3",
@@ -340,6 +405,16 @@ impl SeismicResults {
     pub fn report_markdown(&self, data: &SeismicData) -> String {
         let mut s = String::new();
         s.push_str("# Seismic design check — GB 50011-2010 (2016 partial revision noted)\n\n");
+        // 0.20a: user-modified coefficients are marked with
+        // value + code default + provenance (empty at defaults).
+        {
+            let mut c0 = data.coeff;
+            s.push_str(&crate::modified_coeff_markdown(
+                "gb50011",
+                &design_codes::gb50011::Coefficients::provenance(),
+                c0.fields_mut(),
+            ));
+        }
         s.push_str(&format!(
             "Intensity {} · site {} · group {} · grade {} · height {:.1} m · {} storeys · \
              αmax frequent {:.3} / rare {:.3} · Tg {:.2} / {:.2} s · ζ {:.3}\n\n",
@@ -748,9 +823,9 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<SeismicResults, Str
                     concrete.bar_dia
                 };
                 let lims = if role == 2 || role == 3 {
-                    gb::column_stirrup_limits(grade)
+                    gb::column_stirrup_limits(&c, grade)
                 } else {
-                    gb::beam_stirrup_limits(grade)
+                    gb::beam_stirrup_limits(&c, grade)
                 };
                 let mut spacing_max = (lims.spacing_d_mult * bar_dia).min(lims.spacing_cap_mm);
                 if role == 1 {
@@ -790,7 +865,8 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<SeismicResults, Str
                     let ast1 = std::f64::consts::PI * stir_dia * stir_dia / 4.0;
                     let rho_v = legs * ast1 * (bc + hc) / (stir_spacing.max(1.0) * bc * hc);
                     let mu = gb::axial_ratio(n_c, res.mat.fc * 1e6, area);
-                    let rho_min = gb::stirrup_volumetric_min(grade, mu, res.mat.fc, res.mat.fyv);
+                    let rho_min =
+                        gb::stirrup_volumetric_min(&c, grade, mu, res.mat.fc, res.mat.fyv);
                     rows.push(SeismicRow {
                         member: m.id.0,
                         label: "Stirrup volumetric ratio",

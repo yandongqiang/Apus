@@ -684,11 +684,20 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
                 .sum::<usize>()
         ));
     }
-    // PZ panel-zone data: no record in the subset.
-    if !model.boundary().panel_zone.is_default() {
+    // PZ panel-zone data: no record in the subset (neither MGT
+    // nor JSON carries it).  Mode/coefficients edited without any
+    // assignment still count as loss — name them instead of
+    // reporting a misleading "0 assignment(s)".
+    let pz = &model.boundary().panel_zone;
+    if !pz.is_default() {
+        let settings = if pz.assignments.is_empty() {
+            " (mode/coefficients only, no assignments)"
+        } else {
+            ""
+        };
         warnings.push(format!(
-            "{} panel-zone assignment(s) not {verb} (subset has no record for them)",
-            model.boundary().panel_zone.assignments.len()
+            "{} panel-zone assignment(s){settings} not {verb} (subset has no record for them)",
+            pz.assignments.len()
         ));
     }
     // NL named libraries sit inside the nonlinear block above
@@ -1498,6 +1507,34 @@ fn prepare_export(model: &EditModel) -> Result<PreparedExport, String> {
         ));
     }
     warnings.extend(extension_dangling_warnings(model));
+    // 0.19b export audit: a member whose direction is degenerate
+    // or whose reference vector is parallel to it has no Civil
+    // beta angle; both exporters write beta = 0, which silently
+    // re-orients the section — count it instead.
+    let beta_fallback = model
+        .members()
+        .iter()
+        .filter(|m| {
+            let (Some(a), Some(b)) = (model.node(m.node_i), model.node(m.node_j)) else {
+                return false;
+            };
+            civil_nx_beta([b.x - a.x, b.y - a.y, b.z - a.z], m.ref_vec).is_none()
+        })
+        .count();
+    if beta_fallback > 0 {
+        warnings.push(format!(
+            "{beta_fallback} member(s) have a degenerate direction or a reference vector parallel to it; beta angle exported as 0 (section orientation not carried for them) — fix the member geometry/reference vector to keep the orientation"
+        ));
+    }
+    // 0.19b export audit: display settings (units / UCS / coord
+    // mode) have no record in either subset; coordinates export
+    // in global SI regardless — name the loss when non-default
+    // so a UCS-based workflow is not silently re-based.
+    if *model.settings() != crate::ucs::ProjectSettings::default() {
+        warnings.push(
+            "project display settings (units / UCS / coordinate mode) not exported (subset has no record for them); coordinates are exported in global SI".into(),
+        );
+    }
     Ok(PreparedExport {
         materials,
         member_mat,
@@ -2569,8 +2606,45 @@ pub fn export_mgt(model: &EditModel) -> Result<(String, Vec<String>), String> {
     // Data the subset does not carry — counted per class instead of
     // dropping silently (X1a).
     warnings.extend(uncarried_warnings(model, "exported"));
+    // 0.19b export audit: the MGT *MATERIAL record carries
+    // kind/E/nu/alpha/density/G/strength but not standard/grade,
+    // and *SECTION VALUE carries stiffness only — both losses
+    // were counted on the JSON path but silent here.  Referenced
+    // library items only, matching the JSON counting (#12).
+    let referenced_mats: std::collections::HashSet<u32> = member_mat
+        .values()
+        .map(|id| id.0)
+        .chain(plate_mats.values().copied())
+        .collect();
+    let grade_mats = materials
+        .iter()
+        .filter(|m| referenced_mats.contains(&m.id.0) && !m.grade.is_empty())
+        .count();
+    if grade_mats > 0 {
+        warnings.push(format!(
+            "{grade_mats} referenced material(s) exported as values; standard/grade not carried (MGT *MATERIAL record has no standard/grade field)"
+        ));
+    }
+    let referenced_secs: std::collections::HashSet<SectionId> =
+        member_sec.values().copied().collect();
+    // Only profile-shaped library sections lose geometry; a
+    // VALUE section (or a synthesised SEC-AUTO) is already
+    // stiffness-only, so warning for it would be noise.
+    let profile_secs = model
+        .sections()
+        .iter()
+        .filter(|x| referenced_secs.contains(&x.id) && !matches!(x.shape, SectionShape::Value(_)))
+        .count();
+    if profile_secs > 0 {
+        warnings.push(format!(
+            "{profile_secs} referenced section(s) exported as VALUE stiffness only; profile geometry / offsets / warping not carried"
+        ));
+    }
     if !model.tapered_groups().is_empty() {
-        warnings.push("tapered section groups exported as plain VALUE sections".into());
+        warnings.push(format!(
+            "{} tapered section group(s) exported as plain VALUE sections",
+            model.tapered_groups().len()
+        ));
     }
     reject_non_finite_mgt(&out)?;
     Ok((out, warnings))
@@ -2806,10 +2880,17 @@ pub fn export_midas_json(model: &EditModel) -> Result<(String, Vec<String>), Str
     );
     let referenced_secs: std::collections::HashSet<SectionId> =
         prep.member_sec.values().copied().collect();
-    if !referenced_secs.is_empty() {
+    // Same caliber as MGT (0.19b): only profile-shaped library
+    // sections lose geometry; VALUE / SEC-AUTO sections are
+    // already stiffness-only.
+    let profile_secs = model
+        .sections()
+        .iter()
+        .filter(|x| referenced_secs.contains(&x.id) && !matches!(x.shape, SectionShape::Value(_)))
+        .count();
+    if profile_secs > 0 {
         warnings.push(format!(
-            "{} referenced section(s) exported as VALUE stiffness only; profile geometry / offsets / warping not carried",
-            referenced_secs.len()
+            "{profile_secs} referenced section(s) exported as VALUE stiffness only; profile geometry / offsets / warping not carried"
         ));
     }
     if !model.tapered_groups().is_empty() {
@@ -3172,7 +3253,7 @@ pub fn export_midas_json(model: &EditModel) -> Result<(String, Vec<String>), Str
     // carries them in *APUS-* extension sections; JSON has no such
     // extension here) — counted per class, never silent.
     let b = model.boundary();
-    let boundary_classes: [(&str, usize); 14] = [
+    let boundary_classes: [(&str, usize); 13] = [
         ("point spring(s)", b.point_springs.len()),
         ("general spring(s)", b.general_springs.len()),
         ("elastic link(s)", b.elastic_links.len()),
@@ -3181,7 +3262,6 @@ pub fn export_midas_json(model: &EditModel) -> Result<(String, Vec<String>), Str
         ("general link propertie(s)", b.general_link_properties.len()),
         ("linear constraint(s)", b.linear_constraints.len()),
         ("beam end offset(s)", b.end_offsets.len()),
-        ("panel-zone assignment(s)", b.panel_zone.assignments.len()),
         ("node local axes definition(s)", b.node_axes.len()),
         ("seismic device(s)", b.seismic_devices.len()),
         ("surface spring definition(s)", b.surface_springs.len()),
@@ -3232,6 +3312,9 @@ pub fn export_midas_json(model: &EditModel) -> Result<(String, Vec<String>), Str
             model.loads().load_contribution.entries.len()
         ));
     }
+    // Panel-zone data is named here too: neither subset carries
+    // it, so it must not ride the "MGT carries them" wording
+    // above (0.19b export audit).
     warnings.extend(uncarried_warnings(model, "exported"));
 
     let root = json!({"DBG": Value::Object(dbg)});
@@ -8509,8 +8592,8 @@ mod tests {
         m.set_plates(plates).unwrap();
 
         let (text, warnings) = export_midas_json(&m).unwrap();
-        // Partial label + counted VALUE-geometry loss, nothing else
-        // silent for this model.
+        // Partial label; the linked section is VALUE-shaped, so
+        // no profile-geometry loss to count (0.19b caliber).
         assert!(
             warnings
                 .iter()
@@ -8518,7 +8601,7 @@ mod tests {
             "{warnings:?}"
         );
         assert!(
-            warnings.iter().any(|w| w.contains("VALUE stiffness only")),
+            !warnings.iter().any(|w| w.contains("VALUE stiffness only")),
             "{warnings:?}"
         );
         assert!(
@@ -8933,7 +9016,6 @@ mod tests {
             "1 combination term(s) reference a nonexistent load case",
             "1 solid element(s) not exported",
             "1 solid face pressure load(s) not exported",
-            "3 referenced section(s) exported as VALUE stiffness only",
         ] {
             assert!(
                 warnings.iter().any(|w| w.contains(needle)),
@@ -8942,6 +9024,12 @@ mod tests {
         }
         assert!(
             !warnings.iter().any(|w| w.contains("standard/grade")),
+            "{warnings:?}"
+        );
+        // 0.19b caliber: VALUE-shaped sections lose no profile
+        // geometry, so no VALUE-stiffness warning for them.
+        assert!(
+            !warnings.iter().any(|w| w.contains("VALUE stiffness only")),
             "{warnings:?}"
         );
         // Deduped case names are distinct and combo terms follow.
@@ -8998,6 +9086,101 @@ mod tests {
             assert!(
                 warnings.iter().any(|w| w.contains(needle)),
                 "missing '{needle}' in {warnings:?}"
+            );
+        }
+    }
+
+    /// 0.19b export audit: losses that were counted on one path
+    /// but silent on the other (MGT material standard/grade,
+    /// MGT section profile geometry, uncounted tapered groups),
+    /// beta-angle fallback for degenerate members, display
+    /// settings / UCS, and panel-zone mode/coefficients edited
+    /// without assignments.  JSON must not claim MGT carries
+    /// panel-zone data (neither subset does).
+    #[test]
+    fn export_audit_019b_counted_warnings() {
+        let mut m = EditModel::new();
+        let n0 = m.add_node(0.0, 0.0, 0.0).unwrap();
+        let n1 = m.add_node(6.0, 0.0, 0.0).unwrap();
+        let n2 = m.add_node(6.0, 4.0, 0.0).unwrap();
+        let beam = m.add_member(n0, n1).unwrap();
+        let degenerate = m.add_member(n1, n2).unwrap();
+        // Referenced graded material + referenced section.
+        let mut graded = MaterialProp::user(MaterialId(0), "Q355MAT", 2.06e11, 0.3, 7850.0);
+        graded.standard = "GB 50017-2017".into();
+        graded.grade = "Q355".into();
+        let mat = m.add_material(graded).unwrap();
+        let sec = m
+            .add_section(
+                "SEC1",
+                SectionShape::User(UserShape::I {
+                    h: 0.4,
+                    b: 0.2,
+                    tw: 0.01,
+                    tf: 0.015,
+                }),
+            )
+            .unwrap();
+        m.assign_properties(&[beam], Some(mat), Some(sec)).unwrap();
+        // Degenerate member: coincident ends -> no beta angle.
+        m.update_node(n2, 6.0, 0.0, 0.0).unwrap();
+        let _ = degenerate;
+        // Non-default UCS display settings.
+        let mut settings = *m.settings();
+        settings.ucs = crate::ucs::Ucs::from_origin_angle([1.0, 2.0, 0.0], 30.0).unwrap();
+        settings.coord_mode = crate::ucs::CoordMode::Ucs;
+        m.set_settings(settings);
+        // Panel-zone coefficients edited, zero assignments.
+        m.edit_boundary(|d| {
+            d.panel_zone.coefficients.shear_area_factor += 0.1;
+        })
+        .unwrap();
+
+        let (_text, warnings) = export_mgt(&m).unwrap();
+        for needle in [
+            "1 referenced material(s) exported as values; standard/grade not carried",
+            "1 referenced section(s) exported as VALUE stiffness only",
+            "1 member(s) have a degenerate direction",
+            "project display settings (units / UCS / coordinate mode) not exported",
+            "0 panel-zone assignment(s) (mode/coefficients only, no assignments) not exported",
+        ] {
+            assert!(
+                warnings.iter().any(|w| w.contains(needle)),
+                "MGT missing '{needle}' in {warnings:?}"
+            );
+        }
+        let (_text, warnings) = export_midas_json(&m).unwrap();
+        for needle in [
+            "1 member(s) have a degenerate direction",
+            "project display settings (units / UCS / coordinate mode) not exported",
+            "0 panel-zone assignment(s) (mode/coefficients only, no assignments) not exported",
+        ] {
+            assert!(
+                warnings.iter().any(|w| w.contains(needle)),
+                "JSON missing '{needle}' in {warnings:?}"
+            );
+        }
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| w.contains("panel-zone") && w.contains("MGT export carries")),
+            "JSON must not claim MGT carries panel-zone data: {warnings:?}"
+        );
+        // Clean model: none of the new warnings fire.
+        let mut clean = EditModel::new();
+        let a = clean.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = clean.add_node(6.0, 0.0, 0.0).unwrap();
+        clean.add_member(a, b).unwrap();
+        let (_t, warnings) = export_mgt(&clean).unwrap();
+        for needle in [
+            "standard/grade not carried",
+            "degenerate direction",
+            "display settings",
+            "panel-zone",
+        ] {
+            assert!(
+                !warnings.iter().any(|w| w.contains(needle)),
+                "clean MGT unexpectedly warns '{needle}': {warnings:?}"
             );
         }
     }

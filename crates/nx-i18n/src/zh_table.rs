@@ -15844,4 +15844,24 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "0.19a wizard-foundation finale: precast prestressed T/I girders + cast-in-place deck, girder count/spacing, diaphragms, per-girder draped tendon as entry-level prestress beam loads (constant P, no losses), erection + prestress -> deck casting (wet deck counted once, bearer switch girder-only/composite) -> composite effective (CSb composite-section definitions, transformed section) -> SIDL/long-term stages, traffic lanes, ULS/FRQ/QP combinations with GUI-editable factors incl. gamma_P; ownership covers stages/groups/TD/composite/prestress entries, manual edits refuse until confirmed, defaults carry provenance; partial: straight non-skew, girders continuous over piers, deck transverse bending by diaphragms only, coaxial transformed section, static cases exclude composite action, unverified wizard defaults",
         "0.19a 向导地基收官：预制预应力 T/I 梁 + 现浇桥面板，主梁数量/间距、横隔梁、每片梁下弯束以入门级预应力梁荷载计入（恒定 P、无损失），架设+预应力 → 桥面板浇筑（湿重只计一次，承担方开关：主梁单独/组合截面）→ 组合生效（CSb 组合截面定义、换算截面）→ SIDL/长期阶段，交通车道、ULS/FRQ/QP 组合系数 GUI 可编辑（含 gamma_P）；所有权覆盖阶段/组/TD/组合/预应力条目，手工修改未确认具名拒绝，默认值带 provenance；partial：直桥无斜交、主梁内支点连续、桥面板横向弯曲仅靠横隔梁、换算截面共轴、静力工况不含组合作用、向导默认值未核实",
     ),
+    (
+        "deferred (0.19b census 2026-12-29): no plug-in infrastructure and none to be added without a separate security assessment (in-process native code loading is a trust-boundary change); extension stays via templates and the MCT/AI command schema (preview-confirm, one undo step), never in-process native DLL plug-ins; kept as a placeholder so the ribbon shape matches Civil NX",
+        "延后（0.19b 普查 2026-12-29）：无插件基础设施，未做独立安全评估前不新增（进程内原生代码加载是信任边界变更）；扩展仍走模板与 MCT/AI 命令 schema（预览确认、一步撤销），永不做进程内原生 DLL 插件；保留占位使 Ribbon 形状与 Civil NX 一致",
+    ),
+    (
+        "deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled (0.19b census: braced/unbraced frame definition exists as partial under Building Design for frame effective-length K, but no rating consumer reads it); kept as a placeholder so the ribbon shape matches Civil NX",
+        "延后/不计划（yan 2026-12-14 决定）：Rating 未实现且未排期（0.19b 普查：框架有无侧移定义在 Building Design 下已有 partial、供框架计算长度系数 K 使用，但无 Rating 消费方读取）；保留占位使 Ribbon 形状与 Civil NX 一致",
+    ),
+    (
+        "deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled (0.19b census: unbraced/effective lengths exist as partial under Steel Design member parameters, but no rating consumer reads them); kept as a placeholder so the ribbon shape matches Civil NX",
+        "延后/不计划（yan 2026-12-14 决定）：Rating 未实现且未排期（0.19b 普查：无支撑/计算长度在 Steel Design 构件参数下已有 partial，但无 Rating 消费方读取）；保留占位使 Ribbon 形状与 Civil NX 一致",
+    ),
+    (
+        "deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled (0.19b census: Kx/Ky exist as partial under Steel Design member parameters incl. frame-K from connectivity, but no rating consumer reads them); kept as a placeholder so the ribbon shape matches Civil NX",
+        "延后/不计划（yan 2026-12-14 决定）：Rating 未实现且未排期（0.19b 普查：Kx/Ky 在 Steel Design 构件参数下已有 partial，含按连接关系算框架 K，但无 Rating 消费方读取）；保留占位使 Ribbon 形状与 Civil NX 一致",
+    ),
+    (
+        "deferred / not planned (yan decision 2026-12-14): Rating is not implemented and not scheduled (0.19b census: GB 50017 allowable-slenderness limits exist as partial under Steel Design parameters, but no rating consumer reads them); kept as a placeholder so the ribbon shape matches Civil NX",
+        "延后/不计划（yan 2026-12-14 决定）：Rating 未实现且未排期（0.19b 普查：GB 50017 容许长细比限值在 Steel Design 参数下已有 partial，但无 Rating 消费方读取）；保留占位使 Ribbon 形状与 Civil NX 一致",
+    ),
 ];

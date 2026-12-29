@@ -13,7 +13,49 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
-### 0.19a Prestressed Composite 预应力组合梁桥向导（partial，未折叠）
+## [0.19.0] - 2026-12-29
+
+### 0.19b Misc 占位普查 + 导出警告硬化 + 0.19.0 折叠
+
+- **占位普查（41 项全量）**：剩余 41 个占位逐项复核后
+  全部落在既定排除类——水化 13、Rating 10、铁路 6、
+  US 规范 3、Meta 2、Cascade / Multiple Support
+  Excitation / Set-Back / Wave / Import Analysis Result /
+  Curved Bridge Info. / Plug-in 各 1——无可诚实新做的
+  小项，不凑数、不把 Rating 重复项冒充实现：Definition
+  of Frame / Unbraced Length / Effective Length Factor
+  (K) / Limiting Slenderness Ratio 在 Building/Steel
+  Design 下已有 partial 参数（框架有无侧移、l1/l0x/l0y
+  与 Lb、Kx/Ky 含框架 K、GB 50017 容许长细比），但无
+  Rating 消费方，注册表备注补交叉引用、状态保持占位；
+  Plug-in 备注改为须先做独立安全评估（进程内原生代码
+  加载是信任边界变更），扩展仍走模板与 MCT/AI 命令
+  schema。注册表 160/374/41（575）、命令 442、表格
+  119 不变。
+- **导出警告硬化（MGT/JSON）**：逐类审计模型数据类与
+  未携带警告覆盖（向导所有权、优化设置、Panel Zone、
+  NL 三库、CS/PS、IF/Load Contribution、动力类均已
+  计数确认），补齐静默丢失：MGT 材料 standard/grade
+  与截面 profile 几何（VALUE 刚度）此前仅 JSON 计数、
+  MGT 静默，现双路计数（仅被引用库项；VALUE 型截面
+  本无几何可丢、不再误报，JSON 同口径收紧）；MGT 变截面组
+  警告补计数；退化方向/参考向量与轴平行的构件 beta
+  角写 0 前计数警告（截面方位不携带明示）；非默认
+  显示设置（单位/UCS/坐标模式）不携带计数警告（坐标
+  恒按全局 SI 导出）；Panel Zone 仅改模式/系数无指定
+  时不再报误导性的「0 指定」，且 JSON 边界警告不再
+  声称 MGT 携带 Panel Zone（两子集均不携带）。
+- **基准**：`export_audit_019b_counted_warnings`——
+  被引用 Q355 材料 + 截面、退化构件、UCS 设置、
+  Panel Zone 系数-only 五类警告双路逐项断言，JSON
+  不含「MGT carries panel-zone」误导文案，干净模型
+  五类警告均不触发（负基准）。
+- **partial**：导出子集口径不变（MGT 文本子集 +
+  *APUS-* 扩展、JSON 14 键仅 Apus 往返验证、Civil
+  实开未验证）；41 占位处置不变，重启条件见注册表
+  备注。
+
+### 0.19a Prestressed Composite 预应力组合梁桥向导（partial）
 
 - **Prestressed Composite Bridge Wizard**（向导地基第三个
   消费方，桥梁向导收官）：预制预应力 T/I 主梁（数量/间距/

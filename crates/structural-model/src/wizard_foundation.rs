@@ -1,7 +1,12 @@
 //! 0.18a wizard foundation: ownership marking, full regeneration,
 //! default provenance and generation reports, shared by the bridge
-//! wizards (R.C. Slab validates it in 0.18a; Frame/Box reuses it in 0.18b and
-//! Prestressed Composite later reuse the same record).
+//! wizards (R.C. Slab validates it in 0.18a; Frame/Box reuses it in 0.18b;
+//! Prestressed Composite reuses it in 0.19a, extending the record
+//! additively with name-keyed construction-stage / CS-PS classes:
+//! stages, structure / boundary / load groups, time-dependent
+//! materials, composite-section definitions and prestress beam
+//! loads — name-keyed like the model data itself, so no new
+//! id-reference slots appear).
 //!
 //! Locked semantics (yan, 2026-12-29):
 //! * every object a wizard generates is recorded in a
@@ -67,6 +72,15 @@ pub struct GenerationReport {
     pub vehicles: usize,
     pub moving_cases: usize,
     pub surface_channels: usize,
+    /// Construction stages (0.19a prestressed composite).
+    #[serde(default)]
+    pub stages: usize,
+    /// CS/PS composite-section definitions (0.19a).
+    #[serde(default)]
+    pub composite_sections: usize,
+    /// CS/PS prestress beam loads (0.19a).
+    #[serde(default)]
+    pub prestress_loads: usize,
     /// One line per generated load / action, so double counting is
     /// visible before generating (e.g. self weight vs SIDL).
     pub load_items: Vec<String>,
@@ -100,6 +114,17 @@ impl GenerationReport {
             self.surface_channels,
             o.surface_channels.len(),
         );
+        chk("stages", self.stages, o.stage_names.len());
+        chk(
+            "composite_sections",
+            self.composite_sections,
+            o.composite_sections.len(),
+        );
+        chk(
+            "prestress_loads",
+            self.prestress_loads,
+            o.prestress_loads.len(),
+        );
         if self.kind != o.kind {
             bad.push(format!(
                 "kind: report {} vs ownership {}",
@@ -114,7 +139,7 @@ impl GenerationReport {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WizardOwnership {
-    /// `"rc_slab"` / `"rc_frame_box"` / future `"prestressed_composite"`.
+    /// `"rc_slab"` / `"rc_frame_box"` / `"prestressed_composite"`.
     pub kind: String,
     pub nodes: Vec<u32>,
     pub members: Vec<u32>,
@@ -132,6 +157,28 @@ pub struct WizardOwnership {
     /// `"node:{id}:{component}"` / `"member:{id}:{component}"`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surface_channels: Vec<String>,
+    /// Owned construction stage names (0.19a; name-keyed like
+    /// the stage data itself).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stage_names: Vec<String>,
+    /// Owned structure group names (0.19a).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structure_groups: Vec<String>,
+    /// Owned boundary group names (0.19a).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boundary_groups: Vec<String>,
+    /// Owned load group names (0.19a).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub load_groups: Vec<String>,
+    /// Owned time-dependent material names (0.19a).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub td_materials: Vec<String>,
+    /// Owned CS/PS composite-section definition names (0.19a).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub composite_sections: Vec<String>,
+    /// Owned CS/PS prestress beam load names (0.19a).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prestress_loads: Vec<String>,
     /// Id-invariant fingerprint of the owned objects at generation.
     pub fingerprint: String,
     pub report: GenerationReport,
@@ -375,6 +422,163 @@ fn snapshot(model: &EditModel, o: &WizardOwnership) -> Vec<String> {
             lines.push(format!("channel {:?} {} {}", ch.kind, ch.id, ch.component));
         }
     }
+    // 0.19a: construction-stage / CS-PS classes.  Group and
+    // stage membership is rendered through coordinates / case
+    // names, never ids, so renumbering stays invisible while a
+    // manual change to a stage, group, composite definition or
+    // prestress load changes the fingerprint.
+    let cs = &model.loads().stage;
+    let member_ends = |id: u32| {
+        model
+            .member(MemberId(id))
+            .map(|mm| format!("{} {}", coord(mm.node_i.0), coord(mm.node_j.0)))
+            .unwrap_or_else(|| format!("missing-{id}"))
+    };
+    for name in &o.structure_groups {
+        match cs.structure_groups.iter().find(|g| &g.name == name) {
+            Some(g) => {
+                let mut ends: Vec<String> = g.ids.iter().map(|&id| member_ends(id)).collect();
+                ends.sort();
+                lines.push(format!("structure-group {name} {}", ends.join(" ")));
+            }
+            None => lines.push(format!("structure-group missing-{name}")),
+        }
+    }
+    for name in &o.boundary_groups {
+        match cs.boundary_groups.iter().find(|g| &g.name == name) {
+            Some(g) => {
+                let mut cs2: Vec<String> = g.ids.iter().map(|&id| coord(id)).collect();
+                cs2.sort();
+                lines.push(format!("boundary-group {name} {}", cs2.join(" ")));
+            }
+            None => lines.push(format!("boundary-group missing-{name}")),
+        }
+    }
+    for name in &o.load_groups {
+        match cs.load_groups.iter().find(|g| &g.name == name) {
+            Some(g) => {
+                let cases: Vec<String> = g
+                    .cases
+                    .iter()
+                    .map(|&c| {
+                        model
+                            .load_case(LoadCaseId(c))
+                            .map(|x| x.name.clone())
+                            .unwrap_or_else(|| format!("case-{c}"))
+                    })
+                    .collect();
+                lines.push(format!("load-group {name} {}", cases.join("+")));
+            }
+            None => lines.push(format!("load-group missing-{name}")),
+        }
+    }
+    for name in &o.stage_names {
+        match cs.stages.iter().find(|st| &st.name == name) {
+            Some(st) => lines.push(format!(
+                "stage {name} dur {:.4} steps {:?} on {:?} off {:?} bnd-on {:?} bnd-off {:?} loads-on {:?} loads-off {:?} tendons {:?}",
+                st.duration,
+                st.extra_steps,
+                st.elements_on
+                    .iter()
+                    .map(|a| format!("{}@{:.3}", a.group, a.age))
+                    .collect::<Vec<_>>(),
+                st.elements_off,
+                st.boundaries_on,
+                st.boundaries_off,
+                st.loads_on,
+                st.loads_off,
+                st.tendons_on
+            )),
+            None => lines.push(format!("stage missing-{name}")),
+        }
+    }
+    for name in &o.td_materials {
+        match cs.td_materials.iter().find(|t| &t.name == name) {
+            Some(t) => lines.push(format!("td-material {name} {t:?}")),
+            None => lines.push(format!("td-material missing-{name}")),
+        }
+        for (mat, td) in &cs.td_links {
+            if td == name {
+                let mname = model
+                    .material(MaterialId(*mat))
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| format!("material-{mat}"));
+                lines.push(format!("td-link {mname} {name}"));
+            }
+        }
+    }
+    let mat_name = |id: Option<u32>| {
+        id.and_then(|i| model.material(MaterialId(i)))
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| "none".into())
+    };
+    let sec_name = |id: Option<u32>| {
+        id.and_then(|i| model.section_prop(SectionId(i)))
+            .map(|x| x.name.clone())
+            .unwrap_or_else(|| "none".into())
+    };
+    for name in &o.composite_sections {
+        match model
+            .loads()
+            .cs_ps
+            .composite_sections
+            .iter()
+            .find(|c| &c.name == name)
+        {
+            Some(c) => {
+                // The element's own assignment must stay part 1;
+                // reassigning it is a manual edit too.
+                if let Some(mm) = model.member(MemberId(c.member)) {
+                    lines.push(format!(
+                        "composite-member {name} mat {} sec {}",
+                        mm.material
+                            .and_then(|i| model.material(i))
+                            .map(|x| x.name.clone())
+                            .unwrap_or_else(|| "none".into()),
+                        mm.section_id
+                            .and_then(|i| model.section_prop(i))
+                            .map(|x| x.name.clone())
+                            .unwrap_or_else(|| "none".into())
+                    ));
+                }
+                lines.push(format!(
+                    "composite-section {name} {} p1 {}/{} p2 {}/{} eff {} bearer {:?} factor {:.4}",
+                    member_ends(c.member),
+                    mat_name(c.part1_material),
+                    sec_name(c.part1_section),
+                    mat_name(c.part2_material),
+                    sec_name(c.part2_section),
+                    c.effective_stage,
+                    c.wet_concrete_bearer,
+                    c.wet_concrete_factor
+                ))
+            }
+            None => lines.push(format!("composite-section missing-{name}")),
+        }
+    }
+    for name in &o.prestress_loads {
+        match model
+            .loads()
+            .cs_ps
+            .prestress_beam_loads
+            .iter()
+            .find(|c| &c.name == name)
+        {
+            Some(c) => lines.push(format!(
+                "prestress-load {name} {} case {} P {:.3} e {:.6} {:.6} {:.6}",
+                member_ends(c.member),
+                model
+                    .load_case(LoadCaseId(c.case))
+                    .map(|x| x.name.clone())
+                    .unwrap_or_else(|| format!("case-{}", c.case)),
+                c.force,
+                c.e_end,
+                c.e_mid,
+                c.e_end_j()
+            )),
+            None => lines.push(format!("prestress-load missing-{name}")),
+        }
+    }
     lines.sort();
     lines
 }
@@ -469,6 +673,127 @@ pub fn manual_edits(model: &EditModel, o: &WizardOwnership) -> Vec<String> {
             "{ext_lanes} non-owned surface lane(s) reference owned plates"
         ));
     }
+    // 0.19a: non-owned stage / CS-PS data referencing owned
+    // objects would dangle or change meaning on regeneration.
+    let cs = &model.loads().stage;
+    let ext_sgroups = cs
+        .structure_groups
+        .iter()
+        .filter(|g| !o.structure_groups.contains(&g.name))
+        .filter(|g| g.ids.iter().any(|id| o.members.contains(id)))
+        .count();
+    if ext_sgroups > 0 {
+        out.push(format!(
+            "{ext_sgroups} non-owned structure group(s) reference owned members"
+        ));
+    }
+    let ext_bgroups = cs
+        .boundary_groups
+        .iter()
+        .filter(|g| !o.boundary_groups.contains(&g.name))
+        .filter(|g| g.ids.iter().any(|id| o.nodes.contains(id)))
+        .count();
+    if ext_bgroups > 0 {
+        out.push(format!(
+            "{ext_bgroups} non-owned boundary group(s) reference owned nodes"
+        ));
+    }
+    let ext_lgroups = cs
+        .load_groups
+        .iter()
+        .filter(|g| !o.load_groups.contains(&g.name))
+        .filter(|g| g.cases.iter().any(|c| o.load_cases.contains(c)))
+        .count();
+    if ext_lgroups > 0 {
+        out.push(format!(
+            "{ext_lgroups} non-owned load group(s) reference owned load cases"
+        ));
+    }
+    let owned_group_names: Vec<&String> = o
+        .structure_groups
+        .iter()
+        .chain(o.boundary_groups.iter())
+        .chain(o.load_groups.iter())
+        .collect();
+    let ext_stages = cs
+        .stages
+        .iter()
+        .filter(|st| !o.stage_names.contains(&st.name))
+        .filter(|st| {
+            st.elements_on
+                .iter()
+                .any(|a| owned_group_names.contains(&&a.group))
+                || st
+                    .elements_off
+                    .iter()
+                    .chain(st.boundaries_on.iter())
+                    .chain(st.boundaries_off.iter())
+                    .chain(st.loads_on.iter())
+                    .chain(st.loads_off.iter())
+                    .any(|g| owned_group_names.contains(&g))
+        })
+        .count();
+    if ext_stages > 0 {
+        out.push(format!(
+            "{ext_stages} non-owned construction stage(s) reference owned groups"
+        ));
+    }
+    let ext_csps = model
+        .loads()
+        .cs_ps
+        .composite_sections
+        .iter()
+        .filter(|c| !o.composite_sections.contains(&c.name))
+        .filter(|c| o.members.contains(&c.member))
+        .count()
+        + model
+            .loads()
+            .cs_ps
+            .prestress_beam_loads
+            .iter()
+            .filter(|c| !o.prestress_loads.contains(&c.name))
+            .filter(|c| o.members.contains(&c.member) || o.load_cases.contains(&c.case))
+            .count()
+        + model
+            .loads()
+            .cs_ps
+            .pre_composite_sections
+            .iter()
+            .filter(|c| o.members.contains(&c.member))
+            .count()
+        + model
+            .loads()
+            .cs_ps
+            .tendon_locations
+            .iter()
+            .filter(|c| o.members.contains(&c.member))
+            .count();
+    if ext_csps > 0 {
+        out.push(format!(
+            "{ext_csps} non-owned CS/PS entr(ies) reference owned members/cases"
+        ));
+    }
+    let ext_tdlinks = cs
+        .td_links
+        .iter()
+        .filter(|(mat, td)| o.materials.contains(mat) && !o.td_materials.contains(td))
+        .count();
+    if ext_tdlinks > 0 {
+        out.push(format!(
+            "{ext_tdlinks} non-owned time-dependent link(s) reference owned materials"
+        ));
+    }
+    let ext_tendons = cs
+        .tendons
+        .profiles
+        .iter()
+        .filter(|t| t.members.iter().any(|m| o.members.contains(m)))
+        .count();
+    if ext_tendons > 0 && !o.prestress_loads.is_empty() {
+        out.push(format!(
+            "{ext_tendons} tendon profile(s) cover owned members that also carry wizard prestress beam loads (double prestress)"
+        ));
+    }
     out
 }
 
@@ -501,6 +826,65 @@ pub fn remove_owned(model: &EditModel, o: &WizardOwnership) -> Result<EditModel,
         mv.lanes.retain(|x| !o.lanes.contains(&x.id));
         mv.vehicles.retain(|v| !o.vehicles.contains(&v.id));
         l.combos.retain(|c| !o.combinations.contains(&c.combo));
+        // 0.19a name-keyed classes.  Removal matches by owned
+        // name OR by linkage to owned objects (a renamed owned
+        // stage/group/entry is a manual edit the fingerprint
+        // already refused; on confirmed discard it must still
+        // not leave residue, while a group the user repointed
+        // at their own objects is theirs and stays).
+        let subset =
+            |ids: &[u32], owned: &[u32]| !ids.is_empty() && ids.iter().all(|id| owned.contains(id));
+        let mut gone_groups: Vec<String> = Vec::new();
+        l.stage.structure_groups.retain(|g| {
+            let gone = o.structure_groups.contains(&g.name) || subset(&g.ids, &o.members);
+            if gone {
+                gone_groups.push(g.name.clone());
+            }
+            !gone
+        });
+        l.stage.boundary_groups.retain(|g| {
+            let gone = o.boundary_groups.contains(&g.name) || subset(&g.ids, &o.nodes);
+            if gone {
+                gone_groups.push(g.name.clone());
+            }
+            !gone
+        });
+        l.stage.load_groups.retain(|g| {
+            let gone = o.load_groups.contains(&g.name) || subset(&g.cases, &o.load_cases);
+            if gone {
+                gone_groups.push(g.name.clone());
+            }
+            !gone
+        });
+        l.stage.stages.retain(|st| {
+            !(o.stage_names.contains(&st.name)
+                || st
+                    .elements_on
+                    .iter()
+                    .any(|a| gone_groups.contains(&a.group))
+                || st
+                    .elements_off
+                    .iter()
+                    .chain(st.boundaries_on.iter())
+                    .chain(st.boundaries_off.iter())
+                    .chain(st.loads_on.iter())
+                    .chain(st.loads_off.iter())
+                    .any(|g| gone_groups.contains(g)))
+        });
+        l.stage
+            .td_materials
+            .retain(|t| !o.td_materials.contains(&t.name));
+        l.stage
+            .td_links
+            .retain(|(mat, td)| !o.td_materials.contains(td) && !o.materials.contains(mat));
+        l.cs_ps
+            .composite_sections
+            .retain(|c| !(o.composite_sections.contains(&c.name) || o.members.contains(&c.member)));
+        l.cs_ps.prestress_beam_loads.retain(|c| {
+            !(o.prestress_loads.contains(&c.name)
+                || o.members.contains(&c.member)
+                || o.load_cases.contains(&c.case))
+        });
         l.bridge.ownership.retain(|x| x.kind != o.kind);
     })
     .map_err(|e| e.message())?;

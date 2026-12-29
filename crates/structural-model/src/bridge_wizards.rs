@@ -153,6 +153,8 @@ pub struct BridgeWizardData {
     pub rc_slab: RcSlabWizardInput,
     #[serde(default)]
     pub rc_frame_box: RcFrameBoxWizardInput,
+    #[serde(default)]
+    pub prestressed_composite: PrestressedCompositeWizardInput,
     /// 0.18a wizard-foundation ownership records (one per wizard
     /// kind that generated into this model).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1003,6 +1005,7 @@ pub fn psc_box_wizard(input: &PscBoxWizardInput) -> Result<GeneratedBridge, Stri
                 composite: l.bridge.composite.clone(),
                 rc_slab: l.bridge.rc_slab.clone(),
                 rc_frame_box: l.bridge.rc_frame_box.clone(),
+                prestressed_composite: l.bridge.prestressed_composite.clone(),
                 ownership: l.bridge.ownership.clone(),
                 girder_lines: vec![girder_line.clone()],
                 support_stations: sup_x.clone(),
@@ -2010,6 +2013,7 @@ pub fn composite_wizard(input: &CompositeWizardInput) -> Result<GeneratedBridge,
                 composite: input.clone(),
                 rc_slab: l.bridge.rc_slab.clone(),
                 rc_frame_box: l.bridge.rc_frame_box.clone(),
+                prestressed_composite: l.bridge.prestressed_composite.clone(),
                 ownership: l.bridge.ownership.clone(),
                 girder_lines: girder_lines.clone(),
                 support_stations: sup_x.clone(),
@@ -2737,6 +2741,7 @@ pub fn rc_slab_wizard(
             },
         ],
         warnings: warnings.clone(),
+        ..Default::default()
     };
     let mut ownership = WizardOwnership {
         kind: "rc_slab".into(),
@@ -2754,6 +2759,7 @@ pub fn rc_slab_wizard(
         surface_channels: channel_keys,
         fingerprint: String::new(),
         report: report.clone(),
+        ..Default::default()
     };
     // Persist input + ownership first, then seal against the final
     // model (the fingerprint covers owned objects only).
@@ -3471,6 +3477,7 @@ pub fn rc_frame_box_wizard(
             },
         ],
         warnings: warnings.clone(),
+        ..Default::default()
     };
     let mut ownership = WizardOwnership {
         kind: "rc_frame_box".into(),
@@ -3488,6 +3495,7 @@ pub fn rc_frame_box_wizard(
         surface_channels: Vec::new(),
         fingerprint: String::new(),
         report: report.clone(),
+        ..Default::default()
     };
     model
         .edit_loads(|l| {
@@ -3532,6 +3540,1236 @@ pub fn rc_frame_box_wizard(
         model,
         summary,
         girder_lines: vec![girder.iter().map(|m| m.0).collect()],
+        support_stations: sup_x,
+    })
+}
+
+// ── Prestressed composite bridge wizard (0.19a) ──────────────────────────
+//
+// Third consumer of the wizard foundation, and the finale of the
+// bridge-wizard series: precast prestressed T/I girders with a
+// cast-in-place deck, staged construction.  Overlap verdict
+// (checked against current main): the PSC box wizard (spine box +
+// tendon profiles + stages), the steel composite wizard (steel
+// girders + deck grillage + cast zones), the CSb composite-section
+// solver path (transformed section from an effective stage, wet
+// concrete once per bearer) and the CSb prestress beam loads
+// (parabolic equivalent loads in a static case, entering stage
+// load packets through the same assembly) already exist; what was
+// missing is the precast-girder + CIP-deck semantics in one
+// generation — girder layout, tendon drape per girder, erection →
+// deck casting → composite effective → SIDL stages, lanes and
+// combinations, ownership-marked.  This wizard reuses those paths;
+// it does not add a second composite or prestress engine.
+//
+// Deck modelling choice (justified): the deck's longitudinal
+// stiffness enters once, as part 2 of the CSb composite-section
+// definition on each girder element (tributary-width strip).
+// Adding deck grillage members on top (the steel wizard's pattern,
+// where no composite-section definition drives the stage solver)
+// would double-count the longitudinal deck stiffness in every
+// post-effective increment, so transverse distribution is by
+// diaphragm / cross-beam members only (partial: no deck transverse
+// bending).  Wet deck weight is an explicit load case applied
+// exactly once — in the deck-casting stage on the girder-only
+// section (default bearer), or in the composite-effective stage
+// when the bearer switch is set to the composite section — and
+// the composite definition's wet-concrete factor is 0 so the CSb
+// wet packet cannot double-count it (the CSb steel-bearer caliber
+// lands the wet weight in the member's first-activation stage,
+// which would merge erection and deck casting into one increment;
+// the explicit case keeps the two stages separate and the bearer
+// switch moves the increment, named in the report).
+//
+// Prestress choice (justified): per-element PrestressBeamLoad
+// entries carrying the exact parabola segment of each span's
+// draped tendon (constant P, entry-level partial: no friction,
+// losses or anchorage set — that is the tendon-profile path).
+// The equivalent loads enter the static PS case and the stage
+// load packet through the existing assembly, so erection-stage
+// stress and the hand check w = 8P(e_mid − e_end)/L² share one
+// caliber.  Tendon Location entries name tendon profiles and do
+// not apply to this path (named in the report).
+//
+// Partial: straight non-skew only; girders continuous over
+// interior supports (no simple-span girder + continuity-deck
+// detail, no continuity tendon); transfer and erection combined
+// in CS1; diaphragms active from erection; point bearings;
+// transformed section coaxial (centroid offset / neutral-axis
+// shift not modelled, CSb caliber); creep/shrinkage on the girder
+// material only; static load cases exclude composite action
+// (stage results carry it); combination factors and all defaults
+// are unverified wizard defaults with provenance.
+
+/// Precast girder section kind (PSC-T / PSC-I shapes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PrecastGirderKind {
+    #[default]
+    T,
+    I,
+}
+
+impl PrecastGirderKind {
+    pub const ALL: [PrecastGirderKind; 2] = [PrecastGirderKind::T, PrecastGirderKind::I];
+    pub const fn label(self) -> &'static str {
+        match self {
+            PrecastGirderKind::T => "T girder",
+            PrecastGirderKind::I => "I girder",
+        }
+    }
+}
+
+/// Prestressed composite wizard inputs (SI: m, kN where noted).
+/// Defaults are a 25+25 m, five T-girder bridge — wizard defaults,
+/// not code values; every field is editable in the dialog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrestressedCompositeWizardInput {
+    pub spans: Vec<f64>,
+    pub segment_length: f64,
+    pub girder_count: u32,
+    pub girder_spacing: f64,
+    /// Deck overhang beyond the outer girder centrelines (each side).
+    pub overhang: f64,
+    pub girder_kind: PrecastGirderKind,
+    pub girder_depth: f64,
+    /// Top flange width (T flange / I top flange).
+    pub flange_width: f64,
+    pub flange_thickness: f64,
+    pub web_thickness: f64,
+    /// I girder bottom flange (unused for T).
+    pub bottom_flange_width: f64,
+    pub bottom_flange_thickness: f64,
+    pub deck_thickness: f64,
+    /// Diaphragm spacing (m); 0 = support lines only.
+    pub cross_spacing: f64,
+    pub cross_depth: f64,
+    pub cross_thickness: f64,
+    pub girder_grade: f64,
+    pub deck_grade: f64,
+    /// Effective prestress per girder (kN, constant along the
+    /// girder; entry-level partial, no loss model).
+    pub prestress_force_kn: f64,
+    /// Tendon eccentricity below the girder centroid at span ends
+    /// (m, positive downward; negative = above the centroid).
+    pub tendon_e_end: f64,
+    /// Tendon eccentricity below the girder centroid at midspan.
+    pub tendon_e_mid: f64,
+    /// Wet-deck bearer switch: false = girder-only section in the
+    /// deck-casting stage (default); true = composite section in
+    /// the composite-effective stage.  Counted once either way.
+    pub wet_on_composite: bool,
+    /// Superimposed dead load over the whole deck (kN/m);
+    /// excludes girder and deck self weight.
+    pub sidl_kn_m: f64,
+    pub lane_count: u32,
+    pub lane_width: f64,
+    pub class_ii: bool,
+    /// Fixed-bearing support index; -1 = middle support.
+    pub fixed_support: i32,
+    pub stage_duration: f64,
+    pub long_term_days: f64,
+    /// Girder concrete age at erection (days).
+    pub girder_age_days: f64,
+    pub rh: f64,
+    pub gamma_g: f64,
+    pub gamma_q: f64,
+    pub psi_f: f64,
+    /// Prestress combination factor (wizard default, partial).
+    pub gamma_p: f64,
+}
+
+impl Default for PrestressedCompositeWizardInput {
+    fn default() -> Self {
+        Self {
+            spans: vec![25.0, 25.0],
+            segment_length: 2.5,
+            girder_count: 5,
+            girder_spacing: 2.4,
+            overhang: 1.0,
+            girder_kind: PrecastGirderKind::T,
+            girder_depth: 1.8,
+            flange_width: 1.8,
+            flange_thickness: 0.18,
+            web_thickness: 0.20,
+            bottom_flange_width: 0.70,
+            bottom_flange_thickness: 0.25,
+            deck_thickness: 0.20,
+            cross_spacing: 5.0,
+            cross_depth: 1.4,
+            cross_thickness: 0.25,
+            girder_grade: 50.0,
+            deck_grade: 40.0,
+            prestress_force_kn: 4500.0,
+            tendon_e_end: 0.10,
+            tendon_e_mid: 0.65,
+            wet_on_composite: false,
+            sidl_kn_m: 35.0,
+            lane_count: 3,
+            lane_width: 3.5,
+            class_ii: false,
+            fixed_support: -1,
+            stage_duration: 14.0,
+            long_term_days: 3650.0,
+            girder_age_days: 28.0,
+            rh: 80.0,
+            gamma_g: 1.2,
+            gamma_q: 1.4,
+            psi_f: 0.7,
+            gamma_p: 1.0,
+        }
+    }
+}
+
+impl PrestressedCompositeWizardInput {
+    pub fn deck_width(&self) -> f64 {
+        (self.girder_count.max(1) - 1) as f64 * self.girder_spacing + 2.0 * self.overhang
+    }
+
+    /// Deck tributary width of girder `g` (0-based).
+    pub fn tributary(&self, g: usize) -> f64 {
+        let ng = self.girder_count.max(1) as usize;
+        if ng == 1 {
+            self.deck_width()
+        } else if g == 0 || g == ng - 1 {
+            self.girder_spacing / 2.0 + self.overhang
+        } else {
+            self.girder_spacing
+        }
+    }
+
+    pub fn girder_shape(&self) -> SectionShape {
+        SectionShape::Psc(PscParams {
+            kind: match self.girder_kind {
+                PrecastGirderKind::T => PscKind::T,
+                PrecastGirderKind::I => PscKind::I,
+            },
+            cells: 0,
+            h: self.girder_depth,
+            b_top: self.flange_width,
+            b_bot: self.bottom_flange_width,
+            t_top: self.flange_thickness,
+            t_bot: self.bottom_flange_thickness,
+            t_web: self.web_thickness,
+            t_cant: 0.0,
+            haunch: 0.0,
+        })
+    }
+
+    /// Tendon eccentricity at span fraction `xi` (parabola through
+    /// the end and midspan eccentricities, positive downward).
+    pub fn tendon_e_at(&self, xi: f64) -> f64 {
+        self.tendon_e_end + (self.tendon_e_mid - self.tendon_e_end) * 4.0 * xi * (1.0 - xi)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        check_spans(&self.spans)?;
+        for (n, v) in [
+            ("segment length", self.segment_length),
+            ("girder spacing", self.girder_spacing),
+            ("girder depth", self.girder_depth),
+            ("flange width", self.flange_width),
+            ("flange thickness", self.flange_thickness),
+            ("web thickness", self.web_thickness),
+            ("deck thickness", self.deck_thickness),
+            ("diaphragm depth", self.cross_depth),
+            ("diaphragm thickness", self.cross_thickness),
+            ("lane width", self.lane_width),
+            ("stage duration", self.stage_duration),
+            ("long-term duration", self.long_term_days),
+            ("prestress force", self.prestress_force_kn),
+        ] {
+            pos(n, v)?;
+        }
+        for (n, v) in [
+            ("deck overhang", self.overhang),
+            ("diaphragm spacing", self.cross_spacing),
+            ("superimposed dead load", self.sidl_kn_m),
+        ] {
+            nonneg(n, v)?;
+        }
+        if self.girder_count == 0 || self.girder_count > 12 {
+            return err(trf!(
+                "girder count must be within [1, 12]",
+                "主梁数量须在 [1, 12] 内"
+            ));
+        }
+        let min_span = self.spans.iter().cloned().fold(f64::INFINITY, f64::min);
+        if self.girder_depth >= min_span {
+            return err(trf!(
+                "girder depth must be less than the shortest span",
+                "梁高必须小于最小跨径"
+            ));
+        }
+        if self.girder_count > 1 && self.flange_width > self.girder_spacing {
+            return err(trf!(
+                "flange width exceeds the girder spacing (adjacent flanges would overlap)",
+                "翼缘宽度超过主梁间距（相邻翼缘将重叠）"
+            ));
+        }
+        if self.girder_kind == PrecastGirderKind::I {
+            pos("bottom flange width", self.bottom_flange_width)?;
+            pos("bottom flange thickness", self.bottom_flange_thickness)?;
+            if self.girder_count > 1 && self.bottom_flange_width > self.girder_spacing {
+                return err(trf!(
+                    "bottom flange width exceeds the girder spacing",
+                    "下翼缘宽度超过主梁间距"
+                ));
+            }
+        }
+        if self.deck_thickness >= self.girder_depth {
+            return err(trf!(
+                "deck thickness must be less than the girder depth",
+                "桥面板厚必须小于梁高"
+            ));
+        }
+        if self.cross_depth > self.girder_depth {
+            return err(trf!(
+                "diaphragm depth must not exceed the girder depth",
+                "横隔梁高不得超过梁高"
+            ));
+        }
+        if self.lane_count == 0 || self.lane_count > 8 {
+            return err(trf!(
+                "lane count must be within [1, 8]",
+                "车道数须在 [1, 8] 内"
+            ));
+        }
+        if self.lane_count as f64 * self.lane_width > self.deck_width() {
+            return err(trf!(
+                "lanes ({} × {} m) exceed the deck width {} m",
+                "车道（{} × {} m）超出桥面宽度 {} m",
+                self.lane_count,
+                self.lane_width,
+                self.deck_width()
+            ));
+        }
+        for (n, v, lo, hi) in [
+            ("gamma_G", self.gamma_g, 0.5, 2.0),
+            ("gamma_Q", self.gamma_q, 0.5, 2.5),
+            ("psi_f", self.psi_f, 0.0, 1.0),
+            ("gamma_P", self.gamma_p, 0.5, 1.5),
+            ("relative humidity", self.rh, 30.0, 99.0),
+            ("girder age at erection", self.girder_age_days, 1.0, 3650.0),
+        ] {
+            frac(n, v, lo, hi)?;
+        }
+        for (what, what_zh, grade_v) in [
+            ("girder", "主梁", self.girder_grade),
+            ("deck", "桥面板", self.deck_grade),
+        ] {
+            let grade = format!("C{}", grade_v.round() as i64);
+            if material_db_lookup("JTG 3362-2018", &grade).is_none() {
+                return err(trf!(
+                    "{what} concrete grade {grade} is not in the JTG 3362 database",
+                    "{what_zh}混凝土等级 {grade} 不在 JTG 3362 材料库中"
+                ));
+            }
+        }
+        if self.fixed_support >= (self.spans.len() + 1) as i32 {
+            return err(trf!(
+                "fixed support index out of range",
+                "固定支座序号超出范围"
+            ));
+        }
+        // Tendon drape: the template is a per-span draped parabola;
+        // the tendon must stay inside the girder section (50 mm
+        // clear of the fibres, wizard caliber — no clamping).
+        let values = crate::properties::compute(&self.girder_shape()).map_err(|e| {
+            trf!(
+                "girder section is invalid: {}",
+                "主梁截面无效：{}",
+                crate::properties::translate_civil_error(&e)
+            )
+        })?;
+        let (e_min, e_max) = (-(values.cz - 0.05), self.girder_depth - values.cz - 0.05);
+        for (n, v) in [
+            ("tendon end eccentricity", self.tendon_e_end),
+            ("tendon midspan eccentricity", self.tendon_e_mid),
+        ] {
+            if !v.is_finite() || v < e_min || v > e_max {
+                return err(trf!(
+                    "{n} {v:.3} m leaves the girder section (allowed [{e_min:.3}, {e_max:.3}] m from the centroid, positive downward)",
+                    "{n} {v:.3} m 超出主梁截面（允许 [{e_min:.3}, {e_max:.3}] m，自形心起向下为正）"
+                ));
+            }
+        }
+        if self.tendon_e_mid < self.tendon_e_end {
+            return err(trf!(
+                "tendon midspan eccentricity is above the end eccentricity; the wizard template is a draped parabola per span (continuity tendons are not generated, partial)",
+                "跨中钢束偏心高于端部偏心；向导模板为每跨下弯抛物线（不生成连续束，partial）"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Generate (or regenerate) the prestressed composite bridge into
+/// `model`, replacing exactly the objects the previous generation
+/// owned.  See [`rc_slab_wizard`] for the regeneration contract.
+pub fn prestressed_composite_wizard(
+    model: &EditModel,
+    input: &PrestressedCompositeWizardInput,
+    confirm_discard_edits: bool,
+) -> Result<GeneratedBridge, String> {
+    use crate::cs_ps::{
+        CompositeSectionDef as CsCompositeDef, PrestressBeamLoad, WetConcreteBearer,
+    };
+    use crate::wizard_foundation::{
+        DefaultProvenance, GenerationReport, WizardOwnership, prepare_regeneration,
+    };
+
+    input.validate()?;
+    let (mut model, discarded) =
+        prepare_regeneration(model, "prestressed_composite", confirm_discard_edits)?;
+    let mut warnings: Vec<String> = Vec::new();
+    if !discarded.is_empty() {
+        warnings.push(trf!(
+            "manual edits to wizard-owned objects were discarded on regeneration: {}",
+            "重新生成时已丢弃对向导所有对象的手工修改：{}",
+            discarded.join("; ")
+        ));
+    }
+    warnings.push(trf!(
+        "deck longitudinal stiffness enters once as composite-section part 2 (tributary strip per girder); transverse distribution by diaphragms only, no deck transverse bending (partial)",
+        "桥面板纵向刚度只以组合截面部分 2（每片梁受荷宽度条带）计入一次；横向分配仅靠横隔梁，无桥面板横向弯曲（partial）"
+    ));
+    warnings.push(trf!(
+        "prestress is a constant effective force per girder (entry-level prestress beam loads; no friction, losses or anchorage set — partial); transfer and erection are combined in CS1",
+        "预应力为每片梁恒定有效力（入门级预应力梁荷载；无摩擦、损失与锚具回缩——partial）；放张与架设合并在 CS1"
+    ));
+    warnings.push(trf!(
+        "girders continuous over interior supports (no simple-span + continuity-deck detail, no continuity tendon); diaphragms active from erection; point bearings; straight non-skew (partial)",
+        "主梁在内支点连续（无简支梁+连续桥面构造、无连续束）；横隔梁自架设阶段生效；点支座；直桥无斜交（partial）"
+    ));
+    warnings.push(trf!(
+        "wet deck weight counted once as an explicit case ({}); the composite definitions carry wet-concrete factor 0 so the CS wet packet cannot double-count it — editing bearer/factor in the CS/PS dialog afterwards does not move the wet load, regenerate instead",
+        "桥面板湿重以显式工况只计一次（{}）；组合截面定义的湿混凝土系数为 0，CS 湿重包不会重复计——事后在 CS/PS 对话框改承担方/系数不会移动湿重荷载，请重新生成",
+        if input.wet_on_composite {
+            "composite section, composite-effective stage"
+        } else {
+            "girder-only section, deck-casting stage"
+        }
+    ));
+    warnings.push(trf!(
+        "static load cases exclude composite action; construction-stage results carry it from the composite-effective stage (transformed section coaxial, neutral-axis shift not modelled — partial)",
+        "静力工况不含组合作用；施工阶段结果自组合生效阶段起包含组合作用（换算截面共轴，中性轴偏移未模拟——partial）"
+    ));
+    let non_owned_elements = model.members().len() + model.plates().plates.len();
+    if non_owned_elements > 0 {
+        warnings.push(trf!(
+            "the owned DL case self weight also includes {} pre-existing non-owned element(s)",
+            "向导 DL 工况自重同时包含 {} 个既有非向导单元",
+            non_owned_elements
+        ));
+    }
+    let existing_stages = model.loads().stage.stages.len();
+    if existing_stages > 0 {
+        warnings.push(trf!(
+            "wizard stages are appended after {} pre-existing construction stage(s)",
+            "向导施工阶段追加在 {} 个既有施工阶段之后",
+            existing_stages
+        ));
+    }
+
+    let sup_x = support_xs(&input.spans);
+    let total = *sup_x.last().unwrap();
+    let ng = input.girder_count as usize;
+    let girder_y: Vec<f64> = (0..ng)
+        .map(|i| (i as f64 - (ng as f64 - 1.0) / 2.0) * input.girder_spacing)
+        .collect();
+    let mut extra: Vec<f64> = Vec::new();
+    if input.cross_spacing > 0.0 {
+        let mut x = input.cross_spacing;
+        while x < total - 1e-9 {
+            extra.push(x);
+            x += input.cross_spacing;
+        }
+    }
+    let sts = stations(&input.spans, input.segment_length, 8, &extra);
+    let n_st = sts.len();
+
+    // Materials (JTG database values, provenance in the report).
+    let girder_grade = format!("C{}", input.girder_grade.round() as i64);
+    let deck_grade = format!("C{}", input.deck_grade.round() as i64);
+    let mat_names: Vec<String> = model.materials().iter().map(|m| m.name.clone()).collect();
+    let mut girder_mat_prop = MaterialProp::from_db(
+        model.next_material_id(),
+        material_db_lookup("JTG 3362-2018", &girder_grade).unwrap(),
+    );
+    girder_mat_prop.name = unique_name(&mat_names, &format!("{girder_grade} (precast girder)"));
+    let (e_girder, rho_girder) = (girder_mat_prop.e, girder_mat_prop.density);
+    let girder_mat = model
+        .add_material(girder_mat_prop)
+        .map_err(|e| e.message())?;
+    let mat_names: Vec<String> = model.materials().iter().map(|m| m.name.clone()).collect();
+    let mut deck_mat_prop = MaterialProp::from_db(
+        model.next_material_id(),
+        material_db_lookup("JTG 3362-2018", &deck_grade).unwrap(),
+    );
+    deck_mat_prop.name = unique_name(&mat_names, &format!("{deck_grade} (deck)"));
+    let (e_deck, rho_deck) = (deck_mat_prop.e, deck_mat_prop.density);
+    let deck_mat = model.add_material(deck_mat_prop).map_err(|e| e.message())?;
+
+    // Sections: girder, diaphragm, deck strips (edge / interior).
+    let sec_names: Vec<String> = model.sections().iter().map(|s| s.name.clone()).collect();
+    let girder_sec = model
+        .add_section(
+            &unique_name(
+                &sec_names,
+                match input.girder_kind {
+                    PrecastGirderKind::T => "Precast T girder",
+                    PrecastGirderKind::I => "Precast I girder",
+                },
+            ),
+            input.girder_shape(),
+        )
+        .map_err(|e| e.message())?;
+    let girder_values = model.section_prop(girder_sec).unwrap().values.clone();
+    let sec_names: Vec<String> = model.sections().iter().map(|s| s.name.clone()).collect();
+    let cross_sec = model
+        .add_section(
+            &unique_name(&sec_names, "Diaphragm"),
+            SectionShape::User(UserShape::SolidRect {
+                b: input.cross_thickness,
+                h: input.cross_depth,
+            }),
+        )
+        .map_err(|e| e.message())?;
+    let cross_area = model.section_prop(cross_sec).unwrap().values.area;
+    let mut strip_secs: Vec<SectionId> = Vec::new();
+    for (label, trib) in [
+        ("Deck strip (edge)", input.tributary(0)),
+        (
+            "Deck strip (interior)",
+            if ng > 2 {
+                input.tributary(1)
+            } else {
+                input.tributary(0)
+            },
+        ),
+    ] {
+        let sec_names: Vec<String> = model.sections().iter().map(|s| s.name.clone()).collect();
+        strip_secs.push(
+            model
+                .add_section(
+                    &unique_name(&sec_names, label),
+                    SectionShape::User(UserShape::SolidRect {
+                        b: trib,
+                        h: input.deck_thickness,
+                    }),
+                )
+                .map_err(|e| e.message())?,
+        );
+    }
+    let strip_sec_of = |g: usize| {
+        if ng > 2 && g > 0 && g < ng - 1 {
+            strip_secs[1]
+        } else {
+            strip_secs[0]
+        }
+    };
+
+    // Nodes + girder members.
+    let mut owned_nodes: Vec<u32> = Vec::new();
+    let mut girder_nodes: Vec<Vec<NodeId>> = Vec::new();
+    for &y in &girder_y {
+        let mut line = Vec::new();
+        for st in &sts {
+            let id = model.add_node(st.x, y, 0.0).map_err(|e| e.message())?;
+            owned_nodes.push(id.0);
+            line.push(id);
+        }
+        girder_nodes.push(line);
+    }
+    let mut owned_members: Vec<u32> = Vec::new();
+    let mut girder_members: Vec<Vec<MemberId>> = Vec::new();
+    for line in &girder_nodes {
+        let mut ms = Vec::new();
+        for w in line.windows(2) {
+            let id = model.add_member(w[0], w[1]).map_err(|e| e.message())?;
+            model
+                .assign_properties(&[id], Some(girder_mat), Some(girder_sec))
+                .map_err(|e| e.message())?;
+            owned_members.push(id.0);
+            ms.push(id);
+        }
+        girder_members.push(ms);
+    }
+    // Diaphragms at support / cross-spacing stations.
+    let cross_stations: Vec<usize> = sts
+        .iter()
+        .enumerate()
+        .filter(|(_, st)| {
+            st.support.is_some()
+                || (input.cross_spacing > 0.0
+                    && ((st.x / input.cross_spacing).fract().abs() < 1e-6
+                        || (st.x / input.cross_spacing).fract() > 1.0 - 1e-6))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let mut cross_members: Vec<MemberId> = Vec::new();
+    for &si in &cross_stations {
+        for g in 0..ng.saturating_sub(1) {
+            let id = model
+                .add_member(girder_nodes[g][si], girder_nodes[g + 1][si])
+                .map_err(|e| e.message())?;
+            model
+                .assign_properties(&[id], Some(girder_mat), Some(cross_sec))
+                .map_err(|e| e.message())?;
+            owned_members.push(id.0);
+            cross_members.push(id);
+        }
+    }
+
+    // Bearings under every girder at support stations (one guided
+    // bearing per support line, steel-wizard pattern).
+    let fixed_idx = if input.fixed_support < 0 {
+        input.spans.len() / 2
+    } else {
+        input.fixed_support as usize
+    };
+    let mut support_nodes: Vec<u32> = Vec::new();
+    for (si, st) in sts.iter().enumerate() {
+        let Some(sup) = st.support else { continue };
+        for (g, line) in girder_nodes.iter().enumerate() {
+            let spec = if g == 0 {
+                bearing(sup == fixed_idx)
+            } else {
+                SupportSpec::custom([
+                    (sup == fixed_idx).then_some(0.0),
+                    None,
+                    Some(0.0),
+                    None,
+                    None,
+                    None,
+                ])
+            };
+            model.set_support(line[si], spec).map_err(|e| e.message())?;
+            support_nodes.push(line[si].0);
+        }
+    }
+
+    // Load cases: DL (girder + diaphragm self weight), WetDeck
+    // (explicit, counted once), PS (prestress beam loads), SIDL.
+    let case_names: Vec<String> = model.load_cases().iter().map(|c| c.name.clone()).collect();
+    let dl = model
+        .add_load_case(&unique_name(&case_names, "DL (PC composite)"))
+        .map_err(|e| e.message())?;
+    model
+        .set_case_self_weight(dl, true)
+        .map_err(|e| e.message())?;
+    let case_names: Vec<String> = model.load_cases().iter().map(|c| c.name.clone()).collect();
+    let wet = model
+        .add_load_case(&unique_name(&case_names, "WetDeck (PC composite)"))
+        .map_err(|e| e.message())?;
+    let case_names: Vec<String> = model.load_cases().iter().map(|c| c.name.clone()).collect();
+    let ps = model
+        .add_load_case(&unique_name(&case_names, "PS (PC composite)"))
+        .map_err(|e| e.message())?;
+    let case_names: Vec<String> = model.load_cases().iter().map(|c| c.name.clone()).collect();
+    let sidl = model
+        .add_load_case(&unique_name(&case_names, "SIDL (PC composite)"))
+        .map_err(|e| e.message())?;
+
+    let g_acc = model.gravity();
+    model.set_active_case(wet).map_err(|e| e.message())?;
+    for (g, line) in girder_members.iter().enumerate() {
+        let q = -rho_deck * g_acc * input.deck_thickness * input.tributary(g);
+        for &id in line {
+            model
+                .set_member_uniform_load(
+                    id,
+                    MemberUniformLoad3D {
+                        qx: 0.0,
+                        qy: 0.0,
+                        qz: q,
+                    },
+                )
+                .map_err(|e| e.message())?;
+        }
+    }
+    model.set_active_case(sidl).map_err(|e| e.message())?;
+    for (g, line) in girder_members.iter().enumerate() {
+        let q = -input.sidl_kn_m * 1e3 * input.tributary(g) / input.deck_width();
+        for &id in line {
+            model
+                .set_member_uniform_load(
+                    id,
+                    MemberUniformLoad3D {
+                        qx: 0.0,
+                        qy: 0.0,
+                        qz: q,
+                    },
+                )
+                .map_err(|e| e.message())?;
+        }
+    }
+    model
+        .set_active_case(LoadCaseId(0))
+        .map_err(|e| e.message())?;
+
+    // Traffic lanes on the girder chain nearest each lane centre.
+    let (lane_ids, vehicle_ids, moving_ids) = {
+        let mv = &model.loads().moving;
+        let next_lane = mv.lanes.iter().map(|l| l.id).max().unwrap_or(0) + 1;
+        let next_vehicle = mv.vehicles.iter().map(|v| v.id).max().unwrap_or(0) + 1;
+        let next_case = mv.cases.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let class = if input.class_ii {
+            JtgClass::II
+        } else {
+            JtgClass::I
+        };
+        let mut lanes: Vec<TrafficLane> = Vec::new();
+        for k in 0..input.lane_count as usize {
+            let y = (k as f64 - (input.lane_count as f64 - 1.0) / 2.0) * input.lane_width;
+            let g = girder_y
+                .iter()
+                .enumerate()
+                .min_by(|a, b| (a.1 - y).abs().partial_cmp(&(b.1 - y).abs()).unwrap())
+                .map(|(g, _)| g)
+                .unwrap();
+            lanes.push(TrafficLane {
+                id: next_lane + k as u32,
+                name: format!("PC lane {}", k + 1),
+                members: girder_members[g].iter().map(|m| m.0).collect(),
+                // Eccentricity positive = -Y side.
+                eccentricity: -(y - girder_y[g]),
+                width: input.lane_width,
+                direction: LaneDirection::Both,
+                subdivisions: 4,
+            });
+        }
+        let lane_ids: Vec<u32> = lanes.iter().map(|l| l.id).collect();
+        let vehicle_ids = vec![next_vehicle, next_vehicle + 1];
+        let moving_ids = vec![next_case, next_case + 1];
+        model
+            .edit_loads(|l| {
+                let mv = &mut l.moving;
+                mv.lanes.extend(lanes);
+                mv.vehicles.push(Vehicle {
+                    id: vehicle_ids[0],
+                    name: if input.class_ii {
+                        "CH-CD (Class II)".into()
+                    } else {
+                        "CH-CD (Class I)".into()
+                    },
+                    kind: VehicleKind::JtgLane { class },
+                    wheel_track: 1.8,
+                });
+                mv.vehicles.push(Vehicle {
+                    id: vehicle_ids[1],
+                    name: "CH-CL (550 kN)".into(),
+                    kind: VehicleKind::JtgTruck,
+                    wheel_track: 1.8,
+                });
+                for (id, name, vehicle) in [
+                    (moving_ids[0], "MV-PCLane", vehicle_ids[0]),
+                    (moving_ids[1], "MV-PCTruck", vehicle_ids[1]),
+                ] {
+                    mv.cases.push(MovingLoadCase {
+                        id,
+                        name: name.into(),
+                        vehicle,
+                        lanes: lane_ids.clone(),
+                        min_lanes: 1,
+                        max_lanes: lane_ids.len() as u32,
+                        scale: 1.0,
+                        span: 0.0,
+                        lane_factors: true,
+                        surface_lanes: Vec::new(),
+                        vehicle_class: None,
+                    });
+                }
+                l.analysis.eigen = Some(crate::dynamics::EigenControl {
+                    n_modes: 6,
+                    ..Default::default()
+                });
+            })
+            .map_err(|e| e.message())?;
+        (lane_ids, vehicle_ids, moving_ids)
+    };
+
+    // Combinations ULS / FRQ / QP (factors GUI-editable).
+    let combo_names: Vec<String> = model
+        .combinations()
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    let mut owned_combos: Vec<u32> = Vec::new();
+    for (base, g, q) in [
+        ("ULS (PC composite)", input.gamma_g, Some(input.gamma_q)),
+        ("FRQ (PC composite)", 1.0, Some(input.psi_f)),
+        ("QP (PC composite)", 1.0, None),
+    ] {
+        let id = model
+            .add_load_combination(&unique_name(&combo_names, base))
+            .map_err(|e| e.message())?;
+        model
+            .set_combination_terms(
+                id,
+                vec![
+                    ComboTerm {
+                        case: dl,
+                        factor: g,
+                    },
+                    ComboTerm {
+                        case: wet,
+                        factor: g,
+                    },
+                    ComboTerm {
+                        case: ps,
+                        factor: input.gamma_p,
+                    },
+                    ComboTerm {
+                        case: sidl,
+                        factor: g,
+                    },
+                ],
+            )
+            .map_err(|e| e.message())?;
+        if let Some(q) = q {
+            model
+                .edit_loads(|l| {
+                    l.combos.push(ComboExt {
+                        combo: id.0,
+                        kind: ComboKind::Add,
+                        sub: Vec::new(),
+                        dyn_terms: moving_ids
+                            .iter()
+                            .map(|&mid| DynTerm {
+                                source: DynSource::Moving,
+                                id: mid,
+                                factor: q,
+                            })
+                            .collect(),
+                    })
+                })
+                .map_err(|e| e.message())?;
+        }
+        owned_combos.push(id.0);
+    }
+
+    // Stage / group / TD / CS-PS names, unique against everything
+    // already in the model (name-keyed data).
+    let mut taken: Vec<String> = Vec::new();
+    {
+        let cs = &model.loads().stage;
+        taken.extend(cs.structure_groups.iter().map(|g| g.name.clone()));
+        taken.extend(cs.boundary_groups.iter().map(|g| g.name.clone()));
+        taken.extend(cs.load_groups.iter().map(|g| g.name.clone()));
+        taken.extend(cs.stages.iter().map(|s| s.name.clone()));
+        taken.extend(cs.td_materials.iter().map(|t| t.name.clone()));
+        taken.extend(
+            model
+                .loads()
+                .cs_ps
+                .composite_sections
+                .iter()
+                .map(|c| c.name.clone()),
+        );
+        taken.extend(
+            model
+                .loads()
+                .cs_ps
+                .prestress_beam_loads
+                .iter()
+                .map(|c| c.name.clone()),
+        );
+    }
+    let mut uniq = |base: &str| {
+        let name = unique_name(&taken, base);
+        taken.push(name.clone());
+        name
+    };
+    let grp_girders = uniq("PC girders");
+    let grp_supports = uniq("PC supports");
+    let grp_dl = uniq("PC DL");
+    let grp_ps = uniq("PC prestress");
+    let grp_wet = uniq("PC wet deck");
+    let grp_sidl = uniq("PC SIDL");
+    let cs1 = uniq("CS1 girder erection + prestress");
+    let cs2 = uniq("CS2 deck casting");
+    let cs3 = uniq("CS3 composite + SIDL");
+    let cs4 = uniq("CS4 long term");
+    let td_name = uniq(&format!("{girder_grade} (PC girder TD)"));
+
+    // Composite-section definitions (one per girder element) and
+    // prestress beam loads (exact parabola segment per element).
+    let bearer = if input.wet_on_composite {
+        WetConcreteBearer::CompositeSection
+    } else {
+        WetConcreteBearer::SteelPart
+    };
+    let mut composite_defs: Vec<CsCompositeDef> = Vec::new();
+    let mut composite_names: Vec<String> = Vec::new();
+    let mut prestress_entries: Vec<PrestressBeamLoad> = Vec::new();
+    let mut prestress_names: Vec<String> = Vec::new();
+    let p_n = input.prestress_force_kn * 1e3;
+    for (g, line) in girder_members.iter().enumerate() {
+        for (seg, &mid) in line.iter().enumerate() {
+            let name = uniq(&format!("PCOMP G{} E{}", g + 1, seg + 1));
+            composite_names.push(name.clone());
+            composite_defs.push(CsCompositeDef {
+                name,
+                member: mid.0,
+                part1_material: Some(girder_mat.0),
+                part1_section: Some(girder_sec.0),
+                part2_material: Some(deck_mat.0),
+                part2_section: Some(strip_sec_of(g).0),
+                effective_stage: cs3.clone(),
+                wet_concrete_bearer: bearer,
+                // Wet deck is the explicit WetDeck case, counted
+                // once; factor 0 keeps the CS wet packet out.
+                wet_concrete_factor: 0.0,
+            });
+            let (x_i, x_j) = (sts[seg].x, sts[seg + 1].x);
+            let span = sts[seg].span;
+            let x0 = sup_x[span];
+            let l_span = input.spans[span];
+            let xi = |x: f64| (x - x0) / l_span;
+            let name = uniq(&format!("PPS G{} E{}", g + 1, seg + 1));
+            prestress_names.push(name.clone());
+            prestress_entries.push(PrestressBeamLoad {
+                name,
+                case: ps.0,
+                member: mid.0,
+                force: p_n,
+                e_end: input.tendon_e_at(xi(x_i)),
+                e_mid: input.tendon_e_at(xi(0.5 * (x_i + x_j))),
+                e_end_j: Some(input.tendon_e_at(xi(x_j))),
+            });
+        }
+    }
+
+    let stage_names = vec![cs1.clone(), cs2.clone(), cs3.clone(), cs4.clone()];
+    let structure_groups = vec![grp_girders.clone()];
+    let boundary_groups = vec![grp_supports.clone()];
+    let load_groups = vec![
+        grp_dl.clone(),
+        grp_ps.clone(),
+        grp_wet.clone(),
+        grp_sidl.clone(),
+    ];
+    let girder_lines: Vec<Vec<u32>> = girder_nodes
+        .iter()
+        .map(|line| line.iter().map(|n| n.0).collect())
+        .collect();
+    let all_members: Vec<u32> = owned_members.clone();
+    model
+        .edit_loads(|l| {
+            let cs = &mut l.stage;
+            cs.structure_groups.push(NamedGroup {
+                name: grp_girders.clone(),
+                ids: all_members.clone(),
+            });
+            cs.boundary_groups.push(NamedGroup {
+                name: grp_supports.clone(),
+                ids: support_nodes.clone(),
+            });
+            for (name, case) in [
+                (grp_dl.clone(), dl.0),
+                (grp_ps.clone(), ps.0),
+                (grp_wet.clone(), wet.0),
+                (grp_sidl.clone(), sidl.0),
+            ] {
+                cs.load_groups.push(LoadGroup {
+                    name,
+                    cases: vec![case],
+                });
+            }
+            cs.stages.push(StageDef {
+                name: cs1.clone(),
+                duration: input.stage_duration,
+                elements_on: vec![GroupActivation {
+                    group: grp_girders.clone(),
+                    age: input.girder_age_days,
+                }],
+                boundaries_on: vec![grp_supports.clone()],
+                loads_on: vec![grp_dl.clone(), grp_ps.clone()],
+                ..Default::default()
+            });
+            cs.stages.push(StageDef {
+                name: cs2.clone(),
+                duration: input.stage_duration,
+                loads_on: if input.wet_on_composite {
+                    Vec::new()
+                } else {
+                    vec![grp_wet.clone()]
+                },
+                ..Default::default()
+            });
+            cs.stages.push(StageDef {
+                name: cs3.clone(),
+                duration: input.stage_duration,
+                loads_on: if input.wet_on_composite {
+                    vec![grp_wet.clone(), grp_sidl.clone()]
+                } else {
+                    vec![grp_sidl.clone()]
+                },
+                ..Default::default()
+            });
+            cs.stages.push(StageDef {
+                name: cs4.clone(),
+                duration: input.long_term_days,
+                ..Default::default()
+            });
+            cs.td_materials.push(TdMaterial {
+                name: td_name.clone(),
+                fcu_k: input.girder_grade,
+                rh: input.rh,
+                h_mm: 300.0,
+                ..Default::default()
+            });
+            cs.td_links.push((girder_mat.0, td_name.clone()));
+            l.cs_ps.composite_sections.extend(composite_defs.clone());
+            l.cs_ps
+                .prestress_beam_loads
+                .extend(prestress_entries.clone());
+        })
+        .map_err(|e| e.message())?;
+
+    // Generation report: full-list accounting + provenance, with
+    // the wet-deck bearer switch and the transformed section
+    // stated so double counting is visible before generating.
+    let girder_weight = girder_values.area * total * ng as f64 * rho_girder * g_acc;
+    let diaphragm_weight =
+        cross_area * input.girder_spacing * cross_members.len() as f64 * rho_girder * g_acc;
+    let wet_weight = rho_deck * g_acc * input.deck_thickness * input.deck_width() * total;
+    let sidl_weight = input.sidl_kn_m * 1e3 * total;
+    let ne = e_deck / e_girder;
+    let strip_interior = model
+        .section_prop(strip_sec_of(if ng > 2 { 1 } else { 0 }))
+        .unwrap()
+        .values
+        .clone();
+    let a_comp = girder_values.area + ne * strip_interior.area;
+    let iy_comp = girder_values.iy + ne * strip_interior.iy;
+    let w_eq: Vec<String> = input
+        .spans
+        .iter()
+        .map(|l| {
+            format!(
+                "{:.2}",
+                8.0 * input.prestress_force_kn * (input.tendon_e_mid - input.tendon_e_end)
+                    / (l * l)
+            )
+        })
+        .collect();
+    let report = GenerationReport {
+        kind: "prestressed_composite".into(),
+        nodes: owned_nodes.len(),
+        members: owned_members.len(),
+        plates: 0,
+        materials: 2,
+        sections: 4,
+        supports: support_nodes.len(),
+        load_cases: 4,
+        combinations: owned_combos.len(),
+        surface_lanes: 0,
+        lanes: lane_ids.len(),
+        vehicles: vehicle_ids.len(),
+        moving_cases: moving_ids.len(),
+        surface_channels: 0,
+        stages: stage_names.len(),
+        composite_sections: composite_names.len(),
+        prestress_loads: prestress_names.len(),
+        load_items: vec![
+            format!(
+                "DL self weight: girders {:.1} kN + diaphragms {:.1} kN (deck self weight is the WetDeck case, not in DL)",
+                girder_weight / 1e3,
+                diaphragm_weight / 1e3
+            ),
+            format!(
+                "WetDeck {:.1} kN counted ONCE (deck {:.2} m x {:.2} m x {:.1} m), bearer: {}; composite definitions wet-concrete factor 0 (CS wet packet does not re-add it)",
+                wet_weight / 1e3,
+                input.deck_thickness,
+                input.deck_width(),
+                total,
+                if input.wet_on_composite {
+                    "composite section in the composite-effective stage"
+                } else {
+                    "girder-only section in the deck-casting stage"
+                }
+            ),
+            format!(
+                "Prestress P = {:.0} kN per girder, e_end {:.3} m / e_mid {:.3} m below centroid; equivalent upward load w = 8P(e_mid-e_end)/L^2 = [{}] kN/m per span, end moment P*e_end = {:.1} kN·m (self-equilibrating, net reaction 0)",
+                input.prestress_force_kn,
+                input.tendon_e_end,
+                input.tendon_e_mid,
+                w_eq.join(", "),
+                input.prestress_force_kn * input.tendon_e_end
+            ),
+            format!(
+                "SIDL {:.1} kN/m x {:.1} m = {:.1} kN on the composite section from CS3 (girder/deck self weight not included)",
+                input.sidl_kn_m,
+                total,
+                sidl_weight / 1e3
+            ),
+            format!(
+                "Stages: CS1 erection + prestress (girder-only) -> CS2 deck casting{} -> CS3 composite effective + SIDL -> CS4 long term; transformed section (interior girder, coaxial partial): A {:.4} -> {:.4} m2, Iy {:.4} -> {:.4} m4 (E_deck/E_girder = {:.3})",
+                if input.wet_on_composite {
+                    " (wet weight held to CS3 by the bearer switch)"
+                } else {
+                    " (wet weight on girder-only section)"
+                },
+                girder_values.area,
+                a_comp,
+                girder_values.iy,
+                iy_comp,
+                ne
+            ),
+        ],
+        defaults: vec![
+            DefaultProvenance {
+                field: "girder / deck concrete".into(),
+                value: format!("{girder_grade} / {deck_grade}"),
+                source: "JTG 3362-2018 material database".into(),
+            },
+            DefaultProvenance {
+                field: "girder section".into(),
+                value: format!(
+                    "{} depth {:.2} m, flange {:.2}x{:.2} m, web {:.2} m",
+                    input.girder_kind.label(),
+                    input.girder_depth,
+                    input.flange_width,
+                    input.flange_thickness,
+                    input.web_thickness
+                ),
+                source: "wizard default, experience dimensions (partial, editable)".into(),
+            },
+            DefaultProvenance {
+                field: "deck thickness".into(),
+                value: format!("{:.2} m", input.deck_thickness),
+                source: "wizard default (partial, editable)".into(),
+            },
+            DefaultProvenance {
+                field: "prestress force per girder".into(),
+                value: format!("{:.0} kN", input.prestress_force_kn),
+                source: "wizard default effective force, no loss model (partial, editable)".into(),
+            },
+            DefaultProvenance {
+                field: "tendon drape".into(),
+                value: format!(
+                    "e_end {:.3} m, e_mid {:.3} m below centroid, parabola per span",
+                    input.tendon_e_end, input.tendon_e_mid
+                ),
+                source: "wizard default template (partial, editable)".into(),
+            },
+            DefaultProvenance {
+                field: "wet-deck bearer".into(),
+                value: if input.wet_on_composite {
+                    "composite section".into()
+                } else {
+                    "girder-only section (default)".into()
+                },
+                source: "user switch; wet weight counted once either way".into(),
+            },
+            DefaultProvenance {
+                field: "diaphragms".into(),
+                value: format!(
+                    "spacing {:.2} m, {:.2}x{:.2} m, active from erection",
+                    input.cross_spacing, input.cross_thickness, input.cross_depth
+                ),
+                source: "wizard default (partial, editable)".into(),
+            },
+            DefaultProvenance {
+                field: "SIDL".into(),
+                value: format!("{:.1} kN/m over the deck", input.sidl_kn_m),
+                source: "wizard default (partial, editable)".into(),
+            },
+            DefaultProvenance {
+                field: "combination factors".into(),
+                value: format!(
+                    "gamma_G {:.2}, gamma_Q {:.2}, psi_f {:.2}, gamma_P {:.2}",
+                    input.gamma_g, input.gamma_q, input.psi_f, input.gamma_p
+                ),
+                source: "wizard default, same values as PSC D60 defaults (partial, editable)"
+                    .into(),
+            },
+            DefaultProvenance {
+                field: "creep/shrinkage".into(),
+                value: format!(
+                    "girder TD material RH {:.0}%, age at erection {:.0} d; deck part-2 creep not modelled",
+                    input.rh, input.girder_age_days
+                ),
+                source: "wizard default (partial, editable)".into(),
+            },
+        ],
+        warnings: warnings.clone(),
+        ..Default::default()
+    };
+    let mut ownership = WizardOwnership {
+        kind: "prestressed_composite".into(),
+        nodes: owned_nodes,
+        members: owned_members,
+        plates: Vec::new(),
+        materials: vec![girder_mat.0, deck_mat.0],
+        sections: vec![girder_sec.0, cross_sec.0, strip_secs[0].0, strip_secs[1].0],
+        load_cases: vec![dl.0, wet.0, ps.0, sidl.0],
+        combinations: owned_combos,
+        surface_lanes: Vec::new(),
+        lanes: lane_ids.clone(),
+        vehicles: vehicle_ids,
+        moving_cases: moving_ids,
+        surface_channels: Vec::new(),
+        stage_names,
+        structure_groups,
+        boundary_groups,
+        load_groups,
+        td_materials: vec![td_name],
+        composite_sections: composite_names,
+        prestress_loads: prestress_names,
+        fingerprint: String::new(),
+        report: report.clone(),
+        ..Default::default()
+    };
+    model
+        .edit_loads(|l| {
+            l.bridge.kind = "prestressed_composite".into();
+            l.bridge.prestressed_composite = input.clone();
+            l.bridge.support_stations = sup_x.clone();
+            l.bridge.girder_lines = girder_lines.clone();
+            l.bridge
+                .ownership
+                .retain(|o| o.kind != "prestressed_composite");
+            l.bridge.ownership.push(ownership.clone());
+        })
+        .map_err(|e| e.message())?;
+    ownership.seal(&model)?;
+    let fp = ownership.fingerprint.clone();
+    model
+        .edit_loads(|l| {
+            if let Some(o) = l
+                .bridge
+                .ownership
+                .iter_mut()
+                .find(|o| o.kind == "prestressed_composite")
+            {
+                o.fingerprint = fp;
+            }
+        })
+        .map_err(|e| e.message())?;
+
+    let summary = WizardSummary {
+        nodes: report.nodes,
+        members: report.members,
+        sections: report.sections,
+        materials: report.materials,
+        supports: report.supports,
+        tendons: ng,
+        stages: report.stages,
+        lanes: lane_ids.len(),
+        load_cases: report.load_cases,
+        combinations: report.combinations,
+        total_length: total,
+        warnings,
+    };
+    let _ = n_st;
+    Ok(GeneratedBridge {
+        model,
+        summary,
+        girder_lines,
         support_stations: sup_x,
     })
 }
@@ -4009,6 +5247,391 @@ mod tests {
         ] {
             assert!(rc_frame_box_wizard(&EditModel::new(), &bad, false).is_err());
         }
+    }
+
+    #[test]
+    fn pc_composite_generates_reconciles_and_balances() {
+        let input = PrestressedCompositeWizardInput::default();
+        let built = prestressed_composite_wizard(&EditModel::new(), &input, false).unwrap();
+        let m = &built.model;
+        let o = &m.loads().bridge.ownership[0];
+        assert_eq!(o.kind, "prestressed_composite");
+        assert!(
+            o.report.reconcile(o).is_empty(),
+            "{:?}",
+            o.report.reconcile(o)
+        );
+        assert_eq!(o.report.stages, 4);
+        assert_eq!(o.report.load_cases, 4);
+        assert_eq!(o.report.combinations, 3);
+        // One composite definition + one prestress entry per girder
+        // element; diaphragms carry neither.
+        let girder_elements = m.loads().cs_ps.composite_sections.len();
+        assert_eq!(o.report.composite_sections, girder_elements);
+        assert_eq!(o.report.prestress_loads, girder_elements);
+        assert_eq!(girder_elements % 5, 0, "one entry per girder element");
+        assert!(
+            o.report
+                .load_items
+                .iter()
+                .any(|s| s.contains("counted ONCE") && s.contains("girder-only"))
+        );
+        assert!(
+            o.report
+                .load_items
+                .iter()
+                .any(|s| s.contains("8P(e_mid-e_end)/L^2"))
+        );
+        // Hand weights (50 m total, deck width 11.6 m).
+        let g = m.gravity();
+        let girder_sec = m.section_prop(SectionId(o.sections[0])).unwrap();
+        let cross_sec = m.section_prop(SectionId(o.sections[1])).unwrap();
+        let rho_g = m
+            .material(crate::properties::MaterialId(o.materials[0]))
+            .unwrap()
+            .density;
+        let rho_d = m
+            .material(crate::properties::MaterialId(o.materials[1]))
+            .unwrap()
+            .density;
+        let n_cross = o.members.len() - girder_elements;
+        let dl_weight = (girder_sec.values.area * 50.0 * 5.0
+            + cross_sec.values.area * input.girder_spacing * n_cross as f64)
+            * rho_g
+            * g;
+        let wet_weight = rho_d * g * input.deck_thickness * input.deck_width() * 50.0;
+        let sidl_weight = input.sidl_kn_m * 1e3 * 50.0;
+        let proj = solve(built.model.clone());
+        let an = proj.analysis.as_ref().unwrap();
+        let rz = |case: usize| -> f64 {
+            let r = &an.cases[case].result;
+            (0..r.n_nodes).map(|i| r.reactions[i * 6 + 2]).sum()
+        };
+        // Cases: 0 default DL, 1 owned DL, 2 WetDeck, 3 PS, 4 SIDL.
+        for (case, want, what) in [
+            (1, dl_weight, "DL"),
+            (2, wet_weight, "WetDeck"),
+            (4, sidl_weight, "SIDL"),
+        ] {
+            assert!(
+                (rz(case) - want).abs() / want < 0.01,
+                "{what} reactions {} vs hand {want}",
+                rz(case)
+            );
+        }
+        // Prestress is self-equilibrating: net vertical reaction 0.
+        assert!(
+            rz(3).abs() < 1e-6 * wet_weight,
+            "PS net reaction {} must vanish",
+            rz(3)
+        );
+        // Stage analysis runs and carries the coaxial partial warning.
+        let st = built.model.run_stages().unwrap().unwrap();
+        assert_eq!(st.stage_names.len(), 4);
+        assert!(
+            st.warnings.iter().any(|w| w.contains("coaxial")),
+            "coaxial warning named: {:?}",
+            st.warnings
+        );
+    }
+
+    /// 0.19a staged hand benchmark (closed form, independent of
+    /// the solver): single span L = 20 m, one T girder
+    /// (A = 0.648 m², Iy = 0.20295 m⁴, centroid 0.54 m from the
+    /// top by rectangle composition), deck strip 3.5x0.20 m,
+    /// P = 3000 kN, e_end = 0.10 m, e_mid = 0.65 m.
+    /// q_sw = 2500 g A, q_wet = 2500 g 0.20 3.5, q_sidl = 20 kN/m,
+    /// w_p = 8P(e_mid-e_end)/L² = 33.0 kN/m upward.
+    /// CS1 M_mid = q_sw L²/8 − P e_mid (hogging);
+    /// sigma_bot = −P/A + M (h−cz)/Iy, sigma_top = −P/A − M cz/Iy.
+    /// CS2 wet increment on the girder section; CS3 SIDL
+    /// increment on the transformed section
+    /// Iy_comp = Iy + (E_deck/E_girder) Iy_strip (coaxial caliber).
+    #[test]
+    fn pc_composite_staged_stress_hand_benchmark() {
+        let input = PrestressedCompositeWizardInput {
+            spans: vec![20.0],
+            segment_length: 2.0,
+            girder_count: 1,
+            overhang: 1.75,
+            cross_spacing: 0.0,
+            prestress_force_kn: 3000.0,
+            sidl_kn_m: 20.0,
+            lane_count: 1,
+            ..Default::default()
+        };
+        let run = |input: &PrestressedCompositeWizardInput| {
+            let built = prestressed_composite_wizard(&EditModel::new(), input, false).unwrap();
+            let mut m = built.model;
+            // Hand caliber: no creep/shrinkage, no shear deformation.
+            m.edit_loads(|l| {
+                l.stage.control.creep = false;
+                l.stage.control.shrinkage = false;
+            })
+            .unwrap();
+            m.set_shear_deformation(false);
+            (m.clone(), m.run_stages().unwrap().unwrap())
+        };
+        let (m, st) = run(&input);
+        let o = &m.loads().bridge.ownership[0];
+        let sec = m.section_prop(SectionId(o.sections[0])).unwrap();
+        let (a, iy, cz) = (sec.values.area, sec.values.iy, sec.values.cz);
+        // Independent rectangle composition of the T section.
+        assert!((a - 0.648).abs() < 1e-9, "A {a}");
+        assert!((cz - 0.54).abs() < 1e-9, "cz {cz}");
+        assert!((iy - 0.20295).abs() / 0.20295 < 1e-3, "Iy {iy}");
+        let g = m.gravity();
+        let rho_g = m
+            .material(crate::properties::MaterialId(o.materials[0]))
+            .unwrap()
+            .density;
+        let rho_d = m
+            .material(crate::properties::MaterialId(o.materials[1]))
+            .unwrap()
+            .density;
+        let e_g = m
+            .material(crate::properties::MaterialId(o.materials[0]))
+            .unwrap()
+            .e;
+        let e_d = m
+            .material(crate::properties::MaterialId(o.materials[1]))
+            .unwrap()
+            .e;
+        let (l, p) = (20.0, 3.0e6);
+        let q_sw = rho_g * g * a;
+        let q_wet = rho_d * g * input.deck_thickness * input.deck_width();
+        let q_sidl = 20.0e3;
+        let w_p = 8.0 * p * (input.tendon_e_mid - input.tendon_e_end) / (l * l);
+        assert!((w_p - 33_000.0).abs() < 1.0, "w_p {w_p}");
+        let close = |what: &str, got: f64, want: f64, tol: f64| {
+            assert!(
+                (got - want).abs() <= tol * want.abs().max(1.0),
+                "{what}: got {got}, hand {want}"
+            );
+        };
+        // Member 4 is the 8–10 m element; its j end is midspan.
+        // Node 5 is midspan; reactions at nodes 0 and 10.
+        let m_mid = |stage: usize| st.result.stage_total(stage).unwrap().f[4][10];
+        let rz = |stage: usize| {
+            let t = st.result.stage_total(stage).unwrap();
+            t.r[2] + t.r[10 * 6 + 2]
+        };
+        let uz_mid = |stage: usize| st.result.stage_total(stage).unwrap().u[5 * 6 + 2];
+
+        // CS1 girder-only: self weight + prestress.
+        let m1 = q_sw * l * l / 8.0 - p * input.tendon_e_mid;
+        close("CS1 |M_mid|", m_mid(0).abs(), m1.abs(), 0.01);
+        let sig_bot1 = -p / a + m1 * (input.girder_depth - cz) / iy;
+        let sig_top1 = -p / a - m1 * cz / iy;
+        close("CS1 sigma_bot (MPa)", sig_bot1 / 1e6, -11.81, 0.01);
+        close("CS1 sigma_top (MPa)", sig_top1 / 1e6, -1.55, 0.02);
+        // Axial compression from the prestress pair.
+        let f1 = st.result.stage_total(0).unwrap().f[4];
+        close("CS1 axial |Fx|", f1[0].abs().max(f1[6].abs()), p, 0.02);
+        // Camber: upward equivalent load + hogging end moments.
+        let uz1 = -5.0 * (q_sw - w_p) * l.powi(4) / (384.0 * e_g * iy)
+            + p * input.tendon_e_end * l * l / (8.0 * e_g * iy);
+        close("CS1 camber uz", uz_mid(0), uz1, 0.02);
+        assert!(uz_mid(0) > 0.0, "CS1 must camber upward");
+        close("CS1 Rz (PS net zero)", rz(0), q_sw * l, 0.01);
+
+        // CS2 wet deck on the girder-only section.
+        let dm2 = q_wet * l * l / 8.0;
+        close("CS2 wet dM", (m_mid(1) - m_mid(0)).abs(), dm2, 0.01);
+        let dsig_bot2 = dm2 * (input.girder_depth - cz) / iy;
+        close("CS2 d sigma_bot (MPa)", dsig_bot2 / 1e6, 5.33, 0.01);
+        close("CS2 Rz", rz(1), (q_sw + q_wet) * l, 0.01);
+
+        // CS3 SIDL on the transformed (coaxial) section.
+        let iy_strip = input.deck_width() * input.deck_thickness.powi(3) / 12.0;
+        let iy_comp = iy + (e_d / e_g) * iy_strip;
+        let dm3 = q_sidl * l * l / 8.0;
+        close("CS3 SIDL dM", (m_mid(2) - m_mid(1)).abs(), dm3, 0.01);
+        let dsig_bot3 = dm3 * (input.girder_depth - cz) / iy_comp;
+        close("CS3 d sigma_bot (MPa)", dsig_bot3 / 1e6, 6.14, 0.01);
+        close(
+            "CS3 SIDL duz",
+            uz_mid(2) - uz_mid(1),
+            -5.0 * q_sidl * l.powi(4) / (384.0 * e_g * iy_comp),
+            0.02,
+        );
+        close("CS3 Rz", rz(2), (q_sw + q_wet + q_sidl) * l, 0.01);
+        // CS4 long term with creep/shrinkage off: nothing moves.
+        close("CS4 Rz frozen", rz(3), rz(2), 1e-9);
+
+        // Bearer switch: wet weight held to the composite stage,
+        // counted once either way — same final reaction, CS2
+        // carries no wet increment.
+        let input_c = PrestressedCompositeWizardInput {
+            wet_on_composite: true,
+            ..input.clone()
+        };
+        let (_mc, stc) = run(&input_c);
+        let rzc = |stage: usize| {
+            let t = stc.result.stage_total(stage).unwrap();
+            t.r[2] + t.r[10 * 6 + 2]
+        };
+        close("bearer-comp CS2 Rz (no wet yet)", rzc(1), q_sw * l, 0.01);
+        close(
+            "bearer-comp CS3 Rz (wet once)",
+            rzc(2),
+            (q_sw + q_wet + q_sidl) * l,
+            0.01,
+        );
+        // Wet increment now lands on the composite section:
+        // smaller deflection increment than the girder bearer.
+        let uzc = |stage: usize| stc.result.stage_total(stage).unwrap().u[5 * 6 + 2];
+        close(
+            "bearer-comp CS3 duz (wet+SIDL composite)",
+            uzc(2) - uzc(1),
+            -5.0 * (q_wet + q_sidl) * l.powi(4) / (384.0 * e_g * iy_comp),
+            0.02,
+        );
+    }
+
+    #[test]
+    fn pc_composite_regeneration_zero_residue_and_manual_edit_gate() {
+        let input = PrestressedCompositeWizardInput::default();
+        let built = prestressed_composite_wizard(&EditModel::new(), &input, false).unwrap();
+        let mut m = built.model;
+        let keep = m.add_node(500.0, 500.0, 0.0).unwrap();
+        let smaller = PrestressedCompositeWizardInput {
+            spans: vec![20.0],
+            girder_count: 3,
+            overhang: 1.3,
+            lane_count: 2,
+            ..input.clone()
+        };
+        let rebuilt = prestressed_composite_wizard(&m, &smaller, false).unwrap();
+        let m2 = &rebuilt.model;
+        assert!(m2.node(keep).is_some(), "non-owned node preserved");
+        let o = &m2.loads().bridge.ownership[0];
+        assert_eq!(m2.members().len(), o.members.len(), "member residue");
+        assert_eq!(m2.materials().len(), 2, "material residue");
+        assert_eq!(m2.sections().len(), 4, "section residue");
+        assert_eq!(m2.load_cases().len(), 5, "case residue");
+        assert_eq!(m2.combinations().len(), 3, "combo residue");
+        assert_eq!(m2.loads().moving.lanes.len(), 2, "lane residue");
+        assert_eq!(m2.loads().moving.cases.len(), 2, "moving residue");
+        let cs = &m2.loads().stage;
+        assert_eq!(cs.stages.len(), 4, "stage residue");
+        assert_eq!(cs.structure_groups.len(), 1, "structure group residue");
+        assert_eq!(cs.boundary_groups.len(), 1, "boundary group residue");
+        assert_eq!(cs.load_groups.len(), 4, "load group residue");
+        assert_eq!(cs.td_materials.len(), 1, "TD residue");
+        assert_eq!(cs.td_links.len(), 1, "TD link residue");
+        assert_eq!(
+            m2.loads().cs_ps.composite_sections.len(),
+            o.report.composite_sections,
+            "composite residue"
+        );
+        assert_eq!(
+            m2.loads().cs_ps.prestress_beam_loads.len(),
+            o.report.prestress_loads,
+            "prestress residue"
+        );
+        assert!(o.report.reconcile(o).is_empty());
+
+        // Manual edits to each new owned class refuse regeneration
+        // by name; explicit confirmation replaces them.
+        let mut edit_ps = m2.clone();
+        edit_ps
+            .edit_loads(|l| l.cs_ps.prestress_beam_loads[0].force *= 1.5)
+            .unwrap();
+        let mut edit_stage = m2.clone();
+        edit_stage
+            .edit_loads(|l| l.stage.stages[0].duration = 99.0)
+            .unwrap();
+        let mut edit_comp = m2.clone();
+        edit_comp
+            .edit_loads(|l| l.cs_ps.composite_sections[0].wet_concrete_factor = 1.0)
+            .unwrap();
+        let mut edit_group = m2.clone();
+        edit_group
+            .edit_loads(|l| {
+                l.stage.load_groups[0].cases.clear();
+            })
+            .unwrap();
+        for (what, edited) in [
+            ("prestress force", edit_ps),
+            ("stage duration", edit_stage),
+            ("composite factor", edit_comp),
+            ("load group", edit_group),
+        ] {
+            let err = match prestressed_composite_wizard(&edited, &smaller, false) {
+                Ok(_) => panic!("manual edit ({what}) must refuse regeneration"),
+                Err(e) => e,
+            };
+            assert!(err.contains("manual edits"), "{what}: {err}");
+            assert!(
+                prestressed_composite_wizard(&edited, &smaller, true).is_ok(),
+                "{what}: confirmed discard regenerates"
+            );
+        }
+        // Renumbering nodes and members is not a manual edit
+        // (id-invariant fingerprint, name-keyed stage/CS-PS data).
+        let mut m4 = m2.clone();
+        m4.renumber_nodes(crate::edit_model::NumberingOrder::Yxz, 100);
+        m4.renumber_members(crate::edit_model::NumberingOrder::Yxz, 100);
+        assert!(
+            prestressed_composite_wizard(&m4, &smaller, false).is_ok(),
+            "renumber must not masquerade as a manual edit"
+        );
+    }
+
+    #[test]
+    fn pc_composite_validation_rejects_bad_inputs() {
+        for bad in [
+            PrestressedCompositeWizardInput {
+                girder_count: 0,
+                ..Default::default()
+            },
+            PrestressedCompositeWizardInput {
+                flange_width: 3.0,
+                ..Default::default()
+            },
+            PrestressedCompositeWizardInput {
+                tendon_e_mid: 1.5,
+                ..Default::default()
+            },
+            PrestressedCompositeWizardInput {
+                tendon_e_end: 0.8,
+                tendon_e_mid: 0.65,
+                ..Default::default()
+            },
+            PrestressedCompositeWizardInput {
+                prestress_force_kn: 0.0,
+                ..Default::default()
+            },
+            PrestressedCompositeWizardInput {
+                deck_thickness: 2.0,
+                ..Default::default()
+            },
+            PrestressedCompositeWizardInput {
+                lane_count: 8,
+                ..Default::default()
+            },
+            PrestressedCompositeWizardInput {
+                girder_grade: 99.0,
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                prestressed_composite_wizard(&EditModel::new(), &bad, false).is_err(),
+                "{bad:?}"
+            );
+        }
+        // I girder variant generates and solves.
+        let input_i = PrestressedCompositeWizardInput {
+            girder_kind: PrecastGirderKind::I,
+            flange_width: 0.9,
+            girder_depth: 1.6,
+            tendon_e_mid: 0.55,
+            ..Default::default()
+        };
+        let built = prestressed_composite_wizard(&EditModel::new(), &input_i, false).unwrap();
+        let proj = solve(built.model);
+        assert!(proj.analysis.is_some());
     }
 
     #[test]

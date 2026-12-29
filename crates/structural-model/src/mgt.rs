@@ -661,7 +661,26 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
             l.bridge
                 .ownership
                 .iter()
-                .map(|o| o.nodes.len() + o.plates.len() + o.members.len())
+                .map(|o| {
+                    o.nodes.len()
+                        + o.plates.len()
+                        + o.members.len()
+                        + o.materials.len()
+                        + o.sections.len()
+                        + o.load_cases.len()
+                        + o.combinations.len()
+                        + o.surface_lanes.len()
+                        + o.lanes.len()
+                        + o.vehicles.len()
+                        + o.moving_cases.len()
+                        + o.stage_names.len()
+                        + o.structure_groups.len()
+                        + o.boundary_groups.len()
+                        + o.load_groups.len()
+                        + o.td_materials.len()
+                        + o.composite_sections.len()
+                        + o.prestress_loads.len()
+                })
                 .sum::<usize>()
         ));
     }

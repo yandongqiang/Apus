@@ -149,6 +149,12 @@ pub struct BridgeWizardData {
     pub kind: String,
     pub psc: PscBoxWizardInput,
     pub composite: CompositeWizardInput,
+    #[serde(default)]
+    pub rc_slab: RcSlabWizardInput,
+    /// 0.18a wizard-foundation ownership records (one per wizard
+    /// kind that generated into this model).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ownership: Vec<crate::wizard_foundation::WizardOwnership>,
     pub girder_lines: Vec<Vec<u32>>,
     pub support_stations: Vec<f64>,
 }
@@ -993,6 +999,8 @@ pub fn psc_box_wizard(input: &PscBoxWizardInput) -> Result<GeneratedBridge, Stri
                 kind: "psc".into(),
                 psc: input.clone(),
                 composite: l.bridge.composite.clone(),
+                rc_slab: l.bridge.rc_slab.clone(),
+                ownership: l.bridge.ownership.clone(),
                 girder_lines: vec![girder_line.clone()],
                 support_stations: sup_x.clone(),
             };
@@ -1997,6 +2005,8 @@ pub fn composite_wizard(input: &CompositeWizardInput) -> Result<GeneratedBridge,
                 kind: "composite".into(),
                 psc: l.bridge.psc.clone(),
                 composite: input.clone(),
+                rc_slab: l.bridge.rc_slab.clone(),
+                ownership: l.bridge.ownership.clone(),
                 girder_lines: girder_lines.clone(),
                 support_stations: sup_x.clone(),
             };
@@ -2049,6 +2059,737 @@ fn cast_zones(input: &CompositeWizardInput, sts: &[Station], sup_x: &[f64]) -> V
         }
     }
     zones
+}
+
+// ── R.C. slab bridge wizard (0.18a) ──────────────────────────────────────
+//
+// Validates the wizard foundation (`wizard_foundation`): generation
+// records ownership of every created object, regeneration replaces
+// exactly those objects (manual edits refuse until confirmed), and
+// the generation report lists every invented default with provenance
+// plus a per-load-item accounting (self weight vs SIDL vs vehicle,
+// so double counting is visible).
+//
+// Overlap verdict (checked against current main): the Plate wizard
+// (rectangular mesh + edge supports), Meshed Design (Wood–Armer RC
+// plate design), surface lanes / JTG vehicle and the PSC/composite
+// SIDL+lane+combination pattern already exist; what was missing is
+// the bridge semantics — span arrangement, bearing lines aligned to
+// the mesh, haunch/edge thickening, SIDL pressure, surface lanes and
+// design combinations in one generation.  This wizard reuses those
+// paths; it does not add a second plate/lane/design engine.
+//
+// Partial: straight non-skew only; point bearings (no bearing
+// stiffness / rotation / uplift); JTG lane load (qk+Pk) is NOT
+// converted onto surface lanes — the moving case carries the JTG
+// 550 kN vehicle only, named in the report; combination factors are
+// GUI-editable wizard defaults (same values as the PSC D60
+// defaults), not verified against a standard page in this round;
+// no construction stages (cast-in-place slab on falsework assumed,
+// named in the report).
+
+/// R.C. slab wizard inputs (SI: m, kPa where noted).  Defaults are a
+/// 13+16+13 m, 12 m wide cast-in-place slab — wizard defaults, not
+/// code values; every field is editable in the dialog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RcSlabWizardInput {
+    pub spans: Vec<f64>,
+    pub width: f64,
+    pub thickness: f64,
+    /// Slab thickness at interior supports (haunch); = thickness for
+    /// a prismatic slab.
+    pub pier_thickness: f64,
+    /// Haunch length each side of an interior support (m).
+    pub haunch_length: f64,
+    /// Edge strip width (m); 0 = no edge thickening.
+    pub edge_width: f64,
+    pub edge_thickness: f64,
+    pub mesh_long: f64,
+    pub mesh_trans: f64,
+    pub concrete_grade: f64,
+    pub bearing_spacing: f64,
+    pub bearing_edge_offset: f64,
+    /// Fixed-bearing support index; -1 = middle support.
+    pub fixed_support: i32,
+    /// Superimposed dead load pressure (kPa): surfacing + barriers
+    /// spread over the deck; excludes slab self weight.
+    pub sidl_kpa: f64,
+    pub lane_count: u32,
+    pub lane_width: f64,
+    pub gamma_g: f64,
+    pub gamma_q: f64,
+    pub psi_f: f64,
+}
+
+impl Default for RcSlabWizardInput {
+    fn default() -> Self {
+        Self {
+            spans: vec![13.0, 16.0, 13.0],
+            width: 12.0,
+            thickness: 0.70,
+            pier_thickness: 0.95,
+            haunch_length: 3.0,
+            edge_width: 0.75,
+            edge_thickness: 0.85,
+            mesh_long: 1.0,
+            mesh_trans: 1.0,
+            concrete_grade: 40.0,
+            bearing_spacing: 2.5,
+            bearing_edge_offset: 1.0,
+            fixed_support: -1,
+            sidl_kpa: 3.5,
+            lane_count: 2,
+            lane_width: 3.5,
+            gamma_g: 1.2,
+            gamma_q: 1.4,
+            psi_f: 0.7,
+        }
+    }
+}
+
+impl RcSlabWizardInput {
+    pub fn validate(&self) -> Result<(), String> {
+        check_spans(&self.spans)?;
+        for (n, v) in [
+            ("deck width", self.width),
+            ("slab thickness", self.thickness),
+            ("pier thickness", self.pier_thickness),
+            ("mesh length (longitudinal)", self.mesh_long),
+            ("mesh length (transverse)", self.mesh_trans),
+            ("bearing spacing", self.bearing_spacing),
+            ("lane width", self.lane_width),
+        ] {
+            pos(n, v)?;
+        }
+        for (n, v) in [
+            ("haunch length", self.haunch_length),
+            ("edge strip width", self.edge_width),
+            ("edge thickness", self.edge_thickness),
+            ("bearing edge offset", self.bearing_edge_offset),
+            ("superimposed dead load", self.sidl_kpa),
+        ] {
+            nonneg(n, v)?;
+        }
+        if self.pier_thickness < self.thickness {
+            return err(trf!(
+                "pier thickness must be at least the slab thickness",
+                "支点板厚不得小于跨中板厚"
+            ));
+        }
+        if self.edge_width > 0.0 && self.edge_thickness < self.thickness {
+            return err(trf!(
+                "edge thickness must be at least the slab thickness",
+                "边部板厚不得小于跨中板厚"
+            ));
+        }
+        if 2.0 * self.edge_width >= self.width {
+            return err(trf!(
+                "edge strips meet or overlap across the deck width",
+                "两侧边部加厚带相接或重叠"
+            ));
+        }
+        if 2.0 * self.bearing_edge_offset >= self.width {
+            return err(trf!(
+                "bearing edge offset leaves no bearing line across the width",
+                "支座边距过大，横向无支座线"
+            ));
+        }
+        if self.lane_count == 0 || self.lane_count > 8 {
+            return err(trf!(
+                "lane count must be within [1, 8]",
+                "车道数须在 [1, 8] 内"
+            ));
+        }
+        if self.lane_count as f64 * self.lane_width > self.width {
+            return err(trf!(
+                "lanes ({} × {} m) exceed the deck width {} m",
+                "车道（{} × {} m）超出桥面宽度 {} m",
+                self.lane_count,
+                self.lane_width,
+                self.width
+            ));
+        }
+        for (n, v, lo, hi) in [
+            ("gamma_G", self.gamma_g, 0.5, 2.0),
+            ("gamma_Q", self.gamma_q, 0.5, 2.5),
+            ("psi_f", self.psi_f, 0.0, 1.0),
+        ] {
+            frac(n, v, lo, hi)?;
+        }
+        let grade = format!("C{}", self.concrete_grade.round() as i64);
+        if material_db_lookup("JTG 3362-2018", &grade).is_none() {
+            return err(trf!(
+                "concrete grade {grade} is not in the JTG 3362 database",
+                "混凝土等级 {grade} 不在 JTG 3362 材料库中"
+            ));
+        }
+        if self.fixed_support >= (self.spans.len() + 1) as i32 {
+            return err(trf!(
+                "fixed support index out of range",
+                "固定支座序号超出范围"
+            ));
+        }
+        // Mesh size guard: refuse runaway grids by name.
+        let total: f64 = self.spans.iter().sum();
+        let nx = (total / self.mesh_long).ceil();
+        let ny = (self.width / self.mesh_trans).ceil();
+        if nx * ny > 60_000.0 {
+            return err(trf!(
+                "mesh would exceed 60000 plates; increase the mesh lengths",
+                "网格将超过 60000 个板单元；请增大网格尺寸"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Bearing transverse positions (m from deck centre).
+    pub fn bearing_ys(&self) -> Vec<f64> {
+        let mut ys = Vec::new();
+        let mut y = -self.width / 2.0 + self.bearing_edge_offset;
+        while y <= self.width / 2.0 - self.bearing_edge_offset + 1e-9 {
+            ys.push(y);
+            y += self.bearing_spacing;
+        }
+        ys
+    }
+
+    fn thickness_at(&self, x: f64, y: f64) -> f64 {
+        let mut t = self.thickness;
+        if self.haunch_length > 0.0 && self.pier_thickness > self.thickness {
+            let sup = support_xs(&self.spans);
+            for &sx in &sup[1..sup.len() - 1] {
+                let d = (x - sx).abs();
+                if d < self.haunch_length {
+                    let f = 1.0 - d / self.haunch_length;
+                    t = t.max(self.thickness + (self.pier_thickness - self.thickness) * f);
+                }
+            }
+        }
+        if self.edge_width > 0.0 && y.abs() > self.width / 2.0 - self.edge_width {
+            t = t.max(self.edge_thickness);
+        }
+        t
+    }
+}
+
+fn unique_name(existing: &[String], base: &str) -> String {
+    if !existing.iter().any(|n| n == base) {
+        return base.into();
+    }
+    for i in 2.. {
+        let cand = format!("{base} {i}");
+        if !existing.iter().any(|n| n == &cand) {
+            return cand;
+        }
+    }
+    unreachable!()
+}
+
+/// Generate (or regenerate) the R.C. slab bridge into `model`,
+/// replacing exactly the objects the previous slab generation owned.
+/// `confirm_discard_edits` must be true to discard manual edits to
+/// owned objects; otherwise regeneration refuses by name.
+pub fn rc_slab_wizard(
+    model: &EditModel,
+    input: &RcSlabWizardInput,
+    confirm_discard_edits: bool,
+) -> Result<GeneratedBridge, String> {
+    use crate::moving::{ChannelKind, SurfaceChannel, SurfaceLane, Vehicle, VehicleKind};
+    use crate::plate::{PlateKind, PlatePressure, PressureDir};
+    use crate::wizard_foundation::{
+        DefaultProvenance, GenerationReport, WizardOwnership, prepare_regeneration,
+    };
+
+    input.validate()?;
+    let (mut model, discarded) = prepare_regeneration(model, "rc_slab", confirm_discard_edits)?;
+    let mut warnings: Vec<String> = Vec::new();
+    if !discarded.is_empty() {
+        warnings.push(trf!(
+            "manual edits to wizard-owned objects were discarded on regeneration: {}",
+            "重新生成时已丢弃对向导所有对象的手工修改：{}",
+            discarded.join("; ")
+        ));
+    }
+    warnings.push(trf!(
+        "point bearings only (no bearing stiffness, rotation or uplift); straight non-skew slab (partial)",
+        "仅点支座（无支座刚度、转动与脱空）；直桥无斜交（partial）"
+    ));
+    warnings.push(trf!(
+        "moving case carries the JTG 550 kN vehicle on surface lanes; JTG lane load (qk+Pk) is not converted onto surface lanes (partial)",
+        "移动工况为面车道上的 JTG 550 kN 车辆；JTG 车道荷载（qk+Pk）未换算到面车道（partial）"
+    ));
+    warnings.push(trf!(
+        "no construction stages: cast-in-place slab on falsework assumed (partial)",
+        "无施工阶段：按满堂支架现浇假定（partial）"
+    ));
+    let non_owned_elements = model.members().len() + model.plates().plates.len();
+    if non_owned_elements > 0 {
+        warnings.push(trf!(
+            "the owned DL case self weight also includes {} pre-existing non-owned element(s)",
+            "向导 DL 工况自重同时包含 {} 个既有非向导单元",
+            non_owned_elements
+        ));
+    }
+
+    let sup_x = support_xs(&input.spans);
+    let total = *sup_x.last().unwrap();
+
+    // Longitudinal stations: per-span division, support lines exact.
+    let mut xs: Vec<f64> = Vec::new();
+    let mut x0 = 0.0;
+    for &l in &input.spans {
+        let n = ((l / input.mesh_long).ceil() as usize).max(4);
+        for k in 0..=n {
+            if !xs.is_empty() && k == 0 {
+                continue;
+            }
+            xs.push(x0 + l * k as f64 / n as f64);
+        }
+        x0 += l;
+    }
+    // Transverse lines: regular mesh + bearing lines + edge-strip
+    // boundaries + lane boundaries, so bearings land on mesh nodes
+    // and lane strips align with plate rows.
+    let bearing_ys = input.bearing_ys();
+    if bearing_ys.len() < 2 {
+        return err(trf!(
+            "bearing layout gives fewer than two bearings per support line",
+            "支座布置使每条支承线少于两个支座"
+        ));
+    }
+    let mut ys: Vec<f64> = Vec::new();
+    let ny = ((input.width / input.mesh_trans).ceil() as usize).max(2);
+    for j in 0..=ny {
+        ys.push(-input.width / 2.0 + input.width * j as f64 / ny as f64);
+    }
+    ys.extend(bearing_ys.iter().copied());
+    if input.edge_width > 0.0 {
+        ys.push(-(input.width / 2.0 - input.edge_width));
+        ys.push(input.width / 2.0 - input.edge_width);
+    }
+    let lane_centres: Vec<f64> = (0..input.lane_count)
+        .map(|i| (i as f64 - (input.lane_count as f64 - 1.0) / 2.0) * input.lane_width)
+        .collect();
+    for &c in &lane_centres {
+        ys.push(c - input.lane_width / 2.0);
+        ys.push(c + input.lane_width / 2.0);
+    }
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    let min_dy = ys
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .fold(f64::INFINITY, f64::min);
+    if min_dy < 0.05 {
+        warnings.push(trf!(
+            "transverse mesh has a {:.3} m sliver row (bearing/lane/edge lines nearly coincide)",
+            "横向网格存在 {:.3} m 窄条行（支座/车道/边部线接近重合）",
+            min_dy
+        ));
+    }
+
+    // Material (JTG database values, provenance in the report).
+    let grade = format!("C{}", input.concrete_grade.round() as i64);
+    let row = material_db_lookup("JTG 3362-2018", &grade).unwrap();
+    let mat_names: Vec<String> = model.materials().iter().map(|m| m.name.clone()).collect();
+    let mut mat_prop = MaterialProp::from_db(model.next_material_id(), row);
+    mat_prop.name = unique_name(&mat_names, &format!("{grade} (RC slab)"));
+    let density = mat_prop.density;
+    let mat = model.add_material(mat_prop).map_err(|e| e.message())?;
+
+    // Nodes + plates.
+    let mut node_ids: Vec<Vec<NodeId>> = Vec::new();
+    let mut owned_nodes: Vec<u32> = Vec::new();
+    for &x in &xs {
+        let mut row_ids = Vec::new();
+        for &y in &ys {
+            let id = model.add_node(x, y, 0.0).map_err(|e| e.message())?;
+            owned_nodes.push(id.0);
+            row_ids.push(id);
+        }
+        node_ids.push(row_ids);
+    }
+    let mut owned_plates: Vec<u32> = Vec::new();
+    let mut plate_centroid: Vec<(u32, f64, f64)> = Vec::new();
+    let mut volume = 0.0f64;
+    let mut new_plates: Vec<crate::plate::EditPlate> = Vec::new();
+    for i in 0..xs.len() - 1 {
+        for j in 0..ys.len() - 1 {
+            let quad = [
+                node_ids[i][j],
+                node_ids[i + 1][j],
+                node_ids[i + 1][j + 1],
+                node_ids[i][j + 1],
+            ];
+            let cx = 0.5 * (xs[i] + xs[i + 1]);
+            let cy = 0.5 * (ys[j] + ys[j + 1]);
+            let t = input.thickness_at(cx, cy);
+            volume += t * (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j]);
+            new_plates.push(crate::plate::EditPlate {
+                id: 0, // allocated in the bulk edit below
+                nodes: quad.iter().map(|n| n.0).collect(),
+                thickness: t,
+                material: Some(mat.0),
+                kind: PlateKind::Thick,
+                edge_releases: [false; 4],
+            });
+            plate_centroid.push((0, cx, cy));
+        }
+    }
+    model
+        .edit_plates(|d| {
+            for (p, c) in new_plates.iter_mut().zip(plate_centroid.iter_mut()) {
+                p.id = d.alloc_id();
+                c.0 = p.id;
+                owned_plates.push(p.id);
+            }
+            d.plates.extend(new_plates);
+        })
+        .map_err(|e| e.message())?;
+
+    // Bearings on the support lines (mesh nodes by construction).
+    let fixed_idx = if input.fixed_support < 0 {
+        input.spans.len() / 2
+    } else {
+        input.fixed_support as usize
+    };
+    let mut n_supports = 0usize;
+    for (si, &sx) in sup_x.iter().enumerate() {
+        let i = xs
+            .iter()
+            .position(|&x| (x - sx).abs() < 1e-9)
+            .expect("support station in mesh");
+        for &by in &bearing_ys {
+            let j = ys
+                .iter()
+                .position(|&y| (y - by).abs() < 1e-9)
+                .expect("bearing line in mesh");
+            model
+                .set_support(node_ids[i][j], bearing(si == fixed_idx))
+                .map_err(|e| e.message())?;
+            n_supports += 1;
+        }
+    }
+
+    // Load cases: DL (self weight) + SIDL (pressure, excludes slab
+    // self weight — listed separately in the report).
+    let case_names: Vec<String> = model.load_cases().iter().map(|c| c.name.clone()).collect();
+    let dl = model
+        .add_load_case(&unique_name(&case_names, "DL (RC slab)"))
+        .map_err(|e| e.message())?;
+    model
+        .set_case_self_weight(dl, true)
+        .map_err(|e| e.message())?;
+    let case_names: Vec<String> = model.load_cases().iter().map(|c| c.name.clone()).collect();
+    let sidl = model
+        .add_load_case(&unique_name(&case_names, "SIDL (RC slab)"))
+        .map_err(|e| e.message())?;
+    if input.sidl_kpa > 0.0 {
+        let plates = owned_plates.clone();
+        model
+            .edit_plates(|d| {
+                for pid in plates {
+                    d.pressures.push(PlatePressure {
+                        plate: pid,
+                        case: sidl.0,
+                        p: -input.sidl_kpa * 1e3,
+                        dir: PressureDir::GlobalZ,
+                    });
+                }
+            })
+            .map_err(|e| e.message())?;
+    }
+
+    // Surface lanes + JTG vehicle + moving case.
+    let (lane_ids, vehicle_id, moving_id, channel_keys) = {
+        let mv = &model.loads().moving;
+        let next_lane = mv.surface_lanes.iter().map(|l| l.id).max().unwrap_or(0) + 1;
+        let next_vehicle = mv.vehicles.iter().map(|v| v.id).max().unwrap_or(0) + 1;
+        let next_case = mv.cases.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let lane_names: Vec<String> = mv.surface_lanes.iter().map(|l| l.name.clone()).collect();
+        let mut lanes: Vec<SurfaceLane> = Vec::new();
+        for (k, &c) in lane_centres.iter().enumerate() {
+            let plates: Vec<u32> = plate_centroid
+                .iter()
+                .filter(|(_, _, cy)| (cy - c).abs() <= input.lane_width / 2.0 + 1e-9)
+                .map(|(pid, _, _)| *pid)
+                .collect();
+            if plates.is_empty() {
+                return err(trf!(
+                    "lane {} contains no plates; refine the transverse mesh",
+                    "第 {} 车道不含板单元；请加密横向网格",
+                    k + 1
+                ));
+            }
+            let centroid_y = plate_centroid
+                .iter()
+                .filter(|(pid, _, _)| plates.contains(pid))
+                .map(|(_, _, cy)| cy)
+                .sum::<f64>()
+                / plates.len() as f64;
+            lanes.push(SurfaceLane {
+                id: next_lane + k as u32,
+                name: unique_name(&lane_names, &format!("Slab lane {}", k + 1)),
+                plates,
+                heading_deg: 0.0,
+                offset: c - centroid_y,
+                width: input.lane_width,
+                direction: LaneDirection::Both,
+                distribution_width: 0.0,
+            });
+        }
+        let lane_ids: Vec<u32> = lanes.iter().map(|l| l.id).collect();
+        // Influence-surface channels (a surface-lane case refuses to
+        // solve without selected channels): plate-centroid Mx/My at
+        // each span midspan centre and Mx over interior supports.
+        let mut channels: Vec<SurfaceChannel> = Vec::new();
+        let nearest_plate = |tx: f64| -> u32 {
+            plate_centroid
+                .iter()
+                .min_by(|a, b| {
+                    let da = (a.1 - tx).powi(2) + a.2.powi(2);
+                    let db = (b.1 - tx).powi(2) + b.2.powi(2);
+                    da.partial_cmp(&db).unwrap()
+                })
+                .map(|(pid, _, _)| *pid)
+                .unwrap_or(0)
+        };
+        for w in sup_x.windows(2) {
+            let pid = nearest_plate(0.5 * (w[0] + w[1]));
+            for component in [3u8, 4] {
+                channels.push(SurfaceChannel {
+                    kind: ChannelKind::PlateCentroid,
+                    id: pid,
+                    component,
+                });
+            }
+        }
+        for &sx in &sup_x[1..sup_x.len() - 1] {
+            channels.push(SurfaceChannel {
+                kind: ChannelKind::PlateCentroid,
+                id: nearest_plate(sx),
+                component: 3,
+            });
+        }
+        channels.sort_by_key(|c| (c.id, c.component));
+        channels.dedup();
+        let channel_keys: Vec<String> = channels
+            .iter()
+            .map(|c| format!("plate:{}:{}", c.id, c.component))
+            .collect();
+        model
+            .edit_loads(|l| {
+                let mv = &mut l.moving;
+                mv.surface_lanes.extend(lanes);
+                for ch in channels {
+                    if !mv.surface_channels.contains(&ch) {
+                        mv.surface_channels.push(ch);
+                    }
+                }
+                mv.vehicles.push(Vehicle {
+                    id: next_vehicle,
+                    name: "CH-CL (550 kN)".into(),
+                    kind: VehicleKind::JtgTruck,
+                    wheel_track: 1.8,
+                });
+                mv.cases.push(MovingLoadCase {
+                    id: next_case,
+                    name: "MV-SlabTruck".into(),
+                    vehicle: next_vehicle,
+                    lanes: Vec::new(),
+                    min_lanes: 1,
+                    max_lanes: lane_ids.len() as u32,
+                    scale: 1.0,
+                    span: 0.0,
+                    lane_factors: true,
+                    surface_lanes: lane_ids.clone(),
+                    vehicle_class: None,
+                });
+                l.analysis.eigen = Some(crate::dynamics::EigenControl {
+                    n_modes: 6,
+                    ..Default::default()
+                });
+            })
+            .map_err(|e| e.message())?;
+        (lane_ids, next_vehicle, next_case, channel_keys)
+    };
+
+    // Combinations (factors GUI-editable, provenance below).
+    let combo_names: Vec<String> = model
+        .combinations()
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    let mut owned_combos: Vec<u32> = Vec::new();
+    for (base, g, q) in [
+        ("ULS (RC slab)", input.gamma_g, Some(input.gamma_q)),
+        ("FRQ (RC slab)", 1.0, Some(input.psi_f)),
+        ("QP (RC slab)", 1.0, None),
+    ] {
+        let id = model
+            .add_load_combination(&unique_name(&combo_names, base))
+            .map_err(|e| e.message())?;
+        model
+            .set_combination_terms(
+                id,
+                vec![
+                    ComboTerm {
+                        case: dl,
+                        factor: g,
+                    },
+                    ComboTerm {
+                        case: sidl,
+                        factor: g,
+                    },
+                ],
+            )
+            .map_err(|e| e.message())?;
+        if let Some(q) = q {
+            model
+                .edit_loads(|l| {
+                    l.combos.push(ComboExt {
+                        combo: id.0,
+                        kind: ComboKind::Add,
+                        sub: Vec::new(),
+                        dyn_terms: vec![DynTerm {
+                            source: DynSource::Moving,
+                            id: moving_id,
+                            factor: q,
+                        }],
+                    })
+                })
+                .map_err(|e| e.message())?;
+        }
+        owned_combos.push(id.0);
+    }
+
+    // Generation report: full-list accounting + provenance.
+    let g = model.gravity();
+    let report = GenerationReport {
+        kind: "rc_slab".into(),
+        nodes: owned_nodes.len(),
+        members: 0,
+        plates: owned_plates.len(),
+        materials: 1,
+        sections: 0,
+        supports: n_supports,
+        load_cases: 2,
+        combinations: owned_combos.len(),
+        surface_lanes: lane_ids.len(),
+        vehicles: 1,
+        moving_cases: 1,
+        surface_channels: channel_keys.len(),
+        load_items: vec![
+            format!(
+                "DL self weight: slab volume {:.2} m3 x density {:.0} kg/m3 x g {:.3} = {:.1} kN (plate self weight only; SIDL excludes it)",
+                volume,
+                density,
+                g,
+                volume * density * g / 1e3
+            ),
+            format!(
+                "SIDL pressure {:.2} kPa on {} plates = {:.1} kN (surfacing + barriers spread; slab self weight not included)",
+                input.sidl_kpa,
+                owned_plates.len(),
+                input.sidl_kpa * total * input.width
+            ),
+            "Vehicle: JTG 550 kN truck on surface lanes; JTG lane load (qk+Pk) not applied (partial)".into(),
+        ],
+        defaults: vec![
+            DefaultProvenance {
+                field: "concrete material".into(),
+                value: grade.clone(),
+                source: "JTG 3362-2018 material database".into(),
+            },
+            DefaultProvenance {
+                field: "plate formulation".into(),
+                value: "Thick (MITC4)".into(),
+                source: "wizard default".into(),
+            },
+            DefaultProvenance {
+                field: "SIDL pressure".into(),
+                value: format!("{:.2} kPa", input.sidl_kpa),
+                source: "wizard default (partial, editable)".into(),
+            },
+            DefaultProvenance {
+                field: "combination factors".into(),
+                value: format!(
+                    "gamma_G {:.2}, gamma_Q {:.2}, psi_f {:.2}",
+                    input.gamma_g, input.gamma_q, input.psi_f
+                ),
+                source: "wizard default, same values as PSC D60 defaults (partial, editable)".into(),
+            },
+            DefaultProvenance {
+                field: "vehicle".into(),
+                value: "JTG 550 kN truck, wheel track 1.8 m".into(),
+                source: "existing vehicle library".into(),
+            },
+            DefaultProvenance {
+                field: "eigen modes for impact factor".into(),
+                value: "6".into(),
+                source: "wizard default".into(),
+            },
+        ],
+        warnings: warnings.clone(),
+    };
+    let mut ownership = WizardOwnership {
+        kind: "rc_slab".into(),
+        nodes: owned_nodes,
+        members: Vec::new(),
+        plates: owned_plates,
+        materials: vec![mat.0],
+        sections: Vec::new(),
+        load_cases: vec![dl.0, sidl.0],
+        combinations: owned_combos,
+        surface_lanes: lane_ids,
+        vehicles: vec![vehicle_id],
+        moving_cases: vec![moving_id],
+        surface_channels: channel_keys,
+        fingerprint: String::new(),
+        report: report.clone(),
+    };
+    // Persist input + ownership first, then seal against the final
+    // model (the fingerprint covers owned objects only).
+    model
+        .edit_loads(|l| {
+            l.bridge.kind = "rc_slab".into();
+            l.bridge.rc_slab = input.clone();
+            l.bridge.support_stations = sup_x.clone();
+            l.bridge.ownership.retain(|o| o.kind != "rc_slab");
+            l.bridge.ownership.push(ownership.clone());
+        })
+        .map_err(|e| e.message())?;
+    ownership.seal(&model)?;
+    let fp = ownership.fingerprint.clone();
+    model
+        .edit_loads(|l| {
+            if let Some(o) = l.bridge.ownership.iter_mut().find(|o| o.kind == "rc_slab") {
+                o.fingerprint = fp;
+            }
+        })
+        .map_err(|e| e.message())?;
+
+    let summary = WizardSummary {
+        nodes: report.nodes,
+        members: report.members,
+        sections: report.sections,
+        materials: report.materials,
+        supports: report.supports,
+        tendons: 0,
+        stages: 0,
+        lanes: report.surface_lanes,
+        load_cases: report.load_cases,
+        combinations: report.combinations,
+        total_length: total,
+        warnings,
+    };
+    Ok(GeneratedBridge {
+        model,
+        summary,
+        girder_lines: Vec::new(),
+        support_stations: sup_x,
+    })
 }
 
 #[cfg(test)]
@@ -2213,6 +2954,132 @@ mod tests {
         let built = composite_wizard(&input).unwrap();
         let p = solve(built.model);
         assert!(p.analysis.as_ref().unwrap().stages.is_some());
+    }
+
+    #[test]
+    fn rc_slab_generates_reconciles_and_balances() {
+        let input = RcSlabWizardInput::default();
+        let built = rc_slab_wizard(&EditModel::new(), &input, false).unwrap();
+        let m = &built.model;
+        let o = &m.loads().bridge.ownership[0];
+        assert_eq!(o.kind, "rc_slab");
+        assert!(
+            o.report.reconcile(o).is_empty(),
+            "{:?}",
+            o.report.reconcile(o)
+        );
+        assert_eq!(o.report.surface_lanes, 2);
+        assert_eq!(o.report.combinations, 3);
+        assert!(!o.report.defaults.is_empty());
+        assert!(o.report.load_items.iter().any(|s| s.contains("SIDL")));
+        // Hand volume from the generated plates (thickness x plan area).
+        let mut volume = 0.0;
+        for p in &m.plates().plates {
+            let xs: Vec<f64> = p
+                .nodes
+                .iter()
+                .map(|n| m.node(NodeId(*n)).unwrap().x)
+                .collect();
+            let ys: Vec<f64> = p
+                .nodes
+                .iter()
+                .map(|n| m.node(NodeId(*n)).unwrap().y)
+                .collect();
+            let dx = xs.iter().cloned().fold(f64::MIN, f64::max)
+                - xs.iter().cloned().fold(f64::MAX, f64::min);
+            let dy = ys.iter().cloned().fold(f64::MIN, f64::max)
+                - ys.iter().cloned().fold(f64::MAX, f64::min);
+            volume += p.thickness * dx * dy;
+        }
+        let density = m.materials()[0].density;
+        let dl_weight = volume * density * m.gravity();
+        let sidl_weight = input.sidl_kpa * 1e3 * 42.0 * input.width;
+        // Solve: owned DL case (index 1) and SIDL case (index 2)
+        // vertical reactions balance the hand weights.
+        let proj = solve(built.model);
+        let an = proj.analysis.as_ref().unwrap();
+        let rz = |case: usize| -> f64 {
+            let r = &an.cases[case].result;
+            (0..r.n_nodes).map(|i| r.reactions[i * 6 + 2]).sum()
+        };
+        assert!(
+            (rz(1) - dl_weight).abs() / dl_weight < 0.01,
+            "DL reactions {} vs hand weight {dl_weight}",
+            rz(1)
+        );
+        assert!(
+            (rz(2) - sidl_weight).abs() / sidl_weight < 0.01,
+            "SIDL reactions {} vs hand weight {sidl_weight}",
+            rz(2)
+        );
+    }
+
+    #[test]
+    fn rc_slab_regeneration_zero_residue_and_manual_edit_gate() {
+        let input = RcSlabWizardInput::default();
+        let built = rc_slab_wizard(&EditModel::new(), &input, false).unwrap();
+        let mut m = built.model;
+        // A non-owned node far away must survive regeneration.
+        let keep = m.add_node(500.0, 500.0, 0.0).unwrap();
+        let old_nodes = m.loads().bridge.ownership[0].nodes.clone();
+        let old_plates = m.loads().bridge.ownership[0].plates.clone();
+        let smaller = RcSlabWizardInput {
+            spans: vec![10.0],
+            ..input.clone()
+        };
+        let rebuilt = rc_slab_wizard(&m, &smaller, false).unwrap();
+        let m2 = &rebuilt.model;
+        assert!(m2.node(keep).is_some(), "non-owned node preserved");
+        for id in &old_nodes {
+            assert!(
+                !m2.loads().bridge.ownership[0].nodes.contains(id)
+                    || m2.node(NodeId(*id)).is_none()
+                    || *id == keep.0,
+                "old owned node {id} residue"
+            );
+        }
+        // Exactly one slab: plate count equals the new report, no
+        // leftover lanes/cases/combos from the first generation.
+        let o = &m2.loads().bridge.ownership[0];
+        assert_eq!(m2.plates().plates.len(), o.plates.len());
+        assert_eq!(m2.loads().moving.surface_lanes.len(), 2);
+        assert_eq!(m2.loads().moving.cases.len(), 1);
+        assert_eq!(m2.combinations().len(), 3);
+        assert_eq!(m2.load_cases().len(), 3); // default DL + owned DL/SIDL
+        assert!(old_plates.len() > o.plates.len());
+        // Manual edit: move an owned node, regeneration must refuse
+        // by name, then succeed with explicit confirmation.
+        let mut m3 = m2.clone();
+        let victim = NodeId(o.nodes[5]);
+        let n = m3.node(victim).unwrap().clone();
+        m3.update_node(victim, n.x, n.y, n.z + 0.5).unwrap();
+        let err = match rc_slab_wizard(&m3, &smaller, false) {
+            Ok(_) => panic!("manual edits must refuse regeneration"),
+            Err(e) => e,
+        };
+        assert!(err.contains("manual edits"), "{err}");
+        assert!(rc_slab_wizard(&m3, &smaller, true).is_ok());
+        // Renumbering is not a manual edit (id-invariant fingerprint).
+        let mut m4 = m2.clone();
+        m4.renumber_nodes(crate::edit_model::NumberingOrder::Yxz, 100);
+        assert!(
+            rc_slab_wizard(&m4, &smaller, false).is_ok(),
+            "renumber must not masquerade as a manual edit"
+        );
+    }
+
+    #[test]
+    fn rc_slab_validation_rejects_bad_inputs() {
+        let bad = RcSlabWizardInput {
+            lane_count: 8,
+            ..Default::default()
+        };
+        assert!(rc_slab_wizard(&EditModel::new(), &bad, false).is_err());
+        let bad = RcSlabWizardInput {
+            pier_thickness: 0.5,
+            ..Default::default()
+        };
+        assert!(rc_slab_wizard(&EditModel::new(), &bad, false).is_err());
     }
 
     #[test]

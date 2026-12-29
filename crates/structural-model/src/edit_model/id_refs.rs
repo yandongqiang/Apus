@@ -217,6 +217,11 @@ pub const NODE_ID_REF_CLASSES: &[IdRefClass] = &[
         Carried,
     ),
     node_class("loads.bridge.girder_lines", RepointDedupList, NotApplicable),
+    node_class(
+        "loads.bridge.ownership.nodes",
+        RepointDedupList,
+        NotApplicable,
+    ),
     node_class("loads.precamber.rows.node", SurvivorWins, NotApplicable),
     node_class("loads.precamber.applied", SurvivorWins, NotApplicable),
     node_class(
@@ -277,6 +282,11 @@ pub const MEMBER_ID_REF_CLASSES: &[IdRefClass] = &[
         "boundary.panel_zone.assignments.member",
         SurvivorWins,
         Carried,
+    ),
+    member_class(
+        "loads.bridge.ownership.members",
+        RepointDedupList,
+        NotApplicable,
     ),
     member_class("boundary.soil_springs.members", RepointDedupList, Carried),
     member_class("loads.trapezoids.member", Repoint, Carried),
@@ -519,6 +529,11 @@ impl EditModel {
                 f("loads.bridge.girder_lines", n);
             }
         }
+        for o in &mut l.bridge.ownership {
+            for n in &mut o.nodes {
+                f("loads.bridge.ownership.nodes", n);
+            }
+        }
         for r in &mut l.precamber.rows {
             f("loads.precamber.rows.node", &mut r.node);
         }
@@ -602,6 +617,11 @@ impl EditModel {
         }
         for a in &mut self.boundary.panel_zone.assignments {
             f("boundary.panel_zone.assignments.member", &mut a.member);
+        }
+        for o in &mut self.loads.bridge.ownership {
+            for m in &mut o.members {
+                f("loads.bridge.ownership.members", m);
+            }
         }
         for d in &mut self.boundary.soil_springs {
             for m in &mut d.members {
@@ -1025,6 +1045,9 @@ impl EditModel {
                 l.storey.settlement_groups.retain(|g| !g.nodes.is_empty());
                 for line in &mut l.bridge.girder_lines {
                     line.dedup();
+                }
+                for o in &mut l.bridge.ownership {
+                    dedup_list(&mut o.nodes);
                 }
                 for g in &mut l.moving.concurrent_groups {
                     if g.kind == 0 {

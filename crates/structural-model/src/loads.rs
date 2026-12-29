@@ -801,6 +801,9 @@ impl LoadsData {
         for line in &mut self.bridge.girder_lines {
             line.retain(|x| *x != n);
         }
+        for o in &mut self.bridge.ownership {
+            o.nodes.retain(|x| *x != n);
+        }
         self.moving
             .concurrent_groups
             .retain(|g| !(g.kind == 0 && g.governing_id == n));
@@ -852,6 +855,9 @@ impl LoadsData {
         for &p in gone {
             self.storey.remove_plate(p);
         }
+        for o in &mut self.bridge.ownership {
+            o.plates.retain(|x| !gone.contains(x));
+        }
         self.building.plates.retain(|p| !gone.contains(&p.plate));
         self.building.walls.retain(|p| !gone.contains(&p.plate));
         self.moving.remove_plates(gone);
@@ -874,6 +880,9 @@ impl LoadsData {
     /// loads-side classes of
     /// `edit_model::id_refs::MEMBER_ID_REF_CLASSES`).
     pub fn remove_member(&mut self, m: u32) {
+        for o in &mut self.bridge.ownership {
+            o.members.retain(|x| *x != m);
+        }
         self.storey.remove_member(m);
         self.cable.remove_member(m);
         self.moving.remove_member(m);

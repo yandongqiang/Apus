@@ -650,6 +650,21 @@ fn uncarried_warnings(model: &EditModel, verb: &str) -> Vec<String> {
     // the X2 classes above.  The GUI export additionally needs
     // an explicit confirmation when this block is non-empty.
     warnings.extend(l.cs_ps.uncarried_warnings(verb));
+    // 0.18a wizard ownership records: generated objects travel as
+    // ordinary model data, but the ownership/report record has no
+    // record in the subset — regeneration after import would treat
+    // them as manual model data, named here with the count.
+    if !l.bridge.ownership.is_empty() {
+        warnings.push(format!(
+            "{} wizard ownership record(s) ({} owned object(s)) not {verb} (subset has no record for them)",
+            l.bridge.ownership.len(),
+            l.bridge
+                .ownership
+                .iter()
+                .map(|o| o.nodes.len() + o.plates.len() + o.members.len())
+                .sum::<usize>()
+        ));
+    }
     // PZ panel-zone data: no record in the subset.
     if !model.boundary().panel_zone.is_default() {
         warnings.push(format!(

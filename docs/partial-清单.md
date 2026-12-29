@@ -1,6 +1,6 @@
 # partial 清单（用户版）
 
-命令注册表 575 项：160 已实现、370 部分实现（partial）、45 占位，命令 438 条、表格 119 种（2026-12-29 0.18a 后：R.C. Slab Bridge Wizard 占位转 partial、向导地基所有权/重生成/生成报告，Wave/Import Analysis Result/Curved Bridge Info. 补 deferred note；PZ 后：Panel Zone Effects 占位转 partial、0.17.0 折叠；2026-12-28 NL 后：Inelastic Hinge/Inelastic Material/Plastic Material 3 项占位转 partial、直接时程无质量 DOF 改 DAE 凝聚正解；CSb 后：Tendon Location/Prestress Beam Loads/Pre-Composite 3 项占位转 partial、Composite 求解生效、Boundary 延后 4 类收口；CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
+命令注册表 575 项：160 已实现、372 部分实现（partial）、43 占位，命令 440 条、表格 119 种（2026-12-29 0.18b 后：R.C. Frame/Box Wizard + Deck Overhang Loads 占位转 partial（悬臂只计模板+施工活载+偏心扭矩、湿重不双计、独立工况默认不进组合）；0.18a 后：R.C. Slab Bridge Wizard 占位转 partial、向导地基所有权/重生成/生成报告，Wave/Import Analysis Result/Curved Bridge Info. 补 deferred note；PZ 后：Panel Zone Effects 占位转 partial、0.17.0 折叠；2026-12-28 NL 后：Inelastic Hinge/Inelastic Material/Plastic Material 3 项占位转 partial、直接时程无质量 DOF 改 DAE 凝聚正解；CSb 后：Tendon Location/Prestress Beam Loads/Pre-Composite 3 项占位转 partial、Composite 求解生效、Boundary 延后 4 类收口；CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
 本页说明 partial 的含义与主要复核点；逐项状态以软件内注册表标注
 为准。
 

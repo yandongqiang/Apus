@@ -1,6 +1,6 @@
 //! 0.18a wizard foundation: ownership marking, full regeneration,
 //! default provenance and generation reports, shared by the bridge
-//! wizards (R.C. Slab validates it in 0.18a; Frame/Box in 0.18b and
+//! wizards (R.C. Slab validates it in 0.18a; Frame/Box reuses it in 0.18b and
 //! Prestressed Composite later reuse the same record).
 //!
 //! Locked semantics (yan, 2026-12-29):
@@ -61,6 +61,9 @@ pub struct GenerationReport {
     pub load_cases: usize,
     pub combinations: usize,
     pub surface_lanes: usize,
+    /// Member-chain traffic lanes (0.18b frame/box).
+    #[serde(default)]
+    pub lanes: usize,
     pub vehicles: usize,
     pub moving_cases: usize,
     pub surface_channels: usize,
@@ -89,6 +92,7 @@ impl GenerationReport {
         chk("load_cases", self.load_cases, o.load_cases.len());
         chk("combinations", self.combinations, o.combinations.len());
         chk("surface_lanes", self.surface_lanes, o.surface_lanes.len());
+        chk("lanes", self.lanes, o.lanes.len());
         chk("vehicles", self.vehicles, o.vehicles.len());
         chk("moving_cases", self.moving_cases, o.moving_cases.len());
         chk(
@@ -110,7 +114,7 @@ impl GenerationReport {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WizardOwnership {
-    /// `"rc_slab"` / future `"rc_frame_box"`, `"prestressed_composite"`.
+    /// `"rc_slab"` / `"rc_frame_box"` / future `"prestressed_composite"`.
     pub kind: String,
     pub nodes: Vec<u32>,
     pub members: Vec<u32>,
@@ -120,6 +124,8 @@ pub struct WizardOwnership {
     pub load_cases: Vec<u32>,
     pub combinations: Vec<u32>,
     pub surface_lanes: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lanes: Vec<u32>,
     pub vehicles: Vec<u32>,
     pub moving_cases: Vec<u32>,
     /// Influence-surface channels as `"plate:{id}:{component}"` /
@@ -216,6 +222,54 @@ fn snapshot(model: &EditModel, o: &WizardOwnership) -> Vec<String> {
             ));
         }
     }
+    // 0.18b: member/nodal loads and point springs on owned objects
+    // are part of the generation (SIDL / deck-overhang loads, soil
+    // springs) — a manual change to them must refuse regeneration
+    // like any other manual edit, not silently ride along.
+    for (m, load, case) in model.member_uniform_loads_all() {
+        if o.members.contains(&m.0) && o.load_cases.contains(&case.0) {
+            let cname = model
+                .load_case(*case)
+                .map(|c| c.name.clone())
+                .unwrap_or_default();
+            let ends = model
+                .member(*m)
+                .map(|mm| format!("{} {}", coord(mm.node_i.0), coord(mm.node_j.0)))
+                .unwrap_or_else(|| format!("missing-{}", m.0));
+            lines.push(format!(
+                "member-load {ends} {cname} {:.3} {:.3} {:.3}",
+                load.qx, load.qy, load.qz
+            ));
+        }
+    }
+    for (n, load, case) in model.nodal_loads_all() {
+        if o.nodes.contains(&n.0) && o.load_cases.contains(&case.0) {
+            let cname = model
+                .load_case(*case)
+                .map(|c| c.name.clone())
+                .unwrap_or_default();
+            lines.push(format!(
+                "nodal-load {} {cname} {:.3} {:.3} {:.3} {:.3} {:.3} {:.3}",
+                coord(n.0),
+                load.fx,
+                load.fy,
+                load.fz,
+                load.mx,
+                load.my,
+                load.mz
+            ));
+        }
+    }
+    for sp in &model.boundary().point_springs {
+        if o.nodes.contains(&sp.node) {
+            lines.push(format!(
+                "point-spring {} {:?} {:?}",
+                coord(sp.node),
+                sp.k,
+                sp.kind
+            ));
+        }
+    }
     for &id in &o.materials {
         match model.material(MaterialId(id)) {
             Some(m) => lines.push(format!(
@@ -277,6 +331,18 @@ fn snapshot(model: &EditModel, o: &WizardOwnership) -> Vec<String> {
                 l.width
             )),
             None => lines.push(format!("surface-lane missing-{id}")),
+        }
+    }
+    for &id in &o.lanes {
+        match mv.lanes.iter().find(|l| l.id == id) {
+            Some(l) => lines.push(format!(
+                "lane {} members {} ecc {:.4} width {:.4}",
+                l.name,
+                l.members.len(),
+                l.eccentricity,
+                l.width
+            )),
+            None => lines.push(format!("lane missing-{id}")),
         }
     }
     for &id in &o.vehicles {
@@ -387,6 +453,17 @@ pub fn manual_edits(model: &EditModel, o: &WizardOwnership) -> Vec<String> {
         .filter(|l| !o.surface_lanes.contains(&l.id))
         .filter(|l| l.plates.iter().any(|p| o.plates.contains(p)))
         .count();
+    let ext_tlanes = mv
+        .lanes
+        .iter()
+        .filter(|l| !o.lanes.contains(&l.id))
+        .filter(|l| l.members.iter().any(|m| o.members.contains(m)))
+        .count();
+    if ext_tlanes > 0 {
+        out.push(format!(
+            "{ext_tlanes} non-owned traffic lane(s) reference owned members"
+        ));
+    }
     if ext_lanes > 0 {
         out.push(format!(
             "{ext_lanes} non-owned surface lane(s) reference owned plates"
@@ -421,6 +498,7 @@ pub fn remove_owned(model: &EditModel, o: &WizardOwnership) -> Result<EditModel,
         });
         mv.surface_lanes
             .retain(|x| !o.surface_lanes.contains(&x.id));
+        mv.lanes.retain(|x| !o.lanes.contains(&x.id));
         mv.vehicles.retain(|v| !o.vehicles.contains(&v.id));
         l.combos.retain(|c| !o.combinations.contains(&c.combo));
         l.bridge.ownership.retain(|x| x.kind != o.kind);

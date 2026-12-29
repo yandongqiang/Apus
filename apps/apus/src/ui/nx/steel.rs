@@ -14,6 +14,8 @@ use egui;
 
 use apus::app_state::{AnalysisStatus, AppMessage};
 use apus::edit_model::EditModel;
+use apus::optimal_design::OptimalReport;
+use apus::section_optimize::OptimizeSettings;
 use apus::steel_design::{
     GradeOverride, MemberDesignParam, SteelDesignData, SteelResults, resolve_grade, section_props,
 };
@@ -34,16 +36,19 @@ pub enum SteelTool {
     MemberParams,
     Combinations,
     Perform,
+    /// 0.18c suggestion-level optimal design (report only).
+    Optimal,
 }
 
 impl SteelTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [SteelTool; 5] = [
+    pub const ALL: [SteelTool; 6] = [
         SteelTool::Parameters,
         SteelTool::Material,
         SteelTool::MemberParams,
         SteelTool::Combinations,
         SteelTool::Perform,
+        SteelTool::Optimal,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -53,6 +58,7 @@ impl SteelTool {
             SteelTool::MemberParams => "Steel Member Parameters",
             SteelTool::Combinations => "Steel Design Combinations",
             SteelTool::Perform => "Steel Code Check",
+            SteelTool::Optimal => "Steel/SRC Optimal Design",
         }
     }
 }
@@ -68,6 +74,8 @@ pub struct SteelDraft {
     pub param: MemberDesignParam,
     /// Material index being edited in Material.
     pub material: usize,
+    /// 0.18c optimal-design settings draft (saved on Apply / Run).
+    pub opt: OptimizeSettings,
     pub error: Option<String>,
 }
 
@@ -83,6 +91,8 @@ pub struct SteelState {
     pub report: Option<String>,
     /// Ratio map check group (`None` = governing over all checks).
     pub map_group: Option<u8>,
+    /// 0.18c last suggestion report and its model revision.
+    pub optimal: Option<(u64, OptimalReport)>,
 }
 
 /// Map groups (= `CheckKind::group`).
@@ -147,12 +157,14 @@ impl ViewportApp {
             .or_else(|| model.members().first().map(|m| m.id.0))
             .unwrap_or(0);
         let param = data.param_for(member);
+        let opt = model.loads().optimize.clone();
         self.steel.draft = Some(SteelDraft {
             tool,
             data,
             member,
             param,
             material: 0,
+            opt,
             error: None,
         });
     }
@@ -193,11 +205,18 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
         return;
     };
     let mut open = true;
-    let (mut apply, mut close, mut perform, mut export) = (false, false, false, false);
+    let (mut apply, mut close, mut perform, mut export, mut run_optimal, mut export_optimal) =
+        (false, false, false, false, false, false);
     let sel_members: Vec<u32> = app.selected.members().iter().map(|m| m.0).collect();
     let mut show_map = app.steel.show_map;
     let mut map_group = app.steel.map_group;
     let res = current_results(app).cloned();
+    let opt_res = app
+        .steel
+        .optimal
+        .as_ref()
+        .filter(|(r, _)| Some(*r) == app.project.model.as_ref().map(|m| m.revision()))
+        .map(|(_, r)| r.clone());
     let mut win = egui::Window::new(trs(d.tool.label()))
         .id(egui::Id::unique(("nx_steel", d.tool.label())))
         .collapsible(true)
@@ -228,6 +247,13 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 SteelTool::Material => material_ui(ui, &mut d, model),
                 SteelTool::MemberParams => member_ui(ui, &mut d, model, &sel_members),
                 SteelTool::Combinations => combinations_ui(ui, &mut d, model),
+                SteelTool::Optimal => optimal_ui(
+                    ui,
+                    &mut d,
+                    opt_res.as_ref(),
+                    &mut run_optimal,
+                    &mut export_optimal,
+                ),
                 SteelTool::Perform => perform_ui(
                     ui,
                     &d,
@@ -246,7 +272,20 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     );
     app.steel.show_map = show_map;
     app.steel.map_group = map_group;
-    if apply {
+    if apply && tool == SteelTool::Optimal {
+        match apus::optimal_design::validate_settings(&d.opt) {
+            Ok(()) => {
+                let opt = d.opt.clone();
+                if app.commit_prop(
+                    tr("Steel/SRC Optimal Design: settings applied").to_string(),
+                    |m| m.edit_loads(|l| l.optimize = opt),
+                ) {
+                    d.error = None;
+                }
+            }
+            Err(e) => d.error = Some(e),
+        }
+    } else if apply {
         match d.data.validate() {
             Ok(()) => {
                 let data = d.data.clone();
@@ -261,6 +300,38 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     if perform {
         d.error = None;
         app.start_job(crate::ui::jobs::JobKind::SteelDesign);
+    }
+    if run_optimal {
+        // Save settings first (settings only — the report itself
+        // never writes sections/reinforcement back), then run.
+        match apus::optimal_design::validate_settings(&d.opt) {
+            Ok(()) => {
+                d.error = None;
+                let opt = d.opt.clone();
+                if app.project.model.as_ref().map(|m| &m.loads().optimize) != Some(&opt) {
+                    app.commit_prop(
+                        tr("Steel/SRC Optimal Design: settings applied").to_string(),
+                        |m| m.edit_loads(|l| l.optimize = opt),
+                    );
+                }
+                app.start_job(crate::ui::jobs::JobKind::OptimalDesign);
+            }
+            Err(e) => d.error = Some(e),
+        }
+    }
+    if export_optimal && let Some(r) = &opt_res {
+        let path = std::env::temp_dir().join("optimal_design_report.md");
+        match std::fs::write(&path, r.report_markdown()) {
+            Ok(()) => {
+                app.steel.report = Some(path.display().to_string());
+                app.messages.push(AppMessage::info(trf!(
+                    "Report written to {}",
+                    "报告已写入 {}",
+                    path.display()
+                )));
+            }
+            Err(e) => d.error = Some(trf!("report: {e}", "报告：{e}")),
+        }
     }
     if export && let (Some(r), Some(m)) = (current_results(app), app.project.model.as_ref()) {
         let md = r.report_markdown(&m.loads().steel);
@@ -790,6 +861,128 @@ fn perform_ui(
                                 }));
                                 ui.label(trs(&m.combo));
                                 ui.label(trs(if m.ratio <= 1.0 { "OK" } else { "NG" }));
+                                ui.end_row();
+                            }
+                        });
+                });
+            for w in &r.warnings {
+                theme::warning_row(ui, tr(w));
+            }
+        }
+    }
+}
+
+/// 0.18c suggestion-level optimal design: settings + report table.
+/// Deliberately no Apply-to-model button for suggestions — report
+/// only (locked disposition); Apply in the footer saves settings.
+fn optimal_ui(
+    ui: &mut egui::Ui,
+    d: &mut SteelDraft,
+    res: Option<&OptimalReport>,
+    run: &mut bool,
+    export: &mut bool,
+) {
+    ui.label(theme::small(tr(
+        "Suggestion level only (partial): per-member utilisation, suggested          area scale (area power-law prediction) and sensitivity to a linear          capacity coefficient. Nothing is written back to the model — no          section search and no one-click apply; change sections manually          and re-run the code check. Partial coefficients are listed in the          report.",
+    )));
+    let def = OptimizeSettings::default();
+    let lw = 210.0;
+    let num_row = |ui: &mut egui::Ui, label: &str, v: &mut f64, defv: f64, note: &str| {
+        theme::form_row(ui, lw, tr(label), |ui| {
+            ui.add(egui::DragValue::new(v).speed(0.01).max_decimals(4));
+            if theme::reset_code_button(ui, *v != defv) {
+                *v = defv;
+            }
+            ui.label(theme::small(tr(note)));
+        });
+    };
+    num_row(
+        ui,
+        "Target ratio",
+        &mut d.opt.target_ratio,
+        def.target_ratio,
+        "default 0.90 (partial)",
+    );
+    num_row(
+        ui,
+        "Sensitivity delta δ",
+        &mut d.opt.sensitivity_delta,
+        def.sensitivity_delta,
+        "default 0.10 (partial)",
+    );
+    num_row(
+        ui,
+        "Area exponent",
+        &mut d.opt.exponent,
+        def.exponent,
+        "ratio ∝ (Aold/Anew)^exp (partial)",
+    );
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tr("Run optimal design report")).clicked() {
+            *run = true;
+        }
+        if ui
+            .add_enabled(res.is_some(), egui::Button::new(tr("Export report (.md)")))
+            .clicked()
+        {
+            *export = true;
+        }
+    });
+    match res {
+        None => {
+            ui.label(theme::small(tr(
+                "No current optimal design report (run it above).",
+            )));
+        }
+        Some(r) => {
+            ui.label(trs(r.summary()));
+            egui::ScrollArea::vertical()
+                .id_salt("optimal_rows")
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("optimal_grid")
+                        .num_columns(7)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for h in [
+                                "Member",
+                                "Section",
+                                "Governing check",
+                                "Ratio",
+                                "Suggested area scale",
+                                "Ratio coef +δ / −δ",
+                                "Suggestion",
+                            ] {
+                                ui.strong(tr(h));
+                            }
+                            ui.end_row();
+                            for row in &r.steel {
+                                ui.label(trs(row.member.to_string()));
+                                ui.label(trs(&row.section));
+                                ui.label(trs(&row.governing));
+                                ui.label(trs(format!("{:.3}", row.ratio)));
+                                ui.label(trs(format!("{:.3}", row.suggested_area_scale)));
+                                ui.label(trs(format!(
+                                    "{:.3} / {:.3}",
+                                    row.ratio_coef_up, row.ratio_coef_down
+                                )));
+                                ui.label(trs(&row.suggestion));
+                                ui.end_row();
+                            }
+                            for row in &r.src {
+                                ui.label(trs(row.member.to_string()));
+                                ui.label(trs(&row.section));
+                                ui.label(trs(&row.governing));
+                                ui.label(trs(format!("{:.3}", row.ratio)));
+                                ui.label(trs(format!(
+                                    "As {:.0}/{:.0}",
+                                    row.as_bot_mm2, row.as_top_mm2
+                                )));
+                                ui.label(trs(format!(
+                                    "{:.3} / {:.3}",
+                                    row.ratio_coef_up, row.ratio_coef_down
+                                )));
+                                ui.label(trs(&row.suggestion));
                                 ui.end_row();
                             }
                         });

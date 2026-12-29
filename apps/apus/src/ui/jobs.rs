@@ -46,6 +46,7 @@ use apus::building_design::BuildingResults;
 use apus::composite_design::CompositeResults;
 use apus::concrete_design::ConcreteResults;
 use apus::connection_design::ConnResults;
+use apus::optimal_design::OptimalReport;
 use apus::progress::{self, JobShared};
 use apus::psc_design::PscResults;
 use apus::seismic_design::SeismicResults;
@@ -109,6 +110,8 @@ pub enum JobKind {
     BuildingDesign,
     BridgeDesign,
     ConnectionDesign,
+    /// 0.18c suggestion-level optimal design report (no write-back).
+    OptimalDesign,
     AnalysisRound,
     /// PP4a: solve the reference model for dual-model comparison
     /// (serial reuse of the single job slot; editing locked).
@@ -131,6 +134,7 @@ impl JobKind {
             JobKind::BuildingDesign => "Building design",
             JobKind::BridgeDesign => "Bridge design",
             JobKind::ConnectionDesign => "Connection design",
+            JobKind::OptimalDesign => "Steel/SRC optimal design (suggestion)",
             JobKind::AnalysisRound => "Analysis (time history / pushover / harmonic)",
             JobKind::ModelCompare => "Reference model analysis",
         }
@@ -151,6 +155,7 @@ enum Output {
     Building(Box<BuildingResults>),
     Bridge(Box<BridgeResults>),
     Connections(Box<ConnResults>),
+    Optimal(Box<OptimalReport>),
     AnalysisRound(Box<apus::analysis_round::AnalysisRoundOutput>),
     Compare(Box<super::nx::results_view::CompareSession>),
 }
@@ -298,6 +303,16 @@ impl ViewportApp {
                         JobKind::ConnectionDesign => {
                             progress::phase(0.0, 1.0, "Connection design")?;
                             Output::Connections(Box::new(apus::connection_design::run(&model, an)?))
+                        }
+                        JobKind::OptimalDesign => {
+                            progress::phase(0.0, 1.0, "Optimal design report")?;
+                            Output::Optimal(Box::new(
+                                apus::optimal_design::run_optimal_report_with(
+                                    &model,
+                                    an,
+                                    &model.loads().optimize.clone(),
+                                )?,
+                            ))
                         }
                         JobKind::AnalysisRound => {
                             progress::phase(0.0, 1.0, "Analysis")?;
@@ -472,6 +487,10 @@ impl ViewportApp {
                             "钢结构设计完成：{n} 个构件 NG"
                         )));
                         self.open_table(super::nx::panes::TableKind::SteelResult);
+                    }
+                    Output::Optimal(r) => {
+                        self.messages.push(AppMessage::info(r.summary()));
+                        self.steel.optimal = Some((job.revision, *r));
                     }
                     Output::Concrete(r) => {
                         let n = r.n_ng();

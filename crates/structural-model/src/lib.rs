@@ -100,6 +100,7 @@ pub mod ucs;
 pub mod units;
 pub mod views;
 pub mod w1;
+pub mod wizard_foundation;
 pub mod wizards;
 pub mod x2cheap;
 pub mod zup;

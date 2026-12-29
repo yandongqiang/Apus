@@ -478,6 +478,14 @@ fn full_model() -> EditModel {
             disp: [None, None, Some(-0.005), None, None, None],
         });
     l.bridge.girder_lines.push(vec![0, N, 6]);
+    l.bridge
+        .ownership
+        .push(crate::wizard_foundation::WizardOwnership {
+            kind: "rc_slab".into(),
+            nodes: vec![N],
+            members: vec![M],
+            ..Default::default()
+        });
     l.precamber.rows.push(crate::precamber::CamberRow {
         node: N,
         ..Default::default()

@@ -1047,7 +1047,7 @@ mod tests {
 
     /// GUI round G1: the workflow display order is a permutation of all
     /// tabs (none removed), grouped 建模→荷载→分析→设计→结果→工具， and every
-    /// one of the 437 palette commands stays reachable (palette lists the
+    /// one of the 438 palette commands stays reachable (palette lists the
     /// whole registry; Ribbon location resolves for the wired majority).
     #[test]
     fn workflow_display_order_keeps_every_tab_and_command() {
@@ -1067,9 +1067,9 @@ mod tests {
         for stage in WorkflowStage::ALL {
             assert!(stages.contains(&stage), "stage {stage:?} has a tab");
         }
-        // All 437 commands reachable through the palette registry
+        // All 438 commands reachable through the palette registry
         // (IFa +2 / IFb +4 initial-force entries).
-        assert_eq!(Command::ALL.len(), 437);
+        assert_eq!(Command::ALL.len(), 438);
         let located = Command::ALL
             .iter()
             .filter(|&&c| command_location(c).is_some())
@@ -1488,8 +1488,10 @@ mod tests {
         // command).
         // PZ (0.17.0 second round): Panel Zone Effects todo ->
         // partial (shear-spring mode default) -> 160/369/46
-        // (575), commands 437 (+1 PanelZone).
-        assert_eq!((d, p, t), (160, 369, 46), "registry status counts");
+        // (575), commands 437 (+1 PanelZone).  0.18a: R.C. Slab
+        // Bridge Wizard todo -> partial, commands 438 (+1 RcSlab):
+        // 160/370/45 (575).
+        assert_eq!((d, p, t), (160, 370, 45), "registry status counts");
     }
 
     #[test]

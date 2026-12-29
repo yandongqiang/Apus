@@ -11,6 +11,35 @@ the feature surface is still growing; anything labelled **partial** must be
 independently checked before use in real design work. Partial coefficients
 are labelled in the UI/reports and are all GUI-editable.
 
+## [Unreleased]
+
+### 0.18a 向导地基 + R.C. Slab 板桥向导（partial）
+
+- **向导地基**（Frame/Box 与 Prestressed Composite 后续复用）：
+  所有权标记（节点/构件/板/材料/截面/工况/组合/面车道/
+  车辆/移动工况全量记录并随项目保存）、重生成全量替换
+  所有对象零残留且不触碰非所有数据、手工修改或非所有
+  对象引用所有对象时未确认具名拒绝、生成报告全清单
+  对账（计数与所有权记录一致、自重/SIDL/车辆分开计账
+  防双计、默认值带 provenance）。指纹与 id 无关，重编号
+  不误报手工修改；所有权节点/构件槽进 id 登记。
+- **R.C. Slab Bridge Wizard**：跨径布置、板网格（支座线/
+  车道边/边部加厚线并入横向网格，支座落在网格节点）、
+  支点加腋与边部加厚、DL 自重 + SIDL 压力、面车道 +
+  JTG 550 kN 车辆移动工况、ULS/FRQ/QP 组合（γG/γQ/ψf
+  GUI 可编辑）。基准：DL/SIDL 反力与手算体积×密度×g /
+  压力×面积平衡 1% 内、重生成零残留、手工修改拒绝、
+  重编号不误报。AI `generate_rc_slab`（预览确认）。
+  注册表 R.C. Slab 占位→partial，160/370/45（575），
+  命令 438（+1），表格 119。
+- **deferred note**：Wave Loads（无场景/系数未核实）、
+  Import Analysis Result（异源映射语义未核实）、Curved
+  Bridge Info.（无消费方）补后置理由与重启条件，状态不变。
+- **partial**：直桥无斜交；点支座（无刚度/转动/脱空）；
+  JTG 车道荷载（qk+Pk）未换算到面车道（仅车辆）；无
+  施工阶段（满堂支架现浇假定）；组合系数为未核实向导
+  默认值；MGT/JSON 不携带所有权记录（计数警告）。
+
 ## [0.17.0] - 2026-12-29
 
 ### PZ Panel Zone 节点域（0.17.0 第二轮，partial）

@@ -9,8 +9,8 @@ use crate::ViewportApp;
 use crate::ui::dock::DockableWindow;
 use apus::app_state::{AnalysisStatus, AppMessage};
 use apus::bridge_wizards::{
-    CompositeWizardInput, DeckCastSequence, PscBoxWizardInput, PscConstruction, WizardSummary,
-    composite_wizard, psc_box_wizard,
+    CompositeWizardInput, DeckCastSequence, PscBoxWizardInput, PscConstruction, RcSlabWizardInput,
+    WizardSummary, composite_wizard, psc_box_wizard, rc_slab_wizard,
 };
 use apus::edit_model::EditModel;
 use apus::i18n::{tr, trs};
@@ -29,6 +29,7 @@ use super::p8::xy_plot;
 /// Bridge wizard / camber tools (one per registry entry).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BridgeTool {
+    RcSlab,
     PscBox,
     PscOption,
     CompositeOption,
@@ -43,7 +44,8 @@ pub enum BridgeTool {
 
 impl BridgeTool {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [BridgeTool; 10] = [
+    pub const ALL: [BridgeTool; 11] = [
+        BridgeTool::RcSlab,
         BridgeTool::PscBox,
         BridgeTool::PscOption,
         BridgeTool::CompositeOption,
@@ -58,6 +60,7 @@ impl BridgeTool {
 
     pub const fn label(self) -> &'static str {
         match self {
+            BridgeTool::RcSlab => "R.C. Slab Bridge Wizard",
             BridgeTool::PscBox => "PSC Box Bridge",
             BridgeTool::PscOption => "PSC Bridge Option",
             BridgeTool::CompositeOption => "Composite Option",
@@ -105,6 +108,8 @@ pub struct BridgeDraft {
     pub psc_spans_text: String,
     pub composite: CompositeWizardInput,
     pub composite_spans_text: String,
+    pub rc_slab: RcSlabWizardInput,
+    pub rc_slab_spans_text: String,
     pub camber: PrecamberData,
     pub confirm_replace: bool,
     pub solve_after: bool,
@@ -121,15 +126,17 @@ impl ViewportApp {
     pub(crate) fn open_bridge_tool(&mut self, tool: BridgeTool) {
         let units = self.display_units();
         let l = units.factor(Quantity::Length);
-        let (psc, composite, camber) = match self.project.model.as_ref() {
+        let (psc, composite, rc_slab, camber) = match self.project.model.as_ref() {
             Some(m) => (
                 m.loads().bridge.psc.clone(),
                 m.loads().bridge.composite.clone(),
+                m.loads().bridge.rc_slab.clone(),
                 m.loads().precamber.clone(),
             ),
             None => (
                 PscBoxWizardInput::default(),
                 CompositeWizardInput::default(),
+                RcSlabWizardInput::default(),
                 PrecamberData::default(),
             ),
         };
@@ -145,8 +152,10 @@ impl ViewportApp {
             step,
             psc_spans_text: wz::format_lengths(&psc.spans, l),
             composite_spans_text: wz::format_lengths(&composite.spans, l),
+            rc_slab_spans_text: wz::format_lengths(&rc_slab.spans, l),
             psc,
             composite,
+            rc_slab,
             camber,
             confirm_replace: false,
             solve_after: true,
@@ -157,7 +166,8 @@ impl ViewportApp {
     /// Generate the bridge model (one undo step) and optionally solve.
     pub(crate) fn apply_bridge_wizard(&mut self, d: &mut BridgeDraft) -> bool {
         let units = self.display_units();
-        let built = match build_preview(d, units) {
+        let base = self.project.model.clone().unwrap_or_default();
+        let built = match build_preview(d, units, &base) {
             Ok(b) => b,
             Err(e) => {
                 d.error = Some(e);
@@ -202,8 +212,12 @@ fn parse_spans(text: &str, units: UnitSystem) -> Result<Vec<f64>, String> {
 fn build_preview(
     d: &mut BridgeDraft,
     units: UnitSystem,
+    base: &EditModel,
 ) -> Result<apus::bridge_wizards::GeneratedBridge, String> {
-    if d.tool.is_composite() {
+    if d.tool == BridgeTool::RcSlab {
+        d.rc_slab.spans = parse_spans(&d.rc_slab_spans_text, units)?;
+        rc_slab_wizard(base, &d.rc_slab, d.confirm_replace)
+    } else if d.tool.is_composite() {
         d.composite.spans = parse_spans(&d.composite_spans_text, units)?;
         composite_wizard(&d.composite)
     } else {
@@ -292,6 +306,13 @@ const PSC_STEPS: [&str; 5] = [
     "Box section",
     "Tendons",
     "Construction and loads",
+    "Preview and generate",
+];
+const RC_SLAB_STEPS: [&str; 5] = [
+    "Spans and deck",
+    "Slab thickness",
+    "Bearings",
+    "Loads and lanes",
     "Preview and generate",
 ];
 const COMPOSITE_STEPS: [&str; 5] = [
@@ -837,6 +858,117 @@ fn composite_step_ui(ui: &mut egui::Ui, d: &mut BridgeDraft, units: UnitSystem) 
     }
 }
 
+fn rc_slab_step_ui(ui: &mut egui::Ui, d: &mut BridgeDraft, units: UnitSystem) {
+    let def = RcSlabWizardInput::default();
+    let s = &mut d.rc_slab;
+    match d.step {
+        0 => grid(ui, "rc_slab_step0", |ui| {
+            spans_row(ui, &mut d.rc_slab_spans_text, &def.spans, units);
+            len_row(ui, "Deck width", &mut s.width, def.width, units);
+            len_row(
+                ui,
+                "Mesh length (longitudinal)",
+                &mut s.mesh_long,
+                def.mesh_long,
+                units,
+            );
+            len_row(
+                ui,
+                "Mesh length (transverse)",
+                &mut s.mesh_trans,
+                def.mesh_trans,
+                units,
+            );
+            num_row(
+                ui,
+                "Concrete grade",
+                &mut s.concrete_grade,
+                def.concrete_grade,
+                1.0,
+                "",
+            );
+        }),
+        1 => grid(ui, "rc_slab_step1", |ui| {
+            len_row(ui, "Slab thickness", &mut s.thickness, def.thickness, units);
+            len_row(
+                ui,
+                "Pier thickness",
+                &mut s.pier_thickness,
+                def.pier_thickness,
+                units,
+            );
+            len_row(
+                ui,
+                "Haunch length",
+                &mut s.haunch_length,
+                def.haunch_length,
+                units,
+            );
+            len_row(
+                ui,
+                "Edge strip width",
+                &mut s.edge_width,
+                def.edge_width,
+                units,
+            );
+            len_row(
+                ui,
+                "Edge thickness",
+                &mut s.edge_thickness,
+                def.edge_thickness,
+                units,
+            );
+        }),
+        2 => grid(ui, "rc_slab_step2", |ui| {
+            len_row(
+                ui,
+                "Bearing spacing",
+                &mut s.bearing_spacing,
+                def.bearing_spacing,
+                units,
+            );
+            len_row(
+                ui,
+                "Bearing edge offset",
+                &mut s.bearing_edge_offset,
+                def.bearing_edge_offset,
+                units,
+            );
+            if theme::grid_row(
+                ui,
+                "Fixed support index (-1 = middle)",
+                s.fixed_support != def.fixed_support,
+                Some("wizard default"),
+                |ui| {
+                    ui.add(egui::DragValue::new(&mut s.fixed_support).range(-1..=12));
+                },
+            ) {
+                s.fixed_support = def.fixed_support;
+            }
+        }),
+        3 => grid(ui, "rc_slab_step3", |ui| {
+            num_row(
+                ui,
+                "Superimposed dead load",
+                &mut s.sidl_kpa,
+                def.sidl_kpa,
+                0.1,
+                " kPa",
+            );
+            int_row(ui, "Lane count", &mut s.lane_count, def.lane_count, 1..=8);
+            len_row(ui, "Lane width", &mut s.lane_width, def.lane_width, units);
+            num_row(ui, "gamma_G", &mut s.gamma_g, def.gamma_g, 0.01, "");
+            num_row(ui, "gamma_Q", &mut s.gamma_q, def.gamma_q, 0.01, "");
+            num_row(ui, "psi_f", &mut s.psi_f, def.psi_f, 0.01, "");
+        }),
+        _ => {
+            ui.label(tr(
+                "Generation replaces only the objects this wizard owns; other model data is kept.",
+            ));
+        }
+    }
+}
+
 fn summary_ui(ui: &mut egui::Ui, s: &WizardSummary) {
     egui::Grid::new("bridge_summary")
         .num_columns(4)
@@ -1191,10 +1323,18 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
     let preview = if tool.is_camber() {
         None
     } else {
-        Some(build_preview(&mut d, units).map(|b| b.summary))
+        Some(
+            build_preview(
+                &mut d,
+                units,
+                model_snapshot.as_ref().unwrap_or(&EditModel::new()),
+            )
+            .map(|b| b.summary),
+        )
     };
     let preview_ok = preview.as_ref().map(|p| p.is_ok()).unwrap_or(false);
-    let can_generate = preview_ok && (!has_model || d.confirm_replace);
+    let can_generate =
+        preview_ok && (tool == BridgeTool::RcSlab || !has_model || d.confirm_replace);
     // The footer records a step delta instead of borrowing `d` (the body
     // closure owns the mutable draft borrow).
     let step_now = d.step;
@@ -1272,7 +1412,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     _ => camber_table_ui(ui, model_snapshot.as_ref()),
                 }
             } else {
-                let steps = if tool.is_composite() {
+                let steps = if tool == BridgeTool::RcSlab {
+                    &RC_SLAB_STEPS
+                } else if tool.is_composite() {
                     &COMPOSITE_STEPS
                 } else {
                     &PSC_STEPS
@@ -1283,7 +1425,9 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     }
                 });
                 ui.separator();
-                if tool.is_composite() {
+                if tool == BridgeTool::RcSlab {
+                    rc_slab_step_ui(ui, &mut d, units);
+                } else if tool.is_composite() {
                     composite_step_ui(ui, &mut d, units);
                 } else {
                     psc_step_ui(ui, &mut d, units);
@@ -1297,7 +1441,31 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         }
                         None => {}
                     }
-                    if has_model {
+                    if tool == BridgeTool::RcSlab {
+                        ui.checkbox(
+                            &mut d.confirm_replace,
+                            tr("Regenerate owned objects; discard manual edits to them if any"),
+                        );
+                        if let Some(m) = &model_snapshot
+                            && let Some(o) = m
+                                .loads()
+                                .bridge
+                                .ownership
+                                .iter()
+                                .find(|o| o.kind == "rc_slab")
+                        {
+                            ui.label(theme::header(tr("Last generation report")));
+                            for line in &o.report.load_items {
+                                ui.label(theme::small(line));
+                            }
+                            for dflt in &o.report.defaults {
+                                ui.label(theme::small(&format!(
+                                    "{}: {} ({})",
+                                    dflt.field, dflt.value, dflt.source
+                                )));
+                            }
+                        }
+                    } else if has_model {
                         ui.checkbox(
                             &mut d.confirm_replace,
                             tr("Replace the current model (one undo step)"),

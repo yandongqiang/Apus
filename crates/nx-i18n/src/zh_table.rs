@@ -15693,4 +15693,53 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "PZ shear-spring panel zone (partial): mode shear_spring default softening / rigid_offset stiffening / combined warning, per-element end+axis assignment, four GUI-editable partial coefficients with provenance, series with semi-rigid ends, pin ends skipped with warning; nonlinear yield skeleton reported only, MGT/JSON not carried (counted warning), Civil rigid-offset semantics unverified",
         "PZ 节点域剪切弹簧（partial）：模式 shear_spring 默认变柔 / rigid_offset 变刚 / combined 警告，按单元端+轴指定，四系数 GUI 可编辑带 provenance，与半刚性端串联，铰端跳过具名警告；非线性屈服骨架仅报告，MGT/JSON 不携带（计数警告），Civil 刚性偏置语义未核实",
     ),
+    ("Spans and deck", "跨径与桥面"),
+    ("Slab thickness", "板厚"),
+    ("Bearings", "支座"),
+    ("Loads and lanes", "荷载与车道"),
+    ("Deck width", "桥面宽度"),
+    ("Mesh length (longitudinal)", "网格尺寸（纵向）"),
+    ("Mesh length (transverse)", "网格尺寸（横向）"),
+    ("Haunch length", "加腋长度"),
+    ("Edge strip width", "边部加厚带宽"),
+    ("Edge thickness", "边部板厚"),
+    ("Bearing spacing", "支座间距"),
+    ("Bearing edge offset", "支座边距"),
+    (
+        "Fixed support index (-1 = middle)",
+        "固定支座序号（-1 = 中间支座）",
+    ),
+    ("Lane count", "车道数"),
+    (
+        "Generation replaces only the objects this wizard owns; other model data is kept.",
+        "生成仅替换本向导所有的对象；其他模型数据保留。",
+    ),
+    (
+        "Regenerate owned objects; discard manual edits to them if any",
+        "重新生成向导所有对象；如有手工修改一并丢弃",
+    ),
+    ("Last generation report", "上次生成报告"),
+    (
+        "generate_rc_slab spans must have 1-12 entries",
+        "generate_rc_slab 跨径须为 1-12 跨",
+    ),
+    (
+        "0.18a wizard-foundation validation: span arrangement, plate mesh with bearing lines aligned to mesh nodes, haunch/edge thickening, DL self weight + SIDL pressure (separately accounted in the generation report), surface lanes with JTG 550 kN vehicle, ULS/FRQ/QP combinations with GUI-editable factors; ownership-marked regeneration replaces only owned objects, manual edits refuse until confirmed, defaults carry provenance; partial: straight non-skew only, point bearings, JTG lane load (qk+Pk) not converted onto surface lanes, no construction stages, combination factors unverified wizard defaults",
+        "0.18a 向导地基验证：跨径布置、支座线与网格节点对齐的板网格、加腋/边部加厚、DL 自重 + SIDL 压力（生成报告分开计账）、面车道 JTG 550 kN 车辆、ULS/FRQ/QP 组合（系数 GUI 可编辑）；所有权标记重生成仅替换所有对象，手工修改未确认具名拒绝，默认值带 provenance；partial：直桥无斜交、点支座、JTG 车道荷载（qk+Pk）未换算到面车道、无施工阶段、组合系数为未核实向导默认值",
+    ),
+    (
+        "deferred (0.18 decision 2026-12-29): no deep-water pier / marine scenario evidence and no verified hydrodynamic coefficients; placeholder kept so the ribbon shape matches Civil NX, restart when a wave scenario with source data exists",
+        "deferred（0.18 决定 2026-12-29）：无深水墩/海洋场景证据且无已核实水动力系数；占位保留以保持 Ribbon 形状与 Civil NX 一致，有波浪场景与源数据时重启",
+    ),
+    (
+        "deferred (0.18 decision 2026-12-29): foreign-result mapping semantics unverified (no Civil sample) and mis-attached results are a silent-wrong-result hazard; .aps load-results covers same-model results; restart with a Civil export sample or a concrete scenario",
+        "deferred（0.18 决定 2026-12-29）：异源结果映射语义未核实（无 Civil 样本），结果贴错构件是静默算错高危区；同模型结果由 .aps 载入覆盖；拿到 Civil 导出样本或明确场景时重启",
+    ),
+    (
+        "deferred (0.18 decision 2026-12-29): no consumer — wizards and composite design are straight-bridge only, so the fields would silently affect nothing; bound to a future curved-bridge round (geometry + design correction together)",
+        "deferred（0.18 决定 2026-12-29）：无消费方——向导与组合设计均为直桥口径，字段填了不影响计算即静默无效输入；绑定未来弯桥轮（几何+验算修正一起做）",
+    ),
+    ("gamma_G", "γG 永久作用分项系数"),
+    ("gamma_Q", "γQ 汽车荷载分项系数"),
+    ("psi_f", "ψf 频遇值系数"),
 ];

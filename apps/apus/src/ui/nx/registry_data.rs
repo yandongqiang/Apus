@@ -323,7 +323,7 @@ pub const TABS: &[NxTab] = &[
                     panel(
                         "RC Structure",
                         &[
-                            todo("R.C. Slab Bridge Wizard", 8),
+                            part("R.C. Slab Bridge Wizard", C::Bridge(Br::RcSlab), 8, "0.18a wizard-foundation validation: span arrangement, plate mesh with bearing lines aligned to mesh nodes, haunch/edge thickening, DL self weight + SIDL pressure (separately accounted in the generation report), surface lanes with JTG 550 kN vehicle, ULS/FRQ/QP combinations with GUI-editable factors; ownership-marked regeneration replaces only owned objects, manual edits refuse until confirmed, defaults carry provenance; partial: straight non-skew only, point bearings, JTG lane load (qk+Pk) not converted onto surface lanes, no construction stages, combination factors unverified wizard defaults"),
                             todo("R.C. Frame/Box Wizard", 8),
                         ],
                     ),
@@ -841,7 +841,7 @@ pub const TABS: &[NxTab] = &[
                         &[
                             part("Pre-Composite Section", C::CsPs(CsP::PreComposite), 9, "CSb: two-part section composite from the member activation stage (converted to a composite definition effective at activation, wet weight on the composite section); conflict with a composite definition on the same member refused by name; static cases warn composite action excluded (partial)"),
                             part("Load Sequence for Nonlinear", C::AnalysisRound(An::Nonlinear), 9, "stage load-case sequence with hinge/gap state carry-over in the Nonlinear dialog (partial: stage totals, no tangential install)"),
-                            todo("Wave Loads", 9),
+                            todo("Wave Loads", 9).note("deferred (0.18 decision 2026-12-29): no deep-water pier / marine scenario evidence and no verified hydrodynamic coefficients; placeholder kept so the ribbon shape matches Civil NX, restart when a wave scenario with source data exists"),
                         ],
                     ),
                     panel(
@@ -890,7 +890,7 @@ pub const TABS: &[NxTab] = &[
                         &[
                             part("Analysis Options", C::SolverBackend(SolverBackend::Auto), 5, "linear solver backend selection only").sub(&["Perform Batch Analysis", "Restart Construction Stage Analysis"]),
                             done("Perform Analysis", C::RunAnalysis).note("linear static (optional P-Δ), eigenvalue, buckling, response spectrum; all cases + combinations"),
-                            todo("Import Analysis Result", 9),
+                            todo("Import Analysis Result", 9).note("deferred (0.18 decision 2026-12-29): foreign-result mapping semantics unverified (no Civil sample) and mis-attached results are a silent-wrong-result hazard; .aps load-results covers same-model results; restart with a Civil export sample or a concrete scenario"),
                             part("Time History Analysis", C::AnalysisRound(An::TimeHistory), 9, "analysis round: Newmark-β / modal / nonlinear direct (F4), synthetic or imported record, plot + CSV (partial: frame only); X2: Rayleigh anchoring failure warns (dialog, summary, CSV header) instead of silently using zero damping; results revision-checked, outdated hidden and export blocked"),
                             part("Nonlinear Time History (F4)", C::AnalysisRound(An::TimeHistory), 9, "F4 nonlinear time history: Newmark-beta + Newton with hinge hysteresis, fibre elements, gap links and isolation/damping device links (bilinear LRB/FPS/metallic, velocity-power viscous), gravity preload, adaptive sub-stepping, dissipated energy (extra, partial: frame only, small displacement, Rayleigh on initial tangent)"),
                             part("Section Optimization", C::AnalysisRound(An::SectionOptimize), 9, "F4 discrete section optimisation: steel members grouped by section resized from the section library by iterated analysis + GB 50017 check to a target ratio, proposal preview and one-undo apply (extra, partial: steel only, area power-law prediction)"),
@@ -1333,7 +1333,7 @@ pub const TABS: &[NxTab] = &[
                             part("Lateral Torsional Buckling Data", C::Composite(Cp::Sections), 9, "construction-stage LTB of the unbraced steel girder (classical Mcr, EN 1993 style chi-LT, partial) with editable C1/alpha-LT coefficients; load-height and restraint effects not modelled"),
                             part("Damage Equivalence Factor", C::BridgeDesign(Bg::Fatigue), 9, "Miner damage over an editable stress-range histogram, equivalent constant-amplitude range and life estimate replace a single damage-equivalence factor (bilinear S-N with cut-off, partial)"),
                             part("Fatigue Parameter", C::Composite(Cp::Parameters), 9, "fatigue detail category / reference cycles / S-N slope / gamma editable (partial), per-section detail and cycles; live-role stress range for steel bottom fibre and stud shear; Miner damage in Bridge Design panel"),
-                            todo("Curved Bridge Info.", 9),
+                            todo("Curved Bridge Info.", 9).note("deferred (0.18 decision 2026-12-29): no consumer — wizards and composite design are straight-bridge only, so the fields would silently affect nothing; bound to a future curved-bridge round (geometry + design correction together)"),
                             todo("Deck Overhang Loads", 9),
                             part("Print Result/Excel Report", C::Io(Io::ExcelReport), 9, "CSV/TSV Excel report (displacements/reactions/beam forces/stress estimate/combination envelope/design results, UTF-8 BOM option) plus per-table filtered-view export from the Table window; no xlsx, no print pipeline"),
                             part("Design Result Tables", C::Io(Io::DesignTables), 9, "steel/concrete/AISC-EC3/timber/connection/seismic/composite/SRC/plate-wall/punching/bridge/PSC result tables (virtualised Table window with per-column filter, sort, column visibility/order) + filtered/all/selected CSV/TSV export and copy-selected TSV"),

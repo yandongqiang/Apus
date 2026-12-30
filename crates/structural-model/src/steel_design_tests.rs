@@ -212,3 +212,85 @@ fn member_forces_midspan_uniform_load() {
     let dr = deflection_ratio(r, 0, 6.0).unwrap();
     assert!(dr > 0.0);
 }
+
+/// 0.21 item 283: per-member warnings are printed in the report,
+/// deduped with counts; a tapered member is named i-end-only.
+#[test]
+fn member_warnings_reach_report_and_tapered_is_named() {
+    let m = steel_demo_frame();
+    let mut p = Project::empty();
+    p.load_model("steel demo".into(), m);
+    p.solve().unwrap();
+    let model = p.model.as_ref().unwrap();
+    let r = run(model, p.analysis.as_ref().unwrap()).unwrap();
+    // Clean demo: whatever per-member warnings exist must appear in
+    // the report (previously only global warnings were printed).
+    let report = r.report_markdown(&model.loads().steel);
+    for line in r.member_warning_lines() {
+        assert!(report.contains(&line), "missing {line:?} in report");
+    }
+    // Grouping/dedupe on a synthetic result.
+    let summary = |member: u32, warnings: Vec<String>| SteelMemberSummary {
+        member,
+        grade: "Q345".into(),
+        class: SectionClass::S5,
+        governing: None,
+        ratio: 0.5,
+        combo: String::new(),
+        warnings,
+    };
+    let s5 = "S5 section: checked elastically".to_string();
+    let res = SteelResults {
+        members: vec![
+            summary(1, vec![s5.clone()]),
+            summary(2, vec![s5.clone()]),
+            summary(3, vec![]),
+        ],
+        ..Default::default()
+    };
+    let lines = res.member_warning_lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("2") && lines[0].contains("1, 2"),
+        "{lines:?}"
+    );
+    let report = res.report_markdown(&SteelDesignData::default());
+    assert!(report.contains("Member warnings") && report.contains(&lines[0]));
+    assert!(SteelResults::default().member_warning_lines().is_empty());
+
+    // Tapered member integration.
+    let mut model = steel_demo_frame();
+    let i_shape = SectionShape::User(UserShape::I {
+        h: 0.4,
+        b: 0.2,
+        tw: 0.008,
+        tf: 0.013,
+    });
+    let tapered = model
+        .add_section(
+            "tapered-i",
+            SectionShape::Tapered {
+                i: Box::new(i_shape.clone()),
+                j: Box::new(i_shape),
+                y_var: crate::properties::Variation::Linear,
+                z_var: crate::properties::Variation::Linear,
+            },
+        )
+        .unwrap();
+    let id = model.members()[0].id;
+    model.assign_properties(&[id], None, Some(tapered)).unwrap();
+    let mut p = Project::empty();
+    p.load_model("steel tapered".into(), model.clone());
+    p.solve().unwrap();
+    let r = run(&model, p.analysis.as_ref().unwrap()).unwrap();
+    let mem = r.members.iter().find(|x| x.member == id.0).unwrap();
+    assert!(
+        mem.warnings
+            .iter()
+            .any(|w| w.contains("tapered") || w.contains("变截面")),
+        "warnings: {:?}",
+        mem.warnings
+    );
+    let report = r.report_markdown(&model.loads().steel);
+    assert!(report.contains("tapered") || report.contains("变截面"));
+}

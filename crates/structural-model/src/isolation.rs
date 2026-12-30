@@ -302,6 +302,18 @@ impl IsolationOutcome {
                 if r.ok { "OK" } else { "NG" }
             ));
         }
+        // 0.21 item 319: the three method simplifications are named
+        // in the report, not only in code comments.
+        s.push_str(
+            "\nNotes 方法简化 (partial):\n\
+             - 减震系数 β 按反应谱比 α_iso/α_fixed 计算，非规范的楼层剪力比。\
+             β is the spectrum ratio α_iso/α_fixed, not the code storey-shear ratio.\n\
+             - 支座拉应力为平均值 uplift/(n·A)，未计倾覆力矩在各支座间的分布。\
+             Bearing tensile stress is the average uplift/(n·A); overturning \
+             distribution over bearings is not modelled.\n\
+             - 黏滞阻尼器耗能未计入等效阻尼比 ζ（ζ 仅含结构阻尼与滞回型装置）。\
+             Viscous-damper energy is not credited into ζ.\n",
+        );
         s
     }
 }
@@ -385,6 +397,16 @@ mod tests {
         assert_eq!(out.bridge.len(), 4);
         let md = out.report_markdown(&d);
         assert!(md.contains("partial") && md.contains("β"));
+        // 0.21 item 319: all three method simplifications named.
+        assert!(
+            md.contains("spectrum ratio") && md.contains("反应谱比"),
+            "{md}"
+        );
+        assert!(md.contains("overturning") && md.contains("倾覆"), "{md}");
+        assert!(
+            md.contains("Viscous-damper energy is not credited") && md.contains("黏滞"),
+            "{md}"
+        );
     }
 
     #[test]

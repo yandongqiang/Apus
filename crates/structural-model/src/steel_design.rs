@@ -717,6 +717,37 @@ impl SteelResults {
     pub fn member_ratios(&self) -> HashMap<u32, f64> {
         self.members.iter().map(|m| (m.member, m.ratio)).collect()
     }
+    /// Per-member warnings grouped by text with member ids and a
+    /// count (0.21 item 283: these used to be stored in the summary
+    /// but never printed — S5 elastic check, shear approximation /
+    /// skipped shear were invisible in report and dialog).
+    pub fn member_warning_lines(&self) -> Vec<String> {
+        let mut groups: Vec<(String, Vec<u32>)> = Vec::new();
+        for m in &self.members {
+            for w in &m.warnings {
+                match groups.iter_mut().find(|(t, _)| t == w) {
+                    Some((_, ids)) => {
+                        if !ids.contains(&m.member) {
+                            ids.push(m.member);
+                        }
+                    }
+                    None => groups.push((w.clone(), vec![m.member])),
+                }
+            }
+        }
+        groups
+            .into_iter()
+            .map(|(w, ids)| {
+                let n = ids.len();
+                let list = ids
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                trf!("{w} — {n} member(s): {list}", "{w} — {n} 个构件：{list}")
+            })
+            .collect()
+    }
     /// Governing ratio per member within one check group.
     pub fn member_ratios_for(&self, group: Option<u8>) -> HashMap<u32, f64> {
         let mut out: HashMap<u32, f64> = HashMap::new();
@@ -789,6 +820,16 @@ impl SteelResults {
         if !self.warnings.is_empty() {
             s.push_str("\n## Warnings\n\n");
             for w in &self.warnings {
+                s.push_str(&format!("- {w}\n"));
+            }
+        }
+        // 0.21 item 283: per-member warnings (S5 elastic, shear
+        // approximation/skipped, tapered i-end) reach the report,
+        // deduped with counts.
+        let member_warn = self.member_warning_lines();
+        if !member_warn.is_empty() {
+            s.push_str("\n## Member warnings\n\n");
+            for w in &member_warn {
                 s.push_str(&format!("- {w}\n"));
             }
         }
@@ -929,6 +970,19 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<SteelResults, Strin
         // βmx/βtx from the governing combo's end moments, per combo below.
         let mut best: HashMap<CheckKind, SteelRow> = HashMap::new();
         let mut member_warnings: Vec<String> = Vec::new();
+        // 0.21 item 283: tapered members are designed on the i-end
+        // section only (see section_props) — name it per member.
+        if matches!(
+            m.section_id
+                .and_then(|id| model.section_prop(id))
+                .map(|sp| &sp.shape),
+            Some(SectionShape::Tapered { .. })
+        ) {
+            member_warnings.push(trf!(
+                "tapered member checked at the i-end section only (partial)",
+                "变截面构件仅按 i 端截面验算（partial）"
+            ));
+        }
         let mut class_seen = SectionClass::S1;
         let consider = |res: &gb::MemberResult,
                         combo: &str,

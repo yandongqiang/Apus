@@ -128,3 +128,58 @@ fn coeff_mirror_round_trip() {
     }
     assert_eq!(fields.len(), Coefficients::provenance().len());
 }
+
+/// 0.21 item 318: bounding-rectangle axial-ratio area is named and
+/// counted; the report no longer claims isolation/damping is not
+/// modelled (it is checked separately, item 319).
+#[test]
+fn bounding_rect_axial_ratio_named_and_notes_current() {
+    let (model, res) = demo_results();
+    assert!(
+        !res.warnings
+            .iter()
+            .any(|w| w.contains("bounding") || w.contains("包络")),
+        "clean demo warned: {:?}",
+        res.warnings
+    );
+    let report = res.report_markdown(&model.loads().seismic);
+    assert!(
+        !report.contains("isolation/damping devices, masonry"),
+        "stale notes: {report}"
+    );
+    assert!(report.contains("checked separately"), "{report}");
+
+    let mut model = seismic_demo_frame();
+    let value_sec = model
+        .add_section(
+            "value-col",
+            SectionShape::Value(crate::properties::ValueSection {
+                area: 0.16,
+                iy: 0.00213,
+                iz: 0.00213,
+                j: 0.001,
+                depth: 0.4,
+                width: 0.4,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    // First member of the demo frame is a ground-storey column.
+    let id = model.members()[0].id;
+    model
+        .assign_properties(&[id], None, Some(value_sec))
+        .unwrap();
+    let mut proj = Project::empty();
+    proj.load_model("seismic basis".into(), model.clone());
+    proj.solve().unwrap();
+    let res = run(&model, proj.analysis.as_ref().unwrap()).unwrap();
+    assert!(
+        res.warnings
+            .iter()
+            .any(|w| w.starts_with("1 ") && (w.contains("bounding") || w.contains("包络"))),
+        "warnings: {:?}",
+        res.warnings
+    );
+    let report = res.report_markdown(&model.loads().seismic);
+    assert!(report.contains("bounding") || report.contains("包络"));
+}

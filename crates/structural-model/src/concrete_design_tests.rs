@@ -206,3 +206,102 @@ fn rebar_overrides_validate_and_report_echo() {
     assert!(report.contains("rebar fy = 400"), "{report}");
     assert!(report.contains("w_lim = 0.2"), "{report}");
 }
+
+/// 0.21 item 268: capped frame K and the manual-K fallback are
+/// named; an uncapped frame K stays quiet.
+#[test]
+fn frame_k_capped_and_fallback_are_named() {
+    let fk = |capped: bool| crate::building_design::FrameKMember {
+        member: 1,
+        kx: 3.0,
+        ky: 1.0,
+        psi_x: [0.0, 0.0],
+        psi_y: [0.0, 0.0],
+        alpha_x: [0.0, 0.0],
+        alpha_y: [0.0, 0.0],
+        capped_x: capped,
+        capped_y: false,
+        braced: false,
+    };
+    let w = frame_k_warnings(Some(fk(true)), 3.0, 1.0);
+    assert_eq!(w.len(), 1);
+    assert!(w[0].contains("capped") || w[0].contains("封顶"), "{w:?}");
+    assert!(frame_k_warnings(Some(fk(false)), 1.0, 1.0).is_empty());
+    let w = frame_k_warnings(None, 1.2, 1.5);
+    assert_eq!(w.len(), 1);
+    assert!(
+        w[0].contains("manual K") || w[0].contains("手动 K"),
+        "{w:?}"
+    );
+}
+
+/// 0.21 item 287: Value-section (bounding rectangle) and tapered
+/// (i-end only) members are named per member and counted in the
+/// report warnings; the plain demo is quiet.
+#[test]
+fn bounding_rect_and_tapered_members_are_named_and_counted() {
+    let (_m, res) = demo_results();
+    assert!(
+        !res.warnings.iter().any(|w| w.contains("bounding")
+            || w.contains("tapered")
+            || w.contains("包络")
+            || w.contains("变截面")),
+        "clean demo warned: {:?}",
+        res.warnings
+    );
+    let mut model = concrete_demo_frame();
+    let value_sec = model
+        .add_section(
+            "value-rect",
+            SectionShape::Value(crate::properties::ValueSection {
+                area: 0.18,
+                iy: 0.0054,
+                iz: 0.00135,
+                j: 0.001,
+                depth: 0.6,
+                width: 0.3,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let rect = SectionShape::User(UserShape::SolidRect { b: 0.3, h: 0.6 });
+    let tapered_sec = model
+        .add_section(
+            "tapered-rect",
+            SectionShape::Tapered {
+                i: Box::new(rect.clone()),
+                j: Box::new(rect),
+                y_var: crate::properties::Variation::Linear,
+                z_var: crate::properties::Variation::Linear,
+            },
+        )
+        .unwrap();
+    let ids: Vec<_> = model.members().iter().take(2).map(|m| m.id).collect();
+    model
+        .assign_properties(&ids[0..1], None, Some(value_sec))
+        .unwrap();
+    model
+        .assign_properties(&ids[1..2], None, Some(tapered_sec))
+        .unwrap();
+    let mut proj = Project::empty();
+    proj.load_model("rc basis".into(), model.clone());
+    proj.solve().unwrap();
+    let res = run(&model, proj.analysis.as_ref().unwrap()).unwrap();
+    assert!(
+        res.warnings
+            .iter()
+            .any(|w| w.starts_with("1 ") && (w.contains("bounding") || w.contains("包络"))),
+        "warnings: {:?}",
+        res.warnings
+    );
+    assert!(
+        res.warnings
+            .iter()
+            .any(|w| w.starts_with("1 ") && (w.contains("tapered") || w.contains("变截面"))),
+        "warnings: {:?}",
+        res.warnings
+    );
+    let report = res.report_markdown(&model.loads().concrete);
+    assert!(report.contains("bounding") || report.contains("包络"));
+    assert!(report.contains("i-end") || report.contains("i 端"));
+}

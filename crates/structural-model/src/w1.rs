@@ -24,12 +24,24 @@ use nx_i18n::trf;
 // ── Save Current Stage As ────────────────────────────────────────────
 
 /// Outcome counts of [`stage_snapshot`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageSnapshotReport {
     pub members_kept: usize,
     pub members_removed: usize,
     pub supports_removed: usize,
     pub springs_removed: usize,
+    /// 0.21 tier-1 (registry 3): named partial-scope warnings of the
+    /// snapshot — the saved .apm itself carries no marker field, so
+    /// the save completion message must repeat these verbatim.
+    pub warnings: Vec<String>,
+}
+
+/// Registry 3 warning: what a stage snapshot does NOT bake in.
+pub fn stage_snapshot_warning() -> String {
+    trf!(
+        "stage snapshot (partial): load cases/combinations are kept whole (loads are not pruned by stage), tendon/age state is not baked in, and plates/solids are kept (they have no structure groups) — the saved .apm carries no marker of this; check loads, prestress and plate/solid activation before analysing it as a standalone model",
+        "阶段快照（partial）：荷载工况/组合整体保留（不按阶段裁剪荷载），钢束/龄期状态未固化，板/实体保留（无结构组）——保存的 .apm 本身无此标记；作为独立模型分析前请核对荷载、预应力与板/实体激活状态"
+    )
 }
 
 /// Build a standalone model of construction stage `stage_idx`
@@ -85,6 +97,7 @@ pub fn stage_snapshot(
         members_removed: 0,
         supports_removed: 0,
         springs_removed: 0,
+        warnings: vec![stage_snapshot_warning()],
     };
     let remove: Vec<MemberId> = model
         .members()
@@ -501,6 +514,22 @@ mod tests {
         assert_eq!(snap.members().len(), 1);
         assert_eq!(snap.supports().len(), 1);
         assert!(snap.loads().stage.stages.is_empty());
+        // Registry 3: the named warning rides the report (the saved
+        // file has no marker field) and names all three gaps.
+        assert_eq!(rep.warnings.len(), 1);
+        let w = &rep.warnings[0];
+        assert!(
+            w.contains("kept whole") || w.contains("整体保留"),
+            "warning: {w}"
+        );
+        assert!(
+            w.contains("not baked") || w.contains("未固化"),
+            "warning: {w}"
+        );
+        assert!(
+            w.contains("plates/solids") || w.contains("板/实体"),
+            "warning: {w}"
+        );
         // Original untouched.
         assert_eq!(m.members().len(), 2);
         let (snap2, rep2) = stage_snapshot(&m, 1).unwrap();

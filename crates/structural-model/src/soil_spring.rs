@@ -17,9 +17,10 @@
 //! with `L` the node's tributary length along its chain (mean of
 //! the adjacent segment lengths, half a segment at the chain
 //! ends).  Nodes at or above ground get no spring, so a high pile
-//! cap's free length is expressed directly; put a node at ground
-//! level for a sharp spring start (the tributary length is not
-//! clipped at the ground surface — partial, labelled in the UI).
+//! cap's free length is expressed directly.  Registry 97: the
+//! tributary interval is clipped at the ground surface (the
+//! above-ground part of a half segment no longer inflates K);
+//! kh is still evaluated at the node depth (partial).
 //!
 //! Sign / result convention (pinned): spring force on the pile
 //! `F = −K·u` per direction; soil pressure `p = −kh·u`
@@ -475,11 +476,44 @@ impl EditModel {
                 if depth <= 0.0 {
                     continue; // at / above ground: no spring
                 }
-                let trib = match (j.checked_sub(1), seg.get(j)) {
-                    (Some(a), Some(&b)) => 0.5 * (seg[a] + b),
-                    (Some(a), None) => 0.5 * seg[a],
-                    (None, Some(&b)) => 0.5 * b,
-                    (None, None) => 0.0,
+                // Registry 97 caliber fix: clip the tributary
+                // interval [prev midpoint, next midpoint] at the
+                // ground surface instead of counting the
+                // above-ground half segment (K was overestimated
+                // for the first below-ground node).
+                let trib = {
+                    let mid = |a: [f64; 3], b: [f64; 3]| {
+                        [
+                            0.5 * (a[0] + b[0]),
+                            0.5 * (a[1] + b[1]),
+                            0.5 * (a[2] + b[2]),
+                        ]
+                    };
+                    let left = if j > 0 {
+                        mid(pos[j - 1], pos[j])
+                    } else {
+                        pos[j]
+                    };
+                    let right = if j + 1 < pos.len() {
+                        mid(pos[j], pos[j + 1])
+                    } else {
+                        pos[j]
+                    };
+                    // Below-ground length of a straight piece
+                    // (linear z interpolation to ground_z).
+                    let below = |a: [f64; 3], b: [f64; 3]| -> f64 {
+                        let len = (b[0] - a[0]).hypot(b[1] - a[1]).hypot(b[2] - a[2]);
+                        let (za, zb) = (a[2] - def.ground_z, b[2] - def.ground_z);
+                        if za <= 0.0 && zb <= 0.0 {
+                            len
+                        } else if za > 0.0 && zb > 0.0 {
+                            0.0
+                        } else {
+                            let t = za / (za - zb);
+                            if za > 0.0 { len * (1.0 - t) } else { len * t }
+                        }
+                    };
+                    below(left, pos[j]) + below(pos[j], right)
                 };
                 let kh = def.m * depth;
                 let inclined =

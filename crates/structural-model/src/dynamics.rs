@@ -1410,6 +1410,15 @@ impl EditModel {
             } else {
                 &ctl.rs_cases
             };
+            // Registry 86/87: group damping enters the CQC
+            // correlation only; spectrum ordinates stay at the
+            // function damping (no per-mode ordinate correction).
+            if gd.is_some() && !rs_cases.is_empty() {
+                out.warnings.push(trf!(
+                    "group damping in response spectrum (partial): per-mode damping ratios enter the CQC correlation only — spectrum ordinates are NOT damping-corrected per mode and stay at the spectrum function's damping",
+                    "反应谱中的组阻尼（partial）：逐振型阻尼比仅进入 CQC 相关系数——谱纵坐标未按振型阻尼修正，仍取谱函数阻尼"
+                ));
+            }
             // X4a modal truncation: per excited direction, the
             // cumulative effective-mass ratio (denominator =
             // mobilised / free-DOF mass) below the GUI threshold
@@ -1520,6 +1529,18 @@ impl EditModel {
                     sa: sa_all,
                     per_mode,
                 });
+            }
+            // Registry 147: derived plate/solid stresses are
+            // recomputed from the combined absolute components.
+            if out
+                .spectrum
+                .iter()
+                .any(|s| !s.result.shell_results.is_empty() || !s.result.solid_results.is_empty())
+            {
+                out.warnings.push(trf!(
+                    "response spectrum plate/solid stresses (partial convention): von Mises / principal / face stresses are recomputed from the combined absolute stress components, which inflates them versus combining the derived quantity itself — treat RS von Mises/principal as an upper-bound convention, not a concurrent stress state",
+                    "反应谱板/实体应力（partial 口径）：von Mises / 主应力 / 板面应力由组合后的绝对应力分量重算，相较直接组合派生量偏大——RS von Mises/主应力应视为上限口径，并非同一时刻的应力状态"
+                ));
             }
             out.modal = Some(modal);
         }
@@ -2326,6 +2347,109 @@ mod demo_frame_tests {
         let mut bad = AnalysisControl::default();
         bad.modal_mass_ratio_warn_threshold = 1.5;
         assert!(bad.validate(&[0]).is_err());
+    }
+
+    #[test]
+    fn tier1_rs_group_damping_and_derived_stress_warnings() {
+        // Registry 86/87: group damping + RS warns that ordinates
+        // are not damping-corrected; without group damping, clean.
+        let mut m = rs_demo(3, EigenControl::default());
+        let out = m
+            .run_dynamics(section_properties::SolverSelection::Auto, None)
+            .unwrap();
+        assert!(
+            !out.warnings
+                .iter()
+                .any(|w| w.contains("CQC correlation only") || w.contains("仅进入 CQC")),
+            "{:?}",
+            out.warnings
+        );
+        let ids: Vec<u32> = m.members().iter().map(|x| x.id.0).collect();
+        m.edit_loads(|l| {
+            l.stage.structure_groups.push(crate::stage::NamedGroup {
+                name: "ALL".into(),
+                ids,
+            });
+            l.analysis.group_damping = GroupDampingData {
+                enabled: true,
+                entries: vec![GroupDampingEntry {
+                    group: "ALL".into(),
+                    zeta: 0.02,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+        })
+        .unwrap();
+        let out = m
+            .run_dynamics(section_properties::SolverSelection::Auto, None)
+            .unwrap();
+        assert_eq!(out.spectrum.len(), 1);
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.contains("CQC correlation only") || w.contains("仅进入 CQC")),
+            "{:?}",
+            out.warnings
+        );
+
+        // Registry 147: RS over a plate names the recomputed
+        // absolute-component von Mises/principal convention.
+        let mut p = EditModel::new();
+        let a = p.add_node(0.0, 0.0, 0.0).unwrap();
+        let b = p.add_node(3.0, 0.0, 0.0).unwrap();
+        let c = p.add_node(3.0, 2.0, 0.0).unwrap();
+        let d = p.add_node(0.0, 2.0, 0.0).unwrap();
+        p.add_plate(&[a, b, c, d]).unwrap();
+        for n in [a, d] {
+            p.set_support(n, crate::edit_model::SupportSpec::fixed())
+                .unwrap();
+        }
+        p.edit_loads(|l| {
+            for n in [b, c] {
+                l.masses.push(NodalMass {
+                    node: n.0,
+                    m: [1000.0, 1000.0, 1000.0, 0.0, 0.0, 0.0],
+                });
+            }
+            let an = &mut l.analysis;
+            an.eigen = Some(EigenControl {
+                n_modes: 3,
+                ..Default::default()
+            });
+            an.spectra.push(SpectrumFunction {
+                id: 1,
+                name: "S".into(),
+                points: vec![[0.0, 0.1], [2.0, 0.1]],
+                damping: 0.05,
+                source: SpectrumSource::User,
+            });
+            an.rs_cases.push(RsCase {
+                id: 1,
+                name: "RZ".into(),
+                function: 1,
+                dirs: [0.0, 0.0, 1.0],
+                scale: 1.0,
+                method: ModalRule::Cqc,
+                dir_combination: DirCombination::Srss,
+            });
+        })
+        .unwrap();
+        let out = p
+            .run_dynamics(section_properties::SolverSelection::Auto, None)
+            .unwrap();
+        assert_eq!(out.spectrum.len(), 1);
+        assert!(
+            !out.spectrum[0].result.shell_results.is_empty(),
+            "plate RS results expected"
+        );
+        assert!(
+            out.warnings
+                .iter()
+                .any(|w| w.contains("upper-bound convention") || w.contains("上限口径")),
+            "{:?}",
+            out.warnings
+        );
     }
 
     #[test]

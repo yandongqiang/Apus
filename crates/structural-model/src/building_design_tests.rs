@@ -416,3 +416,100 @@ fn plate_materials_follow_concrete_overrides() {
     assert_eq!(mat.ft, base.ft);
     assert_eq!(mat.es, base.es);
 }
+
+/// 0.21 items 325/330: SRC bounding-rectangle concrete section is
+/// named and counted; punching unbalanced moment with
+/// punching_moment_k = 0 warns per node, and setting the
+/// coefficient silences it.  The plain demo is quiet on both.
+#[test]
+fn src_bounding_rect_and_punching_moment_named() {
+    let model = building_demo_model();
+    let res = run(&model, &solve(&model)).unwrap();
+    assert!(
+        !res.warnings.iter().any(|w| w.contains("bounding")
+            || w.contains("包络")
+            || w.contains("punching_moment_k")),
+        "clean demo warned: {:?}",
+        res.warnings
+    );
+
+    // 330: moment override present, coefficient still 0.
+    let mut model = building_demo_model();
+    model
+        .edit_loads(|l| {
+            for p in &mut l.building.punching {
+                p.moment_override_knm = 120.0;
+            }
+        })
+        .unwrap();
+    let res = run(&model, &solve(&model)).unwrap();
+    assert!(
+        res.warnings
+            .iter()
+            .any(|w| w.contains("punching_moment_k = 0")),
+        "warnings: {:?}",
+        res.warnings
+    );
+    let report = res.report_markdown(&model.loads().building);
+    assert!(report.contains("punching_moment_k = 0"), "{report}");
+    // Coefficient set: moment is modelled, warning gone.
+    model
+        .edit_loads(|l| l.building.coeff_plate.punching_moment_k = 0.5)
+        .unwrap();
+    let res = run(&model, &solve(&model)).unwrap();
+    assert!(
+        !res.warnings
+            .iter()
+            .any(|w| w.contains("punching_moment_k = 0")),
+        "warnings: {:?}",
+        res.warnings
+    );
+
+    // 325: SRC columns on a Value section without dimension
+    // overrides -> bounding rectangle, counted.
+    let mut model = building_demo_model();
+    let value_sec = model
+        .add_section(
+            "value-src",
+            SectionShape::Value(crate::properties::ValueSection {
+                area: 0.25,
+                iy: 0.0052,
+                iz: 0.0052,
+                j: 0.002,
+                depth: 0.5,
+                width: 0.5,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let src_ids: Vec<_> = model
+        .loads()
+        .building
+        .src_members
+        .iter()
+        .map(|p| crate::edit_model::MemberId(p.member))
+        .collect();
+    assert!(!src_ids.is_empty());
+    model
+        .assign_properties(&src_ids, None, Some(value_sec))
+        .unwrap();
+    model
+        .edit_loads(|l| {
+            for p in &mut l.building.src_members {
+                p.sec_b = 0.0;
+                p.sec_h = 0.0;
+            }
+        })
+        .unwrap();
+    let res = run(&model, &solve(&model)).unwrap();
+    assert!(
+        res.warnings.iter().any(|w| {
+            w.contains(&format!("{} SRC", src_ids.len()))
+                || (w.contains("SRC") && w.contains("包络"))
+        }),
+        "warnings: {:?}",
+        res.warnings
+    );
+    let report = res.report_markdown(&model.loads().building);
+    assert!(report.contains("bounding") || report.contains("包络"));
+}

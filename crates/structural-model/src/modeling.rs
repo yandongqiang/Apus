@@ -297,6 +297,48 @@ pub fn polygon_double_area(pts: &[Vec3]) -> f64 {
     length(n)
 }
 
+/// Registry 53: is the polygon outline concave?  Sign of each
+/// vertex turn against the Newell normal; mixed signs = concave
+/// (a fan triangulation of a concave >4-gon can cover area outside
+/// the outline).  Collinear turns are ignored.
+pub fn polygon_is_concave(pts: &[Vec3]) -> bool {
+    if pts.len() < 4 {
+        return false;
+    }
+    let mut n = [0.0; 3];
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    if length(n) < 1e-18 {
+        return false;
+    }
+    let (mut pos, mut neg) = (false, false);
+    for i in 0..pts.len() {
+        let a = sub(pts[i], pts[(i + pts.len() - 1) % pts.len()]);
+        let b = sub(pts[(i + 1) % pts.len()], pts[i]);
+        let c = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        let s = c[0] * n[0] + c[1] * n[1] + c[2] * n[2];
+        let scale = length(a) * length(b) * length(n);
+        if scale <= 0.0 {
+            continue;
+        }
+        if s > 1e-12 * scale {
+            pos = true;
+        } else if s < -1e-12 * scale {
+            neg = true;
+        }
+    }
+    pos && neg
+}
+
 /// The existing node coincident with `p` within `tol` (nearest wins),
 /// from `(id, position)` pairs.
 pub fn coincident_node(p: Vec3, nodes: &[(u32, Vec3)], tol: f64) -> Option<u32> {
@@ -450,6 +492,25 @@ mod tests {
         assert!((polygon_double_area(&square) - 8.0).abs() < 1e-12);
         let line = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
         assert!(polygon_double_area(&line) < 1e-12);
+        // Registry 53 concavity: convex pentagon clean, arrowhead
+        // (one reflex vertex) concave, triangle never.
+        let pent = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [5.0, 2.0, 0.0],
+            [2.0, 4.0, 0.0],
+            [0.0, 2.0, 0.0],
+        ];
+        assert!(!polygon_is_concave(&pent));
+        let arrow = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 4.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [0.0, 4.0, 0.0],
+        ];
+        assert!(polygon_is_concave(&arrow));
+        assert!(!polygon_is_concave(&line));
         let nodes = [(7, [0.0, 0.0, 0.0]), (9, [1.0, 0.0, 0.0])];
         assert_eq!(
             coincident_node([0.0000005, 0.0, 0.0], &nodes, 1e-6),

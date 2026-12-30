@@ -505,6 +505,25 @@ impl TendonProperty {
         ))
     }
 
+    /// Registry 130: σpc mode line for the loss table / stage
+    /// report — the σl6 concrete stress basis must never be
+    /// implicit (default is prestress alone).
+    pub fn sigma_pc_mode_line(&self) -> String {
+        if self.sigma_pc_permanent {
+            trf!(
+                "tendon property '{}': sigma_pc (σl6 creep/shrinkage loss basis) includes permanent loads at the tendon level (sigma_pc_permanent on)",
+                "钢束特性值“{}”：sigma_pc（σl6 徐变/收缩损失基准）包含束位处恒载应力（sigma_pc_permanent 开）",
+                self.name
+            )
+        } else {
+            trf!(
+                "tendon property '{}': sigma_pc (σl6 creep/shrinkage loss basis) is prestress alone (sigma_pc_permanent off, the default) — permanent-load concrete stress is not included",
+                "钢束特性值“{}”：sigma_pc（σl6 徐变/收缩损失基准）为仅预应力（sigma_pc_permanent 关，默认）——未计入恒载混凝土应力",
+                self.name
+            )
+        }
+    }
+
     /// Table 6.2.2 μ, κ of the duct type.
     pub fn table_friction(&self) -> FrictionCoefficients {
         let d = DuctType::ALL[(self.duct as usize).min(6)];

@@ -476,13 +476,30 @@ impl SeismicResults {
                 s.push_str(&format!("- {w}\n"));
             }
         }
+        let mut member_warn: Vec<String> = Vec::new();
+        for m in &self.members {
+            for w in &m.warnings {
+                let line = format!("member {}: {w}", m.member);
+                if !member_warn.contains(&line) {
+                    member_warn.push(line);
+                }
+            }
+        }
+        if !member_warn.is_empty() {
+            s.push_str("\n## Member warnings\n\n");
+            for w in &member_warn {
+                s.push_str(&format!("- {w}\n"));
+            }
+        }
         s.push_str(
             "\nNotes: all GB 50011 table values are partial (secondary sources) and GUI-editable; \
              re-check against the printed standard. Capacity-design adjusted forces (ηc·M, ηv·V) \
              are reported for the GB 50010 member check; joint-core shear uses a simplified \
-             capacity (stirrup/axial credit not modelled). Performance-based design, isolation/\
-             damping devices, masonry/timber seismic, foundation seismic and liquefaction are \
-             not modelled.\n",
+             capacity (stirrup/axial credit not modelled). Isolation/damping devices are \
+             checked separately (Isolation/Damping check, partial equivalent-linearisation; \
+             its method simplifications are named in that report). Performance-based design \
+             beyond the drift rows there, masonry/timber seismic, foundation seismic and \
+             liquefaction are not modelled.\n",
         );
         s
     }
@@ -744,6 +761,8 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<SeismicResults, Str
 
     // ── Members ──
     let concrete = &model.loads().concrete;
+    // 0.21 item 318: axial-ratio area from a bounding rectangle.
+    let mut n_bounding_rect_axial = 0usize;
     for (mi, m) in model.members().iter().enumerate() {
         let par = data.param_for(m.id.0);
         if par.exclude {
@@ -782,6 +801,15 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<SeismicResults, Str
                 let area = b_m * h_m;
                 // Axial compression ratio (columns / walls).
                 if role == 2 || role == 3 {
+                    if concrete_design::section_basis(model, m)
+                        == concrete_design::SectionBasis::BoundingRect
+                    {
+                        n_bounding_rect_axial += 1;
+                        warnings.push(trf!(
+                            "axial compression ratio area is the width×depth bounding rectangle of a Value/PSC/DB section (partial)",
+                            "轴压比面积按数值/PSC/DB 截面的宽×高包络矩形计算（partial）"
+                        ));
+                    }
                     let mu = gb::axial_ratio(n_c, res.mat.fc * 1e6, area);
                     let lim = gb::axial_ratio_limit(&c, grade, role == 3, data.intensity());
                     rows.push(SeismicRow {
@@ -1134,6 +1162,12 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<SeismicResults, Str
         }
     }
 
+    if n_bounding_rect_axial > 0 {
+        out.warnings.push(trf!(
+            "{n_bounding_rect_axial} member(s): axial compression ratio area taken as the width×depth bounding rectangle (Value/PSC/DB section, partial)",
+            "{n_bounding_rect_axial} 个构件：轴压比面积按宽×高包络矩形计算（数值/PSC/DB 截面，partial）"
+        ));
+    }
     out.rows
         .sort_by(|a, b| (a.member, a.label).cmp(&(b.member, b.label)));
     Ok(out)

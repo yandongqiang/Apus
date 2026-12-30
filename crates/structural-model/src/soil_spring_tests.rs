@@ -113,6 +113,39 @@ fn kh_distribution_hand_calc() {
 }
 
 #[test]
+fn trib_clipped_at_ground_hand_calc() {
+    // Registry 97: nodes z = 3, -1, -5 (4 m segments), ground 0.
+    // First below-ground node (z=-1): tributary interval is
+    // [midpoint z=1, midpoint z=-3]; clipped at ground the left
+    // piece contributes 1 m (half of z=1..-1), the right 2 m, so
+    // trib = 3 m (was 4 m unclipped).  kh = 1e7*1, Kx = kh*1.2*3.
+    // Toe (z=-5): trib = half segment = 2 m, unchanged.
+    let mut m = EditModel::new();
+    let nodes: Vec<NodeId> = [3.0, -1.0, -5.0]
+        .iter()
+        .map(|&z| m.add_node(0.0, 0.0, z).unwrap())
+        .collect();
+    let members: Vec<u32> = nodes
+        .windows(2)
+        .map(|w| m.add_member(w[0], w[1]).unwrap().0)
+        .collect();
+    add_def(&mut m, members);
+    let exp = m.soil_spring_expansion().unwrap();
+    assert_eq!(exp.len(), 2);
+    assert!((exp[0].trib - 3.0).abs() < 1e-12, "trib {}", exp[0].trib);
+    assert!(
+        (exp[0].k.0 / 3.6e7 - 1.0).abs() < 1e-12,
+        "Kx {}",
+        exp[0].k.0
+    );
+    assert!(
+        (exp[1].trib - 2.0).abs() < 1e-12,
+        "toe trib {}",
+        exp[1].trib
+    );
+}
+
+#[test]
 fn cantilever_pile_deflection_sanity_and_convergence() {
     // 10 m pile, head at ground (z=0), Fx = 100 kN at the head,
     // m = 1e7, b0 = 1.2/0.8.  Out-of-plane / vertical DOFs held,

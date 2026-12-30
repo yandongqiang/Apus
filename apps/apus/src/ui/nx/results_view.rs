@@ -3423,7 +3423,10 @@ fn post_viz_settings_ui(ui: &mut egui::Ui, app: &ViewportApp, pv: &mut PostVizSe
             );
         });
     });
-    ui.checkbox(&mut pv.extrema_markers, tr("Extrema markers (max / min)"));
+    ui.checkbox(
+        &mut pv.extrema_markers,
+        tr("Extrema markers (nodal max / min)"),
+    );
     ui.label(theme::small(tr(
         "Lines are level sets of the nodal-averaged contour field (marching triangles).",
     )));
@@ -3804,7 +3807,26 @@ fn section_resultant(
             }
         }
     }
-    let resultant = post_viz::combine_cut(&contribs, n, offset, members, plates);
+    // Registry 209: count solids the plane crosses (node signed
+    // distances straddle / touch the plane) — excluded from the
+    // resultant, named in the CSV.
+    let solids_excluded = r
+        .solid_results
+        .iter()
+        .filter(|sr| {
+            let ds: Vec<f64> = sr
+                .nodes
+                .iter()
+                .filter_map(|&nd| scene.node_positions.get(nd))
+                .map(|p| n[0] * p[0] + n[1] * p[1] + n[2] * p[2] - offset)
+                .collect();
+            !ds.is_empty()
+                && ds.iter().any(|d| *d <= 0.0)
+                && ds.iter().any(|d| *d >= 0.0)
+                && ds.iter().any(|d| *d != 0.0)
+        })
+        .count();
+    let resultant = post_viz::combine_cut(&contribs, n, offset, members, plates, solids_excluded);
     // Along-cut distribution of the displayed plate component (Mx default).
     let comp = app.plate_display.contour.unwrap_or(ShellComponent::Mx);
     let values = structural_analysis::nodal_averaged_shell_results(r, comp);

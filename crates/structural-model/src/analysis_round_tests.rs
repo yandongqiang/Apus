@@ -183,6 +183,37 @@ fn runners_on_portal() {
             let csv = pushover_csv(&result);
             assert!(csv.contains("control_disp_m"));
             assert!(csv.contains("Gamma*phi_roof = 1.3"));
+            // Registry 244 clean case: no increment function.
+            assert!(
+                !result
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("Increment Functions are enabled")
+                        || w.contains("增量函数已启用")),
+                "{:?}",
+                result.warnings
+            );
+        }
+        _ => panic!("wrong output"),
+    }
+    // Registry 244: enabled increment function + background run
+    // warns by name in the result.
+    m.edit_loads(|d| {
+        d.pushover_increment.enabled = true;
+        d.pushover_increment.points = vec![[0.0, 0.0], [0.5, 0.8], [1.0, 1.0]];
+    })
+    .unwrap();
+    match run_pushover(&m).unwrap() {
+        AnalysisRoundOutput::Pushover { result, .. } => {
+            assert!(
+                result
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("Increment Functions are enabled")
+                        || w.contains("增量函数已启用")),
+                "{:?}",
+                result.warnings
+            );
         }
         _ => panic!("wrong output"),
     }

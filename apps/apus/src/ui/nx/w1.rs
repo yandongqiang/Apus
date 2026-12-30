@@ -840,9 +840,10 @@ fn save_stage_ui(app: &mut ViewportApp, ui: &mut egui::Ui) {
                     match apus::persistence::save_project_full(&path, &snap, None, &views) {
                         Ok(()) => {
                             app.w1.message = Some(trf!(
-                                "Stage snapshot saved to {} (current model untouched).",
-                                "阶段快照已保存到 {}（当前模型未改动）。",
-                                path.display()
+                                "Stage snapshot saved to {} (current model untouched). Warning: {}",
+                                "阶段快照已保存到 {}（当前模型未改动）。警告：{}",
+                                path.display(),
+                                rep.warnings.join("; ")
                             ));
                             app.w1.error = None;
                         }

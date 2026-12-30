@@ -579,7 +579,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                 ui.label(theme::small(if structure {
                     "Elements in no structure group are active from the first stage."
                 } else {
-                    "Supports / springs at nodes in no boundary group are active from the first stage; links always follow their nodes."
+                    "Supports / springs / links at nodes in no boundary group are active from the first stage; a link switches with the boundary group of either end node."
                 }));
                 if !structure {
                     let target = d

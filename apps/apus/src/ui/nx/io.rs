@@ -1291,6 +1291,10 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             (TableKind::PlateRcResult, "Plate/Wall RC"),
                             (TableKind::PunchingResult, "Punching"),
                             (TableKind::BridgeResult, "Bridge design"),
+                            // 0.21 item 350: PSC has per-check table
+                            // kinds only; this opens the flexure one
+                            // (others via the Table window kind list).
+                            (TableKind::PscFlexure, "PSC flexure"),
                         ] {
                             if ui.button(tr(label)).clicked() {
                                 open_table = Some(kind);

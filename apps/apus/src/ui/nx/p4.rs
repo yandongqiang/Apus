@@ -815,7 +815,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         }
                     });
                     ui.label(theme::small(tr("Preset tiers are partial/secondary order-of-magnitude values — re-check against the printed standard / site investigation. Selecting fills m; the definition stores only the number. Section fill uses the bounding-box width/depth as b0x/b0y — check the pile orientation against global X/Y.")));
-                    ui.label(theme::small(tr("kh = m·z (z = depth below ground), Kx = kh·b0x·L, Ky = kh·b0y·L with L the tributary length along the pile chain. Nodes at/above ground get no spring; put a node at ground level (tributary length is not clipped there). Springs act in global X/Y, bidirectional; vertical pile-tip/shaft springs stay manual point springs (partial).")));
+                    ui.label(theme::small(trf!("kh = m·z (z = depth below ground), Kx = kh·b0x·L, Ky = kh·b0y·L with L the tributary length along the pile chain, clipped at the ground surface. Nodes at/above ground get no spring. Springs act in global X/Y, bidirectional; vertical pile-tip/shaft springs stay manual point springs (partial).", "kh = m·z（z = 地面以下深度），Kx = kh·b0x·L，Ky = kh·b0y·L，L 为沿桩链的 tributary 长度并在地面标高处截断。地面及以上节点无弹簧。弹簧沿全局 X/Y 双向作用；桩端/桩侧竖向弹簧仍为手工节点弹簧（partial）。")));
                     ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Type"));
                         for k in SpringKind::ALL {
@@ -1046,7 +1046,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                         });
                         ui.label(theme::small(tr("Preset tiers 0.5 / 2 / 10 are partial/secondary — re-check against the printed standard (e.g. EC3 connection classification). The ratio is converted per element from its own section and length and stored as absolute k; the stiffness fields above are then ignored.")));
                     }
-                    ui.label(theme::small(tr("Partial: translational / warping releases are not supported; the spring rotation itself is not displayed in results; MGT export writes spring DOFs as rigid with a warning (spring record uncalibrated).")));
+                    ui.label(theme::small(tr("Partial: translational / warping releases are not supported; the spring rotation itself is not displayed in results; MGT export writes spring DOFs as FRAME-RLS spring values with an uncalibrated-semantics warning (partial).")));
                 }
                 BoundaryTool::PanelZone => {
                     ui.label(theme::small(tr("Panel zone (partial): shear spring adds joint flexibility (structure softens, default); rigid offset stiffens; Combined may double-count. Coefficients are partial/unverified and GUI-editable.")));
@@ -1259,7 +1259,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                     };
                     ui.strong(preview.equation());
                     ui.label(theme::small(tr("Exact elimination (no penalty stiffness), merged with rigid links: chains across both kinds resolve, cycles and doubly constrained slave DOFs are rejected. Coefficients are in node local axes (global when the node has none); no constant term. Apply replaces the selected constraint, or creates a new one; Delete removes it (new: constraints whose slave is selected).")));
-                    ui.label(theme::small(tr("Partial: construction stages / nonlinear / pushover ignore linear constraints (warned); MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect); Define Constraint Label Direction is not implemented. Deleting the slave or a term node deletes the whole constraint.")));
+                    ui.label(theme::small(tr("Partial: construction stages / nonlinear / pushover ignore linear constraints (warned); MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect); Define Constraint Label Direction is the separate W1 annotation entry (label/direction only, no solver effect). Deleting the slave or a term node deletes the whole constraint.")));
                 }
                 BoundaryTool::Settlement => {
                     egui::Grid::new("p4_disp").num_columns(3).show(ui, |ui| {

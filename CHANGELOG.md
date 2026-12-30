@@ -13,6 +13,8 @@ are labelled in the UI/reports and are all GUI-editable.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-30
+
 ### JTG 规范页核销（2026-12-30，交通运输部官方 PDF）
 
 - **JTG 3362-2018**：§5.5 扭转全套核实（0.35βa/1.2√ζ/ζ 0.6–1.7/
@@ -45,7 +47,6 @@ are labelled in the UI/reports and are all GUI-editable.
 - 每组留对照基准测试（D60 表值、扭转预应力门/最小配筋/
   βa、η/φ 手算、栓钉/抗剪/疲劳手算更新）。
 
-## [0.21.0] - 2026-12-30
 
 ### 0.21 partial 普查 + 第一档硬化 + 0.21.0 折叠
 

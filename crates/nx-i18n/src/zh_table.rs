@@ -3854,8 +3854,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ),
     ("JTG 550 kN vehicle", "JTG 550 kN 车辆荷载"),
     (
-        "JTG D60-2015 §4.1 generator (factors unverified)",
-        "JTG D60-2015 §4.1 生成器（系数未核实）",
+        "JTG D60-2015 §4.1 generator (factors verified)",
+        "JTG D60-2015 §4.1 生成器（系数已核实）",
     ),
     (
         "JTG D60-2015 §4.1.5 (basic), §4.1.6 (frequent / quasi-permanent) — code text not available, defaults from secondary memory, NOT verified",
@@ -4773,8 +4773,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "PSC设计完成：{n} 行不满足 (NG)",
     ),
     (
-        "PSC design roles ULS / frequent / quasi-permanent / characteristic / deflection + JTG D60 §4.1 generator (factors editable, unverified)",
-        "PSC 设计角色：承载能力极限状态 / 频遇 / 准永久 / 标准 / 挠度 + JTG D60 §4.1 生成器（系数可编辑，未核实）",
+        "PSC design roles ULS / frequent / quasi-permanent / characteristic / deflection + JTG D60 §4.1 generator (factors editable, verified)",
+        "PSC 设计角色：承载能力极限状态 / 频遇 / 准永久 / 标准 / 挠度 + JTG D60 §4.1 生成器（系数可编辑，已核实）",
     ),
     (
         "PSC design: governing demand / capacity per element — {} (JTG 3362-2018)",
@@ -15727,8 +15727,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "generate_rc_slab 跨径须为 1-12 跨",
     ),
     (
-        "0.18a wizard-foundation validation: span arrangement, plate mesh with bearing lines aligned to mesh nodes, haunch/edge thickening, DL self weight + SIDL pressure (separately accounted in the generation report), surface lanes with JTG 550 kN vehicle, ULS/FRQ/QP combinations with GUI-editable factors; ownership-marked regeneration replaces only owned objects, manual edits refuse until confirmed, defaults carry provenance; partial: straight non-skew only, point bearings, JTG lane load (qk+Pk) not converted onto surface lanes, no construction stages, combination factors unverified wizard defaults",
-        "0.18a 向导地基验证：跨径布置、支座线与网格节点对齐的板网格、加腋/边部加厚、DL 自重 + SIDL 压力（生成报告分开计账）、面车道 JTG 550 kN 车辆、ULS/FRQ/QP 组合（系数 GUI 可编辑）；所有权标记重生成仅替换所有对象，手工修改未确认具名拒绝，默认值带 provenance；partial：直桥无斜交、点支座、JTG 车道荷载（qk+Pk）未换算到面车道、无施工阶段、组合系数为未核实向导默认值",
+        "0.18a wizard-foundation validation: span arrangement, plate mesh with bearing lines aligned to mesh nodes, haunch/edge thickening, DL self weight + SIDL pressure (separately accounted in the generation report), surface lanes with JTG 550 kN vehicle, ULS/FRQ/QP combinations with GUI-editable factors; ownership-marked regeneration replaces only owned objects, manual edits refuse until confirmed, defaults carry provenance; partial: straight non-skew only, point bearings, JTG lane load (qk+Pk) not converted onto surface lanes, no construction stages, combination factors verified (JTG D60 §4.1) wizard defaults",
+        "0.18a 向导地基验证：跨径布置、支座线与网格节点对齐的板网格、加腋/边部加厚、DL 自重 + SIDL 压力（生成报告分开计账）、面车道 JTG 550 kN 车辆、ULS/FRQ/QP 组合（系数 GUI 可编辑）；所有权标记重生成仅替换所有对象，手工修改未确认具名拒绝，默认值带 provenance；partial：直桥无斜交、点支座、JTG 车道荷载（qk+Pk）未换算到面车道、无施工阶段、组合系数已核实（JTG D60 §4.1）向导默认值",
     ),
     (
         "deferred (0.18 decision 2026-12-29): no deep-water pier / marine scenario evidence and no verified hydrodynamic coefficients; placeholder kept so the ribbon shape matches Civil NX, restart when a wave scenario with source data exists",

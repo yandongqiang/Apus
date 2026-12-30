@@ -88,7 +88,7 @@ impl Params {
     /// previously had editable fields but no provenance table).
     /// Lane/longitudinal table entries are expanded per row.
     pub fn provenance() -> Vec<ParamInfo> {
-        use VerificationStatus::{Partial, VerifiedSecondary};
+        use VerificationStatus::Verified;
         let d = Params::default();
         let p = |key, label, unit, default, status, source| ParamInfo {
             key,
@@ -98,15 +98,16 @@ impl Params {
             status,
             source,
         };
-        const S431: &str = "JTG D60-2015 §4.3.1-4 (quoted)";
-        const S432: &str = "JTG D60-2015 §4.3.2 (quoted)";
+        const S431: &str =
+            "JTG D60-2015 §4.3.1(4) Table 4.3.1-2 — verified MoT official PDF 2026-12-30";
+        const S432: &str = "JTG D60-2015 §4.3.2 Eq. (4.3.2) — verified MoT official PDF 2026-12-30";
         let mut v = vec![
             p(
                 "qk",
                 "车道荷载 qk（公路-I级）",
                 "kN/m",
                 d.qk,
-                VerifiedSecondary,
+                Verified,
                 S431,
             ),
             p(
@@ -114,7 +115,7 @@ impl Params {
                 "集中荷载 Pk（L0≤下限）",
                 "kN",
                 d.pk_lo,
-                VerifiedSecondary,
+                Verified,
                 S431,
             ),
             p(
@@ -122,7 +123,7 @@ impl Params {
                 "集中荷载 Pk（L0≥上限）",
                 "kN",
                 d.pk_hi,
-                VerifiedSecondary,
+                Verified,
                 S431,
             ),
             p(
@@ -130,7 +131,7 @@ impl Params {
                 "Pk 跨径下限",
                 "m",
                 d.pk_span_lo,
-                VerifiedSecondary,
+                Verified,
                 S431,
             ),
             p(
@@ -138,7 +139,7 @@ impl Params {
                 "Pk 跨径上限",
                 "m",
                 d.pk_span_hi,
-                VerifiedSecondary,
+                Verified,
                 S431,
             ),
             p(
@@ -146,39 +147,25 @@ impl Params {
                 "公路-II级/公路-I级 比值",
                 "",
                 d.class_ii_ratio,
-                VerifiedSecondary,
-                "JTG B01-2014; CJJ 11-2011 §10.0.2",
+                Verified,
+                "JTG D60-2015 §4.3.1(4) class-II = 0.75 x class-I — verified 2026-12-30",
             ),
             p(
                 "pk_shear_factor",
                 "剪力效应 Pk 放大系数",
                 "",
                 d.pk_shear_factor,
-                VerifiedSecondary,
-                "JTG D60 §4.3.1; CJJ 11-2011 §10.0.2",
+                Verified,
+                "JTG D60-2015 §4.3.1(4) 1.2Pk for shear — verified 2026-12-30",
             ),
-            p(
-                "mu_a",
-                "冲击系数 μ 公式系数 a",
-                "",
-                d.mu_a,
-                VerifiedSecondary,
-                S432,
-            ),
-            p(
-                "mu_b",
-                "冲击系数 μ 公式系数 b",
-                "",
-                d.mu_b,
-                VerifiedSecondary,
-                S432,
-            ),
+            p("mu_a", "冲击系数 μ 公式系数 a", "", d.mu_a, Verified, S432),
+            p("mu_b", "冲击系数 μ 公式系数 b", "", d.mu_b, Verified, S432),
             p(
                 "mu_f_lo",
                 "冲击系数频率下限",
                 "Hz",
                 d.mu_f_lo,
-                VerifiedSecondary,
+                Verified,
                 S432,
             ),
             p(
@@ -186,25 +173,11 @@ impl Params {
                 "冲击系数频率上限",
                 "Hz",
                 d.mu_f_hi,
-                VerifiedSecondary,
+                Verified,
                 S432,
             ),
-            p(
-                "mu_lo",
-                "冲击系数 μ（低频）",
-                "",
-                d.mu_lo,
-                VerifiedSecondary,
-                S432,
-            ),
-            p(
-                "mu_hi",
-                "冲击系数 μ（高频）",
-                "",
-                d.mu_hi,
-                VerifiedSecondary,
-                S432,
-            ),
+            p("mu_lo", "冲击系数 μ（低频）", "", d.mu_lo, Verified, S432),
+            p("mu_hi", "冲击系数 μ（高频）", "", d.mu_hi, Verified, S432),
         ];
         const LANE_KEYS: [&str; 8] = [
             "lane_factor_1",
@@ -232,8 +205,8 @@ impl Params {
                 LANE_LABELS[i],
                 "",
                 d.lane_factors[i],
-                Partial,
-                "JTG D60 横向折减（ξ1=1.20 partial；ξ2..8 二手来源）",
+                Verified,
+                "JTG D60-2015 Table 4.3.1-5 — verified MoT official PDF 2026-12-30",
             ));
         }
         const LONG_KEYS: [&str; 5] = [
@@ -256,8 +229,8 @@ impl Params {
                 LONG_LABELS[i],
                 "",
                 d.longitudinal[i].1,
-                Partial,
-                "JTG D60 纵向折减（仅 2015 年前二手来源，partial）",
+                Verified,
+                "JTG D60-2015 Table 4.3.1-6 — verified MoT official PDF 2026-12-30",
             ));
         }
         v
@@ -359,4 +332,37 @@ pub fn longitudinal_factor(l0: f64) -> f64 {
 /// Impact factor μ of the fundamental frequency `f` (Hz), §4.3.2.
 pub fn impact_factor(f: f64) -> f64 {
     Params::default().impact_factor(f)
+}
+
+#[cfg(test)]
+mod jtg_verification_benchmarks {
+    use super::*;
+
+    /// Comparison benchmark vs JTG D60-2015 official text (MoT PDF,
+    /// verified 2026-12-30): §4.3.1 lane load / Tables 4.3.1-5/6,
+    /// §4.3.2 impact, Table 4.3.1-3 standard vehicle.
+    #[test]
+    fn d60_tables_match_standard() {
+        let (qk, pk) = lane_load(HighwayClass::I, 5.0);
+        assert_eq!((qk, pk), (10.5, 270.0));
+        assert_eq!(lane_load(HighwayClass::I, 20.0).1, 300.0); // 2(20+130)
+        assert_eq!(lane_load(HighwayClass::I, 50.0).1, 360.0);
+        assert_eq!(lane_load(HighwayClass::II, 50.0), (7.875, 270.0));
+        assert_eq!(PK_SHEAR_FACTOR, 1.2);
+        assert_eq!(
+            LANE_FACTORS,
+            [1.20, 1.00, 0.78, 0.67, 0.60, 0.55, 0.52, 0.50]
+        );
+        assert_eq!(longitudinal_factor(200.0), 0.97);
+        assert_eq!(longitudinal_factor(500.0), 0.96);
+        assert_eq!(longitudinal_factor(700.0), 0.95);
+        assert_eq!(longitudinal_factor(900.0), 0.94);
+        assert_eq!(longitudinal_factor(1200.0), 0.93);
+        assert_eq!(impact_factor(1.0), 0.05);
+        assert!((impact_factor(5.0) - (0.1767 * 5.0_f64.ln() - 0.0157)).abs() < 1e-12);
+        assert_eq!(impact_factor(20.0), 0.45);
+        let total: f64 = STANDARD_TRUCK.iter().map(|a| a.1).sum();
+        assert_eq!(total, 550.0);
+        assert_eq!(STANDARD_TRUCK[4].0, 12.8);
+    }
 }

@@ -24,7 +24,8 @@ use crate::time_dependent::{ParamInfo, VerificationStatus};
 
 const SRC_FAT: &str = "JTG D64 / GB 50017 / EN 1993-1-9 style S-N analogue from secondary sources / memory — partial, re-check against the printed standard";
 const SRC_STF: &str = "JTG D64 / GB 50017 / EN 1993-1-5 style stiffener and plate-buckling analogue from secondary sources / memory — partial, re-check against the printed standard";
-const SRC_CRK: &str = "JTG 3362 style crack-width analogue from secondary sources / memory — partial, re-check against the printed standard";
+const SRC_CRK: &str = "JTG 3362-2018 §6.4.2 Table 6.4.2 / §6.4.3 Eq. (6.4.3) — verified against the MoT official PDF 2026-12-30";
+const SRC_CRK_PARTIAL: &str = "deck crack screening analogue — partial";
 const SRC_BRG: &str = "bearing / expansion-joint selection analogue from secondary sources / memory — partial, re-check against the printed standard / manufacturer data";
 const SRC_MECH: &str = "structural mechanics — method exact, input values partial";
 
@@ -191,6 +192,14 @@ impl Coefficients {
             status: VerificationStatus::Partial,
             source,
         };
+        let pv = |key, label, unit, default, source| ParamInfo {
+            key,
+            label,
+            unit,
+            default,
+            status: VerificationStatus::Verified,
+            source,
+        };
         vec![
             p(
                 "fatigue_ref_cycles",
@@ -332,77 +341,77 @@ impl Coefficients {
                 d.poisson_ratio,
                 SRC_MECH,
             ),
-            p(
+            pv(
                 "crack_c1_ribbed",
                 "裂缝 C1（带肋钢筋）",
                 "",
                 d.crack_c1_ribbed,
                 SRC_CRK,
             ),
-            p(
+            pv(
                 "crack_c1_plain",
                 "裂缝 C1（光圆/钢绞线）",
                 "",
                 d.crack_c1_plain,
                 SRC_CRK,
             ),
-            p(
+            pv(
                 "crack_c2_coef",
                 "裂缝 C2 长期系数增量",
                 "",
                 d.crack_c2_coef,
                 SRC_CRK,
             ),
-            p(
+            pv(
                 "crack_c3_flexure",
                 "裂缝 C3（受弯）",
                 "",
                 d.crack_c3_flexure,
                 SRC_CRK,
             ),
-            p(
+            pv(
                 "crack_c3_tension",
                 "裂缝 C3（轴拉）",
                 "",
                 d.crack_c3_tension,
                 SRC_CRK,
             ),
-            p(
+            pv(
                 "crack_cover_max",
                 "裂缝公式保护层上限",
                 "mm",
                 d.crack_cover_max,
                 SRC_CRK,
             ),
-            p(
+            pv(
                 "crack_rho_te_min",
                 "裂缝 ρte 下限",
                 "",
                 d.crack_rho_te_min,
                 SRC_CRK,
             ),
-            p(
+            pv(
                 "crack_denom_a",
                 "裂缝分母常数 a",
                 "",
                 d.crack_denom_a,
                 SRC_CRK,
             ),
-            p(
+            pv(
                 "crack_denom_b",
                 "裂缝分母系数 b",
                 "",
                 d.crack_denom_b,
                 SRC_CRK,
             ),
-            p(
+            pv(
                 "crack_limit_rc",
                 "裂缝宽度限值（RC/B类）",
                 "mm",
                 d.crack_limit_rc,
                 SRC_CRK,
             ),
-            p(
+            pv(
                 "crack_limit_strand",
                 "裂缝宽度限值（B类钢绞线）",
                 "mm",
@@ -414,14 +423,14 @@ impl Coefficients {
                 "桥面板受拉有效高度系数",
                 "",
                 d.deck_tension_depth_factor,
-                SRC_CRK,
+                SRC_CRK_PARTIAL,
             ),
             p(
                 "deck_sigma_s_limit",
                 "桥面板钢筋应力限值（配筋估算）",
                 "MPa",
                 d.deck_sigma_s_limit,
-                SRC_CRK,
+                SRC_CRK_PARTIAL,
             ),
             p(
                 "bearing_capacity_factor",
@@ -896,7 +905,7 @@ pub fn crack_width(i: &CrackInput, c: &Coefficients) -> f64 {
     } else {
         c.crack_c3_flexure
     };
-    let rho = i.rho_te.clamp(c.crack_rho_te_min, 1.0);
+    let rho = i.rho_te.clamp(c.crack_rho_te_min, 0.1);
     let cover = i.cover.min(c.crack_cover_max);
     (c1 * c2 * c3 * i.sigma_ss.max(0.0) / i.es.max(1e-9) * (cover + i.bar_dia)
         / (c.crack_denom_a + c.crack_denom_b * rho))

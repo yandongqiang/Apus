@@ -669,9 +669,10 @@ fn torsion_eccentric_data_defaults_for_old_files() {
 
 #[test]
 fn report_notes_carry_partial_provenance() {
-    // X4a: D60 unverified factors, gamma_p2, §5.5/§5.3 partial
-    // coefficients and interpolated-material partials reach the
-    // report Notes; detail / extra_ng reach the table.
+    // X4a + JTG verification 2026-12-30: D60 factors, gamma_p2 and
+    // §5.5/§5.3 coefficients are verified and no longer listed; the
+    // remaining partials (biaxial alpha, interpolated materials)
+    // still reach the report Notes.
     let mut data = PscDesignData::default();
     data.materials = vec![DesignMaterial::code(1, 52.0, 1, 1, 0, 1800.0)];
     let mut r = PscResults::default();
@@ -690,11 +691,8 @@ fn report_notes_carry_partial_provenance() {
     let md = r.report_markdown(&data);
     for needle in [
         "## Notes",
-        "D60",
-        "unverified",
         "partial",
-        "gamma_p2",
-        "torsion_conc",
+        "biaxial_alpha",
         "interpolation",
         "Deflection caliber",
         "Initial forces",
@@ -703,6 +701,9 @@ fn report_notes_carry_partial_provenance() {
         "NG (x > ξb·h0)",
     ] {
         assert!(md.contains(needle), "missing {needle}:\n{md}");
+    }
+    for absent in ["gamma_p2", "torsion_conc", "D60 factor"] {
+        assert!(!md.contains(absent), "verified item listed: {absent}");
     }
 }
 

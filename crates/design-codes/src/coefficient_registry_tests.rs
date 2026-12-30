@@ -224,7 +224,7 @@ fn coefficient_census_master_benchmark() {
     for set in &sets {
         println!("{} {}", set.module, set.rows.len());
     }
-    assert_eq!(editable, 740, "editable coefficient census");
+    assert_eq!(editable, 738, "editable coefficient census");
     assert_eq!(exception_count, exceptions.len());
 }
 

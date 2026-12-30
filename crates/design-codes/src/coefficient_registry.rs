@@ -285,8 +285,8 @@ pub fn constant_exceptions() -> Vec<ConstantException> {
         ),
         e(
             "jtg_d60::STANDARD_TRUCK",
-            VerifiedSecondary,
-            "JTG D60-2015 standard 550 kN vehicle axle layout",
+            Verified,
+            "JTG D60-2015 Table 4.3.1-3 standard 550 kN vehicle (30/120/120/140/140 kN, 3+1.4+7+1.4 m) — verified 2026-12-30",
             "vehicle definition preset; vehicles are user-editable in Moving Load",
         ),
         e(

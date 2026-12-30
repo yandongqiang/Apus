@@ -46,7 +46,7 @@ fn material_tables() {
     assert_eq!(eta_theta(35.0), 1.60);
     assert!(close(eta_theta(60.0), 1.40, 1e-12));
     assert!(close(eta_theta(80.0), 1.35, 1e-12));
-    assert_eq!(DesignCoefficients::provenance().len(), 66);
+    assert_eq!(DesignCoefficients::provenance().len(), 64); // phi fit fields removed (Table 5.3.1), eta_zeta1_base added
 }
 
 #[test]
@@ -397,6 +397,9 @@ fn torsion_rectangle_hand_check() {
         &p,
         &TorsionInput {
             ftd: 1.83,
+            fcd: 22.4,
+            ep0_over_h: 0.0,
+            rho_sv_c: 0.0011,
             fcu_k: 50.0,
             ast1: 100.0,
             sv: 200.0,
@@ -412,11 +415,11 @@ fn torsion_rectangle_hand_check() {
     assert!(close(r.tu_conc, 23.913e6, 1e-3), "{}", r.tu_conc);
     assert!(close(r.tu_steel, 42.958e6, 1e-3), "{}", r.tu_steel);
     assert!(close(r.tu, 66.871e6, 1e-3), "{}", r.tu);
-    // Section limit 0.51·√50 = 3.606 MPa; ρsv = 200/(200·400) = 0.0025,
-    // ρsv,min = 0.24·1.83/330 = 0.001331.
+    // Section limit 0.51·√50 = 3.606 MPa (§5.5.3); ρsv = 0.0025,
+    // ρsv,min §9.3.13 βt=1: 0.055·22.4/330 = 0.003733.
     assert!(close(r.section_limit, 3.606, 1e-3));
     assert!(close(r.rho_sv, 0.0025, 1e-12));
-    assert!(close(r.rho_sv_min, 0.001331, 1e-3));
+    assert!(close(r.rho_sv_min, 0.003733, 1e-3));
     // Prestress term: 0.05·5·37.333e6 = 9.333e6.
     let r2 = torsion_capacity(
         &p,
@@ -424,6 +427,9 @@ fn torsion_rectangle_hand_check() {
             sigma_pc: 5.0,
             ..TorsionInput {
                 ftd: 1.83,
+                fcd: 22.4,
+                ep0_over_h: 0.0,
+                rho_sv_c: 0.0011,
                 fcu_k: 50.0,
                 ast1: 100.0,
                 sv: 200.0,
@@ -557,21 +563,91 @@ fn nm_prestressed_layer() {
 #[test]
 fn magnification_and_phi_hand() {
     let c = DesignCoefficients::default();
-    // l0/h = 10, e0/h0 = 0.5, ζ1 = min(1, 0.5·18.4·240000/1.7664e6 = 1.25)
-    // = 1, ζ2 = min(1, 1.15−0.1) = 1: η = 1 + 100/(1400·0.5) = 1.142857.
+    // §5.3.9: l0/h = 10, e0/h0 = 0.5, ζ1 = min(1, 0.2+2.7·0.5) = 1,
+    // ζ2 = min(1, 1.15−0.1) = 1: η = 1 + 100/(1300·0.5) = 1.153846.
     let eta = magnification_eta(6000.0, 600.0, 550.0, 275.0, 1.7664e6, 18.4, 240_000.0, &c);
-    assert!(close(eta, 1.142_857, 1e-6), "{eta}");
-    // Short column l0/h = 4: η = 1 + 16/700 = 1.022857.
+    assert!(close(eta, 1.153_846, 1e-6), "{eta}");
+    // Short column l0/h = 4: η = 1 + 16/650 = 1.024615.
     let eta2 = magnification_eta(2400.0, 600.0, 550.0, 275.0, 1.7664e6, 18.4, 240_000.0, &c);
-    assert!(close(eta2, 1.022_857, 1e-6));
+    assert!(close(eta2, 1.024_615, 1e-6));
     // Tension / zero eccentricity: no magnification.
     assert_eq!(
         magnification_eta(6000.0, 600.0, 550.0, 275.0, -1.0, 18.4, 240_000.0, &c),
         1.0
     );
-    // φ(λ): λ ≤ 8 → 1; λ = 14 → 1/(1+0.004·6^1.8) = 0.9093;
-    // λ = 20 → 1/(1+0.004·12^1.8) = 0.7406.
+    // φ Table 5.3.1: λ ≤ 8 → 1; λ = 14 → 0.92; λ = 20 → 0.75;
+    // λ = 15 interpolates 0.895.
     assert_eq!(stability_phi(8.0, &c), 1.0);
-    assert!(close(stability_phi(14.0, &c), 0.9087, 1e-3));
-    assert!(close(stability_phi(20.0, &c), 0.7406, 1e-3));
+    assert!(close(stability_phi(14.0, &c), 0.92, 1e-12));
+    assert!(close(stability_phi(20.0, &c), 0.75, 1e-12));
+    assert!(close(stability_phi(15.0, &c), 0.895, 1e-12));
+}
+
+#[test]
+fn jtg3362_torsion_prestress_gate_and_minima() {
+    // §5.5.1: prestress term only when ep0 <= h/6 AND zeta >= 1.7,
+    // sigma_pc capped at 0.3*fcd.  §9.3.13 minima; box beta_a.
+    let c = DesignCoefficients::default();
+    let sec = DesignSection::rectangle(400.0, 600.0);
+    let p = torsion_props(&sec, 40.0);
+    let base = TorsionInput {
+        ftd: 1.83,
+        fcd: 22.4,
+        ep0_over_h: 0.0,
+        rho_sv_c: 0.0011,
+        fcu_k: 50.0,
+        ast1: 100.0,
+        sv: 200.0,
+        fsv: 330.0,
+        astl: 2000.0,
+        fsd: 330.0,
+        sigma_pc: 5.0,
+        beta_t: 1.0,
+    };
+    // zeta_raw = 2.381 >= 1.7, ep0 = 0: term counts.
+    assert!(torsion_capacity(&p, &base, &c).tu_prestress > 0.0);
+    // ep0/h = 0.25 > 1/6: term ignored (calc as RC).
+    let ecc = TorsionInput {
+        ep0_over_h: 0.25,
+        ..base
+    };
+    assert_eq!(torsion_capacity(&p, &ecc, &c).tu_prestress, 0.0);
+    // Weak longitudinal steel: zeta_raw = 200*200/(100*1680) = 0.238 < 1.7.
+    let weak = TorsionInput {
+        astl: 200.0,
+        ..base
+    };
+    assert_eq!(torsion_capacity(&p, &weak, &c).tu_prestress, 0.0);
+    // Cap: sigma_pc = 20 > 0.3*22.4 = 6.72.
+    let capped = TorsionInput {
+        sigma_pc: 20.0,
+        ..base
+    };
+    let r = torsion_capacity(&p, &capped, &c);
+    assert!(close(r.tu_prestress, 0.05 * 6.72 * p.wt, 1e-9));
+    // §9.3.13(4): beta_t = 1 -> 0.08*22.4/330 = 0.00543;
+    // beta_t = 0.75 -> half of that.
+    assert!(close(
+        torsion_long_min(1.0, 22.4, 330.0, &c),
+        0.005430,
+        1e-3
+    ));
+    assert!(close(
+        torsion_long_min(0.75, 22.4, 330.0, &c),
+        0.002715,
+        1e-3
+    ));
+    // Box beta_a: 2000x1500 hole 1600x1100, walls 200:
+    // min(4*200/1500, 4*200/2000) = 0.4.
+    let box_sec = DesignSection {
+        outer: vec![[0.0, 0.0], [2000.0, 0.0], [2000.0, 1500.0], [0.0, 1500.0]],
+        holes: vec![vec![
+            [200.0, 200.0],
+            [1800.0, 200.0],
+            [1800.0, 1300.0],
+            [200.0, 1300.0],
+        ]],
+    };
+    assert!(close(torsion_props(&box_sec, 50.0).beta_a, 0.4, 1e-12));
+    assert_eq!(p.beta_a, 1.0);
 }

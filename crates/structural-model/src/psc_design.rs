@@ -118,11 +118,9 @@ coeff_mirror!([
     torsion_long_min,
     eta_den,
     eta_zeta1_coef,
+    eta_zeta1_base,
     eta_zeta2_base,
     eta_zeta2_slope,
-    phi_coef,
-    phi_exp,
-    phi_lambda_ref,
     biaxial_alpha,
     axial_threshold,
 ]);
@@ -659,9 +657,8 @@ pub fn member_notional_size(model: &EditModel, m: &EditMember, inner_factor: f64
 
 // ── JTG D60 combination generator ───────────────────────────────────────
 
-/// JTG D60-2015 §4.1 combination factors used by the generator.  The
-/// code text could not be obtained (2026-12-09): every default is marked
-/// **unverified** and is editable.
+/// JTG D60-2015 §4.1 combination factors used by the generator
+/// (verified against the MoT official PDF 2026-12-30; editable).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct D60Factors {
@@ -692,7 +689,7 @@ impl Default for D60Factors {
     }
 }
 
-const SRC_D60_41: &str = "JTG D60-2015 §4.1.5 (basic), §4.1.6 (frequent / quasi-permanent) — code text not available, defaults from secondary memory, NOT verified";
+const SRC_D60_41: &str = "JTG D60-2015 §4.1.5 Table 4.1.5-2 / §4.1.6 — verified against the MoT official PDF 2026-12-30 (gamma_p default = favourable 1.0; unfavourable 1.2)";
 
 impl D60Factors {
     pub fn fields_mut(&mut self) -> Vec<(&'static str, &mut f64)> {
@@ -713,7 +710,7 @@ impl D60Factors {
             label,
             unit: "",
             default,
-            status: V::Unverified,
+            status: V::Verified,
             source: SRC_D60_41,
         };
         vec![
@@ -2255,6 +2252,23 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<PscResults, String>
                         &tp_geo,
                         &pd::TorsionInput {
                             ftd: dm.ftd,
+                            fcd: dm.fcd,
+                            ep0_over_h: {
+                                let (mut sw, mut se) = (0.0, 0.0);
+                                for t in &tendons {
+                                    sw += t.ap;
+                                    se += t.ap * t.e.abs();
+                                }
+                                if sw > 0.0 && g.h() > 0.0 {
+                                    se / sw / g.h()
+                                } else {
+                                    0.0
+                                }
+                            },
+                            rho_sv_c: match dm.stirrup_grade() {
+                                pd::RebarGrade::Hpb300 => 0.0014,
+                                _ => 0.0011,
+                            },
                             fcu_k: fcu,
                             ast1,
                             sv: rb.sv,
@@ -2275,7 +2289,7 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<PscResults, String>
                         tr.tu / 1e6,
                         "kN·m",
                         format!(
-                            "Wt = {:.3e} mm³, Acor = {:.3e} mm², ζ = {:.2}, βt = {:.3}; Tu,conc = {:.1}, Tu,steel = {:.1}, Tu,prestress = {:.1} kN·m; {} section (partial coefficients)",
+                            "Wt = {:.3e} mm³, Acor = {:.3e} mm², ζ = {:.2}, βt = {:.3}; Tu,conc = {:.1}, Tu,steel = {:.1}, Tu,prestress = {:.1} kN·m; {} section (§5.5)",
                             tp_geo.wt,
                             tp_geo.acor,
                             tr.zeta,
@@ -2286,9 +2300,8 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<PscResults, String>
                             if tp_geo.box_like { "box" } else { "solid (bounding rectangle)" }
                         ),
                     ));
-                    let stress = ((vd / (g.b_centroid * fr.h0)).powi(2)
-                        + (td / tp_geo.wt.max(1.0)).powi(2))
-                    .sqrt();
+                    // Eq. (5.5.3-1): linear sum, not SRSS.
+                    let stress = vd.abs() / (g.b_centroid * fr.h0) + td.abs() / tp_geo.wt.max(1.0);
                     cand.push(row(
                         PscCheck::TorsionSection,
                         tag,
@@ -2296,10 +2309,7 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<PscResults, String>
                         stress,
                         tr.section_limit,
                         "MPa",
-                        format!(
-                            "√((V/bh0)²+(T/Wt)²) ≤ {:.3}·√fcu,k (partial)",
-                            c.torsion_section
-                        ),
+                        format!("V/(bh0)+T/Wt ≤ {:.3}·√fcu,k (§5.5.3)", c.torsion_section),
                     ));
                     if let Some(&vu) = shear_vu.get(&f.label)
                         && vu > 0.0
@@ -2328,19 +2338,12 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<PscResults, String>
                         tr.rho_sv * 100.0,
                         "%",
                         format!(
-                            "ρsv,min = {:.3}·ftd/fsv required, ρsv provided (Ast1 = {ast1:.0} mm²{})",
-                            c.torsion_stirrup_min,
+                            "ρsv,min (§9.3.13) required, ρsv provided (Ast1 = {ast1:.0} mm²{})",
                             if rb.ast1 > 0.0 { "" } else { " = Asv/2" }
                         ),
                     ));
-                    let rho_tl_min = pd::torsion_long_min(
-                        vd,
-                        td,
-                        g.b_centroid,
-                        dm.ftd,
-                        dm.rebar_grade().fsd(),
-                        &c,
-                    );
+                    let rho_tl_min =
+                        pd::torsion_long_min(beta_t, dm.fcd, dm.rebar_grade().fsd(), &c);
                     cand.push(row(
                         PscCheck::TorsionMinLong,
                         tag,
@@ -2440,7 +2443,7 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<PscResults, String>
                                 m_cap / 1e6,
                                 "kN·m",
                                 format!(
-                                    "Nc = {:.0} kN, e0 = {:.0} mm ({ecc}), η = {:.3} (l0 = {:.0} mm), N-M curve {}…{} kN (partial)",
+                                    "Nc = {:.0} kN, e0 = {:.0} mm ({ecc}), η = {:.3} (l0 = {:.0} mm), N-M curve {}…{} kN (§5.3)",
                                     ncd / 1e3,
                                     e0,
                                     eta,
@@ -2543,7 +2546,7 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<PscResults, String>
                             phi * nc_max / 1e3,
                             "kN",
                             format!(
-                                "φ = {phi:.3} (λ = l0/b = {lambda:.1}, l0 = {l0:.0} mm), Nc,max = {:.0} kN (partial φ fit)",
+                                "φ = {phi:.3} (λ = l0/b = {lambda:.1}, l0 = {l0:.0} mm), Nc,max = {:.0} kN (Table 5.3.1)",
                                 nc_max / 1e3
                             ),
                         ));

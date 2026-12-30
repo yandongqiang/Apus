@@ -74,15 +74,16 @@ fn csv_and_report_contain_hinge_rows() {
     let out = run_nonlinear(&m).unwrap();
     let csv = nonlinear_csv(&out);
     assert!(csv.contains("control_disp_m,lambda"));
-    assert!(csv.contains("hinge,member_id,end,axis,theta_rad,moment_kNm,state"));
+    // 0.20b: hinge rows gained axial_kN/pm_utilization/pm_factor.
+    assert!(csv.contains(
+        "hinge,member_id,end,axis,theta_rad,moment_kNm,state,axial_kN,pm_utilization,pm_factor"
+    ));
     assert!(csv.contains("tension-only"));
     let hinge_rows = csv
         .lines()
         .filter(|l| {
-            l.split(',').count() == 7
-                && ["elastic", "yielded", "ultimate", "residual"]
-                    .iter()
-                    .any(|st| l.ends_with(st))
+            let cols: Vec<&str> = l.split(',').collect();
+            cols.len() == 10 && ["elastic", "yielded", "ultimate", "residual"].contains(&cols[6])
         })
         .count();
     assert_eq!(hinge_rows, out.hinges.len());
@@ -552,6 +553,7 @@ fn nl_plastic_material_run_and_conflicts() {
         fy_mpa: 5.0,
         hardening_ratio: 0.05,
         model: 0,
+        unload_alpha: 0.0,
         member_ids: cols.clone(),
     }];
     let out = run_nonlinear_settings(&m, &s).unwrap();
@@ -625,4 +627,87 @@ fn nl_libraries_serde_old_file_compat() {
     let back: NonlinearSettings = serde_json::from_str(&json).unwrap();
     assert_eq!(s, back);
     back.validate_libraries().unwrap();
+}
+
+#[test]
+fn nonlinear_history_hardening_020b() {
+    // Demo run carries P-M + energy headlines (coupled default).
+    let m = nonlinear_demo();
+    let out = run_nonlinear(&m).unwrap();
+    assert_eq!(m.loads().nonlinear.pm_mode, 1, "coupled is the GUI default");
+    assert!(out.pm_status.max_utilization > 0.0);
+    assert!(
+        out.hinges
+            .iter()
+            .all(|h| h.pm_factor > 0.0 && h.pm_factor <= 1.0)
+    );
+    assert!(out.energy.external_work != 0.0);
+    assert!(out.energy.residual_ratio.is_finite());
+    let csv = nonlinear_csv(&out);
+    assert!(csv.contains("pm_utilization"), "csv: {csv}");
+    assert!(csv.contains("energy,external_work_J"), "csv: {csv}");
+    let report = nonlinear_report(&m.loads().nonlinear, &out);
+    assert!(report.contains("P-M"), "report: {report}");
+    assert!(
+        report.contains("Energy balance") || report.contains("能量平衡"),
+        "report: {report}"
+    );
+    // Illegal hardening settings refuse by name (no clamping).
+    for mutate in [
+        (|s: &mut NonlinearSettings| s.pm_mode = 7) as fn(&mut NonlinearSettings),
+        |s: &mut NonlinearSettings| s.pm_reference_fy_mpa = 0.0,
+        |s: &mut NonlinearSettings| s.pm_min_factor = 0.0,
+        |s: &mut NonlinearSettings| s.energy_residual_threshold = -0.1,
+        |s: &mut NonlinearSettings| s.hysteresis.unload_alpha = 2.5,
+        |s: &mut NonlinearSettings| s.fibre.steel_unload_alpha = -0.1,
+    ] {
+        let mut s = NonlinearSettings::default();
+        mutate(&mut s);
+        let e = s.validate_libraries().unwrap_err();
+        assert!(
+            e.contains("P-M")
+                || e.contains("hysteresis")
+                || e.contains("滞回")
+                || e.contains("fibre")
+                || e.contains("纤维")
+                || e.contains("energy")
+                || e.contains("能量"),
+            "{e}"
+        );
+    }
+    // Plastic unload exponent illegal refuses naming the entry.
+    let mut s = NonlinearSettings::default();
+    s.plastic_materials.push(PlasticMaterialDef {
+        name: "P1".into(),
+        unload_alpha: 3.0,
+        ..Default::default()
+    });
+    let e = s.validate_libraries().unwrap_err();
+    assert!(e.contains("P1"), "{e}");
+    // Additive serde: pre-0.20b settings JSON (no new fields)
+    // loads with the new defaults.
+    let old: NonlinearSettings = serde_json::from_str(r#"{"control":0,"my_knm":42.0}"#).unwrap();
+    assert_eq!(old.pm_mode, 1);
+    assert_eq!(old.pm_reference_fy_mpa, 355.0);
+    assert_eq!(old.energy_residual_threshold, 0.01);
+    assert_eq!(old.hysteresis.unload_alpha, 0.0);
+    assert_eq!(old.fibre.steel_unload_alpha, 0.0);
+    // Check mode on the demo: utilization reported, coupled
+    // factor stays 1.
+    let mut s = m.loads().nonlinear.clone();
+    s.pm_mode = 0;
+    let out_check = run_nonlinear_settings(&m, &s).unwrap();
+    assert!(out_check.hinges.iter().all(|h| h.pm_factor == 1.0));
+    assert!(out_check.pm_status.max_utilization > 0.0);
+    // Off mode warns by name at the result layer.
+    s.pm_mode = 2;
+    let out_off = run_nonlinear_settings(&m, &s).unwrap();
+    assert!(
+        out_off
+            .warnings
+            .iter()
+            .any(|w| w.contains("P-M") && (w.contains("OFF") || w.contains("关闭"))),
+        "off warnings: {:?}",
+        out_off.warnings
+    );
 }

@@ -1715,6 +1715,9 @@ pub struct InelasticMaterialIn {
     pub mp_r0: Option<f64>,
     #[serde(default)]
     pub mp_a1: Option<f64>,
+    /// 0.20b bilinear steel unloading degradation exponent [0, 2].
+    #[serde(default)]
+    pub steel_unload_alpha: Option<f64>,
 }
 
 /// NL: one named plastic material at the AI boundary
@@ -1727,6 +1730,9 @@ pub struct PlasticMaterialIn {
     pub fy_mpa: Option<f64>,
     #[serde(default)]
     pub hardening_ratio: Option<f64>,
+    /// 0.20b unloading degradation exponent [0, 2].
+    #[serde(default)]
+    pub unload_alpha: Option<f64>,
     #[serde(default)]
     pub member_ids: Option<Vec<u32>>,
 }
@@ -2465,6 +2471,25 @@ pub enum AiCommand {
         fibre_material_set: Option<String>,
         #[serde(default)]
         plastic_materials: Option<Vec<PlasticMaterialIn>>,
+        /// 0.20b nonlinear history hardening (nonlinear only):
+        /// `pm_mode`: `coupled` / `check` / `off`; reference fy
+        /// (MPa), warn utilization, min capacity factor, energy
+        /// residual warn ratio, bilinear hinge / fibre steel
+        /// unloading degradation exponents [0, 2].
+        #[serde(default)]
+        pm_mode: Option<String>,
+        #[serde(default)]
+        pm_reference_fy_mpa: Option<f64>,
+        #[serde(default)]
+        pm_warn_ratio: Option<f64>,
+        #[serde(default)]
+        pm_min_factor: Option<f64>,
+        #[serde(default)]
+        energy_residual_threshold: Option<f64>,
+        #[serde(default)]
+        hysteresis_unload_alpha: Option<f64>,
+        #[serde(default)]
+        fibre_steel_unload_alpha: Option<f64>,
         /// Construction-stage time effects.
         #[serde(default)]
         creep: Option<bool>,
@@ -3700,6 +3725,13 @@ fn allowed_fields(op: &str) -> Option<&'static [&'static str]> {
             "inelastic_materials",
             "fibre_material_set",
             "plastic_materials",
+            "pm_mode",
+            "pm_reference_fy_mpa",
+            "pm_warn_ratio",
+            "pm_min_factor",
+            "energy_residual_threshold",
+            "hysteresis_unload_alpha",
+            "fibre_steel_unload_alpha",
             "creep",
             "shrinkage",
             "auto_steps",
@@ -6758,6 +6790,13 @@ fn validate_set_analysis(cmd: &AiCommand) -> Result<(), String> {
         inelastic_materials,
         fibre_material_set,
         plastic_materials,
+        pm_mode,
+        pm_reference_fy_mpa,
+        pm_warn_ratio,
+        pm_min_factor,
+        energy_residual_threshold,
+        hysteresis_unload_alpha,
+        fibre_steel_unload_alpha,
         creep,
         shrinkage,
         auto_steps,
@@ -6787,6 +6826,13 @@ fn validate_set_analysis(cmd: &AiCommand) -> Result<(), String> {
             "inelastic_materials",
             "fibre_material_set",
             "plastic_materials",
+            "pm_mode",
+            "pm_reference_fy_mpa",
+            "pm_warn_ratio",
+            "pm_min_factor",
+            "energy_residual_threshold",
+            "hysteresis_unload_alpha",
+            "fibre_steel_unload_alpha",
         ],
         "construction_stages" => &["enabled", "creep", "shrinkage", "auto_steps"],
         other => {
@@ -6796,7 +6842,7 @@ fn validate_set_analysis(cmd: &AiCommand) -> Result<(), String> {
             ));
         }
     };
-    let present: [(&str, bool); 22] = [
+    let present: [(&str, bool); 29] = [
         ("enabled", enabled.is_some()),
         ("n_modes", n_modes.is_some()),
         ("max_iterations", max_iterations.is_some()),
@@ -6816,6 +6862,19 @@ fn validate_set_analysis(cmd: &AiCommand) -> Result<(), String> {
         ("inelastic_materials", inelastic_materials.is_some()),
         ("fibre_material_set", fibre_material_set.is_some()),
         ("plastic_materials", plastic_materials.is_some()),
+        ("pm_mode", pm_mode.is_some()),
+        ("pm_reference_fy_mpa", pm_reference_fy_mpa.is_some()),
+        ("pm_warn_ratio", pm_warn_ratio.is_some()),
+        ("pm_min_factor", pm_min_factor.is_some()),
+        (
+            "energy_residual_threshold",
+            energy_residual_threshold.is_some(),
+        ),
+        ("hysteresis_unload_alpha", hysteresis_unload_alpha.is_some()),
+        (
+            "fibre_steel_unload_alpha",
+            fibre_steel_unload_alpha.is_some(),
+        ),
         ("creep", creep.is_some()),
         ("shrinkage", shrinkage.is_some()),
         ("auto_steps", auto_steps.is_some()),
@@ -6847,6 +6906,14 @@ fn validate_set_analysis(cmd: &AiCommand) -> Result<(), String> {
         && (!t.is_finite() || *t <= 0.0 || *t >= 1.0)
     {
         return Err(tr("tolerance must be within (0, 1)").to_string());
+    }
+    if let Some(m) = pm_mode
+        && !matches!(m.as_str(), "coupled" | "check" | "off")
+    {
+        return Err(trf!(
+            "pm_mode must be coupled/check/off, got \"{m}\"",
+            "pm_mode 须为 coupled/check/off，当前“{m}”"
+        ));
     }
     if let Some(t) = terms {
         check_terms(t)?;
@@ -11855,6 +11922,13 @@ fn apply_set_analysis(m: &mut EditModel, cmd: &AiCommand) -> Result<String, Stri
         inelastic_materials,
         fibre_material_set,
         plastic_materials,
+        pm_mode,
+        pm_reference_fy_mpa,
+        pm_warn_ratio,
+        pm_min_factor,
+        energy_residual_threshold,
+        hysteresis_unload_alpha,
+        fibre_steel_unload_alpha,
         creep,
         shrinkage,
         auto_steps,
@@ -12029,6 +12103,31 @@ fn apply_set_analysis(m: &mut EditModel, cmd: &AiCommand) -> Result<String, Stri
             if let Some(b) = stage_mode {
                 nl.stage_mode = *b;
             }
+            if let Some(m) = pm_mode {
+                nl.pm_mode = match m.as_str() {
+                    "check" => 0,
+                    "off" => 2,
+                    _ => 1,
+                };
+            }
+            if let Some(v) = pm_reference_fy_mpa {
+                nl.pm_reference_fy_mpa = *v;
+            }
+            if let Some(v) = pm_warn_ratio {
+                nl.pm_warn_ratio = *v;
+            }
+            if let Some(v) = pm_min_factor {
+                nl.pm_min_factor = *v;
+            }
+            if let Some(v) = energy_residual_threshold {
+                nl.energy_residual_threshold = *v;
+            }
+            if let Some(v) = hysteresis_unload_alpha {
+                nl.hysteresis.unload_alpha = *v;
+            }
+            if let Some(v) = fibre_steel_unload_alpha {
+                nl.fibre.steel_unload_alpha = *v;
+            }
             // NL named libraries: each present field replaces
             // its whole table (preview line below names the
             // counts; validation refuses dangling/duplicate/
@@ -12085,6 +12184,9 @@ fn apply_set_analysis(m: &mut EditModel, cmd: &AiCommand) -> Result<String, Stri
                             steel_model: m.steel_model.unwrap_or(d.steel_model),
                             mp_r0: m.mp_r0.unwrap_or(d.mp_r0),
                             mp_a1: m.mp_a1.unwrap_or(d.mp_a1),
+                            steel_unload_alpha: m
+                                .steel_unload_alpha
+                                .unwrap_or(d.steel_unload_alpha),
                         }
                     })
                     .collect();
@@ -12102,6 +12204,7 @@ fn apply_set_analysis(m: &mut EditModel, cmd: &AiCommand) -> Result<String, Stri
                             fy_mpa: m.fy_mpa.unwrap_or(d.fy_mpa),
                             hardening_ratio: m.hardening_ratio.unwrap_or(d.hardening_ratio),
                             model: 0,
+                            unload_alpha: m.unload_alpha.unwrap_or(d.unload_alpha),
                             member_ids: m.member_ids.clone().unwrap_or_default(),
                         }
                     })

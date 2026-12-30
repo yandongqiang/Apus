@@ -74,8 +74,8 @@
 //!   [`super::MAX_DENSE_DOF`] augmented DOFs.
 
 use super::fibre::{
-    FibreSection, HysteresisParams, HysteresisState, MaterialState, fibre_element_eval,
-    hysteresis_eval,
+    BilinearHistory, FibreSection, HysteresisParams, HysteresisState, MaterialState,
+    degraded_bilinear_eval, fibre_element_eval, hysteresis_eval, material_stored_density,
 };
 use super::{FemError, FrameModel3D};
 use super::{ForceChannelKind, ForceChannelSpec, RecordedForceChannel};
@@ -116,6 +116,28 @@ fn gauss_solve(a: &mut [Vec<f64>], b: &mut [f64]) -> Option<Vec<f64>> {
         x[i] = s / a[i][i];
     }
     Some(x)
+}
+
+/// Integral `∫0^theta M dθ` of the hinge backbone (J), symmetric
+/// in theta (0.20b energy bookkeeping for the total-deformation
+/// law).
+fn backbone_potential(bb: &HingeBackbone, theta: f64) -> f64 {
+    let t = theta.abs();
+    let kh = bb.elastic_stiffness();
+    if t <= bb.theta_y {
+        return 0.5 * kh * t * t;
+    }
+    let mut e = 0.5 * bb.my * bb.theta_y;
+    if t <= bb.theta_u {
+        return e + 0.5 * (bb.my + bb.moment_tangent(t).0) * (t - bb.theta_y);
+    }
+    e += 0.5 * (bb.my + bb.mu) * (bb.theta_u - bb.theta_y);
+    let tr = bb.theta_r();
+    if t <= tr {
+        return e + 0.5 * (bb.mu + bb.moment_tangent(t).0) * (t - bb.theta_u);
+    }
+    e += 0.5 * (bb.mu + bb.residual_ratio * bb.mu) * (tr - bb.theta_u);
+    e + bb.residual_ratio * bb.mu * (t - tr)
 }
 
 fn matvec(a: &[Vec<f64>], x: &[f64]) -> Vec<f64> {
@@ -316,6 +338,13 @@ pub struct HingeAssignment {
     /// Local bending axis: 1 = y, 2 = z.
     pub axis: usize,
     pub backbone: HingeBackbone,
+    /// 0.20b P–M interaction: reference axial yield stress
+    /// (Pa); the interaction axial capacity is
+    /// `N_ref = axial_yield_stress * A_member`.  `0` = no P–M
+    /// check/coupling for this hinge (the caller warns by name
+    /// when that leaves axial force unaccounted).  See
+    /// [`NonlinearOptions::pm_mode`].
+    pub axial_yield_stress: f64,
 }
 
 /// Hinge state at the end of a run.
@@ -345,6 +374,20 @@ pub struct HingeStatus {
     pub state: HingeState,
     /// Accumulated dissipated energy (J; 0 for the backbone law).
     pub dissipated: f64,
+    /// 0.20b P-M: member axial force (N, tension +) at the
+    /// final point.
+    #[serde(default)]
+    pub axial_force: f64,
+    /// 0.20b P-M interaction utilization at the final point.
+    #[serde(default)]
+    pub pm_utilization: f64,
+    /// 0.20b coupled capacity factor (1 in check/off mode).
+    #[serde(default = "default_pm_factor")]
+    pub pm_factor: f64,
+}
+
+fn default_pm_factor() -> f64 {
+    1.0
 }
 
 /// A fibre section assigned to one member (F2): the member's
@@ -414,6 +457,11 @@ pub struct PlasticAssignment {
     /// plastic plateau.
     pub hardening_ratio: f64,
     pub model: PlasticModel,
+    /// 0.20b unloading-stiffness degradation exponent in
+    /// [0, 2] (see `degraded_bilinear_eval`); 0 = elastic
+    /// unloading exactly as before.  Generic partial parameter,
+    /// GUI-editable per plastic material.
+    pub unload_alpha: f64,
 }
 
 impl PlasticAssignment {
@@ -428,6 +476,12 @@ impl PlasticAssignment {
             return Err(FemError::InvalidInput(format!(
                 "plastic material {idx} (member {}): fy must be > 0 and finite, got {} Pa — fix fy",
                 self.member, self.fy
+            )));
+        }
+        if !(0.0..=2.0).contains(&self.unload_alpha) || !self.unload_alpha.is_finite() {
+            return Err(FemError::InvalidInput(format!(
+                "plastic material {idx} (member {}): unloading degradation exponent must be in [0, 2], got {} — fix the exponent",
+                self.member, self.unload_alpha
             )));
         }
         if !(0.0..1.0).contains(&self.hardening_ratio) || !self.hardening_ratio.is_finite() {
@@ -465,6 +519,24 @@ pub struct PlasticState {
     pub yielded: bool,
     /// Accumulated plastic dissipation (J).
     pub dissipated: f64,
+    /// 0.20b degraded-unloading branch state (additive serde:
+    /// states stored before 0.20b load as virgin branch).
+    #[serde(default)]
+    pub unload_mode: u8,
+    #[serde(default)]
+    pub unload_anchor_elongation: f64,
+    #[serde(default)]
+    pub unload_anchor_force: f64,
+    #[serde(default)]
+    pub unload_slope: f64,
+    #[serde(default)]
+    pub unload_dir: f64,
+    /// Last committed elongation / force (degraded law anchor
+    /// segment start; also the energy bookkeeping point).
+    #[serde(default)]
+    pub last_elongation: f64,
+    #[serde(default)]
+    pub last_force: f64,
 }
 
 /// Per-plastic-member result, aligned with
@@ -606,6 +678,10 @@ pub struct DeviceLink {
     pub alpha_exp: f64,
     /// Force cap (N); `<= 0` = no cap (viscous).
     pub f_max: f64,
+    /// 0.20b bilinear unloading-stiffness degradation exponent
+    /// in [0, 2]; 0 = elastic unloading as before.  Generic
+    /// partial parameter, GUI-editable per device.
+    pub unload_alpha: f64,
 }
 
 impl Default for DeviceLink {
@@ -622,6 +698,7 @@ impl Default for DeviceLink {
             c_damp: 200.0e3,
             alpha_exp: 0.3,
             f_max: 0.0,
+            unload_alpha: 0.0,
         }
     }
 }
@@ -658,6 +735,7 @@ impl DeviceLink {
                 self.c_damp,
                 self.alpha_exp,
                 self.f_max,
+                self.unload_alpha,
             ]
             .iter()
             .all(|v| v.is_finite())
@@ -667,12 +745,13 @@ impl DeviceLink {
             && self.dy >= 0.0
             && self.c_damp >= 0.0
             && self.alpha_exp > 0.0
-            && self.alpha_exp <= 2.0;
+            && self.alpha_exp <= 2.0
+            && (0.0..=2.0).contains(&self.unload_alpha);
         if ok {
             Ok(())
         } else {
             Err(FemError::InvalidInput(format!(
-                "device {idx}: need distinct in-range nodes, non-zero direction, k1>0, k2/qd/dy/c>=0, alpha in (0,2]"
+                "device {idx}: need distinct in-range nodes, non-zero direction, k1>0, k2/qd/dy/c>=0, alpha in (0,2], unload_alpha in [0,2]"
             )))
         }
     }
@@ -814,6 +893,124 @@ fn restore_fibre_internal(
     true
 }
 
+/// 0.20b axial–moment (P–M) interaction mode for hinges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum PmMode {
+    /// Solve uncoupled, then report the interaction utilization
+    /// `sqrt((N/N_ref)^2 + (M/M_y)^2)` per hinge (maximum over
+    /// converged increments) and warn by name past
+    /// [`NonlinearOptions::pm_warn_ratio`].  Solver default
+    /// (library compatibility); the GUI settings default to
+    /// [`PmMode::Coupled`].
+    #[default]
+    Check,
+    /// Couple: the hinge backbone yield/ultimate moments scale
+    /// by `sqrt(max(1 - (N/N_ref)^2, pm_min_factor^2))` at the
+    /// current member axial force `N` (plastic axial force when
+    /// the member carries a plastic material, else elastic
+    /// `EA/L` elongation), elastic hinge stiffness preserved
+    /// (`theta_y` scales with `M_y`).  Elliptical interaction
+    /// surface, generic partial caliber; the `dM/dN` tangent
+    /// term is omitted (Newton residual is exact, tangent
+    /// approximate — partial).
+    Coupled,
+    /// No check and no coupling (user opt-out; warned by name
+    /// on every run with P–M-referenced hinges — never silent).
+    Off,
+}
+
+/// 0.20b energy-balance report of one nonlinear run (partial
+/// caliber): trapezoidal external work over converged increments
+/// against the constitutive stored-energy change plus tracked
+/// dissipation (hinge/plastic/device plastic work, fibre
+/// material dissipation density, gap friction approximation;
+/// backbone-hinge potential is the backbone integral).  A large
+/// residual ratio means the increments are too coarse for the
+/// path (or a partial constitutive caliber is active).
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EnergyBalance {
+    /// Trapezoidal external work (J).
+    pub external_work: f64,
+    /// Stored-energy change over the run (J; TH includes the
+    /// kinetic-energy change).
+    pub stored_delta: f64,
+    /// Tracked dissipation over the run (J; TH includes Rayleigh
+    /// damping dissipation).
+    pub dissipated_delta: f64,
+    /// `external_work - stored_delta - dissipated_delta` (J).
+    pub residual: f64,
+    /// `|residual| / max(|external_work|, |stored+dissipated|)`.
+    pub residual_ratio: f64,
+    /// Threshold the ratio was judged against.
+    pub threshold: f64,
+    /// True when `residual_ratio > threshold` (warning fired).
+    pub exceeded: bool,
+}
+
+impl EnergyBalance {
+    pub fn finish(
+        external_work: f64,
+        stored_delta: f64,
+        dissipated_delta: f64,
+        threshold: f64,
+    ) -> Self {
+        let residual = external_work - stored_delta - dissipated_delta;
+        let denom = external_work
+            .abs()
+            .max((stored_delta + dissipated_delta).abs());
+        let residual_ratio = if denom > 1e-9 {
+            residual.abs() / denom
+        } else {
+            0.0
+        };
+        Self {
+            external_work,
+            stored_delta,
+            dissipated_delta,
+            residual,
+            residual_ratio,
+            threshold,
+            exceeded: residual_ratio > threshold,
+        }
+    }
+}
+
+/// 0.20b P–M interaction headline of one run: the largest
+/// utilization over converged increments and where it occurred.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PmStatus {
+    pub max_utilization: f64,
+    /// Hinge index of the maximum (`usize::MAX` = none).
+    pub hinge_index: usize,
+    pub member: usize,
+    pub end: usize,
+    pub axis: usize,
+    /// Axial force / moment at the maximum (N / N·m).
+    pub axial_force: f64,
+    pub moment: f64,
+    /// Coupled capacity factor at the maximum (1 in check mode).
+    pub factor: f64,
+    /// Hinges whose coupled factor hit the `pm_min_factor`
+    /// floor at any converged increment.
+    pub floored_hinges: usize,
+}
+
+impl Default for PmStatus {
+    fn default() -> Self {
+        Self {
+            max_utilization: 0.0,
+            hinge_index: usize::MAX,
+            member: 0,
+            end: 0,
+            axis: 0,
+            axial_force: 0.0,
+            moment: 0.0,
+            factor: 1.0,
+            floored_hinges: 0,
+        }
+    }
+}
+
 /// Nonlinear solver input.  `pattern` is the nodal-force pattern
 /// (full `6·node + component` vector) scaled by λ; `gravity` is a
 /// constant preload pattern applied in full from the first increment.
@@ -859,6 +1056,17 @@ pub struct NonlinearOptions {
     pub devices: Vec<DeviceLink>,
     /// Assigned plastic axial materials (NL, opt-in).
     pub plastics: Vec<PlasticAssignment>,
+    /// 0.20b P–M interaction mode (default check + warn).
+    pub pm_mode: PmMode,
+    /// Check-mode warning threshold on the interaction
+    /// utilization (default 1.0 = surface reached).
+    pub pm_warn_ratio: f64,
+    /// Coupled-mode capacity-factor floor in (0, 1]
+    /// (default 0.05, generic partial value).
+    pub pm_min_factor: f64,
+    /// 0.20b energy-balance residual-ratio warning threshold
+    /// (default 0.01, generic partial value).
+    pub energy_residual_threshold: f64,
     /// Start from a previous converged state (stage carry-over).
     pub initial_state: Option<NonlinearState>,
 }
@@ -882,6 +1090,10 @@ impl Default for NonlinearOptions {
             hysteresis: HysteresisParams::default(),
             devices: Vec::new(),
             plastics: Vec::new(),
+            pm_mode: PmMode::Check,
+            pm_warn_ratio: 1.0,
+            pm_min_factor: 0.05,
+            energy_residual_threshold: 0.01,
             initial_state: None,
         }
     }
@@ -917,6 +1129,10 @@ pub struct NonlinearResult {
     pub final_lambda: f64,
     /// Final control displacement (m).
     pub final_disp: f64,
+    /// 0.20b P–M interaction headline.
+    pub pm_status: PmStatus,
+    /// 0.20b energy-balance report.
+    pub energy: EnergyBalance,
     pub warnings: Vec<String>,
     /// State for chaining into a next stage.
     pub final_state: NonlinearState,
@@ -936,6 +1152,17 @@ struct HingeInternal {
     yielded: bool,
     /// Committed hysteresis history (F2).
     state: HysteresisState,
+    /// 0.20b P–M: member elongation δ = axial_a·u + axial_c0
+    /// (translations only; rigid offsets not in the elongation,
+    /// partial), elastic axial stiffness EA/L, interaction
+    /// capacity N_ref = axial_yield_stress·A (0 = unreferenced),
+    /// and the plastic assignment index on the same member when
+    /// present (its force is then the axial force).
+    axial_a: Vec<(usize, f64)>,
+    axial_c0: f64,
+    axial_k: f64,
+    n_ref: f64,
+    plastic_idx: Option<usize>,
 }
 
 /// One fibre sub-element's kinematics in free-DOF space: local
@@ -966,6 +1193,12 @@ struct GapInternal {
     /// plus `rel_offset` from prescribed DOFs.
     rel_entries: Vec<(usize, f64, usize)>,
     rel_offset: [f64; 3],
+    /// 0.20b energy bookkeeping: accumulated friction work
+    /// approximation (J) and the last committed tangential
+    /// relative displacement / friction force.
+    friction_dissipated: f64,
+    prev_tangential: Option<[f64; 3]>,
+    prev_friction_force: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -976,6 +1209,11 @@ struct HingeEval {
     /// Trial hysteresis state at this rotation (committed on
     /// convergence).
     state: HysteresisState,
+    /// 0.20b P–M: member axial force (N, tension +),
+    /// interaction utilization and coupled capacity factor.
+    axial_force: f64,
+    pm_utilization: f64,
+    pm_factor: f64,
 }
 
 struct FibreSubEval {
@@ -1048,6 +1286,49 @@ impl PlasticInternal {
     /// `hardening_ratio·k`; unloading is elastic at `k` and keeps
     /// the residual plastic elongation.
     fn eval_at(&self, delta: f64) -> PlasticEval {
+        if self.assignment.unload_alpha > 0.0 {
+            // 0.20b degraded unloading branch law.
+            let st = self.state;
+            let hist = BilinearHistory {
+                x: st.last_elongation,
+                f: st.last_force,
+                x_p: st.plastic_elongation,
+                back: st.back_force,
+                mode: st.unload_mode,
+                anchor_x: st.unload_anchor_elongation,
+                anchor_f: st.unload_anchor_force,
+                k_unload: st.unload_slope,
+                dir: st.unload_dir,
+                dissipated: st.dissipated,
+            };
+            let (force, kt, h) = degraded_bilinear_eval(
+                self.k,
+                self.ny,
+                self.assignment.hardening_ratio * self.k,
+                self.assignment.unload_alpha,
+                st.yielded,
+                &hist,
+                delta,
+            );
+            return PlasticEval {
+                elongation: delta,
+                force,
+                kt,
+                state: PlasticState {
+                    plastic_elongation: h.x_p,
+                    back_force: h.back,
+                    yielded: st.yielded || h.x_p != 0.0 || h.back != 0.0,
+                    dissipated: h.dissipated,
+                    unload_mode: h.mode,
+                    unload_anchor_elongation: h.anchor_x,
+                    unload_anchor_force: h.anchor_f,
+                    unload_slope: h.k_unload,
+                    unload_dir: h.dir,
+                    last_elongation: delta,
+                    last_force: force,
+                },
+            };
+        }
         let b = self.assignment.hardening_ratio;
         let st = self.state;
         let n_trial = self.k * (delta - st.plastic_elongation);
@@ -1057,22 +1338,30 @@ impl PlasticInternal {
                 elongation: delta,
                 force: n_trial,
                 kt: self.k,
-                state: st,
+                state: PlasticState {
+                    last_elongation: delta,
+                    last_force: n_trial,
+                    ..st
+                },
             };
         }
         // Hardening modulus H with k·H/(k+H) = b·k.
         let h = if b > 0.0 { b * self.k / (1.0 - b) } else { 0.0 };
         let sgn = xi.signum();
         let dgamma = (xi.abs() - self.ny) / (self.k + h);
+        let force = self.k * (delta - (st.plastic_elongation + sgn * dgamma));
         let state = PlasticState {
             plastic_elongation: st.plastic_elongation + sgn * dgamma,
             back_force: st.back_force + h * sgn * dgamma,
             yielded: true,
             dissipated: st.dissipated + self.ny * dgamma,
+            last_elongation: delta,
+            last_force: force,
+            ..st
         };
         PlasticEval {
             elongation: delta,
-            force: self.k * (delta - state.plastic_elongation),
+            force,
             kt: b * self.k,
             state,
         }
@@ -1106,6 +1395,9 @@ struct Solver {
     devices: Vec<DeviceInternal>,
     plastics: Vec<PlasticInternal>,
     hysteresis: HysteresisParams,
+    /// 0.20b P–M mode + coupled factor floor.
+    pm_mode: PmMode,
+    pm_min_factor: f64,
     /// F4 time history: device deformation rate =
     /// `coeff * deform + offset[i]`; `None` in static runs (viscous
     /// devices then carry no force).
@@ -1114,16 +1406,62 @@ struct Solver {
 
 impl Solver {
     fn hinge_eval(&self, u: &[f64]) -> Vec<HingeEval> {
+        // 0.20b P–M: plastic axial forces first (a hinge on a
+        // plastic member couples to the plastic force, not the
+        // elastic elongation force).
+        let plastic_forces: Vec<f64> =
+            if self.pm_mode != PmMode::Off && self.hinges.iter().any(|h| h.plastic_idx.is_some()) {
+                self.plastic_eval(u).iter().map(|e| e.force).collect()
+            } else {
+                Vec::new()
+            };
         self.hinges
             .iter()
             .map(|h| {
                 let theta: f64 = h.offset + h.a.iter().map(|&(fi, c)| c * u[fi]).sum::<f64>();
-                let ev = hysteresis_eval(&h.assignment.backbone, &self.hysteresis, &h.state, theta);
+                let axial_force = match h.plastic_idx {
+                    Some(pi) => plastic_forces.get(pi).copied().unwrap_or(0.0),
+                    None => {
+                        h.axial_k
+                            * (h.axial_c0 + h.axial_a.iter().map(|&(fi, c)| c * u[fi]).sum::<f64>())
+                    }
+                };
+                let bb0 = &h.assignment.backbone;
+                let (backbone, pm_factor) = if self.pm_mode == PmMode::Coupled && h.n_ref > 0.0 {
+                    let ratio = axial_force / h.n_ref;
+                    let factor = (1.0 - ratio * ratio)
+                        .max(self.pm_min_factor * self.pm_min_factor)
+                        .sqrt()
+                        .min(1.0);
+                    (
+                        HingeBackbone {
+                            my: bb0.my * factor,
+                            mu: bb0.mu * factor,
+                            theta_y: bb0.theta_y * factor,
+                            theta_u: bb0.theta_u,
+                            residual_ratio: bb0.residual_ratio,
+                        },
+                        factor,
+                    )
+                } else {
+                    (*bb0, 1.0)
+                };
+                let ev = hysteresis_eval(&backbone, &self.hysteresis, &h.state, theta);
+                let pm_utilization = if h.n_ref > 0.0 && bb0.my > 0.0 {
+                    let rn = axial_force / h.n_ref;
+                    let rm = ev.moment / bb0.my;
+                    (rn * rn + rm * rm).sqrt()
+                } else {
+                    0.0
+                };
                 HingeEval {
                     theta,
                     moment: ev.moment,
                     kt: ev.tangent,
                     state: ev.state,
+                    axial_force,
+                    pm_utilization,
+                    pm_factor,
                 }
             })
             .collect()
@@ -1175,6 +1513,7 @@ impl Solver {
                     DeviceKind::Bilinear => {
                         let params = HysteresisParams {
                             model: super::fibre::HysteresisModel::BilinearKinematic,
+                            unload_alpha: d.link.unload_alpha,
                             ..Default::default()
                         };
                         let ev = hysteresis_eval(&d.backbone, &params, &d.state, deform);
@@ -1226,6 +1565,33 @@ impl Solver {
     }
 
     fn commit(&mut self, u: &[f64]) {
+        // 0.20b energy bookkeeping: gap friction work
+        // approximation (trapezoidal force x tangential slip
+        // magnitude; stick-spring stored energy ignored, partial).
+        let gap_evals = self.gap_eval(u);
+        for (g, ev) in self.gaps.iter_mut().zip(&gap_evals) {
+            if g.link.friction_mu > 0.0 {
+                let mut rel = g.rel_offset;
+                for &(fi, coeff, comp) in &g.rel_entries {
+                    rel[comp] += coeff * u[fi];
+                }
+                let axial = rel[0] * g.dir[0] + rel[1] * g.dir[1] + rel[2] * g.dir[2];
+                let tang = [
+                    rel[0] - axial * g.dir[0],
+                    rel[1] - axial * g.dir[1],
+                    rel[2] - axial * g.dir[2],
+                ];
+                if let Some(prev) = g.prev_tangential {
+                    let slip = (tang[0] - prev[0])
+                        .hypot(tang[1] - prev[1])
+                        .hypot(tang[2] - prev[2]);
+                    g.friction_dissipated +=
+                        0.5 * (g.prev_friction_force + ev.friction_force) * slip;
+                }
+                g.prev_tangential = Some(tang);
+                g.prev_friction_force = ev.friction_force;
+            }
+        }
         let hinge_evals = self.hinge_eval(u);
         for (h, ev) in self.hinges.iter_mut().zip(&hinge_evals) {
             h.state = ev.state;
@@ -1478,6 +1844,80 @@ impl Solver {
         k
     }
 
+    /// 0.20b energy snapshot at a committed point: `(stored,
+    /// dissipated)` totals (J) under the [`EnergyBalance`]
+    /// caliber.  Must be called after `commit(u)` for the final
+    /// point (history states then sit at `u`); the initial point
+    /// uses the restored history as-is.
+    fn energy_snapshot(&self, u: &[f64]) -> (f64, f64) {
+        let ku = matvec(&self.k_free, u);
+        let mut stored: f64 = 0.5 * u.iter().zip(&ku).map(|(a, b)| a * b).sum::<f64>()
+            + u.iter()
+                .zip(&self.const_vec)
+                .map(|(a, b)| a * b)
+                .sum::<f64>();
+        let mut dissipated = 0.0;
+        for (h, ev) in self.hinges.iter().zip(self.hinge_eval(u)) {
+            let bb = &h.assignment.backbone;
+            if self.hysteresis.model == super::fibre::HysteresisModel::Backbone {
+                // Total-deformation law: stored = backbone
+                // potential integral (scaled backbone under P-M
+                // coupling; the factor's own work is part of the
+                // residual caliber, partial).
+                let scaled = HingeBackbone {
+                    my: bb.my * ev.pm_factor,
+                    mu: bb.mu * ev.pm_factor,
+                    theta_y: bb.theta_y * ev.pm_factor,
+                    theta_u: bb.theta_u,
+                    residual_ratio: bb.residual_ratio,
+                };
+                stored += backbone_potential(&scaled, ev.theta);
+            } else {
+                stored += ev.moment * ev.moment / (2.0 * bb.elastic_stiffness());
+                dissipated += h.state.dissipated;
+            }
+        }
+        for f in &self.fibres {
+            let gl = super::fibre::gauss_lobatto(f.assignment.ip_count.clamp(2, 12));
+            for sub in &f.subs {
+                for (ip, states) in sub.states.iter().enumerate() {
+                    let w = 0.5 * gl[ip].1 * sub.length;
+                    for (fibre, st) in f.assignment.section.fibres.iter().zip(states) {
+                        stored += w * fibre.area * material_stored_density(&fibre.material, st);
+                        dissipated += w * fibre.area * st.dissipated_density;
+                    }
+                }
+            }
+        }
+        for (g, ev) in self.gaps.iter().zip(self.gap_eval(u)) {
+            if ev.active {
+                let s = match g.link.kind {
+                    GapKind::CompressionOnly => 1.0,
+                    GapKind::TensionOnly => -1.0,
+                };
+                let pen = s * ev.closure - g.link.gap;
+                stored += 0.5 * g.link.stiffness * pen * pen;
+            }
+            dissipated += g.friction_dissipated;
+        }
+        for d in &self.devices {
+            if d.link.kind == DeviceKind::Bilinear && d.link.k1 > 0.0 {
+                stored += d.prev_force * d.prev_force / (2.0 * d.link.k1);
+            }
+            dissipated += d.state.dissipated + d.viscous_dissipated;
+        }
+        for pl in &self.plastics {
+            let b = pl.assignment.hardening_ratio;
+            stored += pl.state.last_force * pl.state.last_force / (2.0 * pl.k);
+            if b > 0.0 {
+                let h_mod = b * pl.k / (1.0 - b);
+                stored += pl.state.back_force * pl.state.back_force / (2.0 * h_mod);
+            }
+            dissipated += pl.state.dissipated;
+        }
+        (stored, dissipated)
+    }
+
     fn force_scale(&self, lambda: f64) -> f64 {
         1.0 + self.gravity.iter().map(|v| v.abs()).sum::<f64>()
             + lambda.abs() * self.pattern.iter().map(|v| v.abs()).sum::<f64>()
@@ -1728,6 +2168,23 @@ fn assemble_solver(
         if let Some(fi) = g2f[aug] {
             a.push((fi, -1.0));
         }
+        // 0.20b P–M axial kinematics (translations only).
+        let l = m.length(pi, pj);
+        let axis_vec = [(pj.0 - pi.0) / l, (pj.1 - pi.1) / l, (pj.2 - pi.2) / l];
+        let mut axial_a: Vec<(usize, f64)> = Vec::new();
+        let mut axial_c0 = 0.0;
+        for comp in 0..3 {
+            axial_c0 += axis_vec[comp]
+                * (prescribed[6 * m.node_j + comp] - prescribed[6 * m.node_i + comp]);
+            if axis_vec[comp] != 0.0 {
+                if let Some(fi) = g2f[6 * m.node_j + comp] {
+                    axial_a.push((fi, axis_vec[comp]));
+                }
+                if let Some(fi) = g2f[6 * m.node_i + comp] {
+                    axial_a.push((fi, -axis_vec[comp]));
+                }
+            }
+        }
         hinges.push(HingeInternal {
             assignment: *h,
             node,
@@ -1736,6 +2193,11 @@ fn assemble_solver(
             offset,
             yielded: false,
             state: HysteresisState::default(),
+            axial_a,
+            axial_c0,
+            axial_k: m.section.E * m.section.area / l,
+            n_ref: h.axial_yield_stress * m.section.area,
+            plastic_idx: opts.plastics.iter().position(|pl| pl.member == h.member),
         });
     }
     // Gap kinematics in free-DOF space.
@@ -1774,6 +2236,9 @@ fn assemble_solver(
             c0,
             rel_entries,
             rel_offset,
+            friction_dissipated: 0.0,
+            prev_tangential: None,
+            prev_friction_force: 0.0,
         });
     }
 
@@ -1919,6 +2384,8 @@ fn assemble_solver(
         devices,
         plastics,
         hysteresis: opts.hysteresis,
+        pm_mode: opts.pm_mode,
+        pm_min_factor: opts.pm_min_factor,
         device_rate: None,
     };
     Ok(Assembled {
@@ -1950,6 +2417,68 @@ fn validate_plastics(model: &FrameModel3D, opts: &NonlinearOptions) -> Result<()
                 pl.member
             )));
         }
+    }
+    Ok(())
+}
+
+/// 0.20b: fold one converged point's hinge evaluations into the
+/// P–M headline (maximum utilization + floored-factor set).
+fn update_pm_status(
+    status: &mut PmStatus,
+    solver: &Solver,
+    evals: &[HingeEval],
+    pm_min_factor: f64,
+    floored: &mut [bool],
+) {
+    for (i, (h, ev)) in solver.hinges.iter().zip(evals).enumerate() {
+        if solver.pm_mode == PmMode::Coupled
+            && h.n_ref > 0.0
+            && ev.pm_factor <= pm_min_factor + 1e-12
+        {
+            if let Some(f) = floored.get_mut(i) {
+                *f = true;
+            }
+        }
+        if ev.pm_utilization > status.max_utilization {
+            *status = PmStatus {
+                max_utilization: ev.pm_utilization,
+                hinge_index: i,
+                member: h.assignment.member,
+                end: h.assignment.end,
+                axis: h.assignment.axis,
+                axial_force: ev.axial_force,
+                moment: ev.moment,
+                factor: ev.pm_factor,
+                floored_hinges: status.floored_hinges,
+            };
+        }
+    }
+}
+
+/// 0.20b: validate P–M / energy scalar options (shared by the
+/// static and time-history entries; illegal values refuse by
+/// name, never clamp).
+fn validate_pm_energy_options(opts: &NonlinearOptions) -> Result<(), FemError> {
+    if !opts.pm_warn_ratio.is_finite() || opts.pm_warn_ratio <= 0.0 {
+        return Err(FemError::InvalidInput(format!(
+            "P-M warning ratio must be positive and finite, got {} — fix the ratio",
+            opts.pm_warn_ratio
+        )));
+    }
+    if !opts.pm_min_factor.is_finite()
+        || !(0.0..=1.0).contains(&opts.pm_min_factor)
+        || opts.pm_min_factor == 0.0
+    {
+        return Err(FemError::InvalidInput(format!(
+            "P-M minimum capacity factor must be in (0, 1], got {} — fix the factor",
+            opts.pm_min_factor
+        )));
+    }
+    if !opts.energy_residual_threshold.is_finite() || opts.energy_residual_threshold < 0.0 {
+        return Err(FemError::InvalidInput(format!(
+            "energy residual threshold must be finite and >= 0, got {} — fix the threshold",
+            opts.energy_residual_threshold
+        )));
     }
     Ok(())
 }
@@ -2006,9 +2535,16 @@ pub fn nonlinear_frame(
             "nonlinear control DOF out of range".into(),
         ));
     }
+    validate_pm_energy_options(opts)?;
     // ---- validate hinges / gaps --------------------------------------
     for (idx, h) in opts.hinges.iter().enumerate() {
         h.backbone.validate()?;
+        if !h.axial_yield_stress.is_finite() || h.axial_yield_stress < 0.0 {
+            return Err(FemError::InvalidInput(format!(
+                "hinge {idx}: P-M reference axial yield stress must be finite and >= 0 (0 = unreferenced), got {} Pa — fix the reference stress",
+                h.axial_yield_stress
+            )));
+        }
         if h.member >= model.n_members() || h.end > 1 || !(1..=2).contains(&h.axis) {
             return Err(FemError::InvalidInput(format!(
                 "hinge {idx}: member/end/axis out of range (member {}, end {}, axis {})",
@@ -2153,9 +2689,40 @@ pub fn nonlinear_frame(
     }
     if !opts.hinges.is_empty() && opts.hysteresis.model == super::fibre::HysteresisModel::Backbone {
         result.warnings.push(
-            "hinge backbone is total-deformation (no hysteresis/unloading path, no axial-moment interaction) (partial)"
-                .into(),
+            "hinge backbone is total-deformation (no hysteresis/unloading path) (partial)".into(),
         );
+    }
+    // 0.20b P-M disposition warnings (never silent uncoupled).
+    if !opts.hinges.is_empty() {
+        let referenced = opts
+            .hinges
+            .iter()
+            .filter(|h| h.axial_yield_stress > 0.0)
+            .count();
+        match opts.pm_mode {
+            PmMode::Off if referenced > 0 => result.warnings.push(format!(
+                "P-M interaction is OFF by setting: {referenced} hinge(s) solve uncoupled from axial force (partial) — enable check or coupled mode to account for axial-moment interaction"
+            )),
+            PmMode::Coupled if referenced > 0 => result.warnings.push(
+                "P-M coupled hinge capacity: elliptical interaction scaling sqrt(1-(N/N_ref)^2) with factor floor, dM/dN tangent term omitted (partial)"
+                    .into(),
+            ),
+            _ => {}
+        }
+        if opts.pm_mode != PmMode::Off && referenced < opts.hinges.len() {
+            result.warnings.push(format!(
+                "{} hinge(s) carry no P-M reference axial yield stress — axial-moment interaction is not checked/coupled for them (partial)",
+                opts.hinges.len() - referenced
+            ));
+        }
+        if opts.hysteresis.model == super::fibre::HysteresisModel::BilinearKinematic
+            && opts.hysteresis.unload_alpha > 0.0
+        {
+            result.warnings.push(format!(
+                "bilinear hinge unloading degradation alpha_un = {:.3}: degraded unloading slope, reloading retraces the line, no inner-loop dissipation (partial)",
+                opts.hysteresis.unload_alpha
+            ));
+        }
     }
     if !opts.hinges.is_empty() && opts.hysteresis.model != super::fibre::HysteresisModel::Backbone {
         result.warnings.push(format!(
@@ -2183,23 +2750,33 @@ pub fn nonlinear_frame(
     }
     if !opts.plastics.is_empty() {
         result.warnings.push(
-            "plastic material: bilinear axial spring only (Ny = fy*A, hardening tangent, elastic unloading with residual plastic elongation); bending/shear/torsion elastic, no axial-moment (P-M) coupling (partial)"
+            "plastic material: bilinear axial spring only (Ny = fy*A, hardening tangent, residual plastic elongation); bending/shear/torsion elastic (partial)"
                 .into(),
         );
+        if opts.plastics.iter().any(|pl| pl.unload_alpha > 0.0) {
+            result.warnings.push(
+                "plastic axial unloading degradation active on at least one member: degraded unloading slope, reloading retraces the line (partial)"
+                    .into(),
+            );
+        }
         if opts
             .hinges
             .iter()
             .any(|h| opts.plastics.iter().any(|pl| pl.member == h.member))
         {
             result.warnings.push(
-                "plastic material and hinge share a member: axial plasticity and hinge moment do not interact (no P-M coupling, partial)"
-                    .into(),
+                match opts.pm_mode {
+                    PmMode::Coupled => "plastic material and hinge share a member: hinge capacity couples to the plastic axial force through the P-M elliptical scaling (partial)",
+                    PmMode::Check => "plastic material and hinge share a member: axial plasticity and hinge moment do not interact in the solve; P-M utilization is checked and reported (partial)",
+                    PmMode::Off => "plastic material and hinge share a member: axial plasticity and hinge moment do not interact (P-M off by setting, partial)",
+                }
+                .into(),
             );
         }
     }
     if opts.devices.iter().any(|d| d.kind == DeviceKind::Bilinear) {
         result.warnings.push(
-            "bilinear devices: kinematic-hardening unloading, no degradation/pinching, deformation along one direction only (partial)"
+            "bilinear devices: kinematic-hardening unloading (degradation only when the device unload_alpha > 0), no pinching, deformation along one direction only (partial)"
                 .into(),
         );
     }
@@ -2308,9 +2885,29 @@ pub fn nonlinear_frame(
         for (fi, f) in solver.fibres.iter_mut().enumerate() {
             if let Some(states) = init.fibre_states.get(fi) {
                 if states.len() == f.subs.len() {
-                    for (sub, st) in f.subs.iter_mut().zip(states) {
+                    for (si, (sub, st)) in f.subs.iter_mut().zip(states).enumerate() {
                         if st.len() == sub.states.len() {
-                            sub.states = st.clone();
+                            // 0.20b continuity: a fibre-count change
+                            // inside an IP must not silently drop
+                            // history either.
+                            let ip_ok = st
+                                .iter()
+                                .all(|v| v.len() == f.assignment.section.fibres.len());
+                            if ip_ok {
+                                sub.states = st.clone();
+                            } else {
+                                result.warnings.push(format!(
+                                    "initial_state fibre states for assignment {fi} sub-element {si} carry {} fibres per integration point, expected {} — virgin states used for that sub-element (partial)",
+                                    st.first().map_or(0, |v| v.len()),
+                                    f.assignment.section.fibres.len()
+                                ));
+                            }
+                        } else {
+                            result.warnings.push(format!(
+                                "initial_state fibre states for assignment {fi} sub-element {si} have {} integration points, expected {} — virgin states used for that sub-element (partial)",
+                                st.len(),
+                                sub.states.len()
+                            ));
                         }
                     }
                 } else {
@@ -2366,6 +2963,23 @@ pub fn nonlinear_frame(
     let initial_disp = u[control_f];
     result.curve.push([initial_disp, lambda]);
     result.displacements.push(full_disp(&u));
+    // 0.20b energy bookkeeping + P-M tracking over converged
+    // increments (initial snapshot from the restored history).
+    let (energy_stored0, energy_dissipated0) = solver.energy_snapshot(&u);
+    let mut external_work = 0.0f64;
+    let mut prev_u_energy = u.clone();
+    let mut prev_lambda_energy = lambda;
+    let mut pm_floored: Vec<bool> = vec![false; solver.hinges.len()];
+    {
+        let evals = solver.hinge_eval(&u);
+        update_pm_status(
+            &mut result.pm_status,
+            &solver,
+            &evals,
+            opts.pm_min_factor,
+            &mut pm_floored,
+        );
+    }
     let mut prev_gap_active: Vec<bool> = if has_init && !init.gap_active.is_empty() {
         init.gap_active.clone()
     } else {
@@ -2708,6 +3322,18 @@ pub fn nonlinear_frame(
 
         // Converged increment: commit history, then record it.
         solver.commit(&u);
+        // 0.20b trapezoidal external work of gravity + lambda*pattern.
+        {
+            let mut dw = 0.0;
+            for i in 0..nf {
+                let f_prev = solver.gravity[i] + prev_lambda_energy * solver.pattern[i];
+                let f_now = solver.gravity[i] + lambda * solver.pattern[i];
+                dw += 0.5 * (f_prev + f_now) * (u[i] - prev_u_energy[i]);
+            }
+            external_work += dw;
+            prev_u_energy = u.clone();
+            prev_lambda_energy = lambda;
+        }
         result.converged_steps += 1;
         result.curve.push([u[control_f], lambda]);
         result.displacements.push(full_disp(&u));
@@ -2719,6 +3345,13 @@ pub fn nonlinear_frame(
             .count();
         prev_gap_active = gap_now;
         let hinge_evals_now = solver.hinge_eval(&u);
+        update_pm_status(
+            &mut result.pm_status,
+            &solver,
+            &hinge_evals_now,
+            opts.pm_min_factor,
+            &mut pm_floored,
+        );
         for (h, ev) in solver.hinges.iter_mut().zip(&hinge_evals_now) {
             if ev.theta.abs() >= h.assignment.backbone.theta_y {
                 h.yielded = true;
@@ -2760,6 +3393,9 @@ pub fn nonlinear_frame(
                 moment: ev.moment,
                 state,
                 dissipated: h.state.dissipated,
+                axial_force: ev.axial_force,
+                pm_utilization: ev.pm_utilization,
+                pm_factor: ev.pm_factor,
             }
         })
         .collect();
@@ -2824,6 +3460,46 @@ pub fn nonlinear_frame(
         .collect();
     result.final_lambda = lambda;
     result.final_disp = u[control_f];
+    // 0.20b energy balance + P-M headline warnings.
+    result.pm_status.floored_hinges = pm_floored.iter().filter(|f| **f).count();
+    {
+        let (stored1, dissipated1) = solver.energy_snapshot(&u);
+        result.energy = EnergyBalance::finish(
+            external_work,
+            stored1 - energy_stored0,
+            dissipated1 - energy_dissipated0,
+            opts.energy_residual_threshold,
+        );
+        if result.energy.exceeded {
+            result.warnings.push(format!(
+                "energy balance residual ratio {:.4} exceeds threshold {:.4} (external work {:.1} J, stored+dissipated {:.1} J) — increments may be too coarse for the path or a partial constitutive caliber is active; refine the steps (partial)",
+                result.energy.residual_ratio,
+                result.energy.threshold,
+                result.energy.external_work,
+                result.energy.stored_delta + result.energy.dissipated_delta
+            ));
+        }
+        if opts.pm_mode == PmMode::Check && result.pm_status.max_utilization > opts.pm_warn_ratio {
+            let pm = result.pm_status;
+            result.warnings.push(format!(
+                "P-M interaction utilization {:.3} exceeds {:.3} at hinge {} (member {} end {} axis {}, N = {:.1} kN, M = {:.1} kN·m) — the uncoupled solve overstates hinge capacity there; enable coupled mode or revise the section (partial)",
+                pm.max_utilization,
+                opts.pm_warn_ratio,
+                pm.hinge_index,
+                pm.member,
+                pm.end,
+                pm.axis,
+                pm.axial_force / 1000.0,
+                pm.moment / 1000.0
+            ));
+        }
+        if opts.pm_mode == PmMode::Coupled && result.pm_status.floored_hinges > 0 {
+            result.warnings.push(format!(
+                "P-M coupled capacity factor hit the floor {:.3} at {} hinge(s) — axial force is at/above the interaction reference capacity there (partial)",
+                opts.pm_min_factor, result.pm_status.floored_hinges
+            ));
+        }
+    }
     result.final_state = NonlinearState {
         displacement: full_disp(&u),
         lambda,
@@ -3027,6 +3703,16 @@ pub struct NonlinearThResult {
     /// TH2a force channels recorded during this run.
     pub force_channels: Vec<RecordedForceChannel>,
     pub warnings: Vec<String>,
+    /// 0.20b P–M interaction headline (final-sample caliber:
+    /// maximum over stored samples is not tracked in TH, the
+    /// final state is reported — partial).
+    #[serde(default)]
+    pub pm_status: PmStatus,
+    /// 0.20b energy-balance report (kinetic + stored +
+    /// dissipation + Rayleigh damping vs excitation/gravity
+    /// work; partial caliber).
+    #[serde(default)]
+    pub energy: EnergyBalance,
     pub final_state: NonlinearState,
 }
 
@@ -3485,6 +4171,15 @@ pub fn nonlinear_time_history(
         d.validate(idx, model.n_nodes())?;
     }
     validate_plastics(model, nl)?;
+    validate_pm_energy_options(nl)?;
+    for (idx, h) in nl.hinges.iter().enumerate() {
+        if !h.axial_yield_stress.is_finite() || h.axial_yield_stress < 0.0 {
+            return Err(FemError::InvalidInput(format!(
+                "nonlinear time history: hinge {idx} P-M reference axial yield stress must be finite and >= 0, got {} Pa",
+                h.axial_yield_stress
+            )));
+        }
+    }
     for f in &nl.fibres {
         f.section.validate()?;
         if f.member >= model.n_members()
@@ -3697,11 +4392,27 @@ pub fn nonlinear_time_history(
     for (fi, f) in solver.fibres.iter_mut().enumerate() {
         if let Some(states) = init.fibre_states.get(fi) {
             if states.len() == f.subs.len() {
-                for (sub, st) in f.subs.iter_mut().zip(states) {
-                    if st.len() == sub.states.len() {
+                for (si, (sub, st)) in f.subs.iter_mut().zip(states).enumerate() {
+                    if st.len() == sub.states.len()
+                        && st.first().map_or(0, |v| v.len()) == f.assignment.section.fibres.len()
+                    {
                         sub.states = st.clone();
+                    } else {
+                        warnings.push(format!(
+                            "initial_state fibre states for assignment {fi} sub-element {si} do not match the integration-point/fibre counts ({} IPs, {} fibres; expected {} IPs, {} fibres) — virgin states used for that sub-element (partial)",
+                            st.len(),
+                            st.first().map_or(0, |v| v.len()),
+                            sub.states.len(),
+                            f.assignment.section.fibres.len()
+                        ));
                     }
                 }
+            } else {
+                warnings.push(format!(
+                    "initial_state fibre states for assignment {fi} have {} sub-elements, expected {} — virgin states used (partial)",
+                    states.len(),
+                    f.subs.len()
+                ));
             }
         }
     }
@@ -3719,9 +4430,31 @@ pub fn nonlinear_time_history(
     }
     if !nl.plastics.is_empty() {
         warnings.push(
-            "plastic material in nonlinear time history: bilinear axial spring, no P-M coupling (partial)"
-                .into(),
+            match nl.pm_mode {
+                PmMode::Coupled => "plastic material in nonlinear time history: bilinear axial spring, hinge capacity couples to its axial force through the P-M scaling (partial)",
+                PmMode::Check => "plastic material in nonlinear time history: bilinear axial spring, no P-M coupling in the solve; utilization checked at the final sample (partial)",
+                PmMode::Off => "plastic material in nonlinear time history: bilinear axial spring, no P-M coupling (off by setting, partial)",
+            }
+            .into(),
         );
+    }
+    if !nl.hinges.is_empty() {
+        let referenced = nl
+            .hinges
+            .iter()
+            .filter(|h| h.axial_yield_stress > 0.0)
+            .count();
+        if nl.pm_mode == PmMode::Off && referenced > 0 {
+            warnings.push(format!(
+                "P-M interaction is OFF by setting: {referenced} hinge(s) solve uncoupled from axial force in time history (partial)"
+            ));
+        }
+        if nl.pm_mode != PmMode::Off && referenced < nl.hinges.len() {
+            warnings.push(format!(
+                "{} hinge(s) carry no P-M reference axial yield stress — axial-moment interaction is not checked/coupled for them in time history (partial)",
+                nl.hinges.len() - referenced
+            ));
+        }
     }
     solver.commit(&u);
 
@@ -3878,6 +4611,15 @@ pub fn nonlinear_time_history(
             .collect(),
         ..Default::default()
     };
+    // 0.20b TH energy bookkeeping initial snapshot.
+    let (th_stored0, th_dissipated0) = solver.energy_snapshot(&u);
+    let th_kinetic = |v: &[f64]| -> f64 {
+        let mv = matvec(&m_mat, v);
+        0.5 * v.iter().zip(&mv).map(|(a, b)| a * b).sum::<f64>()
+    };
+    let th_kinetic0 = th_kinetic(&vel);
+    let mut th_external_work = 0.0f64;
+    let mut th_damping_dissipated = 0.0f64;
     let mut fibre_prev: Vec<[[f64; 3]; 2]> = vec![[[0.0; 3]; 2]; solver.fibres.len()];
     let mut last_history_step: Option<usize> = None;
     let record = |result: &mut NonlinearThResult,
@@ -4088,6 +4830,20 @@ pub fn nonlinear_time_history(
                 &mut iterations,
             );
             if ok {
+                // 0.20b trapezoidal excitation+gravity work and
+                // Rayleigh damping dissipation of this sub-step.
+                let (f_exc0, _) = exc_force(s0);
+                let mut dw = 0.0;
+                for i in 0..nf {
+                    dw +=
+                        0.5 * (f_exc0[i] + f_exc[i] + 2.0 * solver.gravity[i]) * (u[i] - u_save[i]);
+                }
+                th_external_work += dw;
+                let cv_save = matvec(&c_mat, &v_save);
+                let cv_now = matvec(&c_mat, &vel);
+                let p_save: f64 = v_save.iter().zip(&cv_save).map(|(a, b)| a * b).sum();
+                let p_now: f64 = vel.iter().zip(&cv_now).map(|(a, b)| a * b).sum();
+                th_damping_dissipated += 0.5 * (p_save + p_now) * dt;
                 if depth > 0 {
                     result.substeps += 1;
                 }
@@ -4186,6 +4942,49 @@ pub fn nonlinear_time_history(
         }
     }
     result.iterations_total = iterations;
+    // 0.20b TH energy balance + P-M final-sample headline.
+    {
+        let (stored1, dissipated1) = solver.energy_snapshot(&u);
+        result.energy = EnergyBalance::finish(
+            th_external_work,
+            (stored1 - th_stored0) + (th_kinetic(&vel) - th_kinetic0),
+            (dissipated1 - th_dissipated0) + th_damping_dissipated,
+            nl.energy_residual_threshold,
+        );
+        if result.energy.exceeded {
+            result.warnings.push(format!(
+                "nonlinear time history energy balance residual ratio {:.4} exceeds threshold {:.4} (external work {:.1} J, stored+kinetic+dissipated {:.1} J) — time step may be too coarse or a partial constitutive caliber is active; refine dt (partial)",
+                result.energy.residual_ratio,
+                result.energy.threshold,
+                result.energy.external_work,
+                result.energy.stored_delta + result.energy.dissipated_delta
+            ));
+        }
+        let evals = solver.hinge_eval(&u);
+        let mut floored = vec![false; solver.hinges.len()];
+        update_pm_status(
+            &mut result.pm_status,
+            &solver,
+            &evals,
+            nl.pm_min_factor,
+            &mut floored,
+        );
+        result.pm_status.floored_hinges = floored.iter().filter(|f| **f).count();
+        if nl.pm_mode == PmMode::Check && result.pm_status.max_utilization > nl.pm_warn_ratio {
+            let pm = result.pm_status;
+            result.warnings.push(format!(
+                "P-M interaction utilization {:.3} exceeds {:.3} at the final sample, hinge {} (member {} end {} axis {}, N = {:.1} kN, M = {:.1} kN·m) — uncoupled solve overstates capacity there; enable coupled mode (partial)",
+                pm.max_utilization,
+                nl.pm_warn_ratio,
+                pm.hinge_index,
+                pm.member,
+                pm.end,
+                pm.axis,
+                pm.axial_force / 1000.0,
+                pm.moment / 1000.0
+            ));
+        }
+    }
     result.hinge_status = solver
         .hinge_eval(&u)
         .iter()
@@ -4202,6 +5001,9 @@ pub fn nonlinear_time_history(
                 HingeState::Elastic
             },
             dissipated: h.state.dissipated,
+            axial_force: ev.axial_force,
+            pm_utilization: ev.pm_utilization,
+            pm_factor: ev.pm_factor,
         })
         .collect();
     result.device_status = solver
@@ -4400,6 +5202,7 @@ mod tests {
                 end: 0,
                 axis: 2,
                 backbone: HingeBackbone::new(mp, mp, 0.002, 0.02),
+                axial_yield_stress: 0.0,
             }],
             ..Default::default()
         };
@@ -4453,6 +5256,7 @@ mod tests {
                     theta_u: 0.002,
                     residual_ratio: 0.2,
                 },
+                axial_yield_stress: 0.0,
             }],
             ..Default::default()
         };
@@ -4692,6 +5496,7 @@ mod tests {
                 end: 0,
                 axis: 2,
                 backbone: HingeBackbone::new(mp, mp, 0.002, 0.02),
+                axial_yield_stress: 0.0,
             }],
             ..Default::default()
         };
@@ -4738,6 +5543,7 @@ mod tests {
                 end: 0,
                 axis: 2,
                 backbone: HingeBackbone::new(mp, mp, 0.002, 0.02),
+                axial_yield_stress: 0.0,
             }],
             initial_state: Some(r1.final_state.clone()),
             ..Default::default()
@@ -4768,6 +5574,7 @@ mod tests {
             end: 0,
             axis: 3,
             backbone: HingeBackbone::default(),
+            axial_yield_stress: 0.0,
         }];
         assert!(nonlinear_frame(&model, &bad).is_err());
         let mut bad = ok.clone();
@@ -4942,6 +5749,7 @@ mod tests {
                 end: 0,
                 axis: 2,
                 backbone: bb,
+                axial_yield_stress: 0.0,
             }],
             hysteresis: super::super::fibre::HysteresisParams {
                 model: super::super::fibre::HysteresisModel::Clough,
@@ -4995,6 +5803,7 @@ mod tests {
             end: 0,
             axis: 2,
             backbone: HingeBackbone::default(),
+            axial_yield_stress: 0.0,
         }];
         assert!(nonlinear_frame(&model, &bad).is_err());
         let mut bad = base.clone();
@@ -5153,6 +5962,7 @@ mod tests {
                 // Local y = global Z: vertical bending about local z.
                 axis: 2,
                 backbone,
+                axial_yield_stress: 0.0,
             }],
             ..Default::default()
         };
@@ -5432,6 +6242,7 @@ mod tests {
                 end: 0,
                 axis: 2,
                 backbone: bb,
+                axial_yield_stress: 0.0,
             }],
             devices: vec![DeviceLink {
                 node_i: 0,
@@ -5817,6 +6628,7 @@ mod tests {
                 fy: 250.0e6,
                 hardening_ratio: b,
                 model: PlasticModel::Bilinear,
+                unload_alpha: 0.0,
             }],
             ..Default::default()
         }
@@ -5948,19 +6760,299 @@ mod tests {
                 end: 0,
                 axis: 2,
                 backbone: HingeBackbone::new(9.0e4, 9.9e4, 0.005, 0.02),
+                axial_yield_stress: 0.0,
             }],
             plastics: vec![PlasticAssignment {
                 member: 0,
                 fy: 250.0e6,
                 hardening_ratio: 0.01,
                 model: PlasticModel::Bilinear,
+                unload_alpha: 0.0,
             }],
             ..Default::default()
         };
         let r = nonlinear_frame(&model, &o).unwrap();
         assert!(
-            r.warnings.iter().any(|w| w.contains("no P-M coupling")),
-            "hinge+plastic must warn: {:?}",
+            r.warnings
+                .iter()
+                .any(|w| w.contains("P-M utilization is checked")),
+            "hinge+plastic must warn (check caliber): {:?}",
+            r.warnings
+        );
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains("no P-M reference axial yield stress")),
+            "unreferenced hinge must warn: {:?}",
+            r.warnings
+        );
+    }
+    #[test]
+    fn pm_coupled_collapse_and_check_warning_020b() {
+        // Cantilever, base hinge My = 90 kN·m (perfectly plastic),
+        // constant axial preload P = 0.6*N_ref from gravity.
+        // Hand interaction point: factor sqrt(1-0.6^2) = 0.8, so
+        // coupled collapse lambda = 0.8*My/L = 24000 N; uncoupled
+        // (check) collapse = My/L = 30000 N with utilization
+        // sqrt(0.6^2 + 1^2) = 1.1662 > 1 (warning must fire).
+        let model = cantilever();
+        let my = 9.0e4;
+        let n_ref = 1.0e6; // axial_yield_stress * A(0.01)
+        let mut gravity = vec![0.0; model.n_dof()];
+        gravity[6] = -0.6 * n_ref; // tip ux compression
+        let mk = |mode: PmMode| NonlinearOptions {
+            pattern: tip_pattern(&model, 2, -1.0),
+            gravity: gravity.clone(),
+            control_dof: 8,
+            target_disp: -0.09,
+            steps: 60,
+            hinges: vec![HingeAssignment {
+                member: 0,
+                end: 0,
+                axis: 2,
+                backbone: HingeBackbone::new(my, my, 0.002, 0.02),
+                axial_yield_stress: n_ref / 0.01,
+            }],
+            pm_mode: mode,
+            ..Default::default()
+        };
+        let coupled = nonlinear_frame(&model, &mk(PmMode::Coupled)).unwrap();
+        assert!(!coupled.mechanism, "warnings {:?}", coupled.warnings);
+        let hand = 0.8 * my / L;
+        eprintln!(
+            "020b P-M coupled collapse lambda {:.1} hand {:.1} util {:.4} factor {:.4}",
+            coupled.final_lambda,
+            hand,
+            coupled.pm_status.max_utilization,
+            coupled.hinge_status[0].pm_factor
+        );
+        assert!(
+            (coupled.final_lambda - hand).abs() < 0.02 * hand,
+            "coupled lambda {} vs hand {hand}",
+            coupled.final_lambda
+        );
+        assert!((coupled.hinge_status[0].pm_factor - 0.8).abs() < 0.01);
+        assert!((coupled.hinge_status[0].axial_force + 0.6 * n_ref).abs() < 0.01 * n_ref);
+        // Utilization at the coupled surface point is exactly 1.
+        assert!(
+            (coupled.pm_status.max_utilization - 1.0).abs() < 0.02,
+            "util {}",
+            coupled.pm_status.max_utilization
+        );
+        let check = nonlinear_frame(&model, &mk(PmMode::Check)).unwrap();
+        assert!((check.final_lambda - my / L).abs() < 0.02 * my / L);
+        let util_hand = (0.36f64 + 1.0).sqrt();
+        assert!(
+            (check.pm_status.max_utilization - util_hand).abs() < 0.02,
+            "check util {} vs hand {util_hand}",
+            check.pm_status.max_utilization
+        );
+        assert!(
+            check
+                .warnings
+                .iter()
+                .any(|w| w.contains("P-M interaction utilization")),
+            "check warning missing: {:?}",
+            check.warnings
+        );
+        let off = nonlinear_frame(&model, &mk(PmMode::Off)).unwrap();
+        assert!(
+            off.warnings
+                .iter()
+                .any(|w| w.contains("P-M interaction is OFF")),
+            "off must warn: {:?}",
+            off.warnings
+        );
+        // Illegal P-M scalars refuse by name.
+        let mut bad = mk(PmMode::Coupled);
+        bad.pm_min_factor = 0.0;
+        assert!(nonlinear_frame(&model, &bad).is_err());
+        let mut bad = mk(PmMode::Coupled);
+        bad.hinges[0].axial_yield_stress = -1.0;
+        assert!(nonlinear_frame(&model, &bad).is_err());
+    }
+
+    #[test]
+    fn energy_balance_elastic_and_coarse_hinge_020b() {
+        // Conservative elastic cantilever: trapezoidal external
+        // work is exact for the linear path, residual ~ 0, no
+        // warning even with few steps.
+        let model = cantilever();
+        let elastic = NonlinearOptions {
+            pattern: tip_pattern(&model, 2, -1.0),
+            control_dof: 8,
+            target_disp: -0.01,
+            steps: 3,
+            ..Default::default()
+        };
+        let r = nonlinear_frame(&model, &elastic).unwrap();
+        eprintln!(
+            "020b elastic energy: work {:.3} J stored {:.3} ratio {:.3e}",
+            r.energy.external_work, r.energy.stored_delta, r.energy.residual_ratio
+        );
+        // Hand stored energy: P = 3EI*delta/L^3, U = 0.5*P*delta.
+        let p_hand = 3.0 * E * I * 0.01 / (L * L * L);
+        assert!((r.energy.stored_delta - 0.5 * p_hand * 0.01).abs() < 0.01 * p_hand * 0.01);
+        assert!(
+            r.energy.residual_ratio < 1e-6,
+            "ratio {}",
+            r.energy.residual_ratio
+        );
+        assert!(!r.energy.exceeded);
+        assert!(
+            !r.warnings.iter().any(|w| w.contains("energy balance")),
+            "elastic run must not warn: {:?}",
+            r.warnings
+        );
+        // Forced coarse step: hinge yields inside one increment;
+        // trapezoidal work (1800 J by hand) vs constitutive
+        // stored+dissipated (~3307 J) -> ratio ~0.46, warning.
+        let hinge = |steps: usize| NonlinearOptions {
+            pattern: tip_pattern(&model, 2, -1.0),
+            control_dof: 8,
+            target_disp: -0.12,
+            steps,
+            hinges: vec![HingeAssignment {
+                member: 0,
+                end: 0,
+                axis: 2,
+                backbone: HingeBackbone::new(9.0e4, 9.0e4, 0.002, 0.02),
+                axial_yield_stress: 0.0,
+            }],
+            ..Default::default()
+        };
+        let coarse = nonlinear_frame(&model, &hinge(1)).unwrap();
+        eprintln!(
+            "020b coarse energy: work {:.1} stored+diss {:.1} ratio {:.4}",
+            coarse.energy.external_work,
+            coarse.energy.stored_delta + coarse.energy.dissipated_delta,
+            coarse.energy.residual_ratio
+        );
+        assert!(
+            coarse.energy.exceeded,
+            "coarse ratio {}",
+            coarse.energy.residual_ratio
+        );
+        assert!(coarse.energy.residual_ratio > 0.2);
+        assert!(
+            coarse
+                .warnings
+                .iter()
+                .any(|w| w.contains("energy balance residual")),
+            "coarse warning missing: {:?}",
+            coarse.warnings
+        );
+        // Fine steps: residual collapses toward zero.
+        let fine = nonlinear_frame(&model, &hinge(400)).unwrap();
+        assert!(
+            fine.energy.residual_ratio < 0.01,
+            "fine ratio {}",
+            fine.energy.residual_ratio
+        );
+        assert!(!fine.energy.exceeded);
+    }
+
+    #[test]
+    fn plastic_degraded_unloading_cycle_020b() {
+        // Bar Ny = 2.5e6 N, delta_y = 0.00375 m, amplitude
+        // A = 4*delta_y = 0.015 m, alpha_un = 0.5, b = 0.
+        // Hand cycle dissipation = 2*Ny*(A + delta_ry),
+        // delta_ry = A - 2*delta_y*(A/delta_y)^0.5 = 0
+        // -> 2*Ny*A = 75000 J.  Relayed stages drive the cycle.
+        let model = plastic_bar();
+        let ny = 250.0e6 * 0.01;
+        let amp = 0.015;
+        let mk = |target: f64, init: Option<NonlinearState>| NonlinearOptions {
+            pattern: tip_pattern(&model, 0, 1.0),
+            control_dof: 6,
+            target_disp: target,
+            steps: 60,
+            plastics: vec![PlasticAssignment {
+                member: 0,
+                fy: 250.0e6,
+                hardening_ratio: 0.0,
+                model: PlasticModel::Bilinear,
+                unload_alpha: 0.5,
+            }],
+            initial_state: init,
+            ..Default::default()
+        };
+        let r1 = nonlinear_frame(&model, &mk(amp, None)).unwrap();
+        assert!((r1.final_lambda - ny).abs() < 1e-6 * ny);
+        let r2 = nonlinear_frame(&model, &mk(-amp, Some(r1.final_state.clone()))).unwrap();
+        assert!((r2.final_lambda + ny).abs() < 1e-6 * ny);
+        let diss_start = r2.plastic_status[0].dissipated;
+        let r3 = nonlinear_frame(&model, &mk(amp, Some(r2.final_state.clone()))).unwrap();
+        let r4 = nonlinear_frame(&model, &mk(-amp, Some(r3.final_state.clone()))).unwrap();
+        let e_cycle = r4.plastic_status[0].dissipated - diss_start;
+        let e_hand = 2.0 * ny * amp;
+        eprintln!("020b plastic degraded cycle {e_cycle:.1} J hand {e_hand:.1} J");
+        assert!(
+            (e_cycle - e_hand).abs() / e_hand < 0.01,
+            "plastic cycle {e_cycle} vs hand {e_hand}"
+        );
+        // Illegal exponent refuses by name.
+        let mut bad = mk(amp, None);
+        bad.plastics[0].unload_alpha = 2.5;
+        let e = nonlinear_frame(&model, &bad).unwrap_err().to_string();
+        assert!(e.contains("unloading degradation"), "{e}");
+    }
+
+    #[test]
+    fn fibre_stage_relay_continuity_020b() {
+        // Fibre cantilever: one run to -0.06 vs two relayed
+        // stages (-0.03 then -0.06) must land on the same state
+        // (no fibre state reset / self-healing at the relay).
+        let model = cantilever();
+        let mk = |target: f64| NonlinearOptions {
+            pattern: tip_pattern(&model, 2, -1.0),
+            control_dof: 8,
+            target_disp: target,
+            steps: 40,
+            fibres: vec![FibreAssignment {
+                member: 0,
+                section: steel_rect_fibre(),
+                ip_count: 5,
+                sub_elements: 4,
+            }],
+            ..Default::default()
+        };
+        let single = nonlinear_frame(&model, &mk(-0.06)).unwrap();
+        let stages = nonlinear_stages(&model, &[mk(-0.03), mk(-0.06)]).unwrap();
+        let relayed = &stages[1];
+        eprintln!(
+            "020b fibre relay: single lambda {:.1} relayed {:.1} yielded {}/{} vs {}/{}",
+            single.final_lambda,
+            relayed.final_lambda,
+            single.fibre_status[0].yielded_fibres,
+            single.fibre_status[0].total_fibres,
+            relayed.fibre_status[0].yielded_fibres,
+            relayed.fibre_status[0].total_fibres
+        );
+        assert!(!single.mechanism && !relayed.mechanism);
+        assert!(
+            (relayed.final_lambda - single.final_lambda).abs() < 0.01 * single.final_lambda.abs(),
+            "relayed {} vs single {}",
+            relayed.final_lambda,
+            single.final_lambda
+        );
+        assert_eq!(
+            relayed.fibre_status[0].yielded_fibres,
+            single.fibre_status[0].yielded_fibres
+        );
+        assert!(single.fibre_status[0].yielded_fibres > 0);
+        // Shape-mismatched carried states warn by name instead of
+        // silently resetting to virgin.
+        let mut bad_state = stages[0].final_state.clone();
+        bad_state.fibre_states[0][0].truncate(2);
+        let mut restart = mk(-0.06);
+        restart.initial_state = Some(bad_state);
+        let r = nonlinear_frame(&model, &restart).unwrap();
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains("integration points") && w.contains("virgin")),
+            "mismatch warning missing: {:?}",
             r.warnings
         );
     }

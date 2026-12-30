@@ -11,7 +11,53 @@ the feature surface is still growing; anything labelled **partial** must be
 independently checked before use in real design work. Partial coefficients
 are labelled in the UI/reports and are all GUI-editable.
 
-## [Unreleased]
+## [0.20.0] - 2026-12-30
+
+### 0.20b 非线性历史硬化 + 0.20.0 折叠
+
+- **卸载刚度退化**：双线性铰、塑性轴向、纤维钢筋（双线性）
+  与装置连接新增卸载退化指数 αun∈[0,2]（GUI 可编辑、默认
+  0 = 弹性卸载与旧口径逐位一致、generic partial；命名库/
+  纤维/隔震对话框同步，AI `set_analysis` 同步）。卸载斜率
+  k·(xy/|xrev|)^αun 封顶 k，弹性域 2fy 保持，再加载沿退化
+  线回溯（无内环耗散，partial）；非法指数具名双语拒绝。
+  基准：αun=0.5、幅值 4θy 对称循环耗能 = 手算
+  8·My·θy（弹性卸载 12·My·θy 口径对照）、纤维钢筋
+  2·fy·A、塑性轴向跨阶段接力 2·Ny·A，均与求解器逐位一致。
+  Clough/Takeda 既有 α 不变；骨架模型仍无滞回并警告；
+  Menegotto-Pinto a2..a4 退化未模拟（partial 明示）。
+- **P-M 轴弯耦合**：椭圆相关面 sqrt((N/Nref)²+(M/My)²)，
+  Nref = 参考 fy·A（默认 355 MPa generic partial，塑性
+  构件用其材料 fy）。三模式 GUI 可编辑：耦合（默认，铰
+  My/Mu/θy 按 sqrt(1-(N/Nref)²) 折减、下限系数默认
+  0.05）、验算 + 警告（利用率超阈值具名警告）、关闭
+  （每次运行警告，不再静默未耦合）。逐铰轴力/利用率/折减
+  系数进结果表/CSV/报告，最大利用率进摘要；推覆骨架路径
+  不施加折减并警告。基准：P=0.6·Nref 时耦合倒塌
+  λ = 0.8·My/L 与手算一致，利用率 1.0000；验算模式
+  利用率 √1.36≈1.1662 与手算一致。partial：椭圆面与参考
+  fy 通用、dM/dN 切线省略（残差精确）、轴向伸长仅平动
+  （刚性偏置除外）、非线性时程 P-M 仅末样本。
+- **纤维连续性★**：状态仅在收敛步提交、试算纯函数口径
+  复核；阶段接力形状不匹配（子单元/积分点/每点纤维数）
+  改具名警告（此前静默重置为 virgin）；Menegotto-Pinto
+  零增量重估不再翻分支（接力自愈修复）。基准：钢筋
+  加载-卸载-再加载应力路径与手算双线性逐点一致、混凝土
+  割线卸载/再加载手算一致、单阶段 vs 两阶段接力 λ 与
+  屈服纤维数一致。
+- **能量平衡残差警告**：非线性静力/阶段/时程报告外力功、
+  存储能变化、耗散与残差比，阈值 GUI 可编辑默认 1%，
+  超限具名双语警告进结果/报告/CSV。基准：弹性保守算例
+  残差比 0 无警告；粗步（1 步）铰算例残差比 0.4558 触发
+  警告、细步 400 步 <1% 不触发。partial：梯形功、骨架势
+  积分、间隙摩擦与 MP/混凝土耗散近似口径明示。
+- **携带口径**：装置 αun 经 `*APUS-SEISMIC-DEVICE` 扩展段
+  可选第 15 参数携带（旧文件可读）；P-M/能量/退化设置
+  MGT/JSON 不携带具名计数警告。
+- 注册表 160/374/41（575）、命令 442、表格 119 不变；
+  全量 release workspace **3429/0/11**（0.20a 3421 + 新增
+  8，skip warping_domain_regression），fmt 干净；0.20.0 折叠
+  （Cargo 版本 0.20.0，README ZH/EN 与 partial 清单同步）。
 
 ### 0.20a 设计系数代码硬化（普查注册表 + 改值标记 + 非法拒绝）
 

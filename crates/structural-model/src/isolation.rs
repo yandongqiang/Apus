@@ -84,6 +84,10 @@ pub struct IsolationData {
     pub c_damp: f64,
     pub alpha_exp: f64,
     pub f_max: f64,
+    /// 0.20b bilinear device unloading degradation exponent
+    /// [0, 2] copied to placed devices; 0 = elastic unloading
+    /// (generic partial default).
+    pub unload_alpha: f64,
     /// Total gravity weight above the isolation layer (N).
     pub total_weight_n: f64,
     /// Number of bearings / devices.
@@ -134,6 +138,7 @@ impl Default for IsolationData {
             c_damp: p.c_damp,
             alpha_exp: p.alpha_exp,
             f_max: p.f_max,
+            unload_alpha: 0.0,
             total_weight_n: 80.0e6,
             n_bearings: 16,
             bearing_area_m2: 0.64,
@@ -188,6 +193,7 @@ impl IsolationData {
         self.c_damp = d.c_damp;
         self.alpha_exp = d.alpha_exp;
         self.f_max = d.f_max;
+        self.unload_alpha = d.unload_alpha;
         self.design_disp_m = d.design_disp;
     }
     pub fn validate(&self) -> Result<(), String> {
@@ -213,6 +219,13 @@ impl IsolationData {
             if !v.is_finite() || v <= 0.0 {
                 return Err(trf!("{what} must be positive", "{what} 必须为正"));
             }
+        }
+        if !(0.0..=2.0).contains(&self.unload_alpha) || !self.unload_alpha.is_finite() {
+            return Err(trf!(
+                "device unloading degradation exponent must be in [0, 2], got {}",
+                "装置卸载退化指数须在 [0, 2]，当前 {}",
+                self.unload_alpha
+            ));
         }
         if self.n_bearings == 0 {
             return Err(trf!(

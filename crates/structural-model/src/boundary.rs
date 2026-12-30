@@ -243,6 +243,10 @@ pub struct SeismicDevice {
     pub design_disp: f64,
     /// Design velocity (m/s) for viscous devices.
     pub design_vel: f64,
+    /// 0.20b bilinear unloading-stiffness degradation exponent
+    /// [0, 2] for nonlinear runs; 0 = elastic unloading
+    /// (generic partial default, GUI-editable).
+    pub unload_alpha: f64,
 }
 
 impl Default for SeismicDevice {
@@ -266,6 +270,7 @@ impl Default for SeismicDevice {
             rot_factor: 1.0,
             design_disp: 0.20,
             design_vel: 0.5,
+            unload_alpha: 0.0,
         }
     }
 }

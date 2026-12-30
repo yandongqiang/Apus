@@ -30,7 +30,9 @@
 //!   compressive and tensile strain extremes reached so far
 //!   (no residual-strain / crack-closing model — partial).
 //! * Steel: bilinear with kinematic hardening (return mapping,
-//!   hardening ratio `b = E_t/E`), or Giuffré–Menegotto–Pinto with
+//!   hardening ratio `b = E_t/E`; 0.20b opt-in unloading-stiffness
+//!   degradation `unload_alpha`, default 0 = elastic unloading), or
+//!   Giuffré–Menegotto–Pinto with
 //!   curvature parameter `R0` and isotropic-hardening coefficient
 //!   `a1` (partial: `a2..a4` degradation terms are not modelled).
 //!
@@ -214,6 +216,17 @@ pub struct SteelParams {
     pub mp_r0: f64,
     /// Menegotto–Pinto isotropic hardening coefficient a1 (>= 0).
     pub mp_a1: f64,
+    /// 0.20b: bilinear unloading-stiffness degradation exponent
+    /// `alpha_un` in [0, 2]: on reversal after yielding the
+    /// unloading slope is `E*(eps_y/|eps_rev|)^alpha_un` (capped
+    /// at `E`), the elastic range `2*fy` is preserved, and
+    /// reloading retraces the degraded line (no inner-loop
+    /// dissipation — partial).  `0` (default) = elastic
+    /// unloading, the pre-0.20b behaviour exactly.  Generic
+    /// partial parameter, GUI-editable; not applied to the
+    /// Menegotto–Pinto law (its Bauschinger curvature already
+    /// softens unloading; a2..a4 degradation stays partial).
+    pub unload_alpha: f64,
 }
 
 impl Default for SteelParams {
@@ -225,6 +238,7 @@ impl Default for SteelParams {
             model: SteelModel::BilinearKinematic,
             mp_r0: 20.0,
             mp_a1: 0.0,
+            unload_alpha: 0.0,
         }
     }
 }
@@ -244,6 +258,7 @@ impl SteelParams {
             self.hardening_ratio,
             self.mp_r0,
             self.mp_a1,
+            self.unload_alpha,
         ]
         .iter()
         .all(|v| v.is_finite())
@@ -251,13 +266,14 @@ impl SteelParams {
             && self.es > 0.0
             && (0.0..1.0).contains(&self.hardening_ratio)
             && self.mp_r0 > 0.0
-            && self.mp_a1 >= 0.0;
+            && self.mp_a1 >= 0.0
+            && (0.0..=2.0).contains(&self.unload_alpha);
         if ok {
             Ok(())
         } else {
             Err(FemError::InvalidInput(format!(
-                "invalid steel params (fy={}, es={}, hardening_ratio={}, mp_r0={}, mp_a1={})",
-                self.fy, self.es, self.hardening_ratio, self.mp_r0, self.mp_a1
+                "invalid steel params (fy={}, es={}, hardening_ratio={}, mp_r0={}, mp_a1={}, unload_alpha={})",
+                self.fy, self.es, self.hardening_ratio, self.mp_r0, self.mp_a1, self.unload_alpha
             )))
         }
     }
@@ -313,6 +329,28 @@ pub struct MaterialState {
     pub eps_abs_max: f64,
     /// MP branch direction (+1 loading tension, -1 compression).
     pub mp_dir: f64,
+    /// 0.20b: accumulated dissipated energy density (J/m³) of
+    /// this fibre (plastic work for bilinear steel, segment work
+    /// minus stored-energy change for concrete / MP — partial
+    /// caliber, see [`material_stored_density`]).  Additive
+    /// serde: states stored before 0.20b load with 0.
+    #[serde(default)]
+    pub dissipated_density: f64,
+    /// 0.20b degraded-unloading branch (bilinear steel):
+    /// 0 = backbone/elastic, 1 = degraded unloading line.
+    #[serde(default)]
+    pub unload_mode: u8,
+    /// Anchor (reversal) point of the degraded line.
+    #[serde(default)]
+    pub unload_anchor_eps: f64,
+    #[serde(default)]
+    pub unload_anchor_sig: f64,
+    /// Degraded unloading slope (Pa); 0 = not on a degraded line.
+    #[serde(default)]
+    pub unload_slope: f64,
+    /// Last committed movement direction (+1/-1/0, bilinear steel).
+    #[serde(default)]
+    pub unload_dir: f64,
 }
 
 impl Default for MaterialState {
@@ -330,6 +368,12 @@ impl Default for MaterialState {
             sig_asy: 0.0,
             eps_abs_max: 0.0,
             mp_dir: 1.0,
+            dissipated_density: 0.0,
+            unload_mode: 0,
+            unload_anchor_eps: 0.0,
+            unload_anchor_sig: 0.0,
+            unload_slope: 0.0,
+            unload_dir: 0.0,
         }
     }
 }
@@ -343,6 +387,186 @@ impl MaterialState {
                 self.eps_min < -p.eps_cc() || (p.ft > 0.0 && self.eps_max > p.ft / p.ec)
             }
             FibreMaterial::Steel(p) => self.eps_abs_max > p.eps_y() || self.eps_p != 0.0,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 0.20b degraded-unloading bilinear law (hinge / plastic axial / steel fibre)
+// ---------------------------------------------------------------------------
+
+/// Committed history of the 1-D degraded-unloading bilinear law,
+/// mapped in/out of each caller's own state struct (hinge
+/// hysteresis, plastic axial, steel fibre).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BilinearHistory {
+    /// Last committed deformation / force.
+    pub x: f64,
+    pub f: f64,
+    /// Plastic deformation and kinematic back-force.
+    pub x_p: f64,
+    pub back: f64,
+    /// 0 = backbone/elastic branch, 1 = degraded unloading line.
+    pub mode: u8,
+    /// Reversal anchor of the degraded line.
+    pub anchor_x: f64,
+    pub anchor_f: f64,
+    /// Degraded unloading slope (0 when not on the line).
+    pub k_unload: f64,
+    /// Last committed movement direction (+1/-1/0).
+    pub dir: f64,
+    /// Accumulated plastic dissipation `f_y * |dx_p|` over flow.
+    pub dissipated: f64,
+}
+
+/// Evaluate the degraded-unloading bilinear law at deformation
+/// `x1` from committed history `st` (pure: the monotonic segment
+/// `st.x -> x1` is walked analytically through its branch events).
+///
+/// Law (partial, 0.20b): elastic slope `k` to yield force `fy`,
+/// hardening slope `hard` on the yield surface
+/// `|f - back| = fy` (kinematic hardening, elastic range `2*fy`
+/// preserved).  On reversal from a yielded point the unloading
+/// slope degrades to `k*(x_y/|x_rev|)^alpha` capped at `k`
+/// (`x_y = fy/k`); reloading retraces that line back to the
+/// anchor (no inner-loop dissipation), and reverse yielding
+/// resumes flow on the opposite surface.  Dissipation is the
+/// plastic work `fy*|dx_p|` accumulated over flow portions only,
+/// so a closed symmetric cycle dissipates exactly its loop area.
+/// `alpha = 0` is not handled here — callers keep their exact
+/// pre-0.20b return mapping for that case.  Assumes
+/// `k > 0`, `fy > 0`, `0 <= hard < k`, `alpha in (0, 2]`.
+pub(crate) fn degraded_bilinear_eval(
+    k: f64,
+    fy: f64,
+    hard: f64,
+    alpha: f64,
+    yielded_ever: bool,
+    st: &BilinearHistory,
+    x1: f64,
+) -> (f64, f64, BilinearHistory) {
+    let mut h = *st;
+    let x0 = st.x;
+    if x1 == x0 {
+        let tangent = if h.mode == 1 && h.k_unload > 0.0 {
+            h.k_unload
+        } else if (h.f - h.back).abs() >= fy * (1.0 - 1e-9) && h.dir != 0.0 {
+            hard.max(k * 1e-7)
+        } else {
+            k
+        };
+        return (h.f, tangent, h);
+    }
+    let dir = (x1 - x0).signum();
+    // Reversal from a yielded backbone point starts the degraded
+    // unloading line; reversal on the line retraces it; reversal
+    // inside the elastic range stays elastic (virgin path).
+    if h.dir != 0.0 && dir != h.dir && h.mode == 0 && yielded_ever {
+        if (h.f - h.back).abs() >= fy * (1.0 - 1e-9) {
+            let xy = fy / k;
+            h.mode = 1;
+            h.anchor_x = x0;
+            h.anchor_f = h.f;
+            h.k_unload = (k * (xy / x0.abs().max(xy)).powf(alpha)).min(k);
+        }
+    }
+    h.dir = dir;
+    let mut x_cur = x0;
+    let mut f_cur = h.f;
+    let mut tangent = k;
+    // At most two branch events on a monotonic segment
+    // (elastic -> flow, or degraded line -> flow).
+    for _ in 0..4 {
+        if h.mode == 1 {
+            let ku = if h.k_unload > 0.0 { h.k_unload } else { k };
+            let f_target = h.back + dir * fy;
+            let x_event = h.anchor_x + (f_target - h.anchor_f) / ku;
+            // Event may land exactly on a segment endpoint
+            // (cyclic protocols hit it exactly): >= with a small
+            // tolerance, else the line would run past the yield
+            // surface forever.
+            let tol = 1e-12 * (1.0 + x1.abs());
+            if dir * (x_event - x_cur) > tol && dir * (x1 - x_event) <= tol {
+                // Segment ends exactly on the yield surface: stay
+                // on the degraded line so a reversal here retraces
+                // it (continuing instead switches to flow below).
+                f_cur = h.anchor_f + ku * (x1 - h.anchor_x);
+                tangent = ku;
+                break;
+            }
+            if dir * (x_event - x_cur) >= -tol && dir * (x1 - x_event) >= -tol {
+                // Reach the yield surface: flow from here.
+                x_cur = x_event;
+                f_cur = f_target;
+                h.mode = 0;
+                continue;
+            }
+            f_cur = h.anchor_f + ku * (x1 - h.anchor_x);
+            tangent = ku;
+            break;
+        }
+        let on_surface =
+            (f_cur - h.back).abs() >= fy * (1.0 - 1e-9) && (f_cur - h.back).signum() == dir;
+        if on_surface {
+            // Plastic flow to the segment end.
+            let xp_start = x_cur - f_cur / k;
+            f_cur += hard * (x1 - x_cur);
+            let xp_end = x1 - f_cur / k;
+            h.dissipated += fy * (xp_end - xp_start).abs();
+            h.x_p = xp_end;
+            h.back = f_cur - dir * fy;
+            tangent = hard.max(k * 1e-7);
+            break;
+        }
+        let f_target = h.back + dir * fy;
+        let x_event = x_cur + (f_target - f_cur) / k;
+        if dir * (x_event - x_cur) > 0.0 && dir * (x1 - x_event) > 0.0 {
+            x_cur = x_event;
+            f_cur = f_target;
+            continue;
+        }
+        f_cur += k * (x1 - x_cur);
+        tangent = k;
+        break;
+    }
+    h.x = x1;
+    h.f = f_cur;
+    (f_cur, tangent, h)
+}
+
+/// Stored (recoverable) energy density (J/m³) of a fibre at its
+/// committed state, 0.20b energy-balance caliber (partial):
+/// bilinear steel `sig²/(2E) + back²/(2H)` (reference elastic
+/// caliber also under degraded unloading, so a closed cycle
+/// balances against the plastic-work dissipation); MP steel
+/// `sig²/(2E)`; concrete the secant-branch potential
+/// `½·sig·(eps - eps_residual)` of the unloading secant between
+/// the strain extremes (0 when the secant slope is not positive).
+pub fn material_stored_density(mat: &FibreMaterial, st: &MaterialState) -> f64 {
+    match mat {
+        FibreMaterial::Steel(p) => {
+            let b = p.hardening_ratio;
+            let h = if b > 0.0 { p.es * b / (1.0 - b) } else { 0.0 };
+            let back_term = if h > 0.0 && p.model == SteelModel::BilinearKinematic {
+                st.backstress * st.backstress / (2.0 * h)
+            } else {
+                0.0
+            };
+            st.sig_last * st.sig_last / (2.0 * p.es) + back_term
+        }
+        FibreMaterial::Concrete(p) => {
+            let (s_min, _) = p.backbone(st.eps_min);
+            let (s_max, _) = p.backbone(st.eps_max);
+            let span = st.eps_max - st.eps_min;
+            if span <= 0.0 {
+                return 0.0;
+            }
+            let slope = (s_max - s_min) / span;
+            if slope <= 0.0 {
+                return 0.0;
+            }
+            let eps_res = st.eps_min - s_min / slope;
+            (0.5 * st.sig_last * (st.eps_last - eps_res)).max(0.0)
         }
     }
 }
@@ -368,8 +592,54 @@ pub fn material_eval(
     (sig, tan, st)
 }
 
+/// Antiderivative `F(eps) = ∫0^eps σ_backbone dε` (J/m³) of the
+/// concrete backbone (0.20b energy bookkeeping).
+fn concrete_backbone_potential(p: &ConcreteParams, eps: f64) -> f64 {
+    if eps < 0.0 {
+        let m = -eps;
+        let (fcc, ecc, ecu) = (p.fcc(), p.eps_cc(), p.eps_cu_eff());
+        let parabola = |t: f64| fcc * (t * t / ecc - t * t * t / (3.0 * ecc * ecc));
+        if m <= ecc {
+            parabola(m)
+        } else if m <= ecu {
+            let slope = (1.0 - p.residual_ratio) * fcc / (ecu - ecc).max(1e-12);
+            parabola(ecc) + fcc * (m - ecc) - 0.5 * slope * (m - ecc) * (m - ecc)
+        } else {
+            let slope = (1.0 - p.residual_ratio) * fcc / (ecu - ecc).max(1e-12);
+            parabola(ecc) + fcc * (ecu - ecc) - 0.5 * slope * (ecu - ecc) * (ecu - ecc)
+                + p.residual_ratio * fcc * (m - ecu)
+        }
+    } else if p.ft <= 0.0 {
+        0.0
+    } else {
+        let eps_t = p.ft / p.ec;
+        let eps_tu = eps_t * p.tension_ultimate_factor;
+        if eps <= eps_t {
+            0.5 * p.ec * eps * eps
+        } else if eps <= eps_tu {
+            let slope = -p.ft / (eps_tu - eps_t).max(1e-12);
+            0.5 * p.ft * eps_t + p.ft * (eps - eps_t) + 0.5 * slope * (eps - eps_t) * (eps - eps_t)
+        } else {
+            let slope = -p.ft / (eps_tu - eps_t).max(1e-12);
+            0.5 * p.ft * eps_t
+                + p.ft * (eps_tu - eps_t)
+                + 0.5 * slope * (eps_tu - eps_t) * (eps_tu - eps_t)
+        }
+    }
+}
+
 fn concrete_eval(p: &ConcreteParams, st: &mut MaterialState, eps: f64) -> (f64, f64) {
-    if eps <= st.eps_min || eps >= st.eps_max {
+    // 0.20b energy bookkeeping: exact segment work (secant part
+    // trapezoidal = exact for a line, backbone part via the
+    // antiderivative) minus the stored-density change accumulates
+    // as dissipated density.  The secant potential is redefined
+    // when an extreme expands, so a small negative increment is
+    // clamped (partial caliber).
+    let mat = FibreMaterial::Concrete(*p);
+    let stored0 = material_stored_density(&mat, st);
+    let (eps0, sig0) = (st.eps_last, st.sig_last);
+    let (old_min, old_max) = (st.eps_min, st.eps_max);
+    let (sig, tan) = if eps <= st.eps_min || eps >= st.eps_max {
         // On (or beyond) the backbone extreme: monotonic branch.
         st.eps_min = st.eps_min.min(eps);
         st.eps_max = st.eps_max.max(eps);
@@ -381,14 +651,74 @@ fn concrete_eval(p: &ConcreteParams, st: &mut MaterialState, eps: f64) -> (f64, 
         let (s_max, _) = p.backbone(st.eps_max);
         let span = st.eps_max - st.eps_min;
         if span <= 0.0 {
-            return p.backbone(eps);
+            p.backbone(eps)
+        } else {
+            let slope = (s_max - s_min) / span;
+            (s_min + slope * (eps - st.eps_min), slope.max(0.0))
         }
-        let slope = (s_max - s_min) / span;
-        (s_min + slope * (eps - st.eps_min), slope.max(0.0))
+    };
+    if eps != eps0 {
+        // Segment work: from the committed point the path follows
+        // the secant until it reaches the extreme in the movement
+        // direction, then the backbone.
+        let extreme = if eps > eps0 {
+            old_max.max(eps0)
+        } else {
+            old_min.min(eps0)
+        };
+        let work = if (eps - extreme) * (eps - eps0) <= 0.0 && extreme != eps0 {
+            // Whole segment inside the secant range (or ending
+            // exactly at the extreme): trapezoidal is exact.
+            0.5 * (sig0 + sig) * (eps - eps0)
+        } else {
+            let (sig_extreme, _) = p.backbone(extreme);
+            0.5 * (sig0 + sig_extreme) * (extreme - eps0)
+                + (concrete_backbone_potential(p, eps) - concrete_backbone_potential(p, extreme))
+        };
+        let mut trial = *st;
+        trial.eps_last = eps;
+        trial.sig_last = sig;
+        let stored1 = material_stored_density(&mat, &trial);
+        st.dissipated_density += (work - (stored1 - stored0)).max(0.0);
     }
+    (sig, tan)
 }
 
 fn steel_bilinear_eval(p: &SteelParams, st: &mut MaterialState, eps: f64) -> (f64, f64) {
+    if p.unload_alpha > 0.0 {
+        // 0.20b degraded unloading (see degraded_bilinear_eval).
+        let hist = BilinearHistory {
+            x: st.eps_last,
+            f: st.sig_last,
+            x_p: st.eps_p,
+            back: st.backstress,
+            mode: st.unload_mode,
+            anchor_x: st.unload_anchor_eps,
+            anchor_f: st.unload_anchor_sig,
+            k_unload: st.unload_slope,
+            dir: st.unload_dir,
+            dissipated: st.dissipated_density,
+        };
+        let yielded = st.eps_p != 0.0 || st.backstress != 0.0 || st.eps_abs_max > p.eps_y();
+        let (sig, tan, h) = degraded_bilinear_eval(
+            p.es,
+            p.fy,
+            p.hardening_ratio * p.es,
+            p.unload_alpha,
+            yielded,
+            &hist,
+            eps,
+        );
+        st.eps_p = h.x_p;
+        st.backstress = h.back;
+        st.unload_mode = h.mode;
+        st.unload_anchor_eps = h.anchor_x;
+        st.unload_anchor_sig = h.anchor_f;
+        st.unload_slope = h.k_unload;
+        st.unload_dir = h.dir;
+        st.dissipated_density = h.dissipated;
+        return (sig, tan);
+    }
     // Return mapping, kinematic hardening modulus H = E*b/(1-b) so
     // the plastic tangent is exactly b*E.
     let e = p.es;
@@ -403,6 +733,7 @@ fn steel_bilinear_eval(p: &SteelParams, st: &mut MaterialState, eps: f64) -> (f6
         let d_gamma = (xi.abs() - p.fy) / (e + h);
         st.eps_p += d_gamma * s;
         st.backstress += h * d_gamma * s;
+        st.dissipated_density += p.fy * d_gamma;
         (e * (eps - st.eps_p), b * e)
     }
 }
@@ -418,6 +749,22 @@ fn steel_mp_eval(p: &SteelParams, st: &mut MaterialState, eps: f64) -> (f64, f64
     let e = p.es;
     let b = p.hardening_ratio;
     let ey = p.eps_y();
+    if eps == st.eps_last && (st.eps_rev != 0.0 || st.sig_rev != 0.0) {
+        // 0.20b continuity: a zero-increment re-evaluation (stage
+        // relay / commit at the carried point) must not flip the
+        // branch direction and re-anchor — that self-healed the
+        // Bauschinger branch.  Return the committed stress with
+        // the current branch tangent, state untouched.
+        let de = st.eps_asy - st.eps_rev;
+        let ds = st.sig_asy - st.sig_rev;
+        if de.abs() < 1e-14 || ds.abs() < 1e-9 {
+            return (st.sig_last, e);
+        }
+        let x = (eps - st.eps_rev) / de;
+        let r = p.mp_r0;
+        let dy = b + (1.0 - b) * (1.0 + x.abs().powf(r)).powf(-1.0 / r - 1.0);
+        return (st.sig_last, dy * ds / de);
+    }
     let dir = if eps >= st.eps_last { 1.0 } else { -1.0 };
     let virgin = st.eps_rev == 0.0 && st.sig_rev == 0.0 && st.eps_abs_max <= eps.abs();
     if virgin || dir != st.mp_dir {
@@ -452,7 +799,15 @@ fn steel_mp_eval(p: &SteelParams, st: &mut MaterialState, eps: f64) -> (f64, f64
     let y = b * x + (1.0 - b) * x / denom;
     // dy/dx = b + (1-b) * (1+|x|^R)^(-1/R - 1)
     let dy = b + (1.0 - b) * (1.0 + x.abs().powf(r)).powf(-1.0 / r - 1.0);
-    (st.sig_rev + y * ds, dy * ds / de)
+    let sig = st.sig_rev + y * ds;
+    // 0.20b energy bookkeeping (partial): trapezoidal segment
+    // work minus the reference stored-energy change.
+    if eps != st.eps_last {
+        let work = 0.5 * (st.sig_last + sig) * (eps - st.eps_last);
+        let stored_delta = (sig * sig - st.sig_last * st.sig_last) / (2.0 * e);
+        st.dissipated_density += (work - stored_delta).max(0.0);
+    }
+    (sig, dy * ds / de)
 }
 
 // ---------------------------------------------------------------------------
@@ -1259,6 +1614,12 @@ pub struct HysteresisParams {
     /// `(pinch_theta * theta_target, pinch_moment * M_target)`.
     pub pinch_theta: f64,
     pub pinch_moment: f64,
+    /// 0.20b: bilinear-kinematic unloading-stiffness degradation
+    /// exponent in [0, 2] (see [`degraded_bilinear_eval`]);
+    /// `0` (default) = elastic unloading exactly as before.
+    /// Clough/Takeda keep using `alpha`.  Generic partial
+    /// parameter, GUI-editable.
+    pub unload_alpha: f64,
 }
 
 impl Default for HysteresisParams {
@@ -1268,6 +1629,7 @@ impl Default for HysteresisParams {
             alpha: 0.4,
             pinch_theta: 0.5,
             pinch_moment: 0.25,
+            unload_alpha: 0.0,
         }
     }
 }
@@ -1276,18 +1638,24 @@ impl HysteresisParams {
     /// # Errors
     /// [`FemError::InvalidInput`] for out-of-range parameters.
     pub fn validate(&self) -> Result<(), FemError> {
-        let ok = [self.alpha, self.pinch_theta, self.pinch_moment]
-            .iter()
-            .all(|v| v.is_finite())
+        let ok = [
+            self.alpha,
+            self.pinch_theta,
+            self.pinch_moment,
+            self.unload_alpha,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
             && (0.0..=2.0).contains(&self.alpha)
+            && (0.0..=2.0).contains(&self.unload_alpha)
             && (0.0..=1.0).contains(&self.pinch_theta)
             && (0.0..=1.0).contains(&self.pinch_moment);
         if ok {
             Ok(())
         } else {
             Err(FemError::InvalidInput(format!(
-                "invalid hysteresis params (alpha={}, pinch_theta={}, pinch_moment={})",
-                self.alpha, self.pinch_theta, self.pinch_moment
+                "invalid hysteresis params (alpha={}, pinch_theta={}, pinch_moment={}, unload_alpha={})",
+                self.alpha, self.pinch_theta, self.pinch_moment, self.unload_alpha
             )))
         }
     }
@@ -1391,6 +1759,60 @@ pub fn hysteresis_eval(
             }
         }
         HysteresisModel::BilinearKinematic => {
+            if params.unload_alpha > 0.0 {
+                // 0.20b degraded unloading branch law.
+                let kh = bb.elastic_stiffness();
+                let hard = bb.hardening().min(0.99 * kh);
+                let hist = BilinearHistory {
+                    x: state.theta,
+                    f: state.moment,
+                    x_p: state.theta_p,
+                    back: state.backstress,
+                    mode: state.mode,
+                    anchor_x: state.anchor_theta,
+                    anchor_f: state.anchor_moment,
+                    k_unload: state.k_unload,
+                    dir: state.dir,
+                    dissipated: state.dissipated,
+                };
+                let yielded = state.theta_p != 0.0
+                    || state.backstress != 0.0
+                    || state.theta_pos > bb.theta_y
+                    || state.theta_neg < -bb.theta_y;
+                let (moment, tangent, h) = degraded_bilinear_eval(
+                    kh,
+                    bb.my,
+                    hard,
+                    params.unload_alpha,
+                    yielded,
+                    &hist,
+                    theta,
+                );
+                let mut st = *state;
+                st.theta = theta;
+                st.moment = moment;
+                st.theta_p = h.x_p;
+                st.backstress = h.back;
+                st.mode = h.mode;
+                st.anchor_theta = h.anchor_x;
+                st.anchor_moment = h.anchor_f;
+                st.k_unload = h.k_unload;
+                st.dir = h.dir;
+                st.dissipated = h.dissipated;
+                if theta > st.theta_pos {
+                    st.theta_pos = theta;
+                    st.moment_pos = moment;
+                }
+                if theta < st.theta_neg {
+                    st.theta_neg = theta;
+                    st.moment_neg = moment;
+                }
+                return HysteresisEval {
+                    moment,
+                    tangent,
+                    state: st,
+                };
+            }
             let kh = bb.elastic_stiffness();
             let hard = bb.hardening().min(0.99 * kh);
             let h = if hard > 0.0 {

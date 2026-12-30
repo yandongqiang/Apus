@@ -16304,4 +16304,44 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "Solid rectangle torsion beta, ratio 10 (partial)",
         "实心矩形扭转 β，长短边比 10（partial）",
     ),
+    // 0.20b nonlinear history hardening.
+    (
+        "Unloading degradation αun (0 = elastic, partial)",
+        "卸载退化 αun（0 = 弹性卸载，partial）",
+    ),
+    (
+        "Steel unloading degradation αun (0 = elastic, partial)",
+        "钢筋卸载退化 αun（0 = 弹性卸载，partial）",
+    ),
+    (
+        "Bilinear unloading degradation αun (0 = elastic, partial)",
+        "双线性卸载退化 αun（0 = 弹性卸载，partial）",
+    ),
+    (
+        "Device unloading degradation αun (0 = elastic, partial)",
+        "装置卸载退化 αun（0 = 弹性卸载，partial）",
+    ),
+    (
+        "P-M interaction + energy balance (0.20b, partial)",
+        "P-M 相关 + 能量平衡（0.20b，partial）",
+    ),
+    ("P-M mode", "P-M 模式"),
+    ("Coupled scaling", "耦合折减"),
+    ("Check + warn", "验算 + 警告"),
+    ("Off (warned)", "关闭（带警告）"),
+    (
+        "Elliptical interaction sqrt((N/Nref)²+(M/My)²); Nref = reference fy·A (plastic members use their material fy). Coupled mode scales hinge My/Mu by sqrt(1-(N/Nref)²) with the floor below (partial).",
+        "椭圆相关 sqrt((N/Nref)²+(M/My)²)；Nref = 参考 fy·A（塑性构件用其材料 fy）。耦合模式按 sqrt(1-(N/Nref)²) 折减铰 My/Mu，下限见下（partial）。",
+    ),
+    (
+        "P-M reference fy (MPa, partial default)",
+        "P-M 参考 fy（MPa，partial 默认）",
+    ),
+    (
+        "P-M warn utilization (check mode)",
+        "P-M 警告利用率（验算模式）",
+    ),
+    ("P-M min capacity factor", "P-M 最小承载力系数"),
+    ("Energy residual warn ratio", "能量残差警告比"),
+    (" — exceeded, refine steps", "——已超限，请加密步数"),
 ];

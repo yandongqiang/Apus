@@ -511,3 +511,195 @@ fn hysteresis_unloading_stiffness_degrades() {
         0.5 * kh
     );
 }
+
+#[test]
+fn degraded_unloading_loop_area_closed_form_020b() {
+    // Perfectly plastic backbone My = 100 kN·m, theta_y = 0.005,
+    // amplitude A = 4*theta_y, alpha_un = 0.5.
+    // Hand polygon: unloading slope k_un = kh*(theta_y/A)^0.5 =
+    // kh/2; reverse yield at theta_ry = A - 2*My/k_un = 0; loop
+    // vertices (A,My),(0,-My),(-A,-My),(0,My) -> area
+    // 2*My*(A + theta_ry) = 8*My*theta_y = 4000 J.  Elastic
+    // unloading (alpha = 0) gives 4*My*(A-theta_y) = 6000 J.
+    let bb = HingeBackbone::new(100.0e3, 100.0e3, 0.005, 0.02);
+    let amp = 4.0 * bb.theta_y;
+    let degraded = HysteresisParams {
+        model: HysteresisModel::BilinearKinematic,
+        unload_alpha: 0.5,
+        ..Default::default()
+    };
+    let (_, e_deg) = hysteresis_loop(&bb, &degraded, amp, 3, 200);
+    let e_hand = 8.0 * bb.my * bb.theta_y;
+    eprintln!("020b degraded hinge loop: E={e_deg:.1} J hand={e_hand:.1} J");
+    assert!(
+        (e_deg - e_hand).abs() / e_hand < 0.01,
+        "degraded E {e_deg} vs hand {e_hand}"
+    );
+    let elastic = HysteresisParams {
+        model: HysteresisModel::BilinearKinematic,
+        ..Default::default()
+    };
+    let (_, e_el) = hysteresis_loop(&bb, &elastic, amp, 3, 200);
+    let e_el_hand = 4.0 * bb.my * (amp - bb.theta_y);
+    assert!(
+        (e_el - e_el_hand).abs() / e_el_hand < 0.01,
+        "elastic E {e_el} vs hand {e_el_hand}"
+    );
+    assert!(e_deg < e_el, "degradation must dissipate less per cycle");
+    // Unloading tangent right after reversal at A is kh/2.
+    let mut st = HysteresisState::default();
+    for i in 1..=50 {
+        st = hysteresis_eval(&bb, &degraded, &st, amp * i as f64 / 50.0).state;
+    }
+    let ev = hysteresis_eval(&bb, &degraded, &st, amp - 0.0005);
+    let kh = bb.elastic_stiffness();
+    assert!(
+        (ev.tangent - 0.5 * kh).abs() / kh < 0.01,
+        "k_un {} vs {}",
+        ev.tangent,
+        0.5 * kh
+    );
+    // Inner-loop retrace: unload to 0 moment region and reload to
+    // A along the same line, no extra dissipation, moment at A
+    // recovered exactly (no self-healing past My).
+    let diss0 = st.dissipated;
+    let mut st2 = st;
+    for i in 1..=50 {
+        let th = amp - amp * i as f64 / 50.0;
+        st2 = hysteresis_eval(&bb, &degraded, &st2, th).state;
+    }
+    for i in 1..=50 {
+        let th = amp * i as f64 / 50.0;
+        st2 = hysteresis_eval(&bb, &degraded, &st2, th).state;
+    }
+    assert!(
+        (st2.moment - bb.my).abs() < 1e-6 * bb.my,
+        "reload moment {} vs My {}",
+        st2.moment,
+        bb.my
+    );
+    assert!(
+        (st2.dissipated - diss0).abs() < 1e-9,
+        "inner loop dissipated {} extra",
+        st2.dissipated - diss0
+    );
+}
+
+#[test]
+fn degraded_steel_fibre_cycle_energy_020b() {
+    // fy = 400 MPa, E = 200 GPa, eps_y = 0.002, amplitude
+    // A = 4*eps_y, alpha_un = 0.5, no hardening.  Hand cycle
+    // dissipation density = 2*fy*(A + eps_ry), eps_ry =
+    // A - 2*eps_y*(A/eps_y)^0.5 = 0 -> 2*fy*A = 6.4e6 J/m3.
+    let p = SteelParams {
+        hardening_ratio: 0.0,
+        unload_alpha: 0.5,
+        ..Default::default()
+    };
+    let mat = FibreMaterial::Steel(p);
+    let amp = 4.0 * p.eps_y();
+    let mut st = MaterialState::default();
+    let drive = |st: &mut MaterialState, from: f64, to: f64| {
+        for i in 1..=200 {
+            let eps = from + (to - from) * i as f64 / 200.0;
+            let (_, _, trial) = material_eval(&mat, st, eps);
+            *st = trial;
+        }
+    };
+    drive(&mut st, 0.0, amp);
+    drive(&mut st, amp, -amp);
+    let diss_start = st.dissipated_density;
+    drive(&mut st, -amp, amp);
+    drive(&mut st, amp, -amp);
+    let e_cycle = st.dissipated_density - diss_start;
+    let e_hand = 2.0 * p.fy * amp;
+    eprintln!("020b degraded steel cycle: {e_cycle:.3e} J/m3 hand {e_hand:.3e}");
+    assert!(
+        (e_cycle - e_hand).abs() / e_hand < 0.01,
+        "steel cycle {e_cycle} vs hand {e_hand}"
+    );
+    // Peak stress never exceeds fy (no self-healing).
+    assert!(st.sig_last.abs() <= p.fy * (1.0 + 1e-9));
+}
+
+#[test]
+fn fibre_state_continuity_load_unload_reload_020b() {
+    // Steel bilinear (b = 0): hand path eps_y = 0.002, fy = 400.
+    // Load 3eps_y -> sig = fy, eps_p = 2eps_y; unload to eps_y ->
+    // sig = 0; unload to 0 -> reverse yield sig = -fy; reload to
+    // eps_y -> sig = 0 (elastic range preserved, no reset).
+    let p = SteelParams {
+        hardening_ratio: 0.0,
+        ..Default::default()
+    };
+    let mat = FibreMaterial::Steel(p);
+    let ey = p.eps_y();
+    let mut st = MaterialState::default();
+    let go = |st: &mut MaterialState, eps: f64| {
+        let (sig, _, trial) = material_eval(&mat, st, eps);
+        *st = trial;
+        sig
+    };
+    assert!((go(&mut st, 3.0 * ey) - p.fy).abs() < 1.0);
+    assert!((st.eps_p - 2.0 * ey).abs() < 1e-12, "eps_p {}", st.eps_p);
+    assert!(go(&mut st, 2.0 * ey).abs() < 1.0, "zero crossing at eps_p");
+    assert!((go(&mut st, ey) + p.fy).abs() < 1.0, "reverse yield point");
+    assert!((go(&mut st, 0.0) + p.fy).abs() < 1.0, "reverse plateau");
+    assert!(go(&mut st, ey).abs() < 1.0, "reload zero crossing");
+    // Trial evaluations do not corrupt committed history: an
+    // overshoot trial discarded, then the real step, must equal
+    // stepping directly.
+    let (sig_direct, _, _) = material_eval(&mat, &st, 2.0 * ey);
+    let _ = material_eval(&mat, &st, 10.0 * ey);
+    let (sig_after, _, _) = material_eval(&mat, &st, 2.0 * ey);
+    assert_eq!(sig_direct, sig_after);
+
+    // Concrete secant continuity: load to -eps_c0 (sig = -fck),
+    // unload to 0 (sig = 0 on the secant), reload to -eps_c0/2
+    // (sig = -fck/2 on the same secant), then past the extreme
+    // back on the backbone (descending branch value by hand).
+    let c = ConcreteParams::default();
+    let cmat = FibreMaterial::Concrete(c);
+    let mut cst = MaterialState::default();
+    let cgo = |st: &mut MaterialState, eps: f64| {
+        let (sig, _, trial) = material_eval(&cmat, st, eps);
+        *st = trial;
+        sig
+    };
+    assert!((cgo(&mut cst, -c.eps_c0) + c.fck).abs() < 1.0);
+    assert!(cgo(&mut cst, 0.0).abs() < 1.0, "secant zero");
+    assert!(
+        (cgo(&mut cst, -0.5 * c.eps_c0) + 0.5 * c.fck).abs() < 1.0,
+        "secant reload"
+    );
+    // Backbone at eps_cu: residual_ratio * fck.
+    assert!(
+        (cgo(&mut cst, -c.eps_cu) + c.residual_ratio * c.fck).abs() < 1.0,
+        "backbone re-entry"
+    );
+    // Dissipated density is monotone and positive after crushing.
+    assert!(cst.dissipated_density > 0.0);
+
+    // Menegotto-Pinto zero-increment re-evaluation must not flip
+    // the branch (stage-relay self-healing guard).
+    let mp = SteelParams {
+        model: SteelModel::MenegottoPinto,
+        hardening_ratio: 0.01,
+        ..Default::default()
+    };
+    let mmat = FibreMaterial::Steel(mp);
+    let mut mst = MaterialState::default();
+    for i in 1..=50 {
+        let eps = 4.0 * mp.eps_y() * i as f64 / 50.0;
+        mst = material_eval(&mmat, &mst, eps).2;
+    }
+    for i in 1..=25 {
+        let eps = 4.0 * mp.eps_y() - 2.0 * mp.eps_y() * i as f64 / 25.0;
+        mst = material_eval(&mmat, &mst, eps).2;
+    }
+    let (sig0, _, trial) = material_eval(&mmat, &mst, mst.eps_last);
+    assert_eq!(sig0, mst.sig_last);
+    assert_eq!(trial.eps_rev, mst.eps_rev);
+    assert_eq!(trial.mp_dir, mst.mp_dir);
+    assert_eq!(trial.dissipated_density, mst.dissipated_density);
+}

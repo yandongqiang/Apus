@@ -157,16 +157,16 @@ pub use crate::frame3d::fibre::{
     FibreShape, HysteresisEval, HysteresisModel, HysteresisParams, HysteresisState, MPhiCurve,
     MPhiPoint, MaterialState, PmCurve, SectionEval, SteelModel, SteelParams, fibre_element_eval,
     gauss_lobatto, generate_section, hysteresis_eval, hysteresis_loop, material_eval,
-    moment_curvature, pm_interaction,
+    material_stored_density, moment_curvature, pm_interaction,
 };
 pub use crate::frame3d::moving;
 pub use crate::frame3d::nonlinear;
 pub use crate::frame3d::nonlinear::{
-    ControlMode, DeviceKind, DeviceLink, DeviceStatus, FibreAssignment, FibreStatus, GapKind,
-    GapLink, GapStatus, HingeAssignment, HingeBackbone, HingeState, HingeStatus, HysteresisSeries,
-    NonlinearOptions, NonlinearResult, NonlinearState, NonlinearThOptions, NonlinearThResult,
-    PlasticAssignment, PlasticModel, PlasticState, PlasticStatus, nonlinear_frame,
-    nonlinear_stages, nonlinear_time_history,
+    ControlMode, DeviceKind, DeviceLink, DeviceStatus, EnergyBalance, FibreAssignment, FibreStatus,
+    GapKind, GapLink, GapStatus, HingeAssignment, HingeBackbone, HingeState, HingeStatus,
+    HysteresisSeries, NonlinearOptions, NonlinearResult, NonlinearState, NonlinearThOptions,
+    NonlinearThResult, PlasticAssignment, PlasticModel, PlasticState, PlasticStatus, PmMode,
+    PmStatus, nonlinear_frame, nonlinear_stages, nonlinear_time_history,
 };
 pub use crate::frame3d::stage;
 pub use crate::frame3d::{

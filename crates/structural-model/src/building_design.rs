@@ -1101,6 +1101,21 @@ impl BuildingResults {
                 s.push_str(&format!("- {w}\n"));
             }
         }
+        let mut member_warn: Vec<String> = Vec::new();
+        for m in &self.src_members {
+            for w in &m.warnings {
+                let line = format!("SRC member {}: {w}", m.member);
+                if !member_warn.contains(&line) {
+                    member_warn.push(line);
+                }
+            }
+        }
+        if !member_warn.is_empty() {
+            s.push_str("\n## Member warnings\n\n");
+            for w in &member_warn {
+                s.push_str(&format!("- {w}\n"));
+            }
+        }
         let _ = data;
         s.push_str(
             "\nNotes: SRC normal-section capacity is a fibre strain-compatibility \
@@ -1292,6 +1307,8 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<BuildingResults, St
 
     // ── SRC members ──
     let coef_src = data.coeff_src.to_crate();
+    // 0.21 item 325: SRC concrete section from a bounding rectangle.
+    let mut n_src_bounding_rect = 0usize;
     for p in &data.src_members {
         if p.exclude {
             out.n_skipped += 1;
@@ -1320,13 +1337,17 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<BuildingResults, St
         let mut best: HashMap<SrcCheckKind, SrcRow> = HashMap::new();
         let mut required = src_design::Required::default();
         let mut warnings: Vec<String> = Vec::new();
-        if let Some(fk) = fk
-            && (fk.capped_x || fk.capped_y)
+        if concrete_design::section_basis(model, m) == concrete_design::SectionBasis::BoundingRect
+            && !(p.sec_b > 0.0 && p.sec_h > 0.0)
         {
-            warnings.push(format!(
-                "frame K capped (Kx={:.2}, Ky={:.2}); check bracing/restraint",
-                fk.kx, fk.ky
+            n_src_bounding_rect += 1;
+            warnings.push(trf!(
+                "SRC concrete section taken as the width×depth bounding rectangle of a Value/PSC/DB section (partial)",
+                "SRC 混凝土截面按数值/PSC/DB 截面的宽×高包络矩形计算（partial）"
             ));
+        }
+        if p.k_source == 1 {
+            warnings.extend(concrete_design::frame_k_warnings(fk, p.kx, p.ky));
         }
         for (r, label) in &uls {
             if mi >= r.member_end_forces.len() {
@@ -1627,6 +1648,8 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<BuildingResults, St
             _ => ColumnPosition::Interior,
         };
         let mut best: Option<(PunchingSummary, PlateRow)> = None;
+        // 0.21 item 330: unbalanced moment present but coefficient 0.
+        let mut max_unbalanced_moment = 0.0f64;
         for (r, label) in &uls {
             let (fl, moment) = if p.fl_override_kn > 0.0 {
                 (p.fl_override_kn * 1e3, p.moment_override_knm * 1e6)
@@ -1648,6 +1671,7 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<BuildingResults, St
                 asv: p.asv_mm2,
                 sigma_pc_m: p.sigma_pc_m,
             };
+            max_unbalanced_moment = max_unbalanced_moment.max(input.moment.abs());
             let res = plate_rc::punching(&input, &mat, &coef_plate);
             let cap = if p.asv_mm2 > 0.0 {
                 res.capacity_with_stirrups
@@ -1686,9 +1710,23 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<BuildingResults, St
         if let Some((summary, row)) = best {
             out.punching.push(summary);
             out.plate_rows.push(row);
+            if coef_plate.punching_moment_k == 0.0 && max_unbalanced_moment > 1.0e3 {
+                out.warnings.push(trf!(
+                    "punching node {}: unbalanced moment {:.1} kN·m present but punching_moment_k = 0 — moment transfer not modelled (partial)",
+                    "冲切节点 {}：存在不平衡弯矩 {:.1} kN·m，但 punching_moment_k = 0 — 未计弯矩传递（partial）",
+                    p.node,
+                    max_unbalanced_moment / 1.0e6
+                ));
+            }
         }
     }
 
+    if n_src_bounding_rect > 0 {
+        out.warnings.push(trf!(
+            "{n_src_bounding_rect} SRC member(s): concrete section taken as the width×depth bounding rectangle (Value/PSC/DB section, partial)",
+            "{n_src_bounding_rect} 个 SRC 构件：混凝土截面按宽×高包络矩形计算（数值/PSC/DB 截面，partial）"
+        ));
+    }
     if out.src_members.is_empty() && out.plates.is_empty() && out.punching.is_empty() {
         out.warnings.push(trf!(
             "nothing checked: assign SRC members, concrete plates/walls or punching columns first",

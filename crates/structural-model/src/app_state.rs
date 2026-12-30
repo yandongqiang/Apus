@@ -1624,6 +1624,132 @@ impl ResultsSummary {
     }
 }
 
+/// 0.21 tier-1 hardening (registry 95 / 104 / 109-113,115 / 120):
+/// named partial-approximation warnings for this run, on the
+/// result/report layer (`AnalysisResult::warnings`), not only in
+/// dialogs.  Each fires only when the approximation is actually in
+/// play; a clean model produces none of them.
+pub(crate) fn tier1_run_warnings(edit: &EditModel) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    // 95: plate end releases are a weak-form corner-hinge
+    // approximation (hinged about the edge tangent at both corners).
+    let released: Vec<&crate::plate::EditPlate> = edit
+        .plates()
+        .plates
+        .iter()
+        .filter(|p| p.has_edge_releases())
+        .collect();
+    if !released.is_empty() {
+        let edges: usize = released
+            .iter()
+            .map(|p| p.edge_releases.iter().filter(|r| **r).count())
+            .sum();
+        out.push(trf!(
+            "plate end releases: {} plate(s) / {} released edge(s) use the weak-form corner-hinge approximation (partial: hinged about the edge tangent at the two corners only, not a full edge hinge) — edge moments near the corners are approximate",
+            "板端释放：{} 块板 / {} 条释放边采用弱形式角点铰近似（partial：仅在两角点绕边切线铰接，非整边铰）——角点附近边弯矩为近似",
+            released.len(),
+            edges
+        ));
+    }
+    // 104a: cable self weight uses the -Z component only, while
+    // members use the case direction as set.
+    let sw_cases: Vec<&crate::edit_model::EditLoadCase> =
+        edit.load_cases().iter().filter(|c| c.self_weight).collect();
+    if !edit.cable().elements.is_empty() {
+        for c in &sw_cases {
+            let d = c.self_weight_dir;
+            if d[0].abs() > 1e-9 || d[1].abs() > 1e-9 || (d[2] + 1.0).abs() > 1e-9 {
+                out.push(trf!(
+                    "self weight '{}': direction ({:.3}, {:.3}, {:.3}) is not -Z — member self weight follows it, but cable weight uses its -Z component only (partial); the transverse cable weight component is dropped",
+                    "自重“{}”：方向 ({:.3}, {:.3}, {:.3}) 非 -Z——构件自重按该方向，索自重仅取其 -Z 分量（partial）；索重横向分量被丢弃",
+                    c.name,
+                    d[0],
+                    d[1],
+                    d[2]
+                ));
+            }
+        }
+    }
+    // 104b: construction stages share the first self-weight vector.
+    if !edit.construction().stages.is_empty() && sw_cases.len() > 1 {
+        let first = sw_cases[0].self_weight_vector();
+        let differing = sw_cases[1..]
+            .iter()
+            .filter(|c| {
+                let v = c.self_weight_vector();
+                (0..3).any(|i| (v[i] - first[i]).abs() > 1e-12)
+            })
+            .count();
+        if differing > 0 {
+            out.push(trf!(
+                "self weight in construction stages: {} self-weight case(s) differ from the first ('{}') — stages use the first self-weight vector only (partial), the differing factor/direction does not apply inside stages",
+                "施工阶段自重：{} 个自重工况与第一个（“{}”）不同——阶段内仅使用第一个自重向量（partial），不同的系数/方向在阶段内不生效",
+                differing,
+                sw_cases[0].name
+            ));
+        }
+    }
+    // 109-113, 115: plane / floor loads are lumped / distributed
+    // by estimate (uniform shell pressure is a consistent path and
+    // deliberately excluded).
+    let plane = edit.loads().storey.plane_loads.len();
+    let floor = edit.loads().storey.floor_loads.len();
+    if plane + floor > 0 {
+        out.push(trf!(
+            "pressure / plane / floor loads: {} plane load(s) are lumped to plate nodes by tributary area and {} floor load(s) are distributed by the 45-degree tributary / yield-line estimate (partial: resultants are conserved, lines of action and beam shares are approximate; uniform shell pressure is not lumped and is excluded)",
+            "压力/平面/楼面荷载：{} 个平面荷载按 tributary 面积集中到板节点，{} 个楼面荷载按 45° tributary / 屈服线估计分配（partial：合力守恒，作用线与梁分担为近似；均匀壳压不集中，不在此列）",
+            plane,
+            floor
+        ));
+    }
+    // 120: nodal temperatures — member mean of ends (undefined
+    // end = 0), plate corner mean (undefined corner = 0),
+    // membrane only; an implied gradient is averaged away.
+    let temps = &edit.loads().nodal_temps;
+    if !temps.is_empty() {
+        let value = |case: u32, node: u32| -> Option<f64> {
+            temps
+                .iter()
+                .find(|t| t.case == case && t.node == node)
+                .map(|t| t.dt)
+        };
+        let cases: std::collections::HashSet<u32> = temps.iter().map(|t| t.case).collect();
+        let (mut members_hit, mut plates_hit) = (0usize, 0usize);
+        for &case in &cases {
+            for m in edit.members() {
+                let (a, b) = (value(case, m.node_i.0), value(case, m.node_j.0));
+                let hit = match (a, b) {
+                    (Some(x), Some(y)) => (x - y).abs() > 1e-12,
+                    (Some(_), None) | (None, Some(_)) => true,
+                    (None, None) => false,
+                };
+                if hit {
+                    members_hit += 1;
+                }
+            }
+            for p in &edit.plates().plates {
+                let vals: Vec<Option<f64>> = p.nodes.iter().map(|&n| value(case, n)).collect();
+                let defined: Vec<f64> = vals.iter().flatten().copied().collect();
+                let hit = !defined.is_empty()
+                    && (defined.len() < vals.len()
+                        || defined.iter().any(|v| (v - defined[0]).abs() > 1e-12));
+                if hit {
+                    plates_hit += 1;
+                }
+            }
+        }
+        if members_hit + plates_hit > 0 {
+            out.push(trf!(
+                "nodal temperatures (partial): {} member(s) take the mean of their end values (an undefined end counts as 0, halving a single-end value; an end-to-end gradient is averaged away) and {} plate(s) take the corner mean (undefined corner = 0) as a uniform membrane temperature only (no through-thickness gradient)",
+                "节点温度（partial）：{} 个构件取两端均值（未定义端按 0 计，单端值被减半；端间梯度被平均掉），{} 块板取角点均值（未定义角按 0）且仅为均匀膜温度（无厚度方向梯度）",
+                members_hit,
+                plates_hit
+            ));
+        }
+    }
+    out
+}
+
 /// Compute a full analysis of `edit` (load cases, P-Δ, dynamics, moving
 /// load, construction stages, nonlinear cable cases, combinations) without
 /// touching any project state — so it can run on a worker thread.  Reports
@@ -1688,6 +1814,8 @@ pub fn compute_analysis(
         .panel_zone
         .validate(&edit.members().iter().map(|m| m.id.0).collect::<Vec<_>>())?;
     let mut run_warnings: Vec<String> = edit.loads().cs_ps.solver_warnings();
+    // 0.21 tier-1 named approximation warnings (95/104/109-115/120).
+    run_warnings.extend(tier1_run_warnings(edit));
     run_warnings.extend(edit.boundary().panel_zone.solver_warnings(|m| {
         edit.member(crate::edit_model::MemberId(m))
             .map(|x| x.releases)
@@ -3162,6 +3290,83 @@ mod tests {
         // Selecting an unsolved case is a no-op.
         p.set_active_case(LoadCaseId(77));
         assert_eq!(p.active_result_id(), LoadCaseId(1));
+    }
+
+    #[test]
+    fn tier1_run_warnings_fire_and_clean_model_is_quiet() {
+        // Clean portal: none of the tier-1 warnings.
+        let clean = model::build_portal_edit();
+        assert!(
+            tier1_run_warnings(&clean).is_empty(),
+            "{:?}",
+            tier1_run_warnings(&clean)
+        );
+
+        let mut m = EditModel::new();
+        let n: Vec<_> = [
+            (0.0, 0.0, 0.0),
+            (4.0, 0.0, 0.0),
+            (4.0, 3.0, 0.0),
+            (0.0, 3.0, 0.0),
+        ]
+        .iter()
+        .map(|&(x, y, z)| m.add_node(x, y, z).unwrap())
+        .collect();
+        let member = m.add_member(n[0], n[1]).unwrap();
+        m.add_plate(&n).unwrap();
+        // 95: plate end release.
+        m.edit_plates(|d| d.plates[0].edge_releases[0] = true)
+            .unwrap();
+        // 104a: cable + tilted self-weight direction.
+        m.edit_loads(|l| {
+            l.cable.elements.push(crate::cable::CableDef {
+                member: member.0,
+                ..Default::default()
+            });
+            // 109-115: one plane load.
+            l.storey
+                .plane_loads
+                .push(crate::storey::PlaneLoad::new(1, 0));
+            // 120: single-end nodal temperature.
+            l.nodal_temps.push(crate::loads::NodalTemperature {
+                case: 0,
+                node: n[0].0,
+                dt: 30.0,
+            });
+        })
+        .unwrap();
+        m.set_case_self_weight(LoadCaseId(0), true).unwrap();
+        m.set_case_self_weight_params(LoadCaseId(0), 1.0, [0.0, 1.0, -1.0])
+            .unwrap();
+        let w = tier1_run_warnings(&m);
+        let has = |en: &str, zh: &str| w.iter().any(|x| x.contains(en) || x.contains(zh));
+        assert!(has("weak-form corner-hinge", "弱形式角点铰"), "{w:?}");
+        assert!(has("-Z component only", "-Z 分量"), "{w:?}");
+        assert!(has("lumped to plate nodes", "集中到板节点"), "{w:?}");
+        assert!(has("nodal temperatures", "节点温度"), "{w:?}");
+        // 104b needs stages + a second, differing self-weight case.
+        assert!(
+            !has("first self-weight vector only", "第一个自重向量"),
+            "{w:?}"
+        );
+        let second = m.add_load_case("SW2").unwrap();
+        m.set_case_self_weight(second, true).unwrap();
+        m.set_case_self_weight_params(second, 1.1, [0.0, 0.0, -1.0])
+            .unwrap();
+        m.edit_loads(|l| {
+            l.stage.stages.push(crate::stage::StageDef {
+                name: "CS1".into(),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+        let w = tier1_run_warnings(&m);
+        assert!(
+            w.iter().any(
+                |x| x.contains("first self-weight vector only") || x.contains("第一个自重向量")
+            ),
+            "{w:?}"
+        );
     }
 
     #[test]

@@ -893,6 +893,11 @@ fn perform_ui(
             for w in &r.warnings {
                 theme::warning_row(ui, tr(w));
             }
+            // 0.21 item 283: per-member warnings (S5/shear/tapered)
+            // were stored but never shown.
+            for w in r.member_warning_lines() {
+                theme::warning_row(ui, tr(&w));
+            }
         }
     }
 }

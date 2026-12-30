@@ -1530,6 +1530,39 @@ mod tests {
     }
 
     #[test]
+    fn partial_census_table_covers_all_partials() {
+        // 0.21 census: docs/partial-census.md classifies every
+        // partial into A (silent wrong-result risk, hardened this
+        // round) / B (misleading labelling, fixed) / C (honest
+        // missing). The table must cover all partials in registry
+        // file order with tier counts 28/22/324; a new partial
+        // forces a census row and a tier decision.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let census = std::fs::read_to_string(root.join("docs/partial-census.md")).unwrap();
+        let (_, p, _) = status_counts();
+        let mut tiers = (0usize, 0usize, 0usize);
+        let mut rows = 0usize;
+        for line in census.lines() {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            // | idx | name | registry line | tier |
+            if cells.len() == 6
+                && cells[1].parse::<usize>().is_ok()
+                && cells[3].parse::<usize>().is_ok()
+            {
+                rows += 1;
+                match cells[4] {
+                    "A" => tiers.0 += 1,
+                    "B" => tiers.1 += 1,
+                    "C" => tiers.2 += 1,
+                    other => panic!("unknown census tier {other}"),
+                }
+            }
+        }
+        assert_eq!(rows, p, "census rows must cover every partial");
+        assert_eq!(tiers, (28, 22, 324), "census tier counts");
+    }
+
+    #[test]
     fn markdown_lists_every_item() {
         let md = to_markdown();
         let rows = md

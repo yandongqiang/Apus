@@ -445,6 +445,9 @@ pub struct CompositeEndSummary {
     pub end: &'static str,
     pub section: String,
     pub beff: f64,
+    /// 0.21 item 81: `beff` was auto-estimated (entered
+    /// `deck_beff` was 0) — the report marks it estimated.
+    pub beff_estimated: bool,
     /// Degree of shear connection η used (clamped 0…1 for capacity).
     pub eta: f64,
     /// Stage moments (N·mm, sagging +): erection / wet / superimposed / live.
@@ -523,10 +526,15 @@ impl CompositeResults {
         for e in &self.ends {
             let m = e.stage_moments;
             s.push_str(&format!(
-                "| {} | {} | {:.0} | {:.3} | {:.0} / {:.0} / {:.0} / {:.0} | {:.1} | {:.1} | {:.2} | {:.2} |\n",
+                "| {} | {} | {:.0}{} | {:.3} | {:.0} / {:.0} / {:.0} / {:.0} | {:.1} | {:.1} | {:.2} | {:.2} |\n",
                 e.member,
                 e.end,
                 e.beff,
+                if e.beff_estimated {
+                    " (estimated, partial)"
+                } else {
+                    ""
+                },
                 e.eta,
                 m[0] / 1e6,
                 m[1] / 1e6,
@@ -568,8 +576,11 @@ impl CompositeResults {
              between the steel-alone and full-composite plastic moments; hogging neglects \
              concrete tension and steel local buckling; web shear buckling, deck punching, \
              stud group/edge effects, creep redistribution beyond the long-term modular \
-             ratio, and construction-stage local buckling are not modelled. Fatigue uses \
-             the live-role stress range (zero-to-live) against an editable detail category.\n",
+             ratio, and construction-stage local buckling are not modelled. End-bearing \
+             stiffener column buckling is not checked, and the construction-stage LTB \
+             M_cr does not count load-height (or monosymmetry/restraint) effects. \
+             Fatigue uses the live-role stress range (zero-to-live) against an editable \
+             detail category.\n",
         );
         s
     }
@@ -1025,6 +1036,7 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<CompositeResults, S
                 end,
                 section: def.name.clone(),
                 beff,
+                beff_estimated: def.deck_beff <= 0.0,
                 eta: partial.eta,
                 stage_moments: [f_er.m, f_wet.m, f_sup.m, f_live.m],
                 stage_stresses: staged.stages.map(|s| s.stresses),
@@ -1046,6 +1058,14 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<CompositeResults, S
             governing_end: gov_end,
             ratio,
         });
+    }
+    // 0.21 item 339: only the i/j ends are checked — a midspan peak
+    // inside one element is invisible unless the mesh is refined.
+    if !out.members.is_empty() {
+        out.warnings.push(trf!(
+            "design positions are the i/j ends only (no midspan position): refine the mesh so an element end sits at the midspan moment peak (partial)",
+            "验算位置仅为 i/j 两端（无跨中位置）：请加密网格，使单元端部位于跨中弯矩峰值处（partial）"
+        ));
     }
     out.rows
         .sort_by(|a, b| (a.member, a.end, a.label).cmp(&(b.member, b.end, b.label)));

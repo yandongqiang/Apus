@@ -745,8 +745,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "B3b 子集：u_从 = Σ 系数·u_项，无常数项，系数在节点局部坐标系（无则整体），精确消元并与刚性连接合并（混合链解析，环/从自由度重复约束拒绝），变长项对话框+表格+AI linear_constraint；模态参与 φᵀM_r r_free（有效质量合计为总质量）、时程从节点输出精确；partial：施工阶段/非线性/Pushover 忽略并警告，MGT 以 *APUS-LINEAR-CONSTRAINT 扩展段携带（X1b，非 Civil 方言），Define Constraint Label Direction 未实现；V2b 乘子进 Rigid 约束力表+CSV（从节点坐标系、方程行内；仅 ST + Add CB，包络清空）",
     ),
     (
-        "B3c weak-form corner hinge: selected plate edges hinged about their tangents by generalised condensation (corner normal moments vanish exactly, mid-edge normal moment residual shrinks O(h^2) under refinement, shared corners partly soften adjacent edges); bulk dialog on selected plates + table + AI set_plate_release + model-check mechanism hint; partial: no edge springs, mass matrix not condensed, MGT carries releases + plate kind in *APUS-PLATE-RELEASE (X1b), a released edge held by nothing else is a rotation mechanism",
-        "B3c 弱形式角点铰：所选板边绕切线铰接，广义凝聚实现（角点法向弯矩严格为零，边中点法向弯矩残余随加密 O(h²) 减小，共享角点相邻边部分软化）；选择集批量对话框+表格+AI set_plate_release+模型检查机构提示；partial：无边弹簧，质量矩阵不凝聚，MGT 以 *APUS-PLATE-RELEASE 携带释放与板类型（X1b），已释放边无其他约束时为转动机构",
+        "B3c weak-form corner hinge: selected plate edges hinged about their tangents by generalised condensation (corner normal moments vanish exactly, mid-edge normal moment residual shrinks O(h^2) under refinement, shared corners partly soften adjacent edges); bulk dialog on selected plates + table + AI set_plate_release + model-check mechanism hint; partial: no edge springs, mass matrix not condensed, MGT carries releases + plate kind in *APUS-PLATE-RELEASE (X1b), a released edge held by nothing else is a rotation mechanism; weak-form approximation named warning in the result/report",
+        "B3c 弱形式角点铰：所选板边绕切线铰接，广义凝聚实现（角点法向弯矩严格为零，边中点法向弯矩残余随加密 O(h²) 减小，共享角点相邻边部分软化）；选择集批量对话框+表格+AI set_plate_release+模型检查机构提示；partial：无边弹簧，质量矩阵不凝聚，MGT 以 *APUS-PLATE-RELEASE 携带释放与板类型（X1b），已释放边无其他约束时为转动机构；弱形式近似在结果/报告中具名警告",
     ),
     (
         "extra (not a Civil NX command): isolated/duplicate nodes, degenerate/duplicate elements, dangling material/section links, no-path-to-support, unshared-end and released-plate-edge rotation-mechanism hints (B3c); click a row to select, delete isolated nodes with confirm (one undo); connectivity hints do not prove a mechanism (partial)",
@@ -828,8 +828,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "精确消元（无罚刚度），与刚性连接合并求解：跨两种约束的链可解析，环与从自由度重复约束被拒绝。系数在节点局部坐标系（无局部坐标时为整体坐标系）；无常数项。应用替换所选约束或新建；删除移除它（新建状态：删除从节点被选中的约束）。",
     ),
     (
-        "Partial: construction stages / nonlinear / pushover ignore linear constraints (warned); MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect); Define Constraint Label Direction is not implemented. Deleting the slave or a term node deletes the whole constraint.",
-        "partial：施工阶段/非线性/Pushover 忽略线性约束（有警告）；MGT 以 *APUS-LINEAR-CONSTRAINT 扩展段携带（X1b，非 Civil 方言）；Define Constraint Label Direction 未实现。删除从节点或项节点将删除整个约束。",
+        "Partial: construction stages / nonlinear / pushover ignore linear constraints (warned); MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect); Define Constraint Label Direction is the separate W1 annotation entry (label/direction only, no solver effect). Deleting the slave or a term node deletes the whole constraint.",
+        "partial：施工阶段/非线性/推覆忽略线性约束（带警告）；MGT 以 *APUS-LINEAR-CONSTRAINT 扩展段携带（X1b，非 Civil 方言）；Define Constraint Label Direction 是独立的 W1 标注入口（仅标签/方向，无求解影响）。删除从节点或项节点将删除整个约束。",
     ),
     (
         "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T C^T M r and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect), Define Constraint Label Direction not implemented",
@@ -880,8 +880,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "预设档位 0.5 / 2 / 10 为 partial/二手值——请对照规范原文复核（如 EC3 连接分类）。比值按每个单元自身截面与长度换算并以绝对 k 存储；此时上方刚度框被忽略。",
     ),
     (
-        "Partial: translational / warping releases are not supported; the spring rotation itself is not displayed in results; MGT export writes spring DOFs as rigid with a warning (spring record uncalibrated).",
-        "Partial：不支持平动/翘曲释放；弹簧转角本身不在结果中显示；MGT 导出将弹簧自由度写为刚接并警告（弹簧记录未校准）。",
+        "Partial: translational / warping releases are not supported; the spring rotation itself is not displayed in results; MGT export writes spring DOFs as FRAME-RLS spring values with an uncalibrated-semantics warning (partial).",
+        "partial：不支持平动/翘曲释放；弹簧转角本身不在结果中显示；MGT 导出将弹簧自由度写为 FRAME-RLS 弹簧值，并带语义未校准警告（partial）。",
     ),
     (
         "Preset ratio must be finite and > 0",
@@ -975,8 +975,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "抛物线/圆弧拱向导：跨径、矢高、划分、拱脚固结/铰接；输入存项目文件、重开回填（M3；重生成合并/替换明示，生成实体不追踪，partial）",
     ),
     (
-        "per node and load case; partial: member takes the average of its two end values, an undefined end counting as 0 (uniform along the member); plate the average of its corner values, an undefined corner counting as 0 (membrane only)",
-        "按节点与荷载工况；partial：杆件取两端平均、未定义端按 0 计（沿杆均匀）；板取角点平均、未定义角点按 0 计（仅膜）",
+        "per node and load case; partial: member takes the average of its two end values, an undefined end counting as 0 (uniform along the member); plate the average of its corner values, an undefined corner counting as 0 (membrane only); averaging named warning in the result/report",
+        "按节点与荷载工况；partial：杆件取两端平均、未定义端按 0 计（沿杆均匀）；板取角点平均、未定义角点按 0 计（仅膜）；平均化在结果/报告中具名警告",
     ),
     (
         "plane / space frame wizard: bay and storey spacing lists, Z bays; inputs persisted in the project file, reopen refills (M3; regeneration merge/replace explicit, generated entities not tracked, partial)",
@@ -2419,8 +2419,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("China (JTG 3362-2018)", "中国（JTG 3362-2018）"),
     ("China JTG D60-2015", "中国 JTG D60-2015"),
     (
-        "China JTG D60-2015 only: qk / Pk(L0) / 1.2·Pk / 550 kN vehicle / impact μ verified via secondary sources; multi-lane, longitudinal and 公路-II级 factors partial",
-        "仅中国 JTG D60-2015：qk / Pk(L0) / 1.2·Pk / 550 kN 车辆 / 冲击系数 μ 经二手资料核实；多车道、纵向及公路-II级系数为部分",
+        "China JTG D60-2015 only: qk / Pk(L0) / class-II ratio 0.75 / 1.2·Pk / 550 kN vehicle / placement / impact μ verified via secondary sources; partial: multi-lane ξ1 = 1.20 (ξ2–ξ8 secondary), longitudinal reduction table (pre-2015 sources)",
+        "仅中国 JTG D60-2015：qk / Pk(L0) / 公路-II 级系数 0.75 / 1.2·Pk / 550 kN 车辆 / 布载 / 冲击系数 μ 经二级来源核实；partial：多车道 ξ1 = 1.20（ξ2–ξ8 为二级来源），纵向折减表（2015 年前来源）",
     ),
     (
         "Choose a .apm file to open (native file dialog)",
@@ -3550,8 +3550,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "TH1a/TH1b：内嵌时间函数库（折线点列 + 无量纲/g/m/s² 单位 + 区间外取零/保持，预览含尾部），缩放动力节点/时变静力荷载或承载地面加速度；地面记录选单位导入函数库，非均匀采样保留并报告；无 Civil NX 函数类型全集，原生格式未核实（部分实现）",
     ),
     (
-        "TH1a: X/Y/Z ground acceleration from synthetic record, embedded library function (unit-checked) or legacy record file with explicit unit; dt/duration/PGA editable; superposes with dynamic nodal loads (partial)",
-        "TH1a：X/Y/Z 地面加速度来自合成波、内嵌函数库（单位校验）或显式单位的旧记录文件；dt/时长/PGA 可编辑；与动力节点荷载叠加（部分实现）",
+        "TH1a: uniform X/Y/Z ground acceleration (same record at every support; no multiple-support excitation) from synthetic record, embedded library function (unit-checked) or legacy record file with explicit unit; dt/duration/PGA editable; superposes with dynamic nodal / time-varying static loads (partial)",
+        "TH1a：均匀 X/Y/Z 地面加速度（各支座同一记录；无多点激励），来源为合成记录、内置库函数（单位校验）或带明确单位的旧记录文件；dt/时长/PGA 可编辑；与动力节点荷载/时变静力荷载叠加（partial）",
     ),
     (
         "TH1a: node + 6-component global amplitude × factor × dimensionless time function, several loads on different functions superpose (direct/modal/nonlinear, slave force via C^T); harmonic amplitude entry; no arrival-time/phase fields, Civil NX native layout unverified, plate/solid-node loads unvalidated (partial)",
@@ -5792,8 +5792,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Supports", "支承"),
     ("Supports ({})", "支承 ({})"),
     (
-        "Supports / springs at nodes in no boundary group are active from the first stage; links always follow their nodes.",
-        "不属于任何边界组的节点上的支承/弹性支承从第一个施工阶段起激活；连接始终跟随其节点。",
+        "Supports / springs / links at nodes in no boundary group are active from the first stage; a link switches with the boundary group of either end node.",
+        "不属于任何边界组的节点上的支承/弹簧/连接从第一个施工阶段起激活；连接随任一端节点所在边界组切换。",
     ),
     ("Supports Table", "支承表格"),
     (
@@ -7082,8 +7082,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("ground grid", "地面网格"),
     ("group name is empty", "组名称为空"),
     (
-        "groups of support / spring nodes; links always follow their nodes; no per-group support release toggle",
-        "支承 / 弹性支承节点组；连接始终随其节点；不支持按组释放支承",
+        "groups of support / spring / link nodes (links switch with the boundary group of either end node in construction stages, CSa); no per-group support release toggle",
+        "支承/弹簧/连接节点组（施工阶段中连接随任一端节点所在边界组切换，CSa）；无逐组支承释放开关",
     ),
     (
         "h = 2A/u from the element section",
@@ -7114,8 +7114,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "由特征值振型计算冲击系数需要先进行特征值分析（分析 → 特征值分析控制）或输入用户频率",
     ),
     (
-        "impact factor μ (JTG §4.3.2 from an eigen mode / user f, or fixed), 1.2·Pk for reactions, longitudinal reduction; exact lane-load / vehicle extremes over stations",
-        "冲击系数 μ（JTG §4.3.2，由特征值振型 / 用户 f 计算，或固定值），反力用 1.2·Pk，纵向折减；在计算点上精确求车道荷载 / 车辆极值",
+        "impact factor μ (JTG §4.3.2 from an eigen mode / user f, or fixed), 1.2·Pk for reactions, longitudinal reduction; lane-load / vehicle extremes exact over stations, scaled by the partial longitudinal / multi-lane coefficients (see Moving Load Code)",
+        "冲击系数 μ（JTG §4.3.2，由振型/用户 f 或固定值），支座反力用 1.2·Pk，纵向折减；车道荷载/车辆极值沿站位精确，但乘 partial 的纵向/多车道系数（见 Moving Load Code）",
     ),
     (
         "impact factor: eigen mode not computed",
@@ -7761,8 +7761,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "截面面积过小，无法确定形心",
     ),
     (
-        "section builder with FEM warping / torsion (section-properties crate)",
-        "截面生成器，含 FEM 翘曲 / 扭转（section-properties crate）",
+        "same section builder as General Section Designer (basic parametric shapes only) with FEM warping / torsion (section-properties crate); partial: no arbitrary polygon / composite section editing",
+        "与 General Section Designer 同一截面构建器（仅基本参数形状），带 FEM 翘曲/扭转（section-properties crate）；partial：无任意多边形/组合截面编辑",
     ),
     (
         "section has non-positive area ({area:.3e} m²)",
@@ -9588,8 +9588,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Lateral-torsional buckling", "侧扭屈曲"),
     ("Combined axial + flexure", "拉（压）弯组合"),
     (
-        "GB 50017 steel l1/l0x/l0y and AISC/EC3 Lb / buckling lengths per member (0 = K·L / L); frame effective-length computation not modelled",
-        "GB 50017 的 l1/l0x/l0y 与 AISC/EC3 的 Lb / 屈曲长度逐构件设置（0 = K·L / L）；框架计算长度计算未建模",
+        "GB 50017 steel l1/l0x/l0y and AISC/EC3 Lb / buckling lengths per member (0 = K·L / L); partial: steel frame K is manual here — SRC/RC design computes frame K from joint stiffness ratios (capped / manual fallback named in the report)",
+        "逐构件 GB 50017 钢结构 l1/l0x/l0y 与 AISC/EC3 Lb / 屈曲长度（0 = K·L / L）；partial：此处钢框架 K 为手动——SRC/RC 设计按节点刚度比计算框架 K（封顶/手动回退在报告中具名）",
     ),
     (
         "GB 50017 and AISC/EC3 Kx/Ky per member with model defaults; frame effective-length computation not modelled",
@@ -9834,8 +9834,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "X-Y 能力曲线图（部分实现）",
     ),
     (
-        "X-Y displacement history plot in the dialog (partial)",
-        "对话框内 X-Y 位移时程图（部分实现）",
+        "displacement history plot (output node/direction) in the dialog; partial: single channel, frame-only TH — multi-channel data via CSV / result functions",
+        "对话框中的位移时程图（输出节点/方向）；partial：单通道，仅框架时程——多通道数据见 CSV / 结果函数",
     ),
     (
         "X/Y/Z ground acceleration, dt/duration/PGA editable (partial)",
@@ -9858,16 +9858,16 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "分析轮：Newmark-β/振型叠加，合成或导入记录，曲线图 + CSV（部分实现：仅线性）",
     ),
     (
-        "analysis round: modal steady-state sweep, amplitude/phase, resonance detection, plot + CSV (extra)",
-        "分析轮：振型稳态扫频，幅值/相位，共振识别，曲线图 + CSV（额外项）",
+        "analysis round: modal steady-state sweep over the retained modes (truncation partial), amplitude/phase, resonance detection, plot + CSV (extra); time functions, arrival times and time-varying static loads are excluded from the sweep and named in the result summary (partial)",
+        "分析轮次：在保留振型上做模态稳态扫频（截断 partial），幅值/相位、共振检测、绘图 + CSV（额外功能）；时间函数、到达时间与时变静力荷载不参与扫频，并在结果摘要中具名（partial）",
     ),
     (
         "bilinear backbone My/Mu/θy/θu editable, partial defaults, no FEMA 356 table",
         "双线性骨架 My/Mu/θy/θu 可编辑，默认值部分核实，无 FEMA 356 表",
     ),
     (
-        "capacity curve + capacity/demand spectrum plot in the dialog (partial)",
-        "对话框内能力曲线 + 能力/需求谱图（部分实现）",
+        "capacity curve + capacity/demand spectrum plot in the dialog; partial: ATC-40 style conversion with partial Γ·φ_roof / α and Ca/Cv defaults (GUI-editable), frame-only small-displacement pushover",
+        "对话框中的能力曲线 + 能力/需求谱图；partial：ATC-40 式换算，Γ·φ_roof / α 与 Ca/Cv 默认值 partial（GUI 可编辑），仅框架小位移推覆",
     ),
     (
         "displacement-controlled lumped-hinge Newton, capacity curve, hinge sequence, ATC-40 style performance point (partial)",
@@ -9882,20 +9882,20 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "出铰顺序在推覆 CSV 导出中（部分实现）",
     ),
     (
-        "mass×height or uniform lateral pattern + gravity preload (partial)",
-        "质量×高度或均匀侧向模式 + 重力预载（部分实现）",
+        "mass×height or uniform lateral pattern + gravity preload; partial: two pattern shapes only, frame-only small-displacement pushover",
+        "质量×高度或均匀侧向荷载模式 + 重力预加载；partial：仅两种模式形状，仅框架小位移推覆",
     ),
     (
-        "output-node histories in the Time History dialog plot + CSV (partial)",
-        "输出节点时程在时程对话框曲线图 + CSV（部分实现）",
+        "output-node displacement / velocity / acceleration histories in the Time History dialog plot + CSV; partial: single output node/direction, frame-only TH solver, no plate/solid histories here (member-force channels via result functions)",
+        "时程对话框中的输出节点位移/速度/加速度时程绘图 + CSV；partial：单一输出节点/方向，仅框架时程求解器，此处无板/实体时程（构件内力通道见结果函数）",
     ),
     (
         "synthetic record generator + record file import with PGA scaling; no function library (partial)",
         "合成记录生成 + 记录文件导入与 PGA 缩放；无函数库（部分实现）",
     ),
     (
-        "target displacement / steps / direction / pattern / gravity case in the Pushover dialog (partial)",
-        "目标位移/步数/方向/模式/重力工况在推覆对话框（部分实现）",
+        "target displacement / steps / direction / pattern / gravity case in the Pushover dialog; partial: frame members only, small-displacement stiffness, hinge backbone / ATC-40 defaults partial (GUI-editable)",
+        "推覆对话框中的目标位移/步数/方向/荷载模式/重力工况；partial：仅框架构件，小位移刚度，铰骨架/ATC-40 默认值 partial（GUI 可编辑）",
     ),
     (
         "time-history result CSV (disp/vel/accel + base shear); no dynamic nodal load table (partial)",
@@ -10714,8 +10714,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "偏压验算轴力阈值 k·fcd·A",
     ),
     (
-        "JTG 3362-2018: flexure 5.2.2-5.2.4 (polygon stress block: rect / T / box), shear 5.2.9-5.2.12 (Vcs+Vsb+Vpb, section limit), crack resistance 6.3.1 (full / A / B), principal tension 6.3.3, service stresses 7.1.5-7.1.6, tendon stress, construction 7.2.8 (CS steps), crack width 6.4 (RC / B), deflection 6.5 (ηθ, camber, pre-camber), torsion + shear-torsion 5.5 style (box/solid Wt, space-truss Tu, βt, section limit, minimum reinforcement; partial coefficients), eccentric compression/tension N-M interaction with η magnification, axial stability/tension, biaxial simplified (partial), N-M curve plot; markdown report placeholder; no external tendons in ULS",
-        "JTG 3362-2018：抗弯 5.2.2-5.2.4（多边形应力图：矩形/T/箱形）、抗剪 5.2.9-5.2.12（Vcs+Vsb+Vpb、截面限值）、抗裂 6.3.1（全/A/B）、主拉应力 6.3.3、使用应力 7.1.5-7.1.6、钢束应力、施工 7.2.8（CS 步）、裂缝宽度 6.4（RC/B）、挠度 6.5（ηθ、反拱、预拱度）、扭转+剪扭 5.5 式（箱形/实心 Wt、空间桁架 Tu、βt、截面限值、最小配筋；系数 partial）、偏心受压/受拉 N-M 相关 + η 放大、轴压稳定/轴拉、双向偏压简化（partial）、N-M 曲线图；Markdown 报告占位；ULS 无体外束",
+        "JTG 3362-2018: flexure 5.2.2-5.2.4 (polygon stress block: rect / T / box), shear 5.2.9-5.2.12 (Vcs+Vsb+Vpb, section limit), crack resistance 6.3.1 (full / A / B), principal tension 6.3.3, service stresses 7.1.5-7.1.6, tendon stress, construction 7.2.8 (CS steps), crack width 6.4 (RC / B), deflection 6.5 (ηθ, camber, pre-camber), torsion + shear-torsion 5.5 style (box/solid Wt, space-truss Tu, βt, section limit, minimum reinforcement; partial coefficients), eccentric compression/tension N-M interaction with η magnification, axial stability/tension, biaxial simplified (partial), N-M curve plot; markdown report placeholder; external tendon ULS flexure still counts the tendon as bonded (named warning in the report, partial)",
+        "JTG 3362-2018：抗弯 5.2.2-5.2.4（多边形应力图：矩形/T/箱形）、抗剪 5.2.9-5.2.12（Vcs+Vsb+Vpb、截面限值）、抗裂 6.3.1（全/A/B）、主拉应力 6.3.3、使用应力 7.1.5-7.1.6、钢束应力、施工 7.2.8（CS 步）、裂缝宽度 6.4（RC/B）、挠度 6.5（ηθ、反拱、预拱度）、扭转+剪扭 5.5 式（箱形/实心 Wt、空间桁架 Tu、βt、截面限值、最小配筋；系数 partial）、偏心受压/受拉 N-M 相关 + η 放大、轴压稳定/轴拉、双向偏压简化（partial）、N-M 曲线图；Markdown 报告占位；体外束 ULS 抗弯仍按有粘结计入（报告中具名警告，partial）",
     ),
     (
         "steel/concrete/AISC-EC3/timber/connection/seismic/PSC result tables (virtualised Table window with per-column filter, sort, column visibility/order) + filtered/all/selected CSV/TSV export and copy-selected TSV",
@@ -10973,8 +10973,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "栓钉：截面中定义直径/fu，构件中给出每排数量/间距/总数或连接程度覆盖；需求与已布置对比、间距与弹性剪力流对比；栓钉群/边距效应未模拟",
     ),
     (
-        "member assignment to a composite section with shear span and provided stud layout / degree-of-connection override; checks at both member ends i/j",
-        "构件分配到组合截面，含剪跨与已布置栓钉/连接程度覆盖；在构件两端 i/j 验算",
+        "member assignment to a composite section with shear span and provided stud layout / degree-of-connection override; checks at both member ends i/j only, no midspan position (named warning in the result/report, partial)",
+        "构件分配到组合截面，含剪跨与已布置栓钉/连接程度覆盖；仅在构件两端 i/j 验算，无跨中位置（结果/报告中具名警告，partial）",
     ),
     (
         "stage-role combinations (erection / wet deck / superimposed dead / live incremental, ULS full factored); empty role = no action with warning; combinations user-defined, not generated or verified",
@@ -11537,8 +11537,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "所选板上的压力按从属面积集中到板节点（线性场合力精确，部分）。土压力 Ka/重度为可编辑的部分默认值。",
     ),
     (
-        "Uniform dT plus through-depth gradient on the selected elements, in one load case.",
-        "所选单元的均匀 dT 加沿截面高度梯度，同一荷载工况。",
+        "Uniform dT plus through-depth gradient (local z) on the selected members, in one load case. Partial: members only; depth h is entered manually (default 0.6 m).",
+        "对所选构件在同一荷载工况施加均匀 dT + 沿截面高度梯度（局部 z）。partial：仅构件；高度 h 手工输入（默认 0.6 m）。",
     ),
     (
         "Specified displacement pattern on the selected support nodes, in one load case (DOFs must be restrained).",
@@ -11603,8 +11603,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "额外项（非 Civil NX 命令）：楼层定义（底标高、层高、刚性楼板）、按标高带自动归属 + 手工覆盖、楼层表（质量、刚度估算、层间位移角/层剪力）、复制楼层、按楼层选择；抗震层间位移角使用已定义楼层",
     ),
     (
-        "uniform / trapezoidal / hydrostatic / earth pressure definitions on plates (partial: lumped to plate nodes)",
-        "板上的均布/梯形/静水/土压力定义（部分：集中到板节点）",
+        "uniform / trapezoidal / hydrostatic / earth pressure definitions on plates (partial: lumped to plate nodes, named warning in the result/report when assigned)",
+        "板上的均布/梯形/静水/土压力定义（partial：集中到板节点，分配后在结果/报告中具名警告）",
     ),
     (
         "uniform pressure per plate and case: local z or global X / Y / Z; variable (trapezoidal/hydrostatic/earth) pressure via Assign Plane Loads (partial)",
@@ -11619,16 +11619,16 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "平面荷载类型：均布/梯形/静水/土压力（Ka、重度可编辑，部分）",
     ),
     (
-        "assign plane pressure to selected plates per load case, resultant preview; nodal lumping partial",
-        "按荷载工况将平面压力分配到所选板，合力预览；节点集中为部分",
+        "assign plane pressure to selected plates per load case, resultant preview; nodal lumping partial (named warning in the result/report)",
+        "按荷载工况将平面压力分配到所选板，合力预览；节点集中为 partial（结果/报告中具名警告）",
     ),
     (
         "dead (finishing) + live area loads by use category; preset values are editable GUI defaults (partial, verify against the load code)",
         "按用途类别的恒载（面层）+ 活载面荷载；预设值为可编辑界面默认值（部分，请按荷载规范核实）",
     ),
     (
-        "rectangular panels per storey, distribution to edge beams (tributary 45 deg / one-way / two-way yield-line estimate partial / plate pressure), total load conserved, alternate-span pattern cases LL-PAT-A/B",
-        "逐层矩形板区，向边梁分配（45° 从属/单向/双向屈服线估算部分/板面压力），总荷载守恒，隔跨棋盘工况 LL-PAT-A/B",
+        "rectangular panels per storey, distribution to edge beams (tributary 45 deg / one-way / two-way yield-line estimate partial / plate pressure), total load conserved, alternate-span pattern cases LL-PAT-A/B; lumping approximation named warning in the result/report",
+        "逐层矩形板区，向边梁分配（45° 从属/单向/双向屈服线估算部分/板面压力），总荷载守恒，隔跨棋盘工况 LL-PAT-A/B；集中分配近似在结果/报告中具名警告",
     ),
     (
         "the dead part of a floor load type is the finishing material load (partial: no finishing material library)",
@@ -11639,8 +11639,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "节点、梁（均布/集中/梯形）、指定位移、节点质量、楼面荷载、楼层与工程量表；无压力/汇总表",
     ),
     (
-        "extra (not a Civil NX command): uniform dT + through-depth gradient on a selected element set per load case",
-        "额外项（非 Civil NX 命令）：所选单元集的均匀 dT + 沿截面高度梯度，逐荷载工况",
+        "extra (not a Civil NX command): uniform dT + through-depth gradient on a selected member set per load case; partial: members only (no plates/solids), gradient about local z only, section depth h entered manually (default 0.6 m, not read from the section)",
+        "额外功能（非 Civil NX 命令）：按荷载工况对所选构件集施加均匀 dT + 沿截面高度梯度；partial：仅构件（无板/实体），梯度仅绕局部 z，截面高度 h 手工输入（默认 0.6 m，不从截面读取）",
     ),
     (
         "specified-displacement pattern on a support-node set per load case (DOFs must be restrained)",
@@ -11914,8 +11914,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "墙条带压弯验算（含稳定系数）；板柱单元本身的验算未建模（部分）",
     ),
     (
-        "SRC assignment table + result table (filter / sort / column visibility / CSV-TSV export)",
-        "SRC 分配表 + 结果表（筛选/排序/列显隐/CSV-TSV 导出）",
+        "opens the SRC design result table (filter / sort / column visibility / CSV-TSV export); partial: the SRC assignment table is a separate Table-window kind, not opened by this entry",
+        "打开 SRC 设计结果表（筛选/排序/列显隐/CSV-TSV 导出）；partial：SRC 分配表是表格窗口的另一表种，不由此入口打开",
     ),
     (
         "JGJ 138 style SRC design: default grades, cover, stirrups, ratios, design/check mode, frame type and seismic grade; every coefficient editable with default, reset and partial status in Building Design Coefficients",
@@ -12426,8 +12426,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "钢上下翼缘板、腹板高厚、腹板数 1（工字）或 2（箱形）、桥面板厚/承托与有效宽度（自动估算或输入）；加劲肋见桥梁设计面板",
     ),
     (
-        "steel/concrete/AISC-EC3/timber/connection/seismic/composite/SRC/plate-wall/punching/bridge/PSC result tables (virtualised Table window with per-column filter, sort, column visibility/order) + filtered/all/selected CSV/TSV export and copy-selected TSV",
-        "钢/混凝土/AISC-EC3/木/连接/抗震/组合/SRC/板墙/冲切/桥梁/PSC 结果表（虚拟化表格窗口，逐列筛选/排序/列显隐与顺序）+ 筛选/全部/所选 CSV/TSV 导出与复制所选 TSV",
+        "steel/concrete/AISC-EC3/timber/connection/seismic/composite/SRC/plate-wall/punching/bridge result-table buttons plus a PSC flexure-table button (other PSC per-check tables via the Table window; PSC included in the CSV export), virtualised Table window with per-column filter, sort, column visibility/order + filtered/all/selected CSV/TSV export and copy-selected TSV",
+        "钢/混凝土/AISC-EC3/木/连接/抗震/组合/SRC/板墙/冲切/桥梁结果表按钮，加 PSC 抗弯表按钮（其余 PSC 逐项表经表格窗口；PSC 含在 CSV 导出中），虚拟滚动表格窗口带逐列筛选、排序、列显隐/顺序 + 筛选/全部/所选 CSV/TSV 导出与复制所选 TSV",
     ),
     (
         "transverse stiffener spacing/inertia/outstand, web shear buckling tau-cr with k-tau and patch loading (JTG D64 / EN 1993-1-5 style, partial); tension-field action not modelled",
@@ -13431,8 +13431,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "JTG 3362 §6.2.6 / 6.2.7：σl5 按表 C.3.1 发展，σl6 的 σpc 仅计预应力（partial）；F4 按分段沿程 σpc/龄期/松弛，施工阶段求解器内每段独立剩余力曲线（保留均匀模式选项）；见钢束损失表",
     ),
     (
-        "tendons are stressed in the stage that lists them (σcon from the property); equivalent loads with friction, anchorage set, elastic shortening; time-dependent losses over the stages, station-varying per span since F4",
-        "钢束在其所列阶段张拉（σcon 取自属性）；等效荷载含摩擦、锚固回缩、弹性压缩；时变损失随阶段发展，F4 起按分段沿程变化",
+        "tendons are stressed in the stage that lists them (σcon from the property); equivalent loads with friction, anchorage set, elastic shortening; time-dependent losses over the stages, station-varying per span since F4; partial: an external duct is still computed as an internal bonded tendon (named warning), and the σl6 σpc basis (default prestress alone; permanent loads optional) is stated in the stage report",
+        "钢束在列出它的施工阶段张拉（σcon 取自特性值）；等效荷载含摩擦、锚具回缩、弹性压缩；时变损失随阶段发展，F4 起逐跨沿程变化；partial：体外孔道仍按体内有粘结束计算（具名警告），σl6 的 σpc 基准（默认仅预应力；可含恒载）在阶段报告中明示",
     ),
     ("Nonlinear Time History (F4)", "非线性时程 (F4)"),
     ("Target ratio", "目标应力比"),
@@ -13459,7 +13459,10 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Contour lines", "等值线"),
     ("Levels", "等值线条数"),
     ("Labels", "数值标注"),
-    ("Extrema markers (max / min)", "极值标记（最大/最小）"),
+    (
+        "Extrema markers (nodal max / min)",
+        "极值标记（节点最大值/最小值）",
+    ),
     ("Component", "分量"),
     (
         "No member result yet — run the analysis first.",
@@ -13508,8 +13511,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "额外功能（Civil NX：云图）：板/实体表面云图的 marching-triangle 等值线带数值标注，条数/标注/线宽在探针对话框可调，存项目文件（partial：节点平均场）；V2b 探针对话框实体云图单层等值面（marching tetrahedra、共享面对角线确定性、等值/不透明度/三角面帽可调、跟随隐藏实体、无 Shrink、不可拾取；partial：标量后平均口径、Tet10 仅角点、自定义场不含、包络无实体场）",
     ),
     (
-        "extra (not a Civil NX command): max / min location markers with values on the displayed contour field (partial: nodal extrema)",
-        "额外功能（非 Civil NX 命令）：所显示云图场的最大/最小位置标记与数值（partial：节点极值）",
+        "extra (not a Civil NX command): max / min location markers with values on the displayed contour field (partial: nodal extrema of the displayed field only — no in-member / in-element peak search)",
+        "额外功能（非 Civil NX 命令）：在显示的云图场上标注最大值/最小值位置与数值（partial：仅显示场的节点极值——不搜索构件/单元内部峰值）",
     ),
     (
         "extra (Civil NX: Plate Cutting Line Diagram): section forces along the selected member or contour-field values along an arbitrary polyline, curve + min/max + CSV export, sample count editable (partial: polyline points typed, no click-picking)",
@@ -14006,8 +14009,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("Global Y (proj.)", "全局 Y（投影）"),
     ("Global Z (proj.)", "全局 Z（投影）"),
     (
-        "per-case toggle + factor (default 1.0) and direction vector (default -Z), GUI-editable with reset, applied to members/plates/solids; partial: cable weight uses the -Z component only, construction stages share the first self-weight case vector",
-        "逐工况开关+系数（默认 1.0）与方向向量（默认 -Z），GUI 可编辑可重置，作用于杆件/板/实体；partial：索自重仅取 -Z 分量，施工阶段共用首个自重工况向量",
+        "per-case toggle + factor (default 1.0) and direction vector (default -Z), GUI-editable with reset, applied to members/plates/solids; partial: cable weight uses the -Z component only, construction stages share the first self-weight case vector (both named warning in the result/report)",
+        "逐工况开关+系数（默认 1.0）与方向向量（默认 -Z），GUI 可编辑可重置，作用于杆件/板/实体；partial：索自重仅取 -Z 分量，施工阶段共用首个自重工况向量（两者均在结果/报告中具名警告）",
     ),
     (
         "uniform / concentrated (Load panel) + trapezoidal / partial-span in local or global direction + projected loads (L1, Global projection subset: q per projected length, scaled sqrt(1-(axis.n)^2)); no moment loads (L2)",
@@ -14077,12 +14080,12 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "组阻尼条目值超出范围",
     ),
     (
-        "GD: per-structure-group alpha/beta (C_g = alpha*M_g + beta*K_g, GUI-editable + Reset, base values for ungrouped shares); modal zeta from group mass/stiffness shares; replaces uniform zeta/Rayleigh in RS CQC, modal TH, harmonic and (equivalent Rayleigh pair anchored at zeta1/zeta2, partial) direct/nonlinear TH — mutual exclusion, never superposed; partial: Civil native fields unverified, member mass lumped, strain energy from nodal shape + end forces",
-        "GD：逐结构组 α/β（C_g = α·M_g + β·K_g，GUI 可编辑 + Reset，未分组份额取基础值）；振型 ζ 由组质量/刚度份额计算；在反应谱 CQC、振型叠加时程、谐响应中替代统一 ζ/Rayleigh，直接/非线性时程用等效 Rayleigh 对锚定 ζ1/ζ2（partial）——互斥，绝不叠加；partial：Civil 原生字段未核实，单元质量均分，应变能由节点振型+端内力估算",
+        "GD: per-structure-group alpha/beta (C_g = alpha*M_g + beta*K_g, GUI-editable + Reset, base values for ungrouped shares); modal zeta from group mass/stiffness shares; replaces uniform zeta/Rayleigh in RS CQC, modal TH, harmonic and (equivalent Rayleigh pair anchored at zeta1/zeta2, partial) direct/nonlinear TH — mutual exclusion, never superposed; partial: Civil native fields unverified, member mass lumped, strain energy from nodal shape + end forces; RS spectrum ordinates are not damping-corrected per mode (named warning in the RS result)",
+        "GD：逐结构组 α/β（C_g = α·M_g + β·K_g，GUI 可编辑 + Reset，未分组份额取基础值）；振型 ζ 由组质量/刚度份额计算；在反应谱 CQC、振型叠加时程、谐响应中替代统一 ζ/Rayleigh，直接/非线性时程用等效 Rayleigh 对锚定 ζ1/ζ2（partial）——互斥，绝不叠加；partial：Civil 原生字段未核实，单元质量均分，应变能由节点振型+端内力估算；反应谱谱值未按振型阻尼修正（RS 结果中具名警告）",
     ),
     (
-        "GD: per-structure-group modal damping ratio weighted by modal strain-energy share (GUI-editable + Reset, base zeta for ungrouped/plate/solid/spring shares); replaces uniform zeta/Rayleigh in RS CQC, modal TH, harmonic and (equivalent Rayleigh pair anchored at zeta1/zeta2, partial) direct/nonlinear TH — mutual exclusion, never superposed; partial: Civil native fields unverified, releases/eccentricity approximated, spectrum ordinates unchanged (no damping correction)",
-        "GD：逐结构组振型阻尼比按振型应变能份额加权（GUI 可编辑 + Reset，未分组/板/实体/弹簧份额取基础 ζ）；在反应谱 CQC、振型叠加时程、谐响应中替代统一 ζ/Rayleigh，直接/非线性时程用等效 Rayleigh 对锚定 ζ1/ζ2（partial）——互斥，绝不叠加；partial：Civil 原生字段未核实，释放/偏心近似，反应谱谱值不变（无阻尼修正）",
+        "GD: per-structure-group modal damping ratio weighted by modal strain-energy share (GUI-editable + Reset, base zeta for ungrouped/plate/solid/spring shares); replaces uniform zeta/Rayleigh in RS CQC, modal TH, harmonic and (equivalent Rayleigh pair anchored at zeta1/zeta2, partial) direct/nonlinear TH — mutual exclusion, never superposed; partial: Civil native fields unverified, releases/eccentricity approximated, spectrum ordinates unchanged (no damping correction; named warning in the RS result)",
+        "GD：逐结构组振型阻尼比按振型应变能份额加权（GUI 可编辑 + Reset，未分组/板/实体/弹簧份额取基础 ζ）；在反应谱 CQC、振型叠加时程、谐响应中替代统一 ζ/Rayleigh，直接/非线性时程用等效 Rayleigh 对锚定 ζ1/ζ2（partial）——互斥，绝不叠加；partial：Civil 原生字段未核实，释放/偏心近似，反应谱谱值不变（无阻尼修正；RS 结果中具名警告）",
     ),
     (
         "GD: per-mode damping ratio table (period/frequency/zeta + CSV) from the last modal run with group damping enabled, warnings shown, stale hidden; partial: same approximations as the definition",
@@ -14113,8 +14116,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "W1：截面库使用计数与计算 A/Iy/Iz/J/高/宽 + CSV，跳截面表；partial：刚度缩放系数/配筋/应力点/虚拟截面未建模",
     ),
     (
-        "W1: per composite section factor (default 1.0, GUI-editable + Reset) multiplying the final effective deck width (entered or estimated) in the composite design check; partial: the width estimate itself stays partial",
-        "W1：逐组合截面系数（默认 1.0，GUI 可编辑 + Reset）乘组合设计验算的最终有效翼缘宽度（输入或估算）；partial：宽度估算本身仍 partial",
+        "W1: per composite section factor (default 1.0, GUI-editable + Reset) multiplying the final effective deck width (entered or estimated) in the composite design check; partial: the width estimate itself stays partial; the auto-estimated b_eff is marked estimated in the design report",
+        "W1：逐组合截面系数（默认 1.0，GUI 可编辑 + Reset）乘组合设计验算的最终有效翼缘宽度（输入或估算）；partial：宽度估算本身仍 partial；自动估算的 b_eff 在设计报告中标为估算值",
     ),
     (
         "B3b subset: u_slave = sum coeff*u_term, no constant term, coefficients in node local axes (global when none), exact elimination merged with rigid links (mixed chains resolve, cycles / doubly constrained slaves rejected), variable-length term dialog + table + AI linear_constraint; modal participation phi^T M_r r_free (effective masses sum to the total) and time-history slave output exact; partial: construction stages / nonlinear / pushover ignore them (warned), MGT carries them in *APUS-LINEAR-CONSTRAINT extension sections (X1b, not Civil dialect), Define Constraint Label Direction is the W1 annotation entry; V2b multiplier in the Rigid constraint force table + CSV (slave node frame, equation in-row; ST + Add CB, envelope cleared)",
@@ -14402,8 +14405,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "General 类型，中点 6 个弹簧；B2a 仅受压/仅受拉按局部变形 δ 逐分量迭代（δx > 0 = 伸长）；带摩擦间隙迭代在 Analysis > Nonlinear 对话框；无 Rigid/Hook/Cable 类型（partial）；V2a 弹性连接力结果表+CSV（F=k*delta，Fx>0 受拉，失活精确为 0，Add 组合）",
     ),
     (
-        "B1b pile soil springs by the m-method: kh = m*z below a definition ground elevation, K = kh*b0*L per pile node (tributary length, multi-chain definitions), m preset tiers partial/secondary, b0x/b0y + factor GUI-editable with section-width fill, generation preview, spring force / displacement / soil-pressure result table + CSV and resultant cloud (vertical legend); partial: global X/Y directions (inclined piles flagged), vertical tip/shaft springs manual, one-sided kind iterated per component Kx/Ky since B2a (released force/pressure 0, status in the table), tributary not clipped at ground",
-        "B1b 桩土弹簧 m 法：地面标高以下 kh = m*z，逐桩节点 K = kh*b0*L（从属长度，多链定义），m 预设档 partial/secondary，b0x/b0y+系数 GUI 可编辑并可按截面宽度填充，生成预览，弹簧力/位移/土压力结果表+CSV 与合力云图（竖排图例）；partial：全局 X/Y 方向（斜桩标注），桩端/桩侧竖向弹簧手工，单向类型 B2a 起逐分量 Kx/Ky 迭代（失活力/土压力为 0，表中标状态），从属长度不在地面处截断",
+        "B1b pile soil springs by the m-method: kh = m*z below a definition ground elevation, K = kh*b0*L per pile node (tributary length, multi-chain definitions), m preset tiers partial/secondary, b0x/b0y + factor GUI-editable with section-width fill, generation preview, spring force / displacement / soil-pressure result table + CSV and resultant cloud (vertical legend); partial: global X/Y directions (inclined piles flagged), vertical tip/shaft springs manual, one-sided kind iterated per component Kx/Ky since B2a (released force/pressure 0, status in the table), tributary interval clipped at the ground surface, kh still at node depth",
+        "B1b 桩土弹簧 m 法：地面标高以下 kh = m*z，逐桩节点 K = kh*b0*L（从属长度，多链定义），m 预设档 partial/secondary，b0x/b0y+系数 GUI 可编辑并可按截面宽度填充，生成预览，弹簧力/位移/土压力结果表+CSV 与合力云图（竖排图例）；partial：全局 X/Y 方向（斜桩标注），桩端/桩侧竖向弹簧手工，单向类型 B2a 起逐分量 Kx/Ky 迭代（失活力/土压力为 0，表中标状态），从属长度区间在地面标高处截断，kh 仍按节点深度",
     ),
     ("Kx released", "Kx 失活"),
     ("Ky released", "Ky 失活"),
@@ -14587,8 +14590,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ),
     ("Pushover Deformations", "Pushover 变形图"),
     (
-        "SRSS / CQC, X/Y/Z factors with SRSS or 100/30/30 direction combination; absolute results; in load combinations as ±|R| (max / min results); X2: plate (8 resultants) and solid stress/strain combined by the same SRSS/CQC rule, von Mises / principal recomputed from combined absolute components (conservative convention, partial); no accidental eccentricity / sign restore",
-        "SRSS / CQC，X/Y/Z 系数按 SRSS 或 100/30/30 方向组合；结果为绝对值；荷载组合中按 ±|R|（最大值/最小值结果）；X2：板（8 个内力分量）与实体应力/应变按同一 SRSS/CQC 规则组合，von Mises/主应力由组合后绝对值分量重算（偏保守口径，partial）；无偶然偏心/符号恢复",
+        "SRSS / CQC, X/Y/Z factors with SRSS or 100/30/30 direction combination; absolute results; in load combinations as ±|R| (max / min results); X2: plate (8 resultants) and solid stress/strain combined by the same SRSS/CQC rule, von Mises / principal recomputed from combined absolute components (conservative convention, partial; named warning in the result/report when plate/solid stresses are present); no accidental eccentricity / sign restore",
+        "SRSS / CQC，X/Y/Z 系数按 SRSS 或 100/30/30 方向组合；结果为绝对值；荷载组合中按 ±|R|（最大值/最小值结果）；X2：板（8 个内力分量）与实体应力/应变按同一 SRSS/CQC 规则组合，von Mises/主应力由组合后绝对值分量重算（偏保守口径，partial；有板/实体应力时在结果/报告中具名警告）；无偶然偏心/符号恢复",
     ),
     (
         "Steel / Concrete DB (GB 50017, JTG 3362 verified, EN 1993 / 1992, ASTM) + User; material table bodies are constants — effective design values are editable per material in the design dialogs (steel f/fv/fy/fu/fy nominal, concrete fc/ft/ftk/Ec, rebar fy/fy′/fyv/Es; 0 = table); no SRC / plastic data / other national codes; X2 removed the dead Time Dependent placeholder (old field still loads, never saved — real TD material lives under Time Dependent Material)",
@@ -14599,8 +14602,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "X2 批量变换 e'=s·e+o、x'=x+Δ，整批校验、一步撤销；Civil NX 语义未核实（partial）",
     ),
     (
-        "X2: editable load-fraction points, Reset, one undo; applied by a synchronous repeated sub-run (≤200 steps) — the background Pushover job ignores it; Civil NX semantics unverified (partial)",
-        "X2：可编辑荷载比例点，Reset，一步撤销；由同步重复子运行应用（≤200 步）——后台 Pushover 作业不读它；Civil NX 语义未核实（partial）",
+        "X2: editable load-fraction points, Reset, one undo; applied by a synchronous repeated sub-run (≤200 steps) — the background Pushover job ignores it; Civil NX semantics unverified (partial); the background run names the ignore in its result warning",
+        "X2：可编辑荷载比例点，Reset，一步撤销；由同步重复子运行应用（≤200 步）——后台 Pushover 作业不读它；Civil NX 语义未核实（partial）；后台运行在结果警告中具名该忽略",
     ),
     (
         "X2: moving-load cases only; critical arrangement re-traced, every row read from that one result (never splices envelope extremes); no combination / construction-stage concurrency (partial)",
@@ -14639,8 +14642,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
         "X2：pushover/非线性全局与逐构件骨架，含跳转到各自对话框；骨架默认值未核实（partial）",
     ),
     (
-        "X2: read-only overview of every control block with jumps to the owning dialogs and Run (partial)",
-        "X2：全部控制块的只读总览，含跳转到所属对话框与运行（partial）",
+        "X2: read-only overview of every control block with jumps to the owning dialogs and Run; partial: no single Civil NX Main Control form — each block is edited in its own dialog",
+        "X2：全部控制块的只读总览，可跳转到各自对话框并运行；partial：无 Civil NX 的单一 Main Control 表单——各控制块在各自对话框中编辑",
     ),
     (
         "X2: section forces along one member at editable stations (default 11, Reset), min/max with location, CSV; no stress recovery (partial)",
@@ -15648,8 +15651,8 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ),
     (" (yielded)", "（已屈服）"),
     (
-        "NL: named plastic-material library in the Nonlinear dialog (fy MPa / hardening ratio / bilinear model, GUI-editable + Reset, generic partial defaults) with member assignment; solver replaces the member axial stiffness with a bilinear axial spring (Ny=fy*A, hardening tangent, elastic unloading with residual plastic elongation, state relayed across stages/TH); partial: axial only, no P-M coupling (hinge on same member warned), fibre conflict refused by name, MGT/JSON not carried (named warning)",
-        "NL：非线性对话框命名塑性材料库（fy MPa/硬化比/双线性模型，GUI 可编辑 + Reset，通用 partial 默认值）+ 构件指定；求解器将构件轴向刚度替换为双线性轴向弹簧（Ny=fy·A、硬化切线、卸载弹性带残余塑性伸长，状态跨阶段/时程接力）；partial：仅轴向、无 P-M 耦合（与铰同构件警告）、与纤维冲突具名拒绝、MGT/JSON 不携带（具名警告）",
+        "NL: named plastic-material library in the Nonlinear dialog (fy MPa / hardening ratio / bilinear model, GUI-editable + Reset, generic partial defaults) with member assignment; solver replaces the member axial stiffness with a bilinear axial spring (Ny=fy*A, hardening tangent, elastic unloading with residual plastic elongation, state relayed across stages/TH); partial: axial spring only — P-M hinge coupling follows the GUI mode (elliptical coupled scaling by default since 0.20b, check+warn, or off with warning; hinge on the same member warned), fibre conflict refused by name, MGT/JSON not carried (named warning)",
+        "NL：非线性对话框中的具名塑性材料库（fy MPa / 硬化比 / 双线性模型，GUI 可编辑 + Reset，通用 partial 默认值）并可分配到构件；求解器以双线性轴向弹簧替代构件轴向刚度（Ny=fy*A、硬化切线、弹性卸载带残余塑性伸长，状态跨阶段/时程传递）；partial：仅轴向弹簧——P-M 铰耦合按 GUI 模式（0.20b 起默认椭圆耦合折减，或验算+警告，或关闭带警告；同构件有铰时警告），与纤维冲突具名拒绝，MGT/JSON 不携带（具名警告）",
     ),
     (
         "NL: named inelastic-hinge property library in the Nonlinear dialog (My/Mu/theta_y/theta_u/residual, GUI-editable + Reset, partial defaults); hinge assignments reference a property by name (empty = global backbone, My override wins and scales Mu), dangling/duplicate/illegal entries refused by name; partial: no FEMA 356 table verified, backbone/hysteresis limits as in the Nonlinear dialog, MGT/JSON not carried (named warning)",
@@ -16344,4 +16347,5 @@ pub(super) static ZH: &[(&str, &str)] = &[
     ("P-M min capacity factor", "P-M 最小承载力系数"),
     ("Energy residual warn ratio", "能量残差警告比"),
     (" — exceeded, refine steps", "——已超限，请加密步数"),
+    ("PSC flexure", "PSC 抗弯"),
 ];

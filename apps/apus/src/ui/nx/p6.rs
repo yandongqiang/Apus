@@ -679,7 +679,7 @@ pub fn show_windows(app: &mut ViewportApp, ctx: &egui::Context) {
                             dir_combination: DirCombination::Srss,
                         });
                     }
-                    ui.label(theme::small(tr("Results are absolute (SRSS / CQC of modal responses; several directions combined per row). RS cases cannot yet enter load combinations.")));
+                    ui.label(theme::small(trf!("Results are absolute (SRSS / CQC of modal responses; several directions combined per row). RS cases enter load combinations as interval (±) terms.", "结果为绝对值（振型响应的 SRSS / CQC；多方向按行组合）。RS 工况以区间（±）项进入荷载组合。")));
                 }
                 DynTool::EigenControl => {
                     let mut on = c.eigen.is_some();

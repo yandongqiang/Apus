@@ -1662,6 +1662,7 @@ impl EditModel {
             .map(|e| e.active_members.clone())
             .collect();
         let solver_warnings = result.warnings.clone();
+        let has_tendon_losses = !tendon_losses.is_empty();
         Ok(Some(StageResults {
             stage_names: self
                 .construction()
@@ -1717,10 +1718,15 @@ impl EditModel {
                 }
                 let td = &self.construction().tendons;
                 for p in &td.properties {
-                    if td.profiles.iter().any(|t| t.property == p.name)
-                        && let Some(warn) = p.external_duct_warning()
-                    {
-                        w.push(warn);
+                    if td.profiles.iter().any(|t| t.property == p.name) {
+                        if let Some(warn) = p.external_duct_warning() {
+                            w.push(warn);
+                        }
+                        // Registry 130: state the σpc basis next
+                        // to the tendon loss table / stage report.
+                        if has_tendon_losses {
+                            w.push(p.sigma_pc_mode_line());
+                        }
                     }
                 }
                 if !self.loads().cs_ps.time_loads.is_empty() {
@@ -2013,6 +2019,14 @@ mod tests {
             assert!(r.final_stress < r.after_es && r.after_es <= r.after_anchorage + 1e-6);
         }
         eprintln!("first rows {:?}", &st.tendon_losses[..2]);
+        // Registry 130: the σpc basis is stated in the stage
+        // report warnings (default = prestress alone).
+        assert!(
+            st.warnings.iter().any(|w| w.contains("sigma_pc")
+                && (w.contains("prestress alone") || w.contains("仅预应力"))),
+            "warnings {:?}",
+            st.warnings
+        );
         // Stage step selectable for display.
         p.set_active_dynamic(ActiveResult::Stage, 0);
         assert!(p.analysis_result().is_some());

@@ -464,9 +464,9 @@ fn spring_link_force_table(an: &AnalysisResult, spring_table: bool) -> ResultTab
     }
     ResultTable {
         title: if spring_table {
-            "Point/general spring forces (F=-K*u on node, node axes; released components exactly 0, slack residual ignored; ST + Add CB only, partial)".into()
+            "Point/general spring forces (F=-K*u on node, node axes; already in nodal equilibrium — do NOT add to reactions/applied loads; released components exactly 0, slack residual ignored; ST + Add CB only, partial)".into()
         } else {
-            "Elastic/general link + seismic device forces (F=k*delta, link local axes, Fx>0 tension; devices equivalent-linear partial; released components exactly 0, slack residual ignored; ST + Add CB only, stage/spectrum/moving not included, partial; Rigid constraint forces in the separate V2b table)".into()
+            "Elastic/general link + seismic device forces (F=k*delta, link local axes, Fx>0 tension; already in nodal equilibrium — do NOT add to reactions/applied loads; devices equivalent-linear partial; released components exactly 0, slack residual ignored; ST + Add CB only, stage/spectrum/moving not included, partial; Rigid constraint forces in the separate V2b table)".into()
         },
         header,
         rows,
@@ -606,7 +606,9 @@ pub fn beam_stress_table(model: &EditModel, an: &AnalysisResult) -> ResultTable 
         "Axial stress (Pa)".into(),
         "Bending-y stress (Pa)".into(),
         "Bending-z stress (Pa)".into(),
-        "Max |sigma| (Pa)".into(),
+        // 0.21 item 255: the single-table CSV drops the title, so
+        // the header itself carries the estimate marker.
+        "Max |sigma| extreme-fibre estimate (Pa, partial)".into(),
     ];
     let mut rows = Vec::new();
     for (mi, m) in model.members().iter().enumerate() {
@@ -1007,6 +1009,16 @@ mod tests {
         assert_eq!(forces.rows.len(), model.n_members() * 2 * an.cases.len());
         let stress = beam_stress_table(&model, &an);
         assert_eq!(stress.rows.len(), forces.rows.len());
+        // 0.21 item 255: header carries the estimate marker (the
+        // single-table CSV has no title line).
+        assert!(
+            stress
+                .header
+                .iter()
+                .any(|h| h.contains("extreme-fibre estimate")),
+            "{:?}",
+            stress.header
+        );
         // Reactions balance the applied horizontal load (sign aside):
         // sum of FX reactions = -sum of applied FX.
         let applied: f64 = model.nodal_loads_all().iter().map(|(_, l, _)| l.fx).sum();

@@ -444,6 +444,31 @@ impl ConcreteDesignData {
 
 // ── Section / material resolution ────────────────────────────────────────
 
+/// How [`section_of`] obtained a member's design geometry (0.21
+/// items 287/318/325: the two approximate bases must be named in
+/// design warnings, never silent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SectionBasis {
+    /// User shape with real geometry.
+    Exact,
+    /// Tapered section checked on its i-end shape only.
+    TaperedIEnd,
+    /// Value / PSC / DB section replaced by its width×depth
+    /// bounding rectangle.
+    BoundingRect,
+}
+
+pub(crate) fn section_basis(model: &EditModel, m: &EditMember) -> SectionBasis {
+    match m.section_id.and_then(|id| model.section_prop(id)) {
+        Some(sp) => match &sp.shape {
+            SectionShape::User(_) => SectionBasis::Exact,
+            SectionShape::Tapered { .. } => SectionBasis::TaperedIEnd,
+            _ => SectionBasis::BoundingRect,
+        },
+        None => SectionBasis::BoundingRect,
+    }
+}
+
 /// GB section geometry (mm) of a model member, or `None` when the
 /// member has no usable section values.
 pub fn section_of(model: &EditModel, m: &EditMember, p: &MemberDesignParam) -> Option<Section> {
@@ -1031,7 +1056,11 @@ impl ConcreteResults {
              (§6.4.8), local bearing, fatigue and seismic detailing are not modelled. \
              Punching and plate/wall RC live in the building-design round. Table bodies \
              marked partial in the GUI should be re-checked against the printed standard. \
-             Deflection scales the elastic chord-relative deflection by Ec·Ig/B (§7.2).\n",
+             Deflection scales the elastic chord-relative deflection by Ec·Ig/B (§7.2). \
+             Frame-K effective lengths that hit the cap, or fall back to the manual K, \
+             are named in the member warnings; tapered members are checked at the \
+             i-end section only and Value/PSC/DB sections as width×depth bounding \
+             rectangles (both counted in Warnings when present).\n",
         );
         s
     }
@@ -1095,6 +1124,32 @@ pub fn apply_required_as(
     out
 }
 
+/// Named warnings for a frame-K lookup (0.21 item 268): capped K,
+/// or the manual-K fallback when frame K is unavailable.  `kx`/`ky`
+/// are the effective values after the lookup.  Shared wording with
+/// the SRC path in `building_design`.
+pub(crate) fn frame_k_warnings(
+    fk: Option<crate::building_design::FrameKMember>,
+    kx: f64,
+    ky: f64,
+) -> Vec<String> {
+    match fk {
+        Some(fk) if fk.capped_x || fk.capped_y => vec![trf!(
+            "frame K capped (Kx={:.2}, Ky={:.2}); check bracing/restraint",
+            "框架计算长度系数 K 已封顶（Kx={:.2}，Ky={:.2}）；请核查支撑/约束",
+            fk.kx,
+            fk.ky
+        )],
+        Some(_) => Vec::new(),
+        None => vec![trf!(
+            "frame K unavailable: manual K used instead (Kx={:.2}, Ky={:.2})",
+            "框架计算长度系数 K 不可用：改用手动 K（Kx={:.2}，Ky={:.2}）",
+            kx,
+            ky
+        )],
+    }
+}
+
 /// Run the RC design check.
 pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<ConcreteResults, String> {
     let data = &model.loads().concrete;
@@ -1123,24 +1178,31 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<ConcreteResults, St
         .filter(|c| data.combos_std.contains(&c.combination.0))
         .collect();
     let mut out = ConcreteResults::default();
+    // 0.21 item 287: approximate section bases are counted and named.
+    let (mut n_tapered_i_end, mut n_bounding_rect) = (0usize, 0usize);
     for (mi, m) in model.members().iter().enumerate() {
         let mut par_in = data.param_for(m.id.0);
+        if par_in.exclude {
+            out.n_skipped += 1;
+            continue;
+        }
+        let mut early_warnings: Vec<String> = Vec::new();
         // Frame-K effective length (building round): overrides the
         // manual kx/ky; explicit l0x/l0y in member_params still win.
+        // 0.21 item 268: capped K and the manual-K fallback are named
+        // (the SRC path already warned on capped; RC was silent).
         if par_in.k_source == 1 {
             let braced = match par_in.braced {
                 0 => false,
                 1 => true,
                 _ => model.loads().building.frame_braced,
             };
-            if let Some(fk) = crate::building_design::frame_k(model, m.id, braced) {
+            let fk = crate::building_design::frame_k(model, m.id, braced);
+            if let Some(fk) = fk {
                 par_in.kx = fk.kx;
                 par_in.ky = fk.ky;
             }
-        }
-        if par_in.exclude {
-            out.n_skipped += 1;
-            continue;
+            early_warnings.extend(frame_k_warnings(fk, par_in.kx, par_in.ky));
         }
         let Some(sec) = section_of(model, m, &par_in) else {
             out.n_skipped += 1;
@@ -1158,7 +1220,24 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<ConcreteResults, St
         let par = member_params(data, &par_in, &sec, len_m);
         let mat_values = res.mat;
         let mut best: HashMap<CheckKind, ConcreteRow> = HashMap::new();
-        let mut member_warnings: Vec<String> = Vec::new();
+        let mut member_warnings: Vec<String> = early_warnings;
+        match section_basis(model, m) {
+            SectionBasis::TaperedIEnd => {
+                n_tapered_i_end += 1;
+                member_warnings.push(trf!(
+                    "tapered section checked at the i-end section only (partial)",
+                    "变截面仅按 i 端截面验算（partial）"
+                ));
+            }
+            SectionBasis::BoundingRect => {
+                n_bounding_rect += 1;
+                member_warnings.push(trf!(
+                    "Value/PSC/DB section checked as its width×depth bounding rectangle (partial)",
+                    "数值/PSC/DB 截面按宽×高包络矩形验算（partial）"
+                ));
+            }
+            SectionBasis::Exact => {}
+        }
         let mut required = Required::default();
         let consider = |res: &gb::MemberResult,
                         combo: &str,
@@ -1401,6 +1480,18 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<ConcreteResults, St
             warnings: member_warnings,
         });
         out.rows.append(&mut rows);
+    }
+    if n_tapered_i_end > 0 {
+        out.warnings.push(trf!(
+            "{n_tapered_i_end} tapered member(s) checked at the i-end section only (partial)",
+            "{n_tapered_i_end} 个变截面构件仅按 i 端截面验算（partial）"
+        ));
+    }
+    if n_bounding_rect > 0 {
+        out.warnings.push(trf!(
+            "{n_bounding_rect} member(s) with Value/PSC/DB sections checked as width×depth bounding rectangles (partial)",
+            "{n_bounding_rect} 个数值/PSC/DB 截面构件按宽×高包络矩形验算（partial）"
+        ));
     }
     if out.members.is_empty() {
         out.warnings.push(trf!(

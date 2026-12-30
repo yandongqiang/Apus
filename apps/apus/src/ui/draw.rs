@@ -33,7 +33,7 @@ use apus::trf;
 use apus::units::Quantity;
 use structural_model::modeling::{
     DrawPrefs, WorkPlane, coincident_node, parse_coord_input, plate_pieces, polygon_double_area,
-    resolve_coord_input, segment_readout,
+    polygon_is_concave, resolve_coord_input, segment_readout,
 };
 use structural_model::snap::{SnapKind, SnapResult};
 
@@ -87,6 +87,10 @@ impl DrawTool {
 pub struct DrawPoint {
     pub pos: [f64; 3],
     pub node: Option<u32>,
+    /// Registry 52: snapped to this existing member's mid-point —
+    /// creating a beam end here does NOT split that member, so the
+    /// new node is unconnected to it (named warning on creation).
+    pub midpoint_of: Option<u32>,
 }
 
 /// Direct-modeling state.
@@ -212,6 +216,10 @@ impl ViewportApp {
                 SnapKind::Node(id) => Some(id),
                 _ => None,
             },
+            midpoint_of: match snap.kind {
+                SnapKind::Midpoint(id) => Some(id),
+                _ => None,
+            },
         };
         match self.draw.tool {
             DrawTool::Node => self.draw_create_node(point),
@@ -224,6 +232,7 @@ impl ViewportApp {
                         self.draw.points = vec![DrawPoint {
                             pos: point.pos,
                             node,
+                            midpoint_of: None,
                         }];
                     }
                     // On failure the start stays, so the user can pick
@@ -459,6 +468,15 @@ impl ViewportApp {
                 {
                     self.messages
                         .push(AppMessage::info(trf!("Drew beam M{}", "已绘制梁 M{}", id)));
+                    // Registry 52: a mid-point snap end is a new node
+                    // that does not split / connect to the snapped
+                    // member — name it instead of implying a joint.
+                    for mid in [a.midpoint_of, b.midpoint_of].into_iter().flatten() {
+                        self.messages.push(AppMessage::warning(trf!(
+                            "beam end snapped to the mid-point of member M{mid}: that member was NOT split, so the new node is unconnected to M{mid} (partial) — split M{mid} at this node to connect them",
+                            "梁端捕捉到单元 M{mid} 的中点：该单元未被分割，新节点与 M{mid} 未连接（partial）——请在该节点处分割 M{mid} 以连接"
+                        )));
+                    }
                     true
                 } else {
                     false
@@ -538,6 +556,15 @@ impl ViewportApp {
                         "已绘制板（{} 个单元）",
                         ids.len()
                     )));
+                    // Registry 53: fan triangulation of a concave
+                    // >4-gon can cover area outside the outline.
+                    if positions.len() > 4 && polygon_is_concave(&positions) {
+                        self.messages.push(AppMessage::warning(trf!(
+                            "concave plate outline ({} vertices) was fan-triangulated from vertex 1 (partial): the triangles can cover area outside the outline — split it into convex pieces or mesh it instead",
+                            "凹多边形板轮廓（{} 个顶点）已自顶点 1 扇形三角化（partial）：三角形可能覆盖轮廓外区域——请拆为凸块或改用网格划分",
+                            positions.len()
+                        )));
+                    }
                 }
             }
             Err(e) => self.messages.push(AppMessage::error(e)),
@@ -1296,6 +1323,80 @@ mod tests {
         assert_eq!(app.draw.points.len(), 3);
         app.draw_backspace();
         assert_eq!(app.draw.points.len(), 2);
+    }
+
+    #[test]
+    fn midpoint_snap_and_concave_plate_warn_by_name() {
+        // Registry 52: beam end on an existing member's mid-point.
+        let mut app = empty_app();
+        app.start_draw(DrawTool::Beam);
+        app.draw_place(snap_at([0.0, 0.0, 0.0]));
+        app.draw_place(snap_at([4.0, 0.0, 0.0])); // member M?
+        app.draw_finish();
+        let mid_id = app.project.model.as_ref().unwrap().members()[0].id.0;
+        app.messages.clear();
+        app.draw_place(SnapResult {
+            point: [2.0, 0.0, 0.0],
+            kind: SnapKind::Midpoint(mid_id),
+        });
+        app.draw_place(snap_at([2.0, 3.0, 0.0]));
+        assert!(
+            app.messages
+                .iter()
+                .any(|m| m.text.contains("NOT split") || m.text.contains("未被分割")),
+            "messages {:?}",
+            app.messages.iter().map(|m| &m.text).collect::<Vec<_>>()
+        );
+        // Clean beam (no midpoint snap): no such warning.
+        app.messages.clear();
+        app.draw_finish();
+        app.draw_place(snap_at([10.0, 0.0, 0.0]));
+        app.draw_place(snap_at([14.0, 0.0, 0.0]));
+        assert!(
+            !app.messages
+                .iter()
+                .any(|m| m.text.contains("NOT split") || m.text.contains("未被分割")),
+            "messages {:?}",
+            app.messages.iter().map(|m| &m.text).collect::<Vec<_>>()
+        );
+        // Registry 53: concave pentagon warns; convex does not.
+        app.start_draw(DrawTool::Plate);
+        app.messages.clear();
+        for p in [
+            [0.0, 10.0, 0.0],
+            [4.0, 10.0, 0.0],
+            [4.0, 14.0, 0.0],
+            [2.0, 12.0, 0.0],
+            [0.0, 14.0, 0.0],
+        ] {
+            app.draw_place(snap_at(p));
+        }
+        app.draw_finish();
+        assert!(
+            app.messages
+                .iter()
+                .any(|m| m.text.contains("concave") || m.text.contains("凹多边形")),
+            "messages {:?}",
+            app.messages.iter().map(|m| &m.text).collect::<Vec<_>>()
+        );
+        app.messages.clear();
+        for p in [
+            [10.0, 10.0, 0.0],
+            [14.0, 10.0, 0.0],
+            [15.0, 12.0, 0.0],
+            [12.0, 14.0, 0.0],
+            [10.0, 12.0, 0.0],
+        ] {
+            app.draw_place(snap_at(p));
+        }
+        app.draw_finish();
+        assert!(
+            !app.messages
+                .iter()
+                .any(|m| m.text.contains("concave") || m.text.contains("凹多边形")),
+            "messages {:?}",
+            app.messages.iter().map(|m| &m.text).collect::<Vec<_>>()
+        );
     }
 
     #[test]

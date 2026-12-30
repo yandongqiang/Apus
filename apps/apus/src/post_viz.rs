@@ -748,6 +748,10 @@ pub struct SectionResultant {
     pub m_v: f64,
     pub members: usize,
     pub plates: usize,
+    /// Registry 209: solids crossed by the cut plane but excluded
+    /// from the resultant (partial) — named in the CSV so the sum
+    /// is never read as complete.
+    pub solids_excluded: usize,
 }
 
 /// Orthonormal plane basis `(u, v)` with `u × v = n`.
@@ -770,6 +774,7 @@ pub fn combine_cut(
     offset: f64,
     members: usize,
     plates: usize,
+    solids_excluded: usize,
 ) -> SectionResultant {
     let plane_point = scale(n, offset);
     let (mut force, mut moment) = ([0.0; 3], [0.0; 3]);
@@ -793,13 +798,19 @@ pub fn combine_cut(
         m_v: dot(moment, v),
         members,
         plates,
+        solids_excluded,
     }
 }
 
 /// Section-resultant CSV (SI) plus the along-cut distribution samples
 /// `dist` as `(coordinate along u, value)`.
 pub fn section_csv(r: &SectionResultant, dist: &[(f64, f64)], component: &str) -> String {
-    let mut out = String::from("quantity,value\n");
+    // Registry 209: solids are excluded from the resultant; the
+    // header names that and the crossed-solid count follows.
+    let mut out = format!(
+        "# Local Direction Force Sum (section-cut resultant, SI): members + plates only — solids are EXCLUDED (partial); {} solid(s) crossed by the cut plane contribute nothing to this sum\nquantity,value\n",
+        r.solids_excluded
+    );
     for (k, v) in [
         ("N", r.n_force),
         ("V_u", r.v_u),
@@ -818,6 +829,7 @@ pub fn section_csv(r: &SectionResultant, dist: &[(f64, f64)], component: &str) -
     }
     out.push_str(&format!("members_crossed,{}\n", r.members));
     out.push_str(&format!("plates_crossed,{}\n", r.plates));
+    out.push_str(&format!("solids_crossed_excluded,{}\n", r.solids_excluded));
     out.push_str(&format!("\ncoordinate_u,{component}\n"));
     for (s, v) in dist {
         out.push_str(&format!("{s:.10e},{v:.10e}\n"));
@@ -1222,7 +1234,7 @@ mod tests {
         let c = plate_cut(&corners, axes, &nodal, [1.0, 0.0, 0.0], 1.0).unwrap();
         let (a, b) = c.seg.unwrap();
         assert!((norm(sub(b, a)) - 1.0).abs() < 1e-12);
-        let r = combine_cut(&[c], [1.0, 0.0, 0.0], 1.0, 0, 1);
+        let r = combine_cut(&[c], [1.0, 0.0, 0.0], 1.0, 0, 1, 2);
         assert!((r.force[0] - 1000.0).abs() < 1e-9, "{:?}", r.force);
         assert!(r.force[1].abs() < 1e-9 && r.force[2].abs() < 1e-9);
         assert!((r.moment[0] - 500.0).abs() < 1e-9, "{:?}", r.moment);
@@ -1272,7 +1284,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.point, [2.0, 0.0, 0.0]);
-        let r = combine_cut(&[c], [1.0, 0.0, 0.0], 2.0, 1, 0);
+        let r = combine_cut(&[c], [1.0, 0.0, 0.0], 2.0, 1, 0, 3);
         assert_eq!(r.force, [-3000.0, 100.0, 0.0]);
         assert_eq!(r.moment, [0.0, 0.0, 4000.0]);
         assert_eq!(r.n_force, -3000.0);
@@ -1286,5 +1298,8 @@ mod tests {
         let csv = section_csv(&r, &[(0.0, 1.5), (1.0, -2.5)], "Mx");
         assert!(csv.contains("N,-3.0000000000e3"));
         assert!(csv.contains("coordinate_u,Mx"));
+        // Registry 209: solids-excluded note + crossed count.
+        assert!(csv.contains("solids are EXCLUDED"), "{csv}");
+        assert!(csv.contains("solids_crossed_excluded,3"), "{csv}");
     }
 }

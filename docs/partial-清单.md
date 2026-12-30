@@ -1,6 +1,6 @@
 # partial 清单（用户版）
 
-命令注册表 575 项：160 已实现、374 部分实现（partial）、41 占位，命令 442 条、表格 119 种（2026-12-29 0.19b 后：41 占位全量普查全部落在既定排除类（水化 13/Rating 10/铁路 6/US 3/Meta 2/其余 7），无新做小项、Rating 重复参数与 Steel/Building Design partial 交叉引用、Plug-in 须独立安全评估，MGT/JSON 导出警告硬化（grade/profile/beta 退化/UCS/Panel Zone 系数-only 计数），0.19.0 折叠；0.19a 后：Prestressed Composite Bridge Wizard 占位转 partial（预制预应力 T/I 梁+现浇桥面板、湿重只计一次承担方开关、恒定预应力无损失）；0.18c 后：Steel/SRC Optimal Design 占位转 partial（建议级只报告不写回、无一键应用、敏感性与 partial 系数透传）、0.18.0 折叠；0.18b 后：R.C. Frame/Box Wizard + Deck Overhang Loads 占位转 partial（悬臂只计模板+施工活载+偏心扭矩、湿重不双计、独立工况默认不进组合）；0.18a 后：R.C. Slab Bridge Wizard 占位转 partial、向导地基所有权/重生成/生成报告，Wave/Import Analysis Result/Curved Bridge Info. 补 deferred note；PZ 后：Panel Zone Effects 占位转 partial、0.17.0 折叠；2026-12-28 NL 后：Inelastic Hinge/Inelastic Material/Plastic Material 3 项占位转 partial、直接时程无质量 DOF 改 DAE 凝聚正解；CSb 后：Tendon Location/Prestress Beam Loads/Pre-Composite 3 项占位转 partial、Composite 求解生效、Boundary 延后 4 类收口；CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
+命令注册表 575 项：160 已实现、374 部分实现（partial）、41 占位，命令 442 条、表格 119 种（2026-12-30 0.21 后：374 partial 三档普查 A28/B22/C324，A 档具名警告进结果/报告层（土弹簧 tributary 地面截断口径修复）、B 档标注修正，详见 docs/partial-census.md；2026-12-29 0.19b 后：41 占位全量普查全部落在既定排除类（水化 13/Rating 10/铁路 6/US 3/Meta 2/其余 7），无新做小项、Rating 重复参数与 Steel/Building Design partial 交叉引用、Plug-in 须独立安全评估，MGT/JSON 导出警告硬化（grade/profile/beta 退化/UCS/Panel Zone 系数-only 计数），0.19.0 折叠；0.19a 后：Prestressed Composite Bridge Wizard 占位转 partial（预制预应力 T/I 梁+现浇桥面板、湿重只计一次承担方开关、恒定预应力无损失）；0.18c 后：Steel/SRC Optimal Design 占位转 partial（建议级只报告不写回、无一键应用、敏感性与 partial 系数透传）、0.18.0 折叠；0.18b 后：R.C. Frame/Box Wizard + Deck Overhang Loads 占位转 partial（悬臂只计模板+施工活载+偏心扭矩、湿重不双计、独立工况默认不进组合）；0.18a 后：R.C. Slab Bridge Wizard 占位转 partial、向导地基所有权/重生成/生成报告，Wave/Import Analysis Result/Curved Bridge Info. 补 deferred note；PZ 后：Panel Zone Effects 占位转 partial、0.17.0 折叠；2026-12-28 NL 后：Inelastic Hinge/Inelastic Material/Plastic Material 3 项占位转 partial、直接时程无质量 DOF 改 DAE 凝聚正解；CSb 后：Tendon Location/Prestress Beam Loads/Pre-Composite 3 项占位转 partial、Composite 求解生效、Boundary 延后 4 类收口；CSa 后：Composite/Time Loads/Boundary Change/External Type 4 项占位转 partial；2026-12-27 IFb 后：单元初始力 + 平衡节点力 + CS + Load Contribution 4 项占位转 partial；IFa 后 160/354/61，EXT1 后 160/352/63，MVb 后 160/350/63，MVa 后 160/340/73，GD 后 160/337/76）。
 本页说明 partial 的含义与主要复核点；逐项状态以软件内注册表标注
 为准。
 
@@ -22,6 +22,13 @@
   不是软件错误，报告会给出所需配筋等修正量。
 
 ## 主要 partial 领域
+
+- **0.21 partial 普查 + 第一档硬化**：374 partial 三档
+  （A 静默算错 28 / B 标注误导 22 / C 诚实缺失 324，
+  全表 `docs/partial-census.md`）。A 档近似未消除，
+  但警告全部到达结果/报告/CSV 层；土弹簧 tributary
+  地面截断为口径修复。**partial：C 档口径不变，
+  系数仍待规范页复核。**
 
 - **0.20b 非线性历史硬化**：卸载刚度退化（双线性铰/塑性轴向/
   纤维钢筋/装置连接，指数 αun∈[0,2] GUI 可编辑默认 0=弹性

@@ -1825,6 +1825,21 @@ pub fn run_pushover_selected(
     run_pushover(&m)
 }
 
+/// Registry 244: the background pushover path steps uniformly and
+/// ignores an enabled Pushover Increment Function (only the X2
+/// dialog's synchronous repeated sub-run applies it) — named in
+/// the run result, never silent.  Wiring it into the background
+/// job would change its stepping contract, so warning is the
+/// chosen disposition.
+fn pushover_increment_warning(model: &EditModel) -> Option<String> {
+    model.loads().pushover_increment.enabled.then(|| {
+        trf!(
+            "Pushover Increment Functions are enabled but this background pushover run ignores them (uniform stepping, partial) — use the Pushover Increment Functions dialog's synchronous run to apply the function",
+            "Pushover 增量函数已启用，但本次后台推覆运行忽略它（均匀步进，partial）——请用 Pushover 增量函数对话框的同步运行施加该函数"
+        )
+    })
+}
+
 pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
     // CSb Boundary Change: a pushover assignment governs
     // (boundary-changed clone; load-case assignments are not
@@ -1968,6 +1983,9 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
         let r = structural_analysis::nonlinear_frame(&frame, &opts).map_err(|e| format!("{e}"))?;
         let mut warnings = r.warnings.clone();
         warnings.extend(bc_warnings.iter().cloned());
+        if let Some(w) = pushover_increment_warning(model) {
+            warnings.push(w);
+        }
         warnings.push(trf!(
             "fibre pushover via the nonlinear solver (displacement-based fibre elements, partial); hinge sequence not reported",
             "纤维推覆经非线性求解器计算（位移型纤维单元，partial）；不报告铰序"
@@ -2125,6 +2143,9 @@ pub fn run_pushover(model: &EditModel) -> Result<AnalysisRoundOutput, String> {
             "pushover backbone path does not apply the P-M capacity scaling (partial) — use the Nonlinear dialog for coupled P-M",
             "推覆骨架路径不施加 P-M 承载力折减（partial）——耦合 P-M 请用非线性对话框"
         ));
+    }
+    if let Some(w) = pushover_increment_warning(model) {
+        result.warnings.push(w);
     }
     result.warnings.splice(0..0, hinge_warnings);
     result.warnings.splice(0..0, bc_warnings.iter().cloned());

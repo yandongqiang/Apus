@@ -1024,6 +1024,10 @@ pub fn run_pushover_increment(
         m.edit_loads(|l| {
             l.analysis_round.pushover.target_disp = target;
             l.analysis_round.pushover.steps = sub_steps;
+            // This synchronous path IS applying the function;
+            // keep the background-run warning (registry 244)
+            // from false-firing inside the sub-runs.
+            l.pushover_increment.enabled = false;
         })
         .map_err(|e| e.message())?;
         let out = run_pushover(&m)?;

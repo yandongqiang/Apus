@@ -1084,7 +1084,7 @@ fn temp_settle_ui(
 ) {
     ui.label(theme::header(tr("Group temperature")));
     ui.label(theme::small(tr(
-        "Uniform dT plus through-depth gradient on the selected elements, in one load case.",
+        "Uniform dT plus through-depth gradient (local z) on the selected members, in one load case. Partial: members only; depth h is entered manually (default 0.6 m).",
     )));
     ui.horizontal_wrapped(|ui| {
         if ui

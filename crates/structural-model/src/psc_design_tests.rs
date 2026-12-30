@@ -705,3 +705,33 @@ fn report_notes_carry_partial_provenance() {
         assert!(md.contains(needle), "missing {needle}:\n{md}");
     }
 }
+
+/// 0.21 item 262: external tendon names the bonded-ULS assumption;
+/// the bonded demo stays quiet.
+#[test]
+fn external_tendon_warns_uls_counts_bonded() {
+    let (_p, r) = solved();
+    assert!(
+        !r.warnings
+            .iter()
+            .any(|w| w.contains("external tendon") || w.contains("体外预应力筋")),
+        "clean case warned: {:?}",
+        r.warnings
+    );
+    let mut m = p9_demo_bridge();
+    m.edit_loads(|l| l.psc.external = true).unwrap();
+    let mut p = Project::empty();
+    p.load_model("p9 ext".into(), m);
+    p.solve().unwrap();
+    let r = run(p.model.as_ref().unwrap(), p.analysis.as_ref().unwrap()).unwrap();
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| (w.contains("external tendon") && w.contains("bonded"))
+                || w.contains("体外预应力筋")),
+        "warnings: {:?}",
+        r.warnings
+    );
+    let md = r.report_markdown(&p.model.as_ref().unwrap().loads().psc);
+    assert!(md.contains("external tendon") || md.contains("体外预应力筋"));
+}

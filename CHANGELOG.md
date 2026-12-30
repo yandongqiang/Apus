@@ -11,6 +11,36 @@ the feature surface is still growing; anything labelled **partial** must be
 independently checked before use in real design work. Partial coefficients
 are labelled in the UI/reports and are all GUI-editable.
 
+## [0.21.0] - 2026-12-30
+
+### 0.21 partial 普查 + 第一档硬化 + 0.21.0 折叠
+
+- **普查**：374 个 partial 逐项三档分类（`docs/partial-census.md`
+  全表 + 注册表测试断言覆盖与档位计数）：A 静默算错风险 28、
+  B 标注误导 22、C 诚实缺失/近似 324。口径：近似仅在备注/
+  对话框标注、结果/报告层无具名警告且影响数值者计 A；系数
+  未核实但标注+可编辑+改值标记计 C。
+- **A 档硬化（28）**：具名双语警告进结果/报告/CSV——阶段另存
+  保留项、PSC 悬臂束合龙张拉、绘梁中点未分割、绘板凹多边形
+  扇形三角化、组阻尼 RS 谱纵坐标未修正、板端释放弱形式、
+  自重索 -Z 分量与阶段首向量、压力/平面/楼面荷载集总与
+  屈服线估计、节点温度均值/未定义=0、钢束 σpc 模式行、
+  RS 派生应力上限口径、截面合力 CSV 实体排除计数、推覆
+  增量函数后台忽略、PSC 体外索 ULS 按有粘结、RC frame-K
+  封顶/回退、钢 GB 逐构件警告进报告+变截面 i 端、混凝土/
+  抗震/SRC 包络矩形、隔震三项方法简化命名、组合仅两端
+  无跨中。口径修复一处：土弹簧 tributary 区间地面截断
+  （手算基准 trib 4→3 m）。
+- **B 档标注修正（22）**：过期文案（边界组连杆切换、塑性
+  P-M 耦合、FRAME-RLS 导出、约束标签方向、抗震隔震
+  Notes）、裸 "(partial)" 补限定、极值标记注明节点、
+  应力 CSV 表头标 extreme-fibre estimate、设计结果表
+  对话框补 PSC 入口等；zh 同步。
+- 注册表 160/374/41、命令 442、表格 119 不变。
+- partial：C 档 324 项口径不变（系数待规范页、导出 Civil
+  实开未验证）；A 档近似本身未消除，警告到达结果层；
+  Windows/GPU/HiDPI/IME/真实 AI 待真机。
+
 ## [0.20.0] - 2026-12-30
 
 ### 0.20b 非线性历史硬化 + 0.20.0 折叠

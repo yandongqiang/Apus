@@ -628,6 +628,14 @@ pub fn psc_box_wizard(input: &PscBoxWizardInput) -> Result<GeneratedBridge, Stri
         "single spine beam model; diaphragms are thickened-section segments (partial)",
         "单脊梁模型；横隔板以加厚截面节段模拟（partial）"
     )];
+    // Registry 44: cantilever top tendons are the continuity
+    // bundles, stressed at closure — no per-segment stressing.
+    if input.construction == PscConstruction::Cantilever {
+        warnings.push(trf!(
+            "balanced cantilever (partial): cantilever top tendons are stressed at the closure stage only — per-segment cantilever tendon stressing is not modelled, so erection-stage prestress / camber is approximate",
+            "平衡悬臂法（partial）：悬臂顶板束仅在合龙阶段张拉——未建模逐节段悬臂束张拉，施工阶段预应力/预拱度为近似"
+        ));
+    }
 
     // Diaphragm stations.
     let mut diaphragm_x: Vec<f64> = Vec::new();
@@ -4863,6 +4871,27 @@ mod tests {
         };
         let built = psc_box_wizard(&cant).unwrap();
         assert!(built.summary.stages >= 6, "{:?}", built.summary);
+        // Registry 44: closure-only top-tendon stressing is named
+        // in the generation report; a non-cantilever build is clean.
+        assert!(
+            built
+                .summary
+                .warnings
+                .iter()
+                .any(|w| w.contains("closure stage only") || w.contains("合龙阶段")),
+            "warnings {:?}",
+            built.summary.warnings
+        );
+        let plain = psc_box_wizard(&PscBoxWizardInput::default()).unwrap();
+        assert!(
+            !plain
+                .summary
+                .warnings
+                .iter()
+                .any(|w| w.contains("closure stage only") || w.contains("合龙阶段")),
+            "warnings {:?}",
+            plain.summary.warnings
+        );
         let p = solve(built.model);
         let an = p.analysis.as_ref().unwrap();
         assert!(an.stages.is_some());

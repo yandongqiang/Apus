@@ -1874,6 +1874,17 @@ pub fn run(model: &EditModel, an: &AnalysisResult) -> Result<PscResults, String>
     if class != MemberClass::Rc && tendon_cs.is_none() {
         res.warnings.push("No construction-stage result: prestress (σpc, Mp2, tendons) is taken as zero — define stages and tendons (P8) for a PSC design".into());
     }
+    // 0.21 item 262: `external` only lowers the §7.1.5 service tendon
+    // stress limit; the ULS flexure/shear/crack paths still count the
+    // tendon area as bonded (ap_t).  Excluding it is not localized
+    // (steel_for feeds several checks), so name the overstatement
+    // risk instead of silently changing capacity.
+    if data.external {
+        res.warnings.push(trf!(
+            "external tendon: ULS flexure still counts the tendon as bonded (ap_t at fpd) — capacity may be overstated; only the §7.1.5 service tendon stress limit uses the external-tendon value (partial)",
+            "体外预应力筋：承载能力极限状态抗弯仍按有粘结计入预应力筋（ap_t 按 fpd）— 承载力可能高估；仅 §7.1.5 使用阶段预应力筋应力限值采用体外筋限值（partial）"
+        ));
+    }
     for (role, ids) in [
         ("ULS", &data.uls),
         ("frequent", &data.frequent),

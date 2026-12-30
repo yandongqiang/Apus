@@ -16,7 +16,14 @@ fn demo_girder_checks_all_present_and_sane() {
     assert_eq!(res.members.len(), 6, "warnings: {:?}", res.warnings);
     assert_eq!(res.ends.len(), 12);
     assert_eq!(res.n_skipped, 0);
-    assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+    // 0.21 item 339: the ends-only design-position warning always
+    // fires when members are checked; nothing else warns on the demo.
+    assert_eq!(res.warnings.len(), 1, "warnings: {:?}", res.warnings);
+    assert!(
+        res.warnings[0].contains("i/j") && res.warnings[0].contains("partial"),
+        "warnings: {:?}",
+        res.warnings
+    );
     for label in [
         "Steel stress (staged)",
         "Deck stress compression",
@@ -85,6 +92,10 @@ fn demo_girder_checks_all_present_and_sane() {
     assert!(report.contains("JTG/T D64-01"));
     assert!(report.contains("partial"));
     assert!(report.contains("Staged stresses"));
+    // 0.21 item 81: the demo b_eff is auto-estimated and the
+    // report marks it as such.
+    assert!(mid.beff_estimated, "{mid:?}");
+    assert!(report.contains("(estimated, partial)"), "{report}");
 }
 
 #[test]
@@ -203,4 +214,23 @@ fn validation_rejects_bad_axis_and_section_index() {
     assert!(d.validate().is_err());
     d.sections.push(CompositeSectionDef::default());
     assert!(d.validate().is_ok());
+}
+
+/// 0.21 items 339/343/345: ends-only positions warn in the result;
+/// end-bearing stiffener buckling and LTB load-height are named in
+/// the report Notes.
+#[test]
+fn ends_only_and_stiffener_ltb_notes_named() {
+    let (model, res) = demo_results();
+    assert!(
+        res.warnings
+            .iter()
+            .any(|w| w.contains("i/j") && (w.contains("midspan") || w.contains("跨中"))),
+        "warnings: {:?}",
+        res.warnings
+    );
+    let report = res.report_markdown(&model.loads().composite);
+    assert!(report.contains("End-bearing stiffener"), "{report}");
+    assert!(report.contains("load-height"), "{report}");
+    assert!(report.contains("i/j"), "{report}");
 }

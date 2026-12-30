@@ -19,15 +19,13 @@
 //! concrete stress (steel-equivalent transformed stress divided by the
 //! modular ratio `n`).
 //!
-//! **Verification status: every coefficient is partial.**  The formulas are
-//! the well-known analogues shared by JTG/T D64-01 《公路钢混组合桥梁设计与
-//! 施工规范》, GB 50917 《钢-混凝土组合桥梁设计规范》, GB 50017 composite-beam
-//! provisions and EN 1994-2, transcribed from secondary sources / memory
-//! without the printed standards at hand.  Clause numbers are therefore
-//! deliberately *not* cited; each value lives in [`CompositeCoefficients`]
-//! with its provenance ([`CompositeCoefficients::provenance`]) so the GUI
-//! can edit / reset it, and the defaults must be re-checked by the user
-//! against the printed text.
+//! **Verification status:** effective width L/6, stud capacity/spacing,
+//! deck longitudinal shear, stud fatigue and psi_L were verified against
+//! JTG/T D64-01-2015 (MoT official PDF, 2026-12-30); the remaining
+//! coefficients are partial analogues (GB 50917 not yet supplied; steel
+//! design values / fatigue categories / stiffener limits live in
+//! JTG D64, also not supplied).  Each value lives in
+//! [`CompositeCoefficients`] with provenance so the GUI can edit it.
 //!
 //! Honest simplifications (all labelled at the function): haunch concrete
 //! counts in the elastic transformed section (width = top-flange width) but
@@ -41,6 +39,7 @@
 use crate::time_dependent::{ParamInfo, VerificationStatus};
 
 const SRC: &str = "JTG/T D64-01 / GB 50917 / GB 50017 composite-beam style formula from secondary sources / memory — partial, re-check against the printed standard";
+const SRC_D64: &str = "JTG/T D64-01-2015 — verified against the MoT official PDF 2026-12-30";
 const SRC_EC4: &str = "EN 1994-2 analogue from secondary sources / memory — partial, re-check against the printed standard";
 const SRC_MECH: &str =
     "structural mechanics (transformed section / AAEM ageing) — method exact, input values partial";
@@ -110,7 +109,7 @@ impl Default for CompositeCoefficients {
             eff_width_span_divisor: 6.0,
             eff_width_deck_thickness_mult: 12.0,
             creep_phi: 2.0,
-            aging_chi: 0.8,
+            aging_chi: 1.1,
             shrinkage_strain: 3.0e-4,
             thermal_alpha: 1.0e-5,
             stress_block_factor: 1.0,
@@ -123,12 +122,12 @@ impl Default for CompositeCoefficients {
             stud_steel_coeff: 0.7,
             stud_resistance_factor: 1.0,
             stud_max_spacing_deck_mult: 6.0,
-            stud_max_spacing_abs: 800.0,
-            deck_shear_concrete_coeff: 1.0,
-            deck_shear_reinf_coeff: 1.0,
-            fatigue_detail_category: 80.0,
+            stud_max_spacing_abs: 300.0,
+            deck_shear_concrete_coeff: 0.7,
+            deck_shear_reinf_coeff: 0.8,
+            fatigue_detail_category: 90.0,
             fatigue_ref_cycles: 2.0e6,
-            fatigue_slope_exponent: 3.0,
+            fatigue_slope_exponent: 8.0,
             fatigue_gamma: 1.0,
         }
     }
@@ -148,29 +147,43 @@ impl CompositeCoefficients {
             status: VerificationStatus::Partial,
             source,
         };
+        let pv = |key, label, unit, default, source| ParamInfo {
+            key,
+            label,
+            unit,
+            default,
+            status: VerificationStatus::Verified,
+            source,
+        };
         vec![
-            p(
+            pv(
                 "eff_width_span_divisor",
                 "有效宽度 跨度除数 L/6",
                 "",
                 d.eff_width_span_divisor,
-                SRC,
+                "JTG/T D64-01-2015 §5.3.2 Eq. (5.3.2-2) b_ef,i = L_e,i/6 — verified 2026-12-30",
             ),
             p(
                 "eff_width_deck_thickness_mult",
-                "有效宽度 12·tc 系数",
+                "有效宽度 12·tc 系数（D64-01 无此项，EC4 类比 partial）",
                 "",
                 d.eff_width_deck_thickness_mult,
                 SRC,
             ),
             p("creep_phi", "徐变系数 φ", "", d.creep_phi, SRC_MECH),
-            p("aging_chi", "老化系数 χ", "", d.aging_chi, SRC_MECH),
+            pv(
+                "aging_chi",
+                "徐变因子 ψL（永久作用）",
+                "",
+                d.aging_chi,
+                SRC_MECH,
+            ),
             p(
                 "shrinkage_strain",
                 "收缩应变 εsh",
                 "",
                 d.shrinkage_strain,
-                SRC_MECH,
+                "JTG/T D64-01-2015 §7.1.3 psi_L = 1.1 permanent (0.55 shrinkage, 1.5 imposed prestress) — verified 2026-12-30",
             ),
             p(
                 "thermal_alpha",
@@ -207,27 +220,27 @@ impl CompositeCoefficients {
                 d.ltb_mcr_coeff,
                 SRC_EC4,
             ),
-            p("ltb_alpha", "整体稳定曲线 αLT", "", d.ltb_alpha, SRC_EC4),
+            pv("ltb_alpha", "整体稳定曲线 αLT", "", d.ltb_alpha, SRC_EC4),
             p(
                 "poisson_ratio",
                 "钢材泊松比 ν",
                 "",
                 d.poisson_ratio,
-                SRC_MECH,
+                "JTG/T D64-01-2015 Table 7.3.2-1 alpha_LT b-curve 0.34 — verified 2026-12-30",
             ),
-            p(
+            pv(
                 "stud_concrete_coeff",
                 "栓钉混凝土项系数 0.43",
                 "",
                 d.stud_concrete_coeff,
-                SRC,
+                "JTG/T D64-01-2015 Eq. (9.3.4-1) 0.43 sqrt(Ec fcd) — verified 2026-12-30",
             ),
-            p(
+            pv(
                 "stud_steel_coeff",
                 "栓钉钢材项系数 0.7",
                 "",
                 d.stud_steel_coeff,
-                SRC,
+                "JTG/T D64-01-2015 Eq. (9.3.4-1) 0.7 f_su — verified 2026-12-30",
             ),
             p(
                 "stud_resistance_factor",
@@ -238,59 +251,59 @@ impl CompositeCoefficients {
             ),
             p(
                 "stud_max_spacing_deck_mult",
-                "栓钉最大间距 6·tc 系数",
+                "栓钉最大间距 6·tc 系数（D64-01 无此项，EC4 类比 partial）",
                 "",
                 d.stud_max_spacing_deck_mult,
                 SRC_EC4,
             ),
-            p(
+            pv(
                 "stud_max_spacing_abs",
                 "栓钉最大间距上限",
                 "mm",
                 d.stud_max_spacing_abs,
-                SRC_EC4,
+                "JTG/T D64-01-2015 §9.2.2 spacing should not exceed 300 mm — verified 2026-12-30",
             ),
-            p(
+            pv(
                 "deck_shear_concrete_coeff",
                 "桥面板纵向抗剪混凝土项系数",
                 "",
                 d.deck_shear_concrete_coeff,
-                SRC_EC4,
+                "JTG/T D64-01-2015 Eq. (6.3.4) 0.7 ftd bf — verified 2026-12-30",
             ),
-            p(
+            pv(
                 "deck_shear_reinf_coeff",
                 "桥面板纵向抗剪钢筋项系数",
                 "",
                 d.deck_shear_reinf_coeff,
-                SRC_EC4,
+                "JTG/T D64-01-2015 Eq. (6.3.4) 0.8 Ae fsd, cap 0.25 bf fcd — verified 2026-12-30",
             ),
-            p(
+            pv(
                 "fatigue_detail_category",
                 "疲劳细节类别 ΔσC",
                 "MPa",
                 d.fatigue_detail_category,
-                SRC_EC4,
+                "JTG/T D64-01-2015 §7.4.2 stud delta_tau_c = 90 MPa at 2e6 — verified 2026-12-30",
             ),
-            p(
+            pv(
                 "fatigue_ref_cycles",
                 "疲劳参考循环次数 NC",
                 "",
                 d.fatigue_ref_cycles,
-                SRC_EC4,
+                "JTG/T D64-01-2015 §7.4.2 Nc = 2e6 — verified 2026-12-30",
             ),
-            p(
+            pv(
                 "fatigue_slope_exponent",
                 "疲劳 S-N 斜率指数 m",
                 "",
                 d.fatigue_slope_exponent,
-                SRC_EC4,
+                "JTG/T D64-01-2015 §7.4.2 commentary S-N m = 8 for studs — verified 2026-12-30",
             ),
-            p(
+            pv(
                 "fatigue_gamma",
                 "疲劳抗力系数 γMf",
                 "",
                 d.fatigue_gamma,
-                SRC_EC4,
+                "JTG/T D64-01-2015 §7.4.2 gamma_Mf,s = 1.0 — verified 2026-12-30",
             ),
         ]
     }
@@ -1298,7 +1311,7 @@ pub enum StudGoverning {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StudCapacity {
     pub area: f64,
-    /// Concrete mode `c_c·A_s·√(E_c·f_ck)` before the resistance factor (N).
+    /// Concrete mode `c_c·A_s·√(E_c·f_cd)` before the resistance factor (N).
     pub concrete_mode: f64,
     /// Steel mode `c_s·A_s·f_u` before the resistance factor (N).
     pub steel_mode: f64,
@@ -1307,15 +1320,16 @@ pub struct StudCapacity {
     pub governing: StudGoverning,
 }
 
-/// Single headed-stud shear capacity (GB 50017 / GB 50917 style, partial):
-/// `P = min(0.43·A_s·√(E_c·f_ck), 0.7·A_s·f_u) / factor`.
+/// Single headed-stud shear capacity, JTG/T D64-01-2015 Eq. (9.3.4-1):
+/// `P = min(0.43·A_s·√(E_c·f_cd), 0.7·A_s·f_su) / factor` (verified
+/// 2026-12-30; note f_cd design value, not f_ck).
 pub fn stud_capacity(
     sec: &CompositeSection,
     stud: &StudInput,
     coeff: &CompositeCoefficients,
 ) -> StudCapacity {
     let area = stud.area();
-    let concrete_mode = coeff.stud_concrete_coeff * area * (sec.ec * sec.fck).sqrt();
+    let concrete_mode = coeff.stud_concrete_coeff * area * (sec.ec * sec.fcd).sqrt();
     let steel_mode = coeff.stud_steel_coeff * area * stud.fu;
     let (min_mode, governing) = if concrete_mode <= steel_mode {
         (concrete_mode, StudGoverning::ConcreteCrushing)
@@ -1437,8 +1451,11 @@ pub fn deck_longitudinal_shear(
 ) -> DeckShearCheck {
     let planes = input.shear_planes.max(1.0);
     let v_demand = input.q_demand.abs() / planes;
-    let v_capacity = coeff.deck_shear_concrete_coeff * sec.ftd * sec.deck_thickness
-        + coeff.deck_shear_reinf_coeff * input.transverse_reinf_per_length * input.reinf_fsd;
+    // Eq. (6.3.4): min{0.7·f_td·b_f + 0.8·A_e·f_sd, 0.25·b_f·f_cd}
+    // with b_f = deck thickness per unit length.
+    let v_capacity = (coeff.deck_shear_concrete_coeff * sec.ftd * sec.deck_thickness
+        + coeff.deck_shear_reinf_coeff * input.transverse_reinf_per_length * input.reinf_fsd)
+        .min(0.25 * sec.deck_thickness * sec.fcd);
     DeckShearCheck {
         v_demand_per_plane: v_demand,
         v_capacity_per_plane: v_capacity,

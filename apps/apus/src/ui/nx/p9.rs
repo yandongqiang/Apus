@@ -155,18 +155,16 @@ fn en_label(key: &str) -> &str {
         "torsion_prestress" => "Torsion prestress term k·σpc·Wt (partial)",
         "torsion_zeta_min" => "ζ lower limit (torsion)",
         "torsion_zeta_max" => "ζ upper limit (torsion)",
-        "torsion_section" => "Shear-torsion section limit k·√fcu,k MPa (partial)",
-        "beta_t_num" => "βt numerator (partial)",
-        "beta_t_den" => "βt denominator coefficient (partial)",
-        "torsion_stirrup_min" => "Torsion stirrup minimum k·ftd/fsv (partial)",
-        "torsion_long_min" => "Torsion longitudinal minimum k·√(T/Vb)·ftd/fsd (partial)",
-        "eta_den" => "Eccentric η denominator (partial)",
-        "eta_zeta1_coef" => "ζ1 = k·fcd·A/N ≤ 1 (partial)",
-        "eta_zeta2_base" => "ζ2 base (partial)",
-        "eta_zeta2_slope" => "ζ2 slope (partial)",
-        "phi_coef" => "Axial stability φ fit coefficient (partial)",
-        "phi_exp" => "Axial stability φ fit exponent (partial)",
-        "phi_lambda_ref" => "Axial stability φ λ reference (partial)",
+        "torsion_section" => "Shear-torsion section limit k·√fcu,k MPa (§5.5.3)",
+        "beta_t_num" => "βt numerator (§5.5.4)",
+        "beta_t_den" => "βt denominator coefficient (§5.5.4)",
+        "torsion_stirrup_min" => "Torsion stirrup minimum k·fcd/fsv (§9.3.13)",
+        "torsion_long_min" => "Torsion longitudinal minimum k·(2βt−1)·fcd/fsd (§9.3.13)",
+        "eta_den" => "Eccentric η denominator (§5.3.9)",
+        "eta_zeta1_coef" => "ζ1 = 0.2 + k·e0/h0 ≤ 1 (§5.3.9)",
+        "eta_zeta1_base" => "ζ1 = k + 2.7e0/h0 ≤ 1 (§5.3.9)",
+        "eta_zeta2_base" => "ζ2 base (§5.3.9)",
+        "eta_zeta2_slope" => "ζ2 slope (§5.3.9)",
         "biaxial_alpha" => "Biaxial eccentric exponent α (partial)",
         "axial_threshold" => "Eccentric check axial threshold k·fcd·A",
         "gamma_g" => "γG permanent (unfavourable)",
@@ -884,7 +882,7 @@ fn combinations_ui(ui: &mut egui::Ui, d: &mut PscDraft, model: &EditModel, gener
         tr("A Tendon (CS) term in a role combination is removed: prestress enters as resistance (ULS) / σpc (SLS); Mp2 = Tendon (CS) − primary."),
     ));
     ui.separator();
-    ui.strong(tr("JTG D60-2015 §4.1 generator (factors unverified)"));
+    ui.strong(tr("JTG D60-2015 §4.1 generator (factors verified)"));
     let rows = D60Factors::provenance();
     theme::coeff_grid(ui, &rows, p.d60.fields_mut(), "p9_d60", en_label);
     if ui
@@ -1420,7 +1418,7 @@ mod tests {
             assert!(!h.is_empty() && !rows.is_empty(), "{k:?}");
             assert!(rows.iter().all(|r| r.len() == h.len()), "{k:?}");
         }
-        assert_eq!(DesignCoefficients::provenance().len(), 66);
+        assert_eq!(DesignCoefficients::provenance().len(), 64);
         for r in DesignCoefficients::provenance()
             .iter()
             .chain(D60Factors::provenance().iter())

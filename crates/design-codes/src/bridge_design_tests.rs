@@ -206,5 +206,12 @@ fn bearing_and_movement_hand_check() {
 fn provenance_covers_all_fields() {
     let prov = Coefficients::provenance();
     assert_eq!(prov.len(), 44); // 42 + 0.20a bearing thresholds
-    assert!(prov.iter().all(|p| p.status == VerificationStatus::Partial));
+    // Crack coefficients verified vs JTG 3362 §6.4.2/6.4.3 (2026-12-30);
+    // fatigue/stiffener/bearing stay partial (JTG D64 not supplied).
+    assert_eq!(
+        prov.iter()
+            .filter(|p| p.status == VerificationStatus::Verified)
+            .count(),
+        11
+    );
 }

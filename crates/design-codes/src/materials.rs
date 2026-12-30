@@ -169,8 +169,8 @@ macro_rules! jtg_d64 {
 
 const GB50010_C: &str = "GB 50010-2010 (2015 ed.) Tables 4.1.3-1/-2 (fck, ftk), 4.1.4-1/-2 (fc, ft), 4.1.5 (Ec); Gc = 0.4 Ec and νc = 0.2 (4.1.5), αc = 1e-5 (4.1.8); density 2500 kg/m³ assumed. Checked against the published Chinese text and the 2015 English edition";
 const GB50010_S: &str = "GB 50010-2010 (2015 ed.) Tables 4.2.2-1 (fyk, fstk), 4.2.3-1 (fy, fy'), 4.2.5 (Es). Checked against the published Chinese text";
-const JTG_D64: &str = "JTG D64-2015 Table 3.2.1 thickness bands (fd, fvd, fcd) and 3.2.4 (E 2.06e5 MPa, G 0.79e5 MPa, α 12e-6, 7850 kg/m³), taken from DB13/T 2372-2016 Tables 10–11 which reproduce JTG D64 — the JTG text itself was not available, so partial; ν = 0.3 assumed (E/2G−1 = 0.30)";
-const JTG_D64_NOMINAL: &str = "JTG D64-2015 grade: E 2.06e5 MPa, G 0.79e5 MPa; strength = nominal yield only — the Table 3.2.1 design values for this grade could not be verified from a public copy (enter fd manually)";
+const JTG_D64: &str = "JTG D64-2015 Table 3.2.1 thickness bands (fd, fvd, fcd) and 3.2.4 (E 2.06e5 MPa, G 0.79e5 MPa, α 12e-6, 7850 kg/m³), taken from DB13/T 2372-2016 Tables 10–11 which reproduce JTG D64 — JTG/T D64-01-2015 checked 2026-12-30 defers steel values to JTG D64, whose text is still not supplied, so partial; ν = 0.3 assumed (E/2G−1 = 0.30)";
+const JTG_D64_NOMINAL: &str = "JTG D64-2015 grade: E 2.06e5 MPa, G 0.79e5 MPa; strength = nominal yield only — the Table 3.2.1 design values for this grade could not be verified (JTG/T D64-01-2015 checked 2026-12-30 defers to JTG D64, not supplied; enter fd manually)";
 
 const Q235_D64: &[SteelBand] = &[
     SteelBand {
